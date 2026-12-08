@@ -862,6 +862,8 @@ export function YansheeStoryTest({
   useEffect(() => {
     let slide6PauseUntil = 0;
     let hasPausedAtSlide6 = false;
+    let finaleSettleTimer = 0;
+    let lastScrollDir: 'down' | 'up' = 'down';
     const blockSlide6Momentum = (e: Event) => {
       if (performance.now() < slide6PauseUntil) {
         e.preventDefault();
@@ -911,9 +913,15 @@ export function YansheeStoryTest({
       const progress = rawProgress;
       scrollProgressRef.current = progress;
 
-      // On Slide 6/7 (desktop), a single downward scroll glides smoothly to eye level (Slide 7);
-      // on mobile, native CSS scroll-snap handles 1-slide-per-swipe smoothly without JS scrollTo fights.
+      // On Slide 6/7 (desktop), a single downward scroll glides smoothly to eye level (Slide 7),
+      // and a short settle timer guarantees repeated scrolls never strand the camera mid-way.
       if (isDesktopWidth) {
+        if (progress > prevProgress + 0.001) {
+          lastScrollDir = 'down';
+        } else if (progress < prevProgress - 0.001) {
+          lastScrollDir = 'up';
+        }
+
         if (
           progress > prevProgress &&
           prevProgress <= SLIDES.length - 1.8 &&
@@ -922,9 +930,38 @@ export function YansheeStoryTest({
           !finaleSnapLockRef.current
         ) {
           finaleSnapLockRef.current = true;
-          window.scrollTo({ top: (SLIDES.length - 1) * vh, behavior: 'smooth' });
+          const slide7Top = Math.max(
+            (SLIDES.length - 1) * vh,
+            document.documentElement.scrollHeight - window.innerHeight,
+          );
+          window.scrollTo({ top: slide7Top, behavior: 'smooth' });
         } else if (progress <= SLIDES.length - 1.98 || progress >= SLIDES.length - 1.02) {
           finaleSnapLockRef.current = false;
+        }
+
+        if (finaleSettleTimer) {
+          window.clearTimeout(finaleSettleTimer);
+          finaleSettleTimer = 0;
+        }
+
+        if (progress > slide6Idx + 0.04 && progress < SLIDES.length - 1.01) {
+          finaleSettleTimer = window.setTimeout(() => {
+            finaleSettleTimer = 0;
+            if (wakeTapsRef.current < 3 || warpActiveRef.current) return;
+            const curVh = slideRefs.current[0]?.offsetHeight || Math.max(window.innerHeight, 1);
+            const curP = window.scrollY / curVh;
+            if (curP > slide6Idx + 0.04 && curP < SLIDES.length - 1.01) {
+              if (lastScrollDir === 'down' || curP >= slide6Idx + 0.35) {
+                const targetTop = Math.max(
+                  (SLIDES.length - 1) * curVh,
+                  document.documentElement.scrollHeight - window.innerHeight,
+                );
+                window.scrollTo({ top: targetTop, behavior: 'smooth' });
+              } else {
+                window.scrollTo({ top: slide6Idx * curVh, behavior: 'smooth' });
+              }
+            }
+          }, 140);
         }
       }
 
@@ -958,6 +995,7 @@ export function YansheeStoryTest({
     });
 
     return () => {
+      if (finaleSettleTimer) window.clearTimeout(finaleSettleTimer);
       window.removeEventListener('scroll', updateScroll);
       window.removeEventListener('resize', updateScroll);
       window.removeEventListener('wheel', blockSlide6Momentum);
