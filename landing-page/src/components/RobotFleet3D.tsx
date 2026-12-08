@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import { RotateCcw } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ExternalLink, RotateCcw } from 'lucide-react';
 import * as THREE from 'three';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -12,7 +12,18 @@ export interface RobotFleetItem {
   category: string;
   specs: string;
   glb: string;
+  defaultReelIndex: number;
 }
+
+const FACEBOOK_REELS = [
+  { id: '01', label: 'Reel 01', url: 'https://www.facebook.com/share/r/18kGaVUaEr/' },
+  { id: '02', label: 'Reel 02', url: 'https://www.facebook.com/reel/1818973509528323' },
+  { id: '03', label: 'Reel 03', url: 'https://www.facebook.com/reel/1647961503706442' },
+  { id: '04', label: 'Reel 04', url: 'https://www.facebook.com/reel/1995823044629106' },
+  { id: '05', label: 'Reel 05', url: 'https://www.facebook.com/reel/1500485205117728' },
+  { id: '06', label: 'Reel 06', url: 'https://www.facebook.com/share/r/1A81KA8AFM/' },
+  { id: '07', label: 'Reel 07', url: 'https://www.facebook.com/reel/1365454994841410' },
+] as const;
 
 const FLEET_ROBOTS: RobotFleetItem[] = [
   {
@@ -22,6 +33,7 @@ const FLEET_ROBOTS: RobotFleetItem[] = [
     category: 'Autonomous Soccer',
     specs: 'Dual TT Gearmotors · Front Kicker Scoop · 2×18650 Pack · Custom Shield',
     glb: 'robots/e-soccerbot-v1.glb',
+    defaultReelIndex: 0,
   },
   {
     id: 'megasumo',
@@ -30,6 +42,7 @@ const FLEET_ROBOTS: RobotFleetItem[] = [
     category: 'Heavy Sumo Arena',
     specs: '4WD High-Torque Wheels · 3-Facet Sharp IR Array · Steel Plow · Nano Shield',
     glb: 'robots/e-mega-sumo-v1.glb',
+    defaultReelIndex: 1,
   },
   {
     id: 'mazebot',
@@ -38,6 +51,7 @@ const FLEET_ROBOTS: RobotFleetItem[] = [
     category: 'Autonomous Maze',
     specs: '5× Sharp IR Sensors · GY-521 MPU-6050 IMU · Orange 7-Hole Wheels · Nano Shield',
     glb: 'robots/e-mazebot-v1.glb',
+    defaultReelIndex: 2,
   },
   {
     id: 'pickplace',
@@ -46,6 +60,7 @@ const FLEET_ROBOTS: RobotFleetItem[] = [
     category: 'Mobile Manipulator',
     specs: '4-DOF SG90 Arm + Gear Gripper · Uno R3 + L298N + HC-05 · Center Swivel Caster',
     glb: 'robots/e-pick-and-place-v1.glb',
+    defaultReelIndex: 3,
   },
 ];
 
@@ -57,6 +72,7 @@ export function RobotFleet3D({ darkMode }: RobotFleet3DProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const [selectedId, setSelectedId] = useState<string>(FLEET_ROBOTS[3].id);
+  const [reelIndex, setReelIndex] = useState<number>(FLEET_ROBOTS[3].defaultReelIndex);
   const [nearViewport, setNearViewport] = useState(false);
   const [loadingRobot, setLoadingRobot] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -77,6 +93,7 @@ export function RobotFleet3D({ darkMode }: RobotFleet3DProps) {
   const wakeRenderRef = useRef<(() => void) | null>(null);
 
   const activeRobot = FLEET_ROBOTS.find((r) => r.id === selectedId) ?? FLEET_ROBOTS[0];
+  const activeReel = FACEBOOK_REELS[reelIndex] ?? FACEBOOK_REELS[0];
 
   // Lazy-mount WebGL only when scrolled near the showcase
   useEffect(() => {
@@ -320,7 +337,11 @@ export function RobotFleet3D({ darkMode }: RobotFleet3DProps) {
   }, [nearViewport]);
 
   const handleSelectRobot = (id: string) => {
+    const nextRobot = FLEET_ROBOTS.find((r) => r.id === id);
     setSelectedId(id);
+    if (nextRobot) {
+      setReelIndex(nextRobot.defaultReelIndex);
+    }
     switchModelRef.current?.(id);
   };
 
@@ -397,40 +418,142 @@ export function RobotFleet3D({ darkMode }: RobotFleet3DProps) {
         style={{ borderColor: hairline, backgroundColor: cardBg }}
         className="relative mt-6 overflow-hidden rounded-2xl border"
       >
-        <div
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          className="relative h-[320px] w-full cursor-grab touch-pan-y select-none active:cursor-grabbing sm:h-[400px]"
-        >
-          <div ref={canvasRef} className="h-full w-full" />
-
-          {loadingRobot && !loadError && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-              <span style={{ color: inkSecondary }} className="font-mono text-xs">
-                Loading {activeRobot.name} 3D…
-              </span>
-            </div>
-          )}
-
-          {loadError && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-4 text-center">
-              <span style={{ color: inkSecondary }} className="font-mono text-xs">
-                Unable to initialize 3D preview for {activeRobot.name}.
-              </span>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={handleResetView}
-            style={{ borderColor: hairline, backgroundColor: cardBg }}
-            className="absolute right-3 top-3 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-[0.12em] transition-colors hover:border-[#F05A1A]"
+        <div className="grid grid-cols-1 lg:grid-cols-2">
+          {/* LEFT: Interactive 3D Robot Stage */}
+          <div
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            className="relative h-[300px] w-full cursor-grab touch-pan-y select-none active:cursor-grabbing sm:h-[360px] lg:h-[400px]"
           >
-            <RotateCcw className="h-3 w-3 text-[#F05A1A]" />
-            <span>Reset</span>
-          </button>
+            <div ref={canvasRef} className="h-full w-full" />
+
+            {loadingRobot && !loadError && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <span style={{ color: inkSecondary }} className="font-mono text-xs">
+                  Loading {activeRobot.name} 3D…
+                </span>
+              </div>
+            )}
+
+            {loadError && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-4 text-center">
+                <span style={{ color: inkSecondary }} className="font-mono text-xs">
+                  Unable to initialize 3D preview for {activeRobot.name}.
+                </span>
+              </div>
+            )}
+
+            <span
+              style={{ borderColor: hairline, backgroundColor: cardBg }}
+              className="pointer-events-none absolute left-3 top-3 rounded-lg border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[#F05A1A]"
+            >
+              3D Model
+            </span>
+
+            <button
+              type="button"
+              onClick={handleResetView}
+              style={{ borderColor: hairline, backgroundColor: cardBg }}
+              className="absolute right-3 top-3 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-[0.12em] transition-colors hover:border-[#F05A1A]"
+            >
+              <RotateCcw className="h-3 w-3 text-[#F05A1A]" />
+              <span>Reset</span>
+            </button>
+          </div>
+
+          {/* RIGHT: Erovoutika Facebook Reels Video Showcase (7 Reels) */}
+          <div
+            style={{ borderColor: hairline }}
+            className="relative flex h-[340px] w-full flex-col overflow-hidden border-t bg-[#070b14] sm:h-[380px] lg:h-[400px] lg:border-l lg:border-t-0"
+          >
+            <div
+              style={{ borderColor: hairline }}
+              className="flex shrink-0 items-center justify-between border-b px-3.5 py-2"
+            >
+              <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#F05A1A]">
+                Live Reel · {activeReel.id} / 07
+              </span>
+              <a
+                href={activeReel.url}
+                target="_blank"
+                rel="noreferrer"
+                style={{ color: inkSecondary }}
+                className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.1em] transition-colors hover:text-[#F05A1A]"
+              >
+                <span>Open on Facebook</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+
+            <div className="relative min-h-0 flex-1 bg-black">
+              {nearViewport ? (
+                <iframe
+                  key={activeReel.url}
+                  title={`Erovoutika ${activeReel.label}`}
+                  src={`https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(activeReel.url)}&show_text=false&t=0`}
+                  className="h-full w-full border-0"
+                  loading="lazy"
+                  allow="autoplay; clipboard-write; encrypted-media; picture-in-picture; web-share"
+                  allowFullScreen
+                  referrerPolicy="strict-origin-when-cross-origin"
+                />
+              ) : (
+                <div className="flex h-full items-center justify-center font-mono text-xs text-slate-400">
+                  Loading video showcase…
+                </div>
+              )}
+            </div>
+
+            <div
+              style={{ borderColor: hairline }}
+              className="flex shrink-0 items-center justify-between gap-2 border-t px-3 py-2"
+            >
+              <button
+                type="button"
+                aria-label="Previous reel"
+                onClick={() =>
+                  setReelIndex((i) => (i - 1 + FACEBOOK_REELS.length) % FACEBOOK_REELS.length)
+                }
+                style={{ borderColor: hairline, color: inkSecondary }}
+                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border transition-colors hover:border-[#F05A1A] hover:text-[#F05A1A]"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+
+              <div className="flex flex-wrap items-center justify-center gap-1">
+                {FACEBOOK_REELS.map((reel, idx) => {
+                  const isActive = idx === reelIndex;
+                  return (
+                    <button
+                      key={reel.id}
+                      type="button"
+                      onClick={() => setReelIndex(idx)}
+                      style={{
+                        borderColor: isActive ? '#F05A1A' : hairline,
+                        backgroundColor: isActive ? 'rgba(240,90,26,0.16)' : 'transparent',
+                        color: isActive ? '#F05A1A' : inkSecondary,
+                      }}
+                      className="h-7 min-w-[28px] cursor-pointer rounded-md border px-2 font-mono text-[10px] transition-colors"
+                    >
+                      {idx + 1}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                aria-label="Next reel"
+                onClick={() => setReelIndex((i) => (i + 1) % FACEBOOK_REELS.length)}
+                style={{ borderColor: hairline, color: inkSecondary }}
+                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border transition-colors hover:border-[#F05A1A] hover:text-[#F05A1A]"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
         </div>
 
         <div
@@ -444,7 +567,7 @@ export function RobotFleet3D({ darkMode }: RobotFleet3DProps) {
             <p className="font-display text-base font-medium sm:text-lg">{activeRobot.name}</p>
           </div>
           <p style={{ color: inkSecondary }} className="font-mono text-[11px]">
-            {activeRobot.specs} · Drag to orbit
+            {activeRobot.specs} · Drag 3D to orbit
           </p>
         </div>
       </div>
