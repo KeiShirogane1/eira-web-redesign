@@ -849,6 +849,15 @@ export function YansheeStoryTest({
     };
   }, [wakeTaps]);
 
+  // Smooth native 1-slide-per-swipe scroll snap on mobile phones once Yanshee is awake
+  useEffect(() => {
+    const useMobileSnap = !isDesktop && wakeTaps >= 3;
+    document.documentElement.style.scrollSnapType = useMobileSnap ? 'y mandatory' : '';
+    return () => {
+      document.documentElement.style.scrollSnapType = '';
+    };
+  }, [isDesktop, wakeTaps]);
+
   // Continuous fractional scroll progress [0, SLIDES.length - 1] + active slide tracking
   useEffect(() => {
     let slide6PauseUntil = 0;
@@ -870,47 +879,53 @@ export function YansheeStoryTest({
         }
         return;
       }
-      const vh = Math.max(window.innerHeight, 1);
+      const isDesktopWidth = window.innerWidth >= 768;
+      const vh = slideRefs.current[0]?.offsetHeight || Math.max(window.innerHeight, 1);
       const prevProgress = scrollProgressRef.current;
       const rawProgress = Math.max(0, Math.min(SLIDES.length - 1, window.scrollY / vh));
       const slide6Idx = SLIDES.length - 2;
       const slide6Top = slide6Idx * vh;
 
-      // Re-arm the 0.2s Slide 6 pause once user scrolls back above Slide 6
-      if (rawProgress < slide6Idx - 0.15) {
-        hasPausedAtSlide6 = false;
-      }
+      if (isDesktopWidth) {
+        // Re-arm the 0.2s Slide 6 pause once user scrolls back above Slide 6
+        if (rawProgress < slide6Idx - 0.15) {
+          hasPausedAtSlide6 = false;
+        }
 
-      // Catch downward momentum for 0.2s right when arriving at Slide 06 / 07
-      if (!hasPausedAtSlide6 && prevProgress < slide6Idx && rawProgress >= slide6Idx) {
-        hasPausedAtSlide6 = true;
-        slide6PauseUntil = performance.now() + 200;
-        window.scrollTo({ top: slide6Top, behavior: 'instant' as ScrollBehavior });
-        scrollProgressRef.current = slide6Idx;
-        if (activeSlideRef.current !== slide6Idx) setActiveSlide(slide6Idx);
-        return;
-      }
-      if (performance.now() < slide6PauseUntil) {
-        window.scrollTo({ top: slide6Top, behavior: 'instant' as ScrollBehavior });
-        scrollProgressRef.current = slide6Idx;
-        return;
+        // Catch downward momentum for 0.2s right when arriving at Slide 06 / 07
+        if (!hasPausedAtSlide6 && prevProgress < slide6Idx && rawProgress >= slide6Idx) {
+          hasPausedAtSlide6 = true;
+          slide6PauseUntil = performance.now() + 200;
+          window.scrollTo({ top: slide6Top, behavior: 'instant' as ScrollBehavior });
+          scrollProgressRef.current = slide6Idx;
+          if (activeSlideRef.current !== slide6Idx) setActiveSlide(slide6Idx);
+          return;
+        }
+        if (performance.now() < slide6PauseUntil) {
+          window.scrollTo({ top: slide6Top, behavior: 'instant' as ScrollBehavior });
+          scrollProgressRef.current = slide6Idx;
+          return;
+        }
       }
 
       const progress = rawProgress;
       scrollProgressRef.current = progress;
 
-      // On Slide 6/7 (after the 0.2s pause), a single downward scroll/swipe glides smoothly to eye level (Slide 7)
-      if (
-        progress > prevProgress &&
-        prevProgress <= SLIDES.length - 1.8 &&
-        progress > SLIDES.length - 1.94 &&
-        progress < SLIDES.length - 1.05 &&
-        !finaleSnapLockRef.current
-      ) {
-        finaleSnapLockRef.current = true;
-        window.scrollTo({ top: (SLIDES.length - 1) * vh, behavior: 'smooth' });
-      } else if (progress <= SLIDES.length - 1.98 || progress >= SLIDES.length - 1.02) {
-        finaleSnapLockRef.current = false;
+      // On Slide 6/7 (desktop), a single downward scroll glides smoothly to eye level (Slide 7);
+      // on mobile, native CSS scroll-snap handles 1-slide-per-swipe smoothly without JS scrollTo fights.
+      if (isDesktopWidth) {
+        if (
+          progress > prevProgress &&
+          prevProgress <= SLIDES.length - 1.8 &&
+          progress > SLIDES.length - 1.94 &&
+          progress < SLIDES.length - 1.05 &&
+          !finaleSnapLockRef.current
+        ) {
+          finaleSnapLockRef.current = true;
+          window.scrollTo({ top: (SLIDES.length - 1) * vh, behavior: 'smooth' });
+        } else if (progress <= SLIDES.length - 1.98 || progress >= SLIDES.length - 1.02) {
+          finaleSnapLockRef.current = false;
+        }
       }
 
       const nearest = Math.round(progress);
@@ -923,7 +938,6 @@ export function YansheeStoryTest({
     window.addEventListener('scroll', updateScroll, { passive: true });
     window.addEventListener('resize', updateScroll, { passive: true });
     window.addEventListener('wheel', blockSlide6Momentum, { passive: false });
-    window.addEventListener('touchmove', blockSlide6Momentum, { passive: false });
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -947,7 +961,6 @@ export function YansheeStoryTest({
       window.removeEventListener('scroll', updateScroll);
       window.removeEventListener('resize', updateScroll);
       window.removeEventListener('wheel', blockSlide6Momentum);
-      window.removeEventListener('touchmove', blockSlide6Momentum);
       observer.disconnect();
     };
   }, []);
@@ -2848,7 +2861,7 @@ export function YansheeStoryTest({
                 }}
                 data-slide-index={idx}
                 aria-label={`Slide ${idx + 1}: ${s.title}`}
-                className="h-[100svh] w-full"
+                className="h-[100svh] w-full snap-start [scroll-snap-stop:always]"
               />
             ))}
           </div>
