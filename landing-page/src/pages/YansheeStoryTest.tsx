@@ -861,6 +861,8 @@ export function YansheeStoryTest({
   // Continuous fractional scroll progress [0, SLIDES.length - 1] + active slide tracking
   useEffect(() => {
     let slide6PauseUntil = 0;
+    let slide6DetentTimer = 0;
+    let slide6DetentAttached = false;
     let hasPausedAtSlide6 = false;
     let finaleSettleTimer = 0;
     let lastScrollDir: 'down' | 'up' = 'down';
@@ -868,6 +870,25 @@ export function YansheeStoryTest({
       if (performance.now() < slide6PauseUntil) {
         e.preventDefault();
       }
+    };
+    const detachSlide6Detent = () => {
+      if (slide6DetentTimer) {
+        window.clearTimeout(slide6DetentTimer);
+        slide6DetentTimer = 0;
+      }
+      if (slide6DetentAttached) {
+        slide6DetentAttached = false;
+        window.removeEventListener('wheel', blockSlide6Momentum);
+      }
+    };
+    const activateSlide6Detent = () => {
+      slide6PauseUntil = performance.now() + 200;
+      if (!slide6DetentAttached) {
+        slide6DetentAttached = true;
+        window.addEventListener('wheel', blockSlide6Momentum, { passive: false });
+      }
+      if (slide6DetentTimer) window.clearTimeout(slide6DetentTimer);
+      slide6DetentTimer = window.setTimeout(detachSlide6Detent, 210);
     };
 
     const updateScroll = () => {
@@ -901,7 +922,7 @@ export function YansheeStoryTest({
         // Catch downward momentum for 0.2s right when arriving at Slide 06 / 07
         if (!hasPausedAtSlide6 && prevProgress < slide6Idx && rawProgress >= slide6Idx) {
           hasPausedAtSlide6 = true;
-          slide6PauseUntil = performance.now() + 200;
+          activateSlide6Detent();
           window.scrollTo({ top: slide6Top, behavior: 'instant' as ScrollBehavior });
           scrollProgressRef.current = slide6Idx;
           if (activeSlideRef.current !== slide6Idx) setActiveSlide(slide6Idx);
@@ -971,7 +992,6 @@ export function YansheeStoryTest({
     updateScroll();
     window.addEventListener('scroll', updateScroll, { passive: true });
     window.addEventListener('resize', updateScroll, { passive: true });
-    window.addEventListener('wheel', blockSlide6Momentum, { passive: false });
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -992,10 +1012,10 @@ export function YansheeStoryTest({
     });
 
     return () => {
+      detachSlide6Detent();
       if (finaleSettleTimer) window.clearTimeout(finaleSettleTimer);
       window.removeEventListener('scroll', updateScroll);
       window.removeEventListener('resize', updateScroll);
-      window.removeEventListener('wheel', blockSlide6Momentum);
       observer.disconnect();
     };
   }, []);
@@ -1035,7 +1055,7 @@ export function YansheeStoryTest({
       return;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 0.95;
@@ -1048,6 +1068,21 @@ export function YansheeStoryTest({
     // Transparent WebGL stage in both Dark (moonlit anime night) & Light (sunlit anime day)
     scene.background = null;
     renderer.setClearColor(0x000000, 0);
+
+    // Pre-rendered 64x64 radial firefly glow sprite (avoids 36 per-frame createRadialGradient allocations)
+    const fireflySprite = document.createElement('canvas');
+    fireflySprite.width = 64;
+    fireflySprite.height = 64;
+    const fCtx = fireflySprite.getContext('2d');
+    if (fCtx) {
+      const g = fCtx.createRadialGradient(32, 32, 0, 32, 32, 32);
+      g.addColorStop(0, 'rgba(254, 249, 195, 0.98)');
+      g.addColorStop(0.28, 'rgba(251, 191, 36, 0.72)');
+      g.addColorStop(0.65, 'rgba(245, 158, 11, 0.22)');
+      g.addColorStop(1, 'rgba(245, 158, 11, 0)');
+      fCtx.fillStyle = g;
+      fCtx.fillRect(0, 0, 64, 64);
+    }
 
     // 36 organic flying golden fireflies for Dark Mode
     const fireflies = Array.from({ length: 36 }, (_, idx) => {
@@ -1367,17 +1402,10 @@ export function YansheeStoryTest({
                 ? 0.72
                 : 0.18 + (Math.sin(elapsed * f.pulseFreq + f.pulsePhase) * 0.5 + 0.5) * 0.82;
               const haloR = f.r * (4.2 + glow * 2.6);
-
-              const grad = ctx.createRadialGradient(px, py, 0, px, py, haloR);
-              grad.addColorStop(0, `rgba(254, 249, 195, ${(glow * 0.98).toFixed(3)})`);
-              grad.addColorStop(0.28, `rgba(251, 191, 36, ${(glow * 0.72).toFixed(3)})`);
-              grad.addColorStop(0.65, `rgba(245, 158, 11, ${(glow * 0.22).toFixed(3)})`);
-              grad.addColorStop(1, 'rgba(245, 158, 11, 0)');
-              ctx.fillStyle = grad;
-              ctx.beginPath();
-              ctx.arc(px, py, haloR, 0, Math.PI * 2);
-              ctx.fill();
+              ctx.globalAlpha = glow;
+              ctx.drawImage(fireflySprite, px - haloR, py - haloR, haloR * 2, haloR * 2);
             }
+            ctx.globalAlpha = 1;
           }
         }
       }

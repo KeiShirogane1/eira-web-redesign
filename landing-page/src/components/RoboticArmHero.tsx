@@ -807,8 +807,12 @@ export function RoboticArmHero({
 
     let rafId = 0;
     let lastTime = performance.now();
+    let isInView = true;
+    let isPageVisible = !document.hidden;
 
     const tick = (now: number) => {
+      rafId = 0;
+      if (!isInView || !isPageVisible) return;
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
@@ -862,10 +866,45 @@ export function RoboticArmHero({
       }
 
       applyFrameToDom(r.curX, r.curY, r.gripVal);
-      rafId = window.requestAnimationFrame(tick);
+      if (isInView && isPageVisible) {
+        rafId = window.requestAnimationFrame(tick);
+      }
     };
 
-    rafId = window.requestAnimationFrame(tick);
+    const startLoop = () => {
+      if (!rafId && isInView && isPageVisible) {
+        lastTime = performance.now();
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const stopLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const io = svgRef.current
+      ? new IntersectionObserver(
+          (entries) => {
+            isInView = Boolean(entries[0]?.isIntersecting);
+            if (isInView) startLoop();
+            else stopLoop();
+          },
+          { rootMargin: '200px' },
+        )
+      : null;
+    if (io && svgRef.current) io.observe(svgRef.current);
+
+    const onVisChange = () => {
+      isPageVisible = !document.hidden;
+      if (isPageVisible) startLoop();
+      else stopLoop();
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+
+    startLoop();
 
     const handleWindowPointerUp = () => {
       const s = runtimeRef.current;
@@ -891,7 +930,9 @@ export function RoboticArmHero({
     window.addEventListener('pointercancel', handleWindowPointerUp);
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      stopLoop();
+      io?.disconnect();
+      document.removeEventListener('visibilitychange', onVisChange);
       window.removeEventListener('pointerup', handleWindowPointerUp);
       window.removeEventListener('pointercancel', handleWindowPointerUp);
     };

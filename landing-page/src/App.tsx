@@ -12,7 +12,7 @@ import {
 import { Navbar, type UserSession } from './components/Navbar';
 import { Preloader } from './components/Preloader';
 import { RoboticCursor } from './components/RoboticCursor';
-import { SimplifiedEiraLanding } from './components/SimplifiedEiraLanding';
+import { StraightScrollLanding } from './components/StraightScrollLanding';
 import { Toast } from './components/Toast';
 import type { LegalDocKey, ProgramItem, ProgramTab } from './data/eiraData';
 import { YansheeStoryTest } from './pages/YansheeStoryTest';
@@ -314,7 +314,7 @@ export default function App() {
             <AiChatWidget />
 
             <main id="main-content" tabIndex={-1} className="relative z-10">
-              <SimplifiedEiraLanding
+              <StraightScrollLanding
                 darkMode={darkMode}
                 activeTab={activeTab}
                 onTabChange={(tab) => {
