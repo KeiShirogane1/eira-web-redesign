@@ -23,6 +23,7 @@ const FACEBOOK_REELS = [
   { id: '05', label: 'Reel 05', url: 'https://www.facebook.com/reel/1500485205117728' },
   { id: '06', label: 'Reel 06', url: 'https://www.facebook.com/share/r/1A81KA8AFM/' },
   { id: '07', label: 'Reel 07', url: 'https://www.facebook.com/reel/1365454994841410' },
+  { id: '08', label: 'Reel 08', url: 'https://www.facebook.com/reel/1515641152889389' },
 ] as const;
 
 const FLEET_ROBOTS: RobotFleetItem[] = [
@@ -376,42 +377,25 @@ export function RobotFleet3D({ darkMode }: RobotFleet3DProps) {
     wakeRenderRef.current?.();
   };
 
+  const handleStepRobot = (delta: number) => {
+    const curIdx = FLEET_ROBOTS.findIndex((r) => r.id === selectedId);
+    const nextIdx = (curIdx + delta + FLEET_ROBOTS.length) % FLEET_ROBOTS.length;
+    handleSelectRobot(FLEET_ROBOTS[nextIdx].id);
+  };
+
   const hairline = darkMode ? 'rgba(233, 237, 245, 0.12)' : 'rgba(11, 19, 36, 0.11)';
   const cardBg = darkMode ? 'rgba(15, 23, 42, 0.72)' : 'rgba(255, 255, 255, 0.9)';
   const inkSecondary = darkMode ? '#94A3B8' : '#475569';
 
   return (
     <div ref={hostRef} className="mx-auto w-full max-w-6xl">
-      <div className="flex flex-col items-center justify-between gap-4 text-center lg:flex-row lg:items-end lg:text-left">
-        <div>
-          <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#F05A1A]">
-            04 / Hardware Fleet · Interactive 3D Models
-          </p>
-          <h2 className="mt-2 font-display text-2xl font-medium tracking-tight sm:text-4xl">
-            Inspect our competition &amp; training robots
-          </h2>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-center gap-1.5 lg:justify-end">
-          {FLEET_ROBOTS.map((robot) => {
-            const active = robot.id === selectedId;
-            return (
-              <button
-                key={robot.id}
-                type="button"
-                onClick={() => handleSelectRobot(robot.id)}
-                style={{
-                  borderColor: active ? '#F05A1A' : hairline,
-                  backgroundColor: active ? 'rgba(240,90,26,0.14)' : cardBg,
-                  color: active ? '#F05A1A' : inkSecondary,
-                }}
-                className="cursor-pointer rounded-full border px-3 py-1.5 font-mono text-[11px] tracking-tight transition-colors"
-              >
-                {robot.code} · {robot.name}
-              </button>
-            );
-          })}
-        </div>
+      <div className="text-center lg:text-left">
+        <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#F05A1A]">
+          04 / Hardware Fleet · Interactive 3D Models
+        </p>
+        <h2 className="mt-2 font-display text-2xl font-medium tracking-tight sm:text-4xl">
+          Inspect our competition &amp; training robots
+        </h2>
       </div>
 
       <div
@@ -445,25 +429,53 @@ export function RobotFleet3D({ darkMode }: RobotFleet3DProps) {
               </div>
             )}
 
-            <span
+            <div
               style={{ borderColor: hairline, backgroundColor: cardBg }}
-              className="pointer-events-none absolute left-3 top-3 rounded-lg border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[#F05A1A]"
+              className="pointer-events-none absolute left-3 top-3 rounded-lg border px-3 py-1.5 backdrop-blur-sm"
             >
-              3D Model
-            </span>
+              <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#F05A1A]">
+                {activeRobot.code} / 04
+              </span>
+              <p className="font-display text-xs font-semibold leading-tight sm:text-sm">
+                {activeRobot.name}
+              </p>
+            </div>
 
             <button
               type="button"
               onClick={handleResetView}
+              onPointerDown={(e) => e.stopPropagation()}
               style={{ borderColor: hairline, backgroundColor: cardBg }}
               className="absolute right-3 top-3 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-[0.12em] transition-colors hover:border-[#F05A1A]"
             >
               <RotateCcw className="h-3 w-3 text-[#F05A1A]" />
               <span>Reset</span>
             </button>
+
+            <button
+              type="button"
+              aria-label="Previous 3D robot model"
+              onClick={() => handleStepRobot(-1)}
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{ borderColor: hairline, backgroundColor: cardBg }}
+              className="absolute left-3 top-1/2 inline-flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border shadow-sm backdrop-blur-sm transition-colors hover:border-[#F05A1A] hover:text-[#F05A1A]"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              aria-label="Next 3D robot model"
+              onClick={() => handleStepRobot(1)}
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{ borderColor: hairline, backgroundColor: cardBg }}
+              className="absolute right-3 top-1/2 inline-flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border shadow-sm backdrop-blur-sm transition-colors hover:border-[#F05A1A] hover:text-[#F05A1A]"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
           </div>
 
-          {/* RIGHT: Erovoutika Facebook Reels Video Showcase (7 Reels) */}
+          {/* RIGHT: Erovoutika Facebook Reels Video Showcase (8 Reels) */}
           <div
             style={{ borderColor: hairline }}
             className="relative flex h-[340px] w-full flex-col overflow-hidden border-t bg-[#070b14] sm:h-[380px] lg:h-[400px] lg:border-l lg:border-t-0"
@@ -473,7 +485,7 @@ export function RobotFleet3D({ darkMode }: RobotFleet3DProps) {
               className="flex shrink-0 items-center justify-between border-b px-3.5 py-2"
             >
               <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#F05A1A]">
-                Live Reel · {activeReel.id} / 07
+                Live Reel · {activeReel.id} / {String(FACEBOOK_REELS.length).padStart(2, '0')}
               </span>
               <a
                 href={activeReel.url}
