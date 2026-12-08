@@ -882,11 +882,15 @@ export function YansheeStoryTest({
         return;
       }
       const isDesktopWidth = window.innerWidth >= 768;
-      const vh = slideRefs.current[0]?.offsetHeight || Math.max(window.innerHeight, 1);
+      const maxScrollY = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
       const prevProgress = scrollProgressRef.current;
-      const rawProgress = Math.max(0, Math.min(SLIDES.length - 1, window.scrollY / vh));
+      const rawProgress = Math.max(
+        0,
+        Math.min(SLIDES.length - 1, (window.scrollY / maxScrollY) * (SLIDES.length - 1)),
+      );
       const slide6Idx = SLIDES.length - 2;
-      const slide6Top = slide6Idx * vh;
+      const slide6Top = Math.round((slide6Idx / (SLIDES.length - 1)) * maxScrollY);
+      const slide7Top = maxScrollY;
 
       if (isDesktopWidth) {
         // Re-arm the 0.2s Slide 6 pause once user scrolls back above Slide 6
@@ -930,10 +934,6 @@ export function YansheeStoryTest({
           !finaleSnapLockRef.current
         ) {
           finaleSnapLockRef.current = true;
-          const slide7Top = Math.max(
-            (SLIDES.length - 1) * vh,
-            document.documentElement.scrollHeight - window.innerHeight,
-          );
           window.scrollTo({ top: slide7Top, behavior: 'smooth' });
         } else if (progress <= SLIDES.length - 1.98 || progress >= SLIDES.length - 1.02) {
           finaleSnapLockRef.current = false;
@@ -948,17 +948,14 @@ export function YansheeStoryTest({
           finaleSettleTimer = window.setTimeout(() => {
             finaleSettleTimer = 0;
             if (wakeTapsRef.current < 3 || warpActiveRef.current) return;
-            const curVh = slideRefs.current[0]?.offsetHeight || Math.max(window.innerHeight, 1);
-            const curP = window.scrollY / curVh;
+            const curMaxY = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+            const curP = (window.scrollY / curMaxY) * (SLIDES.length - 1);
             if (curP > slide6Idx + 0.04 && curP < SLIDES.length - 1.01) {
               if (lastScrollDir === 'down' || curP >= slide6Idx + 0.35) {
-                const targetTop = Math.max(
-                  (SLIDES.length - 1) * curVh,
-                  document.documentElement.scrollHeight - window.innerHeight,
-                );
-                window.scrollTo({ top: targetTop, behavior: 'smooth' });
+                window.scrollTo({ top: curMaxY, behavior: 'smooth' });
               } else {
-                window.scrollTo({ top: slide6Idx * curVh, behavior: 'smooth' });
+                const backTop = Math.round((slide6Idx / (SLIDES.length - 1)) * curMaxY);
+                window.scrollTo({ top: backTop, behavior: 'smooth' });
               }
             }
           }, 140);
@@ -1462,9 +1459,9 @@ export function YansheeStoryTest({
         camera.rotation.z += shakeRoll;
       }
 
-      // Only show the Enter EIRA button once the camera has actually arrived at eye level on Slide 7
+      // Only show the Enter EIRA button once the camera has arrived at eye level on Slide 7
       const atEyesNow =
-        !isWarpActive && p >= SLIDES.length - 1.06 && Math.abs(curCamPos.y - 1.275) < 0.09;
+        !isWarpActive && p >= SLIDES.length - 1.15 && Math.abs(curCamPos.y - 1.275) < 0.16;
       if (atEyesNow !== eyeLevelRef.current) {
         eyeLevelRef.current = atEyesNow;
         setIsAtEyeLevel(atEyesNow);
@@ -2780,9 +2777,10 @@ export function YansheeStoryTest({
               })}
             </nav>
 
-            {/* Popup "Enter EIRA" button on Slide 7 (appears ONLY once camera arrives at eye level) */}
+            {/* Popup "Enter EIRA" button on Slide 7 (appears once camera arrives at eye level or on Slide 7 fallback) */}
             <AnimatePresence>
-              {isAtEyeLevel && !isWarping && (
+              {(isAtEyeLevel || (activeSlide === SLIDES.length - 1 && (webglFailed || !modelReady))) &&
+                !isWarping && (
                 <div
                   style={{
                     position: 'absolute',
