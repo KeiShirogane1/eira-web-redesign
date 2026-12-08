@@ -1159,7 +1159,7 @@ export function SimplifiedEiraLanding({
                 <ArrowUpRight className="h-4 w-4" />
               </button>
               <a
-                href="/story-test.html"
+                href={`${import.meta.env.BASE_URL}story-test.html`}
                 style={{ borderColor: hairline, color: inkPrimary }}
                 className="inline-flex min-h-[46px] items-center gap-2 rounded-lg border px-5 text-sm font-medium transition-colors hover:border-[#F05A1A]/60"
               >

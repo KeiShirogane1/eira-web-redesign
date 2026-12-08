@@ -487,7 +487,7 @@ export function YansheeRobot3D() {
     resizeObserver.observe(container);
 
     const loader = new GLTFLoader();
-    const modelUrl = '/yanshee/yanshee-robot.glb';
+    const modelUrl = `${import.meta.env.BASE_URL}yanshee/yanshee-robot.glb`;
     loader.load(
       modelUrl,
       (gltf) => {

@@ -26,7 +26,7 @@ function getInitialStage(): 'story' | 'landing' {
   if (params.get('entered') === '1' || params.get('view') === 'landing') {
     return 'landing';
   }
-  if (window.location.hash.length > 1 && window.location.pathname !== '/story-test.html') {
+  if (window.location.hash.length > 1 && !window.location.pathname.endsWith('/story-test.html')) {
     return 'landing';
   }
   return 'story';
@@ -71,7 +71,7 @@ export default function App() {
   // Seamless white-flash dissolve + clean URL when arriving from the Yanshee 3D story tunnel
   useEffect(() => {
     if (!enteredFromStoryRef.current) return;
-    window.history.replaceState({}, '', '/');
+    window.history.replaceState({}, '', `${import.meta.env.BASE_URL}${window.location.hash}`);
     const raf = window.requestAnimationFrame(() => {
       setFlashVisible(false);
     });
@@ -183,10 +183,10 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     setStage('landing');
     if (
-      window.location.pathname === '/story-test.html' ||
+      window.location.pathname.endsWith('/story-test.html') ||
       window.location.search.includes('entered=1')
     ) {
-      window.history.replaceState({}, '', `/${window.location.hash}`);
+      window.history.replaceState({}, '', `${import.meta.env.BASE_URL}${window.location.hash}`);
     }
     flashTimerRef.current = window.setTimeout(() => {
       setFlashVisible(false);

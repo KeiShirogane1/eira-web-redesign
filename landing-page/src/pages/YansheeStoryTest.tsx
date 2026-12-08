@@ -1833,7 +1833,7 @@ export function YansheeStoryTest({
 
     const loader = new GLTFLoader();
     loader.load(
-      '/yanshee/yanshee-robot.glb',
+      `${import.meta.env.BASE_URL}yanshee/yanshee-robot.glb`,
       (gltf) => {
         if (disposed) {
           disposeObject3D(gltf.scene);
@@ -2024,7 +2024,7 @@ export function YansheeStoryTest({
 
     // Optional Sketchfab GLB drop-in upgrades (auto-loaded if saved in public/yanshee/)
     loader.load(
-      '/yanshee/bird-orange.glb',
+      `${import.meta.env.BASE_URL}yanshee/bird-orange.glb`,
       (gltf) => {
         if (disposed) {
           disposeObject3D(gltf.scene);
@@ -2058,7 +2058,7 @@ export function YansheeStoryTest({
     );
 
     loader.load(
-      '/yanshee/monarch-butterfly.glb',
+      `${import.meta.env.BASE_URL}yanshee/monarch-butterfly.glb`,
       (gltf) => {
         if (disposed) {
           disposeObject3D(gltf.scene);
@@ -2423,7 +2423,11 @@ export function YansheeStoryTest({
             >
               <img
                 ref={animeBgRef}
-                src={isLight ? '/yanshee/anime-light-bg.jpg' : '/yanshee/anime-dark-bg.jpg'}
+                src={
+                  isLight
+                    ? `${import.meta.env.BASE_URL}yanshee/anime-light-bg.jpg`
+                    : `${import.meta.env.BASE_URL}yanshee/anime-dark-bg.jpg`
+                }
                 alt=""
                 style={{
                   position: 'absolute',
