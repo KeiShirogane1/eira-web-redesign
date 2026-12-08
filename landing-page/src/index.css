@@ -1,0 +1,340 @@
+@import "./engine/scrollcraft.css" layer(base);
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Space Grotesk", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+/* Eye-friendly Midnight Navy + Blue + Orange Dark Lab (default) */
+:root,
+:root.dark {
+  --sc-canvas: #0b1324;
+  --sc-surface: #121e36;
+  --sc-raised: #1a2a4a;
+  --sc-ink: #edf3fc;
+  --sc-ink-soft: #a9bdd8;
+  --sc-ink-muted: #7c93b5;
+  --sc-blue: #3b82f6;
+  --sc-blue-soft: rgba(59, 130, 246, 0.16);
+  --sc-accent: #f05a1a;
+  --sc-accent-hover: #d94b0e;
+  --sc-accent-ink: #ffffff;
+  --sc-hairline: rgba(147, 197, 253, 0.18);
+  --sc-hairline-strong: rgba(96, 165, 250, 0.36);
+  --sc-card-shadow:
+    0 10px 26px -6px rgba(2, 6, 18, 0.55),
+    0 2px 8px -2px rgba(2, 6, 18, 0.4);
+  --sc-e1:
+    0 2px 8px -1px rgba(2, 6, 18, 0.42),
+    0 1px 3px rgba(2, 6, 18, 0.3);
+  --sc-e2:
+    0 12px 30px -6px rgba(2, 6, 18, 0.55),
+    0 4px 10px -2px rgba(2, 6, 18, 0.35);
+  --sc-e3:
+    0 20px 44px -10px rgba(2, 6, 18, 0.65),
+    0 6px 16px -4px rgba(2, 6, 18, 0.42);
+  --sc-font-display: "Space Grotesk", system-ui, sans-serif;
+  --sc-font-text: "Plus Jakarta Sans", system-ui, sans-serif;
+  --sc-font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Eye-friendly Cool Ice-White + Deep EIRA Blue + Orange Light Lab (zero #FFFFFF glare) */
+:root:not(.dark) {
+  --sc-canvas: #ebf1f8;
+  --sc-surface: #f7faff;
+  --sc-raised: #dfe9f6;
+  --sc-ink: #0d1f3c;
+  --sc-ink-soft: #2e486e;
+  --sc-ink-muted: #4d678d;
+  --sc-blue: #1d4ed8;
+  --sc-blue-soft: rgba(29, 78, 216, 0.1);
+  --sc-accent: #d9480f;
+  --sc-accent-hover: #bc3a07;
+  --sc-accent-ink: #ffffff;
+  --sc-hairline: rgba(13, 31, 60, 0.22);
+  --sc-hairline-strong: rgba(29, 78, 216, 0.38);
+  --sc-card-shadow:
+    0 8px 20px -4px rgba(13, 31, 60, 0.14),
+    0 2px 6px -1px rgba(29, 78, 216, 0.09);
+  --sc-e1:
+    0 2px 6px -1px rgba(13, 31, 60, 0.12),
+    0 1px 2px rgba(29, 78, 216, 0.08);
+  --sc-e2:
+    0 10px 26px -6px rgba(13, 31, 60, 0.18),
+    0 3px 8px -2px rgba(29, 78, 216, 0.11);
+  --sc-e3:
+    0 18px 40px -10px rgba(13, 31, 60, 0.22),
+    0 6px 14px -4px rgba(29, 78, 216, 0.13);
+}
+
+/* Grounded surface depth & clearly visible inside/outer borders in Light Mode */
+:root:not(.dark) .bg-\[var\(--sc-surface\)\].border,
+:root:not(.dark) [class*="bg-[var(--sc-surface)]"][class*="border-"] {
+  box-shadow: var(--sc-card-shadow);
+}
+
+:root:not(.dark) [class*="bg-[var(--sc-raised)]"][class*="border-"],
+:root:not(.dark) [class*="bg-[var(--sc-canvas)]"][class*="border-"] {
+  box-shadow: inset 0 0 0 1px rgba(29, 78, 216, 0.08), var(--sc-e1);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    overscroll-behavior-y: none;
+  }
+
+  body {
+    background-color: var(--sc-canvas);
+    color: var(--sc-ink);
+    font-family: var(--font-sans);
+    overscroll-behavior-y: none;
+    transition: background-color 180ms var(--ease-ui), color 180ms var(--ease-ui);
+  }
+
+  section[id] {
+    scroll-margin-top: 4rem;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    font-weight: 500;
+    text-wrap: balance;
+  }
+}
+
+/* Hide native browser scrollbar cleanly (replaced by right-edge StoryBar) */
+html,
+body {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  display: none;
+}
+
+/* Hide native cursor on desktop fine-pointer devices when RoboticCursor is active */
+@media (pointer: fine) and (hover: hover) {
+  html.eira-custom-cursor,
+  html.eira-custom-cursor * {
+    cursor: none !important;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.perspective-stage {
+  perspective: 1200px;
+  perspective-origin: 50% 50%;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+}
+
+@keyframes marquee-left {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes marquee-right {
+  0% {
+    transform: translateX(-50%);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
+.marquee-track-left {
+  animation: marquee-left 42s linear infinite;
+}
+
+.marquee-track-right {
+  animation: marquee-right 42s linear infinite;
+}
+
+.marquee-row:hover .marquee-track-left,
+.marquee-row:hover .marquee-track-right {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
+  .marquee-track-left,
+  .marquee-track-right {
+    animation: none;
+  }
+  [data-sc-in],
+  [data-sc-stagger] > * {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+  [data-sc-act="pan"] {
+    height: auto !important;
+  }
+  [data-sc-act="pan"] .sc-stage,
+  [data-sc-act="pan"] [data-sc-stage] {
+    position: relative !important;
+    height: auto !important;
+  }
+  [data-sc-act="pan"] .sc-pan-viewport {
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+  }
+  [data-sc-act="pan"] [data-sc-pan] {
+    transform: none !important;
+    width: max-content;
+  }
+}
+
+/* Snappy, immediate scroll-in reveal defaults across desktop and mobile */
+[data-sc-in],
+[data-sc-stagger] > * {
+  transform: translate3d(0, 8px, 0);
+  transition:
+    opacity 300ms var(--sc-ease-out),
+    transform 300ms var(--sc-ease-out);
+}
+
+/* Keep dynamically added React children (tabs, search, expand) visible once a stagger container has entered */
+[data-sc-in].sc-in[data-sc-stagger] > * {
+  opacity: 1;
+  transform: none;
+}
+
+/* Hide floating chat widget, global navbar, and top progress bar during mobile full-screen lab */
+body.eira-lab-fullscreen [data-eira-chat-widget],
+body.eira-lab-fullscreen [data-eira-navbar],
+body.eira-lab-fullscreen [data-sc-progress] {
+  display: none !important;
+}
+
+/* Native CSS Scroll-Driven Animation (0 KB, GPU-composited) for top reading progress hairline */
+@supports (animation-timeline: scroll()) {
+  [data-sc-progress] {
+    transform-origin: 0 50%;
+    animation: sc-reading-progress linear both;
+    animation-timeline: scroll(root block);
+  }
+
+  @keyframes sc-reading-progress {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+}
+
+/* Smooth pan rail progress bar driven by scrollcraft --sc-p */
+.sc-pan-progress-fill {
+  transform-origin: 0 50%;
+  transform: scaleX(var(--sc-p, 0));
+  will-change: transform;
+}
+
+/* Cinematic slide-by-slide reveal polish (un-snapped so App.tsx 1-scroll blink controls transitions) */
+@media (min-width: 1024px) and (prefers-reduced-motion: no-preference) {
+  .cinematic-slide [data-sc-in],
+  .cinematic-slide [data-sc-stagger] > * {
+    transform: translate3d(0, 8px, 0);
+    transition:
+      opacity 300ms var(--sc-ease-out),
+      transform 300ms var(--sc-ease-out);
+  }
+
+  .cinematic-slide [data-sc-in].sc-in,
+  .cinematic-slide [data-sc-stagger] > .sc-in,
+  .cinematic-slide [data-sc-in].sc-in[data-sc-stagger] > * {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Subtle top hairline sweep per cinematic slide driven by scrollcraft --sc-p */
+.cinematic-slide {
+  position: relative;
+}
+
+.cinematic-slide::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklab, var(--sc-accent) 45%, transparent) 50%,
+    transparent 100%
+  );
+  transform-origin: 0 50%;
+  transform: scaleX(var(--sc-p, 0));
+  pointer-events: none;
+  opacity: 0.65;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cinematic-slide::before {
+    display: none;
+  }
+}
+
+/* Mobile (<= 767px): collapse pinned pan rail to natural height with native horizontal swipe */
+@media (max-width: 767px) {
+  [data-sc-act="pan"] {
+    height: auto !important;
+  }
+  [data-sc-act="pan"] .sc-stage,
+  [data-sc-act="pan"] [data-sc-stage] {
+    position: relative !important;
+    height: auto !important;
+    overflow: visible;
+  }
+  [data-sc-act="pan"] .sc-pan-viewport {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+  }
+  [data-sc-act="pan"] .sc-pan-viewport::-webkit-scrollbar {
+    display: none;
+  }
+  [data-sc-act="pan"] [data-sc-pan] {
+    transform: none !important;
+    width: max-content;
+  }
+  [data-sc-act="pan"] [data-sc-pan] > * {
+    scroll-snap-align: start;
+  }
+}

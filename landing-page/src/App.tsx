@@ -1,0 +1,380 @@
+import { useEffect, useRef, useState } from 'react';
+import { MotionConfig } from 'framer-motion';
+import './engine/scrollcraft.js';
+import { AiChatWidget } from './components/AiChatWidget';
+import { JoinContactFooter } from './components/JoinContactFooter';
+import {
+  AuthModal,
+  DashboardModal,
+  LegalModal,
+  ProgramDetailModal,
+} from './components/Modals';
+import { Navbar, type UserSession } from './components/Navbar';
+import { Preloader } from './components/Preloader';
+import { RoboticCursor } from './components/RoboticCursor';
+import { SimplifiedEiraLanding } from './components/SimplifiedEiraLanding';
+import { Toast } from './components/Toast';
+import type { LegalDocKey, ProgramItem, ProgramTab } from './data/eiraData';
+import { YansheeStoryTest } from './pages/YansheeStoryTest';
+
+const SMOOTH_SCROLL_DURATION_MS = 540;
+const NAVBAR_OFFSET_PX = 64;
+
+function getInitialStage(): 'story' | 'landing' {
+  if (typeof window === 'undefined') return 'story';
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('entered') === '1' || params.get('view') === 'landing') {
+    return 'landing';
+  }
+  if (window.location.hash.length > 1 && window.location.pathname !== '/story-test.html') {
+    return 'landing';
+  }
+  return 'story';
+}
+
+export default function App() {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const flashTimerRef = useRef<number | null>(null);
+  const scrollAnimRafRef = useRef<number | null>(null);
+
+  const enteredFromStoryRef = useRef<boolean>(
+    typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('entered') === '1',
+  );
+  const [stage, setStage] = useState<'story' | 'landing'>(() => getInitialStage());
+  const [flashVisible, setFlashVisible] = useState<boolean>(() => enteredFromStoryRef.current);
+
+  const [darkMode, setDarkMode] = useState<boolean>(true);
+
+  const [activeTab, setActiveTab] = useState<ProgramTab>('certifications');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [contactTopic, setContactTopic] = useState('General Inquiry');
+
+  const [authModal, setAuthModal] = useState<'login' | 'signup' | null>(null);
+  const [selectedProgram, setSelectedProgram] = useState<ProgramItem | null>(null);
+  const [pendingEnrollProgram, setPendingEnrollProgram] = useState<ProgramItem | null>(null);
+  const [dashboardOpen, setDashboardOpen] = useState(false);
+  const [legalDoc, setLegalDoc] = useState<LegalDocKey | null>(null);
+
+  const [user, setUser] = useState<UserSession | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  }, [darkMode]);
+
+  // Seamless white-flash dissolve + clean URL when arriving from the Yanshee 3D story tunnel
+  useEffect(() => {
+    if (!enteredFromStoryRef.current) return;
+    window.history.replaceState({}, '', '/');
+    const raf = window.requestAnimationFrame(() => {
+      setFlashVisible(false);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, []);
+
+  // Mount scroll-craft runtime cleanly when landing stage is active
+  useEffect(() => {
+    if (stage !== 'landing' || !rootRef.current || !window.ScrollCraft) return;
+    const instance = window.ScrollCraft.mount(rootRef.current);
+    return () => {
+      instance.destroy();
+    };
+  }, [stage]);
+
+  // Cancel any in-flight programmatic smooth scroll the instant the user scrolls or interacts
+  const cancelSmoothScroll = () => {
+    if (scrollAnimRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollAnimRafRef.current);
+      scrollAnimRafRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    const onUserInterrupt = () => cancelSmoothScroll();
+    const onKeyInterrupt = (e: KeyboardEvent) => {
+      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) {
+        cancelSmoothScroll();
+      }
+    };
+
+    window.addEventListener('wheel', onUserInterrupt, { passive: true });
+    window.addEventListener('touchstart', onUserInterrupt, { passive: true });
+    window.addEventListener('keydown', onKeyInterrupt, { passive: true });
+    return () => {
+      window.removeEventListener('wheel', onUserInterrupt);
+      window.removeEventListener('touchstart', onUserInterrupt);
+      window.removeEventListener('keydown', onKeyInterrupt);
+      cancelSmoothScroll();
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const smoothScrollTo = (targetY: number, durationMs = SMOOTH_SCROLL_DURATION_MS) => {
+    cancelSmoothScroll();
+    const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    const clampedTarget = Math.max(0, Math.min(targetY, maxY));
+
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      window.scrollTo({ top: clampedTarget, behavior: 'instant' as ScrollBehavior });
+      return;
+    }
+
+    const startY = window.scrollY;
+    const deltaY = clampedTarget - startY;
+    if (Math.abs(deltaY) < 2) {
+      window.scrollTo({ top: clampedTarget, behavior: 'instant' as ScrollBehavior });
+      return;
+    }
+
+    let startTime: number | null = null;
+    const step = (now: number) => {
+      if (startTime === null) startTime = now;
+      const t = Math.min(1, Math.max(0, now - startTime) / durationMs);
+      const ease = 1 - Math.pow(1 - t, 4);
+      window.scrollTo({ top: startY + deltaY * ease, behavior: 'instant' as ScrollBehavior });
+      if (t < 1) {
+        scrollAnimRafRef.current = window.requestAnimationFrame(step);
+      } else {
+        scrollAnimRafRef.current = null;
+      }
+    };
+
+    scrollAnimRafRef.current = window.requestAnimationFrame(step);
+  };
+
+  const scrollTo = (id: string) => {
+    if (id === 'hero') {
+      smoothScrollTo(0);
+      return;
+    }
+    const el = document.getElementById(id);
+    if (!el) return;
+    const offset = id === 'story' ? 0 : NAVBAR_OFFSET_PX;
+    const targetY = Math.round(el.getBoundingClientRect().top + window.scrollY - offset);
+    smoothScrollTo(targetY);
+  };
+
+  const handleEnterAcademyFromStory = () => {
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+    cancelSmoothScroll();
+    setFlashVisible(true);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    setStage('landing');
+    if (
+      window.location.pathname === '/story-test.html' ||
+      window.location.search.includes('entered=1')
+    ) {
+      window.history.replaceState({}, '', `/${window.location.hash}`);
+    }
+    flashTimerRef.current = window.setTimeout(() => {
+      setFlashVisible(false);
+      flashTimerRef.current = null;
+    }, 90);
+  };
+
+  const handleReplayStory = () => {
+    cancelSmoothScroll();
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    setStage('story');
+  };
+
+  const navigateProgram = (tab: ProgramTab, query = '') => {
+    setActiveTab(tab);
+    setSearchQuery(query);
+    scrollTo('catalog');
+  };
+
+  const handleAuthenticate = (name: string, email: string, role: 'Student' | 'Educator') => {
+    const initialEnrolled = pendingEnrollProgram
+      ? [pendingEnrollProgram.id]
+      : ['cert-ai-robotics-l2'];
+
+    setUser({
+      name,
+      email,
+      role,
+      enrolledIds: initialEnrolled,
+    });
+
+    if (pendingEnrollProgram) {
+      setToast(`Signed in and enrolled in ${pendingEnrollProgram.title}`);
+      setPendingEnrollProgram(null);
+    } else {
+      setToast(`Signed in as ${name}`);
+    }
+    setAuthModal(null);
+  };
+
+  const handleEnroll = (program: ProgramItem) => {
+    if (!user) {
+      setPendingEnrollProgram(program);
+      setSelectedProgram(null);
+      setAuthModal('signup');
+      setToast('Create or log in to an account to enroll');
+      return;
+    }
+
+    if (user.enrolledIds.includes(program.id)) {
+      setSelectedProgram(null);
+      setDashboardOpen(true);
+      return;
+    }
+
+    setUser({
+      ...user,
+      enrolledIds: [...user.enrolledIds, program.id],
+    });
+    setSelectedProgram(null);
+    setToast(`Enrolled in ${program.title}`);
+  };
+
+  const handleStartTrial = () => {
+    if (user) {
+      setDashboardOpen(true);
+    } else {
+      setAuthModal('signup');
+    }
+  };
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <RoboticCursor />
+      <div
+        ref={rootRef}
+        className="min-h-screen bg-[var(--sc-canvas)] text-[var(--sc-ink)]"
+      >
+        {!enteredFromStoryRef.current && <Preloader darkMode={darkMode} />}
+
+        {/* Full-screen camera flash transition into Landing Page */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none fixed inset-0 z-[70] bg-white transition-opacity duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+            flashVisible ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+
+        {stage === 'story' ? (
+          <YansheeStoryTest
+            darkMode={darkMode}
+            onToggleDark={() => setDarkMode((d) => !d)}
+            onEnterAcademy={handleEnterAcademyFromStory}
+          />
+        ) : (
+          <>
+            <div className="sc-grain" aria-hidden="true" />
+
+            {/* Accessible skip link for keyboard users */}
+            <a
+              href="#main-content"
+              className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[80] focus:rounded-[10px] focus:bg-[var(--sc-accent)] focus:px-4 focus:py-2.5 focus:text-sm focus:font-medium focus:text-white focus:shadow-lg"
+            >
+              Skip to main content
+            </a>
+
+            {/* Scroll-craft progress hairline */}
+            <div data-sc-progress aria-hidden="true" />
+
+            <Navbar
+              darkMode={darkMode}
+              onToggleDark={() => setDarkMode((d) => !d)}
+              onScrollTo={scrollTo}
+              onReplayStory={handleReplayStory}
+              onOpenAuth={(mode) => setAuthModal(mode)}
+              onOpenDashboard={() => setDashboardOpen(true)}
+              onLogout={() => {
+                setUser(null);
+                setToast('Signed out of EIRA');
+              }}
+              user={user}
+            />
+
+            {/* AI support chat (OpenRouter via server-side proxy + on-device TF-IDF retrieval) */}
+            <AiChatWidget />
+
+            <main id="main-content" tabIndex={-1} className="relative z-10">
+              <SimplifiedEiraLanding
+                darkMode={darkMode}
+                activeTab={activeTab}
+                onTabChange={(tab) => {
+                  setActiveTab(tab);
+                  setSearchQuery('');
+                }}
+                searchQuery={searchQuery}
+                onSearchChange={setSearchQuery}
+                enrolledIds={user?.enrolledIds ?? []}
+                onStartTrial={handleStartTrial}
+                onSelectProgram={setSelectedProgram}
+                onScrollTo={scrollTo}
+              />
+
+              <JoinContactFooter
+                selectedTopic={contactTopic}
+                onTopicChange={setContactTopic}
+                onShowToast={setToast}
+                onNavigateProgram={navigateProgram}
+                onScrollTo={scrollTo}
+                onOpenLegal={setLegalDoc}
+                onStartTrial={handleStartTrial}
+                darkMode={darkMode}
+              />
+            </main>
+
+            {authModal && (
+              <AuthModal
+                mode={authModal}
+                onClose={() => {
+                  setAuthModal(null);
+                  setPendingEnrollProgram(null);
+                }}
+                onAuthenticate={handleAuthenticate}
+              />
+            )}
+
+            {selectedProgram && (
+              <ProgramDetailModal
+                program={selectedProgram}
+                isEnrolled={user?.enrolledIds.includes(selectedProgram.id) ?? false}
+                onClose={() => setSelectedProgram(null)}
+                onEnroll={handleEnroll}
+              />
+            )}
+
+            {dashboardOpen && user && (
+              <DashboardModal
+                user={user}
+                onClose={() => setDashboardOpen(false)}
+                onBrowseMore={() => navigateProgram('certifications')}
+              />
+            )}
+
+            {legalDoc && <LegalModal docKey={legalDoc} onClose={() => setLegalDoc(null)} />}
+
+            <Toast message={toast} onDismiss={() => setToast(null)} />
+          </>
+        )}
+      </div>
+    </MotionConfig>
+  );
+}
