@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { useMotionValue } from 'framer-motion';
 import { ArrowDown, ArrowRight, ArrowUpRight, CheckCircle2, ChevronDown } from 'lucide-react';
 import {
@@ -15,6 +15,10 @@ import { RoboticArmHero } from './RoboticArmHero';
 import { RotundaTracks } from './RotundaTracks';
 import { SafeImage } from './SafeImage';
 import { YansheeRobot3D } from './YansheeRobot3D';
+
+const RobotFleet3D = lazy(() =>
+  import('./RobotFleet3D').then((m) => ({ default: m.RobotFleet3D })),
+);
 
 export interface StraightScrollLandingProps {
   darkMode: boolean;
@@ -308,11 +312,22 @@ export function StraightScrollLanding({
         </div>
       </section>
 
-      {/* 4. 5-TASK ROBOTIC ARM LAB (STRAIGHT VERTICAL SECTION) */}
+      {/* 4. 3D HARDWARE FLEET SHOWCASE (ON-DEMAND WEBGL + LOCAL DRACO) */}
+      <section
+        id="fleet"
+        style={{ borderColor: hairline }}
+        className="sc-below-fold relative border-t px-4 py-16 sm:px-8 lg:px-12 lg:py-24"
+      >
+        <Suspense fallback={<div className="mx-auto h-[420px] max-w-6xl" />}>
+          <RobotFleet3D darkMode={darkMode} />
+        </Suspense>
+      </section>
+
+      {/* 5. 5-TASK ROBOTIC ARM LAB (STRAIGHT VERTICAL SECTION) */}
       <section
         id="tracks"
         style={{ borderColor: hairline }}
-        className="relative border-t px-4 py-16 sm:px-8 lg:px-12 lg:py-24"
+        className="sc-below-fold relative border-t px-4 py-16 sm:px-8 lg:px-12 lg:py-24"
       >
         <div className="mx-auto max-w-6xl">
           <RoboticArmHero

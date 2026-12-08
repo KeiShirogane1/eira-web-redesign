@@ -216,19 +216,16 @@ body::-webkit-scrollbar {
   }
 }
 
-/* Snappy, immediate scroll-in reveal defaults across desktop and mobile */
+/* Instant visibility without ScrollCraft runtime (zero scroll-blocking observer overhead) */
 [data-sc-in],
 [data-sc-stagger] > * {
-  transform: translate3d(0, 8px, 0);
-  transition:
-    opacity 300ms var(--sc-ease-out),
-    transform 300ms var(--sc-ease-out);
+  opacity: 1 !important;
+  transform: none !important;
 }
 
-/* Keep dynamically added React children (tabs, search, expand) visible once a stagger container has entered */
-[data-sc-in].sc-in[data-sc-stagger] > * {
-  opacity: 1;
-  transform: none;
+.sc-below-fold {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 720px;
 }
 
 /* Hide floating chat widget, global navbar, and top progress bar during mobile full-screen lab */

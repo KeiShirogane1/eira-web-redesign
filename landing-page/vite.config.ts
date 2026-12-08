@@ -52,6 +52,13 @@ export default defineConfig(({ mode }) => {
           main: fileURLToPath(new URL('./index.html', import.meta.url)),
           storyTest: fileURLToPath(new URL('./story-test.html', import.meta.url)),
         },
+        output: {
+          manualChunks: {
+            'vendor-react': ['react', 'react-dom'],
+            'vendor-three': ['three'],
+            'vendor-motion': ['framer-motion'],
+          },
+        },
       },
     },
     server: {

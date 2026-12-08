@@ -1,7 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
-import './engine/scrollcraft.js';
-import { AiChatWidget } from './components/AiChatWidget';
 import { JoinContactFooter } from './components/JoinContactFooter';
 import {
   AuthModal,
@@ -10,12 +8,18 @@ import {
   ProgramDetailModal,
 } from './components/Modals';
 import { Navbar, type UserSession } from './components/Navbar';
-import { Preloader } from './components/Preloader';
-import { RoboticCursor } from './components/RoboticCursor';
-import { StraightScrollLanding } from './components/StraightScrollLanding';
 import { Toast } from './components/Toast';
 import type { LegalDocKey, ProgramItem, ProgramTab } from './data/eiraData';
-import { YansheeStoryTest } from './pages/YansheeStoryTest';
+
+const YansheeStoryTest = lazy(() =>
+  import('./pages/YansheeStoryTest').then((m) => ({ default: m.YansheeStoryTest })),
+);
+const StraightScrollLanding = lazy(() =>
+  import('./components/StraightScrollLanding').then((m) => ({ default: m.StraightScrollLanding })),
+);
+const AiChatWidget = lazy(() =>
+  import('./components/AiChatWidget').then((m) => ({ default: m.AiChatWidget })),
+);
 
 const SMOOTH_SCROLL_DURATION_MS = 540;
 const NAVBAR_OFFSET_PX = 64;
@@ -77,15 +81,6 @@ export default function App() {
     });
     return () => window.cancelAnimationFrame(raf);
   }, []);
-
-  // Mount scroll-craft runtime cleanly when landing stage is active
-  useEffect(() => {
-    if (stage !== 'landing' || !rootRef.current || !window.ScrollCraft) return;
-    const instance = window.ScrollCraft.mount(rootRef.current);
-    return () => {
-      instance.destroy();
-    };
-  }, [stage]);
 
   // Cancel any in-flight programmatic smooth scroll the instant the user scrolls or interacts
   const cancelSmoothScroll = () => {
@@ -260,13 +255,10 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <RoboticCursor />
       <div
         ref={rootRef}
         className="min-h-screen bg-[var(--sc-canvas)] text-[var(--sc-ink)]"
       >
-        {!enteredFromStoryRef.current && <Preloader darkMode={darkMode} />}
-
         {/* Full-screen camera flash transition into Landing Page */}
         <div
           aria-hidden="true"
@@ -276,15 +268,15 @@ export default function App() {
         />
 
         {stage === 'story' ? (
-          <YansheeStoryTest
-            darkMode={darkMode}
-            onToggleDark={() => setDarkMode((d) => !d)}
-            onEnterAcademy={handleEnterAcademyFromStory}
-          />
+          <Suspense fallback={<div className="min-h-screen bg-[#06080d]" />}>
+            <YansheeStoryTest
+              darkMode={darkMode}
+              onToggleDark={() => setDarkMode((d) => !d)}
+              onEnterAcademy={handleEnterAcademyFromStory}
+            />
+          </Suspense>
         ) : (
           <>
-            <div className="sc-grain" aria-hidden="true" />
-
             {/* Accessible skip link for keyboard users */}
             <a
               href="#main-content"
@@ -311,23 +303,27 @@ export default function App() {
             />
 
             {/* AI support chat (OpenRouter via server-side proxy + on-device TF-IDF retrieval) */}
-            <AiChatWidget />
+            <Suspense fallback={null}>
+              <AiChatWidget />
+            </Suspense>
 
             <main id="main-content" tabIndex={-1} className="relative z-10">
-              <StraightScrollLanding
-                darkMode={darkMode}
-                activeTab={activeTab}
-                onTabChange={(tab) => {
-                  setActiveTab(tab);
-                  setSearchQuery('');
-                }}
-                searchQuery={searchQuery}
-                onSearchChange={setSearchQuery}
-                enrolledIds={user?.enrolledIds ?? []}
-                onStartTrial={handleStartTrial}
-                onSelectProgram={setSelectedProgram}
-                onScrollTo={scrollTo}
-              />
+              <Suspense fallback={<div className="min-h-screen bg-[var(--sc-canvas)]" />}>
+                <StraightScrollLanding
+                  darkMode={darkMode}
+                  activeTab={activeTab}
+                  onTabChange={(tab) => {
+                    setActiveTab(tab);
+                    setSearchQuery('');
+                  }}
+                  searchQuery={searchQuery}
+                  onSearchChange={setSearchQuery}
+                  enrolledIds={user?.enrolledIds ?? []}
+                  onStartTrial={handleStartTrial}
+                  onSelectProgram={setSelectedProgram}
+                  onScrollTo={scrollTo}
+                />
+              </Suspense>
 
               <JoinContactFooter
                 selectedTopic={contactTopic}
