@@ -1070,8 +1070,10 @@ export function RoboticArmHero({
       data-sc-act={embedded ? undefined : 'flow'}
       className={
         embedded
-          ? 'relative w-full overflow-hidden bg-transparent'
-          : 'cinematic-slide relative min-h-[100svh] overflow-hidden border-b border-[var(--sc-hairline)] bg-transparent lg:flex lg:h-[100svh] lg:flex-col lg:justify-center'
+          ? `relative w-full bg-transparent ${isMobileFullscreen ? '' : 'overflow-hidden'}`
+          : `cinematic-slide relative min-h-[100svh] border-b border-[var(--sc-hairline)] bg-transparent lg:flex lg:h-[100svh] lg:flex-col lg:justify-center ${
+              isMobileFullscreen ? '' : 'overflow-hidden'
+            }`
       }
     >
       <div
@@ -1159,7 +1161,7 @@ export function RoboticArmHero({
               aria-label={`Interactive 2-DOF robotic arm workbench. Current lab: ${activeLab.name} (${totalParts} parts: ${activeLab.parts.join(', ')}).`}
               className={
                 isMobileFullscreen
-                  ? 'fixed inset-0 z-[100] flex h-[100dvh] w-screen select-none flex-col overflow-hidden rounded-none border-0 bg-[var(--sc-surface)] touch-none cursor-crosshair'
+                  ? 'fixed inset-0 z-[120] flex h-[100dvh] w-[100vw] select-none flex-col overflow-hidden rounded-none border-0 bg-[var(--sc-surface)] touch-none cursor-crosshair'
                   : `relative flex w-full select-none flex-col overflow-hidden rounded-[16px] border-[1.5px] border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)] shadow-[0_10px_28px_-6px_rgba(22,28,38,0.18),0_2px_8px_rgba(22,28,38,0.08)] touch-none cursor-crosshair ${
                       embedded
                         ? 'mx-auto h-[min(calc(100svh-11.5rem),470px)] max-w-[440px] sm:h-[min(calc(100svh-11rem),520px)] sm:max-w-[560px] lg:h-[min(calc(100svh-10rem),600px)] lg:max-w-none'

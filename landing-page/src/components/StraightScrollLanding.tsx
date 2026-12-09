@@ -365,19 +365,19 @@ export function StraightScrollLanding({
         </ScrollReveal>
       </section>
 
-      {/* 5. 5-TASK ROBOTIC ARM LAB */}
+      {/* 5. 5-TASK ROBOTIC ARM LAB (no contain/transform wrapper so mobile Fullscreen fixed inset-0 fills 100dvh) */}
       <section
         id="lab"
         style={{ borderColor: hairline }}
-        className="sc-below-fold relative border-t px-4 py-16 sm:px-8 lg:px-12 lg:py-24"
+        className="relative border-t px-4 py-16 sm:px-8 lg:px-12 lg:py-24"
       >
-        <ScrollReveal y={20} className="mx-auto max-w-6xl">
+        <div className="mx-auto max-w-6xl">
           <RoboticArmHero
             embedded
             onStartTrial={onStartTrial}
             onExploreTracks={() => onScrollTo('catalog')}
           />
-        </ScrollReveal>
+        </div>
       </section>
 
       {/* 6. HOW IT WORKS — 4 SIMPLE STEPS */}
