@@ -108,14 +108,13 @@ export function StraightScrollLanding({
   const [openFaqId, setOpenFaqId] = useState<string | null>(FAQ_ITEMS[0]?.id ?? null);
   const openStepsProgress = useMotionValue(1);
 
-  const surfaceBg = darkMode ? '#0B1324' : '#F8FAFC';
   const cardBg = darkMode ? 'rgba(15, 23, 42, 0.72)' : 'rgba(255, 255, 255, 0.88)';
   const hairline = darkMode ? 'rgba(233, 237, 245, 0.12)' : 'rgba(11, 19, 36, 0.11)';
   const inkPrimary = darkMode ? '#E9EDF5' : '#0B1324';
   const inkSecondary = darkMode ? '#94A3B8' : '#475569';
 
   return (
-    <div style={{ backgroundColor: surfaceBg, color: inkPrimary }} className="relative w-full">
+    <div style={{ color: inkPrimary }} className="relative w-full overflow-x-clip">
       {/* 1. HERO + 3D YANSHEE */}
       <section
         id="hero"
@@ -140,11 +139,11 @@ export function StraightScrollLanding({
               accredited certifications, and national robotics arenas.
             </p>
 
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3 lg:justify-start">
+            <div className="mt-6 flex w-full flex-col items-stretch justify-center gap-3 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center lg:justify-start">
               <button
                 type="button"
                 onClick={onStartTrial}
-                className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-lg bg-[#F05A1A] px-6 text-sm font-semibold text-white shadow-[0_8px_24px_rgba(240,90,26,0.32)] transition-[transform,opacity] hover:-translate-y-0.5 hover:opacity-95"
+                className="inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#F05A1A] px-6 text-sm font-semibold text-white shadow-[0_8px_24px_rgba(240,90,26,0.32)] transition-[transform,opacity] hover:-translate-y-0.5 hover:opacity-95 sm:min-h-[44px] sm:w-auto"
               >
                 <span>Start free trial</span>
                 <ArrowUpRight className="h-4 w-4" />
@@ -153,7 +152,7 @@ export function StraightScrollLanding({
                 type="button"
                 onClick={() => onScrollTo('tracks')}
                 style={{ borderColor: hairline, color: inkPrimary, backgroundColor: cardBg }}
-                className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-lg border px-5 text-sm font-medium transition-colors hover:border-[#F05A1A]/60"
+                className="inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border px-5 text-sm font-medium transition-colors hover:border-[#F05A1A]/60 sm:min-h-[44px] sm:w-auto"
               >
                 <span>Explore tracks</span>
                 <ArrowRight className="h-4 w-4 text-[#F05A1A]" />
@@ -162,11 +161,11 @@ export function StraightScrollLanding({
 
             <div
               style={{ borderColor: hairline }}
-              className="mx-auto mt-7 grid max-w-lg grid-cols-3 gap-4 border-t pt-5 sm:gap-5 lg:mx-0"
+              className="mx-auto mt-7 grid max-w-lg grid-cols-3 gap-3 border-t pt-5 sm:gap-5 lg:mx-0"
             >
               {HERO_METRICS.map((m) => (
                 <div key={m.label}>
-                  <p className="font-display text-2xl font-semibold tracking-tight sm:text-3xl">
+                  <p className="font-display text-xl font-semibold tracking-tight sm:text-3xl">
                     {m.value}
                   </p>
                   <p style={{ color: inkSecondary }} className="mt-1 text-xs">
@@ -178,7 +177,7 @@ export function StraightScrollLanding({
           </div>
 
           <div className="relative mx-auto w-full max-w-md lg:col-span-5 lg:max-w-none">
-            <div className="h-[320px] w-full sm:h-[400px]">
+            <div className="h-[280px] w-full sm:h-[380px] lg:h-[400px]">
               <YansheeRobot3D />
             </div>
           </div>
@@ -194,11 +193,11 @@ export function StraightScrollLanding({
       <section
         id="story"
         style={{ borderColor: hairline }}
-        className="relative border-t px-5 py-20 sm:px-8 lg:px-12 lg:py-28"
+        className="relative border-t px-5 py-14 sm:px-8 sm:py-20 lg:px-12 lg:py-28"
       >
         <div className="mx-auto max-w-6xl">
-          <div className="mb-10 grid grid-cols-2 gap-4 sm:gap-8">
-            <figure className="max-w-xs sm:max-w-sm">
+          <div className="mb-10 grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-8">
+            <figure className="w-full max-w-none sm:max-w-sm">
               <div
                 style={{ borderColor: hairline }}
                 className="aspect-[16/10] overflow-hidden rounded-xl border"
@@ -217,8 +216,8 @@ export function StraightScrollLanding({
               </figcaption>
             </figure>
 
-            <div className="flex justify-end">
-              <figure className="w-full max-w-xs sm:max-w-sm">
+            <div className="flex sm:justify-end">
+              <figure className="w-full max-w-none sm:max-w-sm">
                 <div
                   style={{ borderColor: hairline }}
                   className="aspect-[16/10] overflow-hidden rounded-xl border"
@@ -231,7 +230,7 @@ export function StraightScrollLanding({
                 </div>
                 <figcaption
                   style={{ color: inkSecondary }}
-                  className="mt-2 text-right font-mono text-[10px] uppercase tracking-[0.16em]"
+                  className="mt-2 text-left font-mono text-[10px] uppercase tracking-[0.16em] sm:text-right"
                 >
                   FIG 02 · AUTONOMOUS SYSTEMS
                 </figcaption>
@@ -260,7 +259,7 @@ export function StraightScrollLanding({
       <section
         id="pillars"
         style={{ borderColor: hairline }}
-        className="relative border-t px-5 py-20 sm:px-8 lg:px-12 lg:py-28"
+        className="relative border-t px-5 py-14 sm:px-8 sm:py-20 lg:px-12 lg:py-28"
       >
         <div className="mx-auto max-w-6xl">
           <div className="text-center">
@@ -479,7 +478,7 @@ export function StraightScrollLanding({
                     href={node.url}
                     target="_blank"
                     rel="noreferrer"
-                    className="mt-auto inline-flex items-center gap-1 pt-4 font-mono text-xs text-[#F05A1A] hover:underline"
+                    className="mt-auto inline-flex min-h-[44px] items-center gap-1 py-2 font-mono text-xs text-[#F05A1A] hover:underline"
                   >
                     <span>{node.ctaLabel}</span>
                     <ArrowUpRight className="h-3.5 w-3.5" />
@@ -491,7 +490,7 @@ export function StraightScrollLanding({
                       if (node.targetTab) onTabChange(node.targetTab);
                       onScrollTo('catalog');
                     }}
-                    className="mt-auto inline-flex cursor-pointer items-center gap-1 pt-4 font-mono text-xs text-[#F05A1A] hover:underline"
+                    className="mt-auto inline-flex min-h-[44px] cursor-pointer items-center gap-1 py-2 font-mono text-xs text-[#F05A1A] hover:underline"
                   >
                     <span>{node.ctaLabel}</span>
                     <ArrowUpRight className="h-3.5 w-3.5" />
@@ -550,7 +549,7 @@ export function StraightScrollLanding({
                     <button
                       type="button"
                       onClick={() => setOpenFaqId(open ? null : item.id)}
-                      className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left text-sm font-medium"
+                      className="flex min-h-[48px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left text-sm font-medium"
                     >
                       <span>{item.question}</span>
                       <ChevronDown
@@ -587,7 +586,7 @@ export function StraightScrollLanding({
         <div className="mx-auto max-w-6xl">
           <div
             style={{ backgroundColor: cardBg, borderColor: hairline }}
-            className="flex flex-col items-center justify-between gap-6 rounded-2xl border p-7 text-center sm:flex-row sm:p-10 sm:text-left"
+            className="flex flex-col items-center justify-between gap-6 rounded-2xl border p-5 text-center sm:flex-row sm:p-10 sm:text-left"
           >
             <div>
               <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#F05A1A]">
@@ -597,11 +596,11 @@ export function StraightScrollLanding({
                 Ready to build real robotics with EIRA?
               </h3>
             </div>
-            <div className="flex flex-wrap items-center justify-center gap-3 sm:justify-end">
+            <div className="flex w-full flex-col items-stretch justify-center gap-3 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
               <button
                 type="button"
                 onClick={onStartTrial}
-                className="inline-flex min-h-[46px] cursor-pointer items-center gap-2 rounded-lg bg-[#F05A1A] px-6 text-sm font-semibold text-white transition-[transform,opacity] hover:-translate-y-0.5 hover:opacity-95"
+                className="inline-flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#F05A1A] px-6 text-sm font-semibold text-white transition-[transform,opacity] hover:-translate-y-0.5 hover:opacity-95 sm:w-auto"
               >
                 <span>Start free trial</span>
                 <ArrowUpRight className="h-4 w-4" />
@@ -609,7 +608,7 @@ export function StraightScrollLanding({
               <a
                 href={`${import.meta.env.BASE_URL}story-test.html`}
                 style={{ borderColor: hairline, color: inkPrimary }}
-                className="inline-flex min-h-[46px] items-center gap-2 rounded-lg border px-5 text-sm font-medium transition-colors hover:border-[#F05A1A]/60"
+                className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg border px-5 text-sm font-medium transition-colors hover:border-[#F05A1A]/60 sm:w-auto"
               >
                 <span>3D Yanshee Story</span>
                 <ArrowUpRight className="h-4 w-4 text-[#F05A1A]" />

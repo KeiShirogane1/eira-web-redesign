@@ -606,7 +606,7 @@ function PartnerLogoCard({
     <div
       title={partner.name}
       tabIndex={0}
-      className="flex h-36 w-56 shrink-0 flex-col items-center justify-between gap-2 rounded-[14px] border border-[var(--sc-hairline)] bg-white px-3 py-3 text-[#111827] shadow-xs sm:w-60"
+      className="flex h-36 w-48 shrink-0 flex-col items-center justify-between gap-2 rounded-[14px] border border-[var(--sc-hairline)] bg-white px-3 py-3 text-[#111827] shadow-xs sm:w-60"
     >
       <div className="flex h-[76px] w-[88%] items-center justify-center">
         {displaySrc && !imgFailed ? (
@@ -899,13 +899,13 @@ export function InfinityLabAndNetwork() {
                   role="tab"
                   aria-selected={activeGroup === 'schools'}
                   onClick={() => setActiveGroup('schools')}
-                  className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] px-2 text-xs font-medium transition-colors duration-150 sm:h-8 sm:min-h-0 sm:px-3 ${
+                  className={`inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded-[7px] px-1.5 text-[11px] font-medium transition-colors duration-150 sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs ${
                     activeGroup === 'schools'
                       ? 'bg-[var(--sc-accent)] text-[var(--sc-accent-ink)]'
                       : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
                   }`}
                 >
-                  <GraduationCap className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                  <GraduationCap className="hidden h-3.5 w-3.5 shrink-0 sm:inline-block" strokeWidth={1.5} />
                   <span>{PARTNER_COUNTS.schools} Schools</span>
                 </button>
                 <button
@@ -913,13 +913,13 @@ export function InfinityLabAndNetwork() {
                   role="tab"
                   aria-selected={activeGroup === 'industry'}
                   onClick={() => setActiveGroup('industry')}
-                  className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] px-2 text-xs font-medium transition-colors duration-150 sm:h-8 sm:min-h-0 sm:px-3 ${
+                  className={`inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded-[7px] px-1.5 text-[11px] font-medium transition-colors duration-150 sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs ${
                     activeGroup === 'industry'
                       ? 'bg-[var(--sc-accent)] text-[var(--sc-accent-ink)]'
                       : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
                   }`}
                 >
-                  <Building2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                  <Building2 className="hidden h-3.5 w-3.5 shrink-0 sm:inline-block" strokeWidth={1.5} />
                   <span>{PARTNER_COUNTS.industry} Industry</span>
                 </button>
                 <button
@@ -927,13 +927,13 @@ export function InfinityLabAndNetwork() {
                   role="tab"
                   aria-selected={activeGroup === 'sponsors'}
                   onClick={() => setActiveGroup('sponsors')}
-                  className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] px-2 text-xs font-medium transition-colors duration-150 sm:h-8 sm:min-h-0 sm:px-3 ${
+                  className={`inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded-[7px] px-1.5 text-[11px] font-medium transition-colors duration-150 sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs ${
                     activeGroup === 'sponsors'
                       ? 'bg-[var(--sc-accent)] text-[var(--sc-accent-ink)]'
                       : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
                   }`}
                 >
-                  <Handshake className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                  <Handshake className="hidden h-3.5 w-3.5 shrink-0 sm:inline-block" strokeWidth={1.5} />
                   <span>{PARTNER_COUNTS.sponsors} Sponsors</span>
                 </button>
               </div>
@@ -949,7 +949,7 @@ export function InfinityLabAndNetwork() {
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Search partners"
                   aria-label="Search partners"
-                  className="h-11 min-h-[44px] w-full rounded-[10px] border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] pl-9 pr-3 text-sm text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] focus:border-[var(--sc-accent)] focus:outline-none sm:h-10 sm:min-h-0 sm:text-xs"
+                  className="h-11 min-h-[44px] w-full rounded-[10px] border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] pl-9 pr-3 text-base text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] focus:border-[var(--sc-accent)] focus:outline-none sm:h-10 sm:min-h-0 sm:text-xs"
                 />
               </div>
             </div>
@@ -971,7 +971,7 @@ export function InfinityLabAndNetwork() {
                     <button
                       type="button"
                       onClick={() => setQuery('')}
-                      className="font-medium text-[var(--sc-accent)] underline"
+                      className="inline-flex min-h-[44px] cursor-pointer items-center px-2 font-medium text-[var(--sc-accent)] underline"
                     >
                       Clear search
                     </button>
@@ -1006,7 +1006,7 @@ export function InfinityLabAndNetwork() {
                 )}
 
                 <p className="mt-5 text-center text-xs text-[var(--sc-ink-muted)]">
-                  Hover any row to pause scrolling
+                  Tap or hover any row to pause
                 </p>
               </div>
             )}

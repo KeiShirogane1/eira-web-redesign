@@ -29,7 +29,7 @@ export interface TopoBackgroundProps {
   labels?: boolean;
 }
 
-const CELL = 12;
+const CELL = 14;
 const TERRAIN_SCALE = 360;
 const INDEX_EVERY = 5;
 const HILL_HEIGHT = 0.5;
@@ -41,7 +41,7 @@ const RIPPLE_SPEED = 0.24;
 const RIPPLE_WIDTH = 42;
 const RIPPLE_HEIGHT = 0.2;
 const RIPPLE_WAVELENGTH = 96;
-const IDLE_FRAME_MS = 33;
+const IDLE_FRAME_MS = 45;
 const LABEL_SPACING = 210;
 const LABEL_BASE = 500;
 const LABEL_STEP = 20;
@@ -435,7 +435,7 @@ export default function TopoBackground({
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       width = rect.width;
       height = rect.height;
       canvas.width = Math.round(width * dpr);
@@ -646,9 +646,11 @@ export default function TopoBackground({
       start();
     };
     if (interactive && !reduceMotion) {
-      root.addEventListener('pointermove', onMove);
-      root.addEventListener('pointerleave', onLeave);
-      root.addEventListener('pointerdown', onDown);
+      window.addEventListener('pointermove', onMove, { passive: true });
+      document.documentElement.addEventListener('pointerleave', onLeave, {
+        passive: true,
+      });
+      window.addEventListener('pointerdown', onDown, { passive: true });
     }
 
     return () => {
@@ -657,9 +659,9 @@ export default function TopoBackground({
       resizeObserver.disconnect();
       intersection.disconnect();
       document.removeEventListener('visibilitychange', updateVisible);
-      root.removeEventListener('pointermove', onMove);
-      root.removeEventListener('pointerleave', onLeave);
-      root.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      document.documentElement.removeEventListener('pointerleave', onLeave);
+      window.removeEventListener('pointerdown', onDown);
     };
   }, [interval, speed, interactive, seed, labels]);
 
@@ -674,7 +676,7 @@ export default function TopoBackground({
           ref={canvasRef}
           style={{
             maskImage:
-              'linear-gradient(to bottom, transparent, #000 18%, #000 82%, transparent)',
+              'linear-gradient(to bottom, rgba(0,0,0,0.45), #000 12%, #000 88%, rgba(0,0,0,0.45))',
           }}
         />
       </div>

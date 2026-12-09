@@ -507,13 +507,9 @@ def build_tt_gearmotor(
                    center_xyz=(0.0, mot_cy, 0.0), rot_euler=(math.pi * 0.5, 0.0, 0.0), mat_idx=1)
 
     if black_strap:
-        # Black retention strap/zip-tie band around yellow-gearbox / silver-motor seam + bottom buckle tab
+        # Flush black retention strap around yellow-gearbox / silver-motor seam + front motor end-cap
         strap_y = gb_cy + (gb_len * 0.5 + mm(0.8)) * forward_sign
-        _add_box_to_bm(bm, (mm(20.4), mm(3.0), mm(21.4)), (0.0, strap_y, 0.0), mat_idx=4, bevel=mm(0.5))
-        _add_box_to_bm(bm, (mm(5.5), mm(3.8), mm(4.2)), (0.0, strap_y, -mm(11.6)), mat_idx=4, bevel=mm(0.4))
-        # Black plastic top/bottom end-bell cheeks + rear/front motor end-cap + central shaft nub
-        for sz in (-mm(7.8), mm(7.8)):
-            _add_box_to_bm(bm, (mm(15.2), mm(11.0), mm(3.6)), (0.0, mot_cy + mm(4.5) * forward_sign, sz), mat_idx=4, bevel=mm(0.6))
+        _add_box_to_bm(bm, (mm(19.8), mm(2.8), mm(20.0)), (0.0, strap_y, 0.0), mat_idx=4, bevel=mm(0.5))
         cap_y = mot_cy + (mot_len * 0.5 + mm(0.6)) * forward_sign
         _add_cyl_to_bm(bm, radius=mm(8.8), depth=mm(2.2), segments=20,
                        center_xyz=(0.0, cap_y, 0.0), rot_euler=(math.pi * 0.5, 0.0, 0.0), mat_idx=1)

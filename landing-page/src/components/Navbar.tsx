@@ -52,7 +52,7 @@ export function Navbar({
         <button
           type="button"
           onClick={() => handleSection('hero')}
-          className="flex items-center gap-3 rounded-lg py-1 text-left transition-opacity duration-150 hover:opacity-90"
+          className="flex min-h-[44px] items-center gap-3 rounded-lg py-1 text-left transition-opacity duration-150 hover:opacity-90"
           aria-label="EIRA Academy, back to top"
         >
           {!logoError ? (
@@ -130,7 +130,7 @@ export function Navbar({
             type="button"
             onClick={onToggleDark}
             aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--sc-hairline)] bg-[var(--sc-surface)] text-[var(--sc-ink-soft)] transition-colors duration-150 hover:border-[var(--sc-hairline-strong)] hover:text-[var(--sc-ink)] active:scale-[0.97]"
+            className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--sc-hairline)] bg-[var(--sc-surface)] text-[var(--sc-ink-soft)] transition-colors duration-150 hover:border-[var(--sc-hairline-strong)] hover:text-[var(--sc-ink)] active:scale-[0.97] sm:h-9 sm:w-9"
           >
             {darkMode ? (
               <Sun className="h-4 w-4" strokeWidth={1.5} />
@@ -183,7 +183,7 @@ export function Navbar({
             onClick={() => setMobileOpen((prev) => !prev)}
             aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
             aria-expanded={mobileOpen}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--sc-hairline)] bg-[var(--sc-surface)] text-[var(--sc-ink)] lg:hidden"
+            className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--sc-hairline)] bg-[var(--sc-surface)] text-[var(--sc-ink)] lg:hidden"
           >
             {mobileOpen ? (
               <X className="h-4 w-4" strokeWidth={1.5} />
@@ -196,8 +196,8 @@ export function Navbar({
 
       {/* Mobile Drawer */}
       {mobileOpen && (
-        <div className="border-b border-[var(--sc-hairline)] bg-[var(--sc-surface)] px-4 py-4 lg:hidden">
-          <div className="flex flex-col gap-1">
+        <div className="max-h-[calc(100svh-4rem)] overflow-y-auto border-b border-[var(--sc-hairline)] bg-[var(--sc-surface)] px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-xl lg:hidden">
+          <div className="flex flex-col gap-2">
             <button
               type="button"
               onClick={handleReplayStory}

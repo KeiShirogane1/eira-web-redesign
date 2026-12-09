@@ -625,9 +625,10 @@ def build_pickplace_electronics_and_wires(collection: bpy.types.Collection, mats
         py = bb_y - mm(20.32) + r_i * mm(2.54)
         for col_dx in (-mm(12.7), -mm(10.16), -mm(7.62), -mm(5.08), -mm(2.54), mm(2.54), mm(5.08), mm(7.62), mm(10.16), mm(12.7)):
             parts._add_box_to_bm(bm, (mm(0.85), mm(0.85), mm(0.25)), (bb_x + col_dx, py, bb_top + mm(0.05)), mat_idx=4)
-    # 4 vertical black male Dupont pin housings plugged into breadboard beside HC-05
-    for dy_p in (-mm(5.0), -mm(2.5), 0.0, mm(2.5)):
-        parts._add_box_to_bm(bm, (mm(2.4), mm(2.4), mm(6.2)), (bb_x - mm(7.0), bb_y + dy_p, bb_top + mm(3.1)), mat_idx=4)
+    # 4 vertical black male Dupont pin housings seated on exact 2.54mm breadboard tie-points beside HC-05
+    for k in range(4):
+        py_bb = bb_y - mm(3.81) + k * mm(2.54)
+        parts._add_box_to_bm(bm, (mm(2.4), mm(2.4), mm(6.2)), (bb_x - mm(7.62), py_bb, bb_top + mm(3.1)), mat_idx=4)
 
     # Two-Sided Upright HC-05 Bluetooth Module (tilted -10 deg around Y)
     piv_hc = Matrix.Translation((bb_x - mm(2.0), bb_y, bb_top + mm(19.5))) @ Matrix.Rotation(math.radians(-10.0), 4, "Y")
@@ -663,24 +664,35 @@ def build_pickplace_electronics_and_wires(collection: bpy.types.Collection, mats
             ret_c2 = bmesh.ops.create_cube(bm, size=1.0, matrix=piv_hc @ Matrix.Translation((-mm(1.3), sy_c, pz_c)) @ Matrix.Diagonal((mm(0.9), mm(0.9), mm(1.2), 1.0)))
             parts._assign_mat_to_bm_faces(list({f for v in ret_c2["verts"] for f in v.link_faces}), 6)
 
-    # Black Dupont Plug Blocks on Arduino Uno (Right servo header + Left L298N 6-pin header)
-    parts._add_box_to_bm(bm, (mm(5.0), mm(15.0), mm(7.5)), (uno_x + uno_w * 0.5 - mm(3.2), uno_y + mm(10.0), uno_top + mm(10.2)), mat_idx=4, bevel=mm(0.15))
-    parts._add_box_to_bm(bm, (mm(4.5), mm(16.0), mm(7.5)), (uno_x - uno_w * 0.5 + mm(3.2), uno_y + mm(10.0), uno_top + mm(10.2)), mat_idx=4, bevel=mm(0.15))
+    # Black Dupont Plug Blocks seated on Arduino Uno female headers (Right HC-05 block, Left L298N 6-pin block, Left Servo block)
+    uno_right_x = uno_x + uno_w * 0.5 - mm(3.2)
+    uno_left_x = uno_x - uno_w * 0.5 + mm(3.2)
+    parts._add_box_to_bm(bm, (mm(3.6), mm(11.0), mm(7.5)), (uno_right_x, uno_y + mm(4.8), uno_top + mm(10.8)), mat_idx=4, bevel=mm(0.15))
+    parts._add_box_to_bm(bm, (mm(3.6), mm(16.0), mm(7.5)), (uno_left_x, uno_y + mm(8.6), uno_top + mm(10.8)), mat_idx=4, bevel=mm(0.15))
+    parts._add_box_to_bm(bm, (mm(3.6), mm(13.0), mm(7.5)), (uno_left_x, uno_y - mm(7.0), uno_top + mm(10.8)), mat_idx=4, bevel=mm(0.15))
 
-    # 2 Real Hollow 4-Wall Black Mini Zip-Tie Collars on arm servo ribbon bundle (wires pass cleanly inside!)
-    for z_loc, z_rot in (
-        ((-mm(2.5), mm(32.0), mm(98.0)), math.radians(22.0)),
-        ((-mm(4.0), mm(14.0), mm(72.0)), math.radians(15.0)),
+    # 2 Snug Cylindrical Black Mini Zip-Tie Sleeves gripping the arm servo ribbon bundle (zero hollow floating squares!)
+    for z_loc, tilt_x, yaw_z in (
+        ((-mm(8.5), mm(34.0), mm(95.5)), math.radians(55.0), math.radians(6.0)),
+        ((-mm(9.5), mm(20.0), mm(73.0)), math.radians(48.0), math.radians(10.0)),
     ):
-        piv_zt = Matrix.Translation(z_loc) @ Matrix.Rotation(z_rot, 4, "Z")
-        for dx_w in (-mm(4.2), mm(4.2)):
-            ret_z = bmesh.ops.create_cube(bm, size=1.0, matrix=piv_zt @ Matrix.Translation((dx_w, 0.0, 0.0)) @ Matrix.Diagonal((mm(0.8), mm(2.2), mm(5.2), 1.0)))
-            parts._assign_mat_to_bm_faces(list({f for v in ret_z["verts"] for f in v.link_faces}), 4)
-        for dz_w in (-mm(2.4), mm(2.4)):
-            ret_z = bmesh.ops.create_cube(bm, size=1.0, matrix=piv_zt @ Matrix.Translation((0.0, 0.0, dz_w)) @ Matrix.Diagonal((mm(9.0), mm(2.2), mm(0.8), 1.0)))
-            parts._assign_mat_to_bm_faces(list({f for v in ret_z["verts"] for f in v.link_faces}), 4)
-        ret_zh = bmesh.ops.create_cube(bm, size=1.0, matrix=piv_zt @ Matrix.Translation((-mm(4.6), 0.0, mm(2.4))) @ Matrix.Diagonal((mm(2.0), mm(2.6), mm(2.0), 1.0)))
+        piv_zt = Matrix.Translation(z_loc) @ Matrix.Rotation(yaw_z, 4, "Z") @ Matrix.Rotation(tilt_x, 4, "X")
+        ret_z = bmesh.ops.create_cone(
+            bm, cap_ends=True, cap_tris=False, segments=16,
+            radius1=mm(2.6), radius2=mm(2.6), depth=mm(2.0),
+            matrix=piv_zt @ Matrix.Rotation(math.pi * 0.5, 4, "X"),
+        )
+        parts._assign_mat_to_bm_faces(list({f for v in ret_z["verts"] for f in v.link_faces}), 4)
+        ret_zh = bmesh.ops.create_cube(
+            bm, size=1.0,
+            matrix=piv_zt @ Matrix.Translation((-mm(2.6), 0.0, 0.0)) @ Matrix.Diagonal((mm(1.4), mm(2.0), mm(1.4), 1.0)),
+        )
         parts._assign_mat_to_bm_faces(list({f for v in ret_zh["verts"] for f in v.link_faces}), 4)
+
+    # 4 Silver Solder Beads at exact TT motor brass tab tips (±35.0, +5.7, 28.5 / 19.5 mm)
+    for mx_tab in (-mm(35.0), mm(35.0)):
+        for mz_tab in (mm(28.5), mm(19.5)):
+            parts._add_cyl_to_bm(bm, mm(1.1), mm(2.2), 12, (mx_tab, mm(5.7), mz_tab), (math.pi * 0.5, 0.0, 0.0), mat_idx=5)
 
     mat_list = [
         mats["pcb_uno"], mats["header_red"], mats["heatsink_black"], mats["terminal_blue"], mats["ic_dark"],
@@ -690,11 +702,11 @@ def build_pickplace_electronics_and_wires(collection: bpy.types.Collection, mats
     elec_obj = parts._finalize_bm_object(bm, "PickPlace_Electronics", mat_list, collection, smooth=False)
 
     # =========================================================================
-    # REALISTIC 3-WIRE SERVO RIBBONS & DECK WIRING (Zero PCB/wheel clipping!)
+    # REALISTIC 3-WIRE SERVO RIBBONS & EXACT HOLE/TERMINAL WIRING (1:1 Photos!)
     # =========================================================================
     wire_defs = []
 
-    def add_servo_ribbon(prefix: str, pts: list[tuple[float, float, float]], off_vec=(mm(1.4), 0.0, 0.0)):
+    def add_servo_ribbon(prefix: str, pts: list[tuple[float, float, float]], off_vec=(mm(1.15), 0.0, 0.0)):
         ox, oy, oz = off_vec
         for suffix, mult, w_mat in (
             ("Brn", -1.0, mats["wire_brown"]),
@@ -704,80 +716,164 @@ def build_pickplace_electronics_and_wires(collection: bpy.types.Collection, mats
             shifted = [(x + ox * mult, y + oy * mult, z + oz * mult) for (x, y, z) in pts]
             wire_defs.append((f"{prefix}_{suffix}", w_mat, shifted))
 
-    # 1) Servo #4 (Gripper) 3-wire ribbon: loops under forearm -> behind elbow -> top zip-tie -> lower zip-tie -> Uno header plug!
-    uno_hdr_x = uno_x + uno_w * 0.5 - mm(3.2)
-    uno_hdr_z = uno_top + mm(13.5)
+    uno_hdr_top_z = uno_top + mm(17.5)
+    uno_hdr_in_z = uno_top + mm(13.0)
+
+    # 1) Servo #4 (Gripper): starts inside rear-bottom grommet -> loops under forearm -> behind wrist
+    #    -> passes DEAD-CENTER through Zip-Tie #1 & Zip-Tie #2 -> drops vertically into Uno Left Servo header!
     add_servo_ribbon("PP_Srv4", [
-        (0.0, mm(85.0), mm(113.0)), (0.0, mm(72.0), mm(102.0)), (0.0, mm(56.0), mm(134.0)),
-        (-mm(4.0), mm(38.0), mm(122.0)), (-mm(2.0), mm(32.0), mm(98.0)),
-        (-mm(4.0), mm(14.0), mm(72.0)), (uno_hdr_x, uno_y + mm(12.0), uno_hdr_z),
+        (0.0, mm(79.5), mm(112.5)),
+        (0.0, mm(70.0), mm(100.5)),
+        (0.0, mm(56.0), mm(128.0)),
+        (-mm(10.5), mm(48.0), mm(125.0)),
+        (-mm(9.5), mm(39.0), mm(110.0)),
+        (-mm(8.5), mm(34.5), mm(96.3)),
+        (-mm(8.5), mm(33.5), mm(94.7)),
+        (-mm(9.5), mm(20.5), mm(73.7)),
+        (-mm(9.5), mm(19.5), mm(72.3)),
+        (-mm(18.0), mm(4.0), mm(62.0)),
+        (uno_left_x, uno_y - mm(3.2), uno_hdr_top_z),
+        (uno_left_x, uno_y - mm(3.2), uno_hdr_in_z),
     ])
-    # 2) Servo #3 (Elbow) & Servo #2 (Shoulder) ribbons joining main harness into Uno header plug
+
+    # 2) Servo #3 (Elbow): starts at elbow servo exit -> Zip-Tie #1 & Zip-Tie #2 -> drops vertically into Uno Left Servo header
     add_servo_ribbon("PP_Srv3", [
-        (-mm(6.0), mm(50.0), mm(102.0)), (-mm(2.5), mm(32.0), mm(97.0)),
-        (-mm(4.5), mm(14.0), mm(71.0)), (uno_hdr_x, uno_y + mm(9.0), uno_hdr_z),
+        (-mm(9.5), mm(50.0), mm(101.0)),
+        (-mm(8.5), mm(34.5), mm(96.0)),
+        (-mm(8.5), mm(33.5), mm(94.4)),
+        (-mm(9.5), mm(20.5), mm(73.4)),
+        (-mm(9.5), mm(19.5), mm(72.0)),
+        (-mm(18.5), mm(2.0), mm(60.0)),
+        (uno_left_x, uno_y - mm(5.8), uno_hdr_top_z),
+        (uno_left_x, uno_y - mm(5.8), uno_hdr_in_z),
     ])
+
+    # 3) Servo #2 (Shoulder): starts at shoulder servo exit -> Zip-Tie #2 -> drops vertically into Uno Left Servo header
     add_servo_ribbon("PP_Srv2", [
-        (-mm(6.0), mm(44.0), mm(73.0)), (-mm(5.0), mm(14.0), mm(70.0)), (uno_hdr_x, uno_y + mm(6.0), uno_hdr_z),
+        (-mm(9.5), mm(44.0), mm(74.0)),
+        (-mm(9.5), mm(20.5), mm(73.1)),
+        (-mm(9.5), mm(19.5), mm(71.7)),
+        (-mm(19.0), 0.0, mm(58.5)),
+        (uno_left_x, uno_y - mm(8.4), uno_hdr_top_z),
+        (uno_left_x, uno_y - mm(8.4), uno_hdr_in_z),
     ])
-    # 3) Servo #1 (Base) ribbon exiting open front pedestal window & sweeping diagonally right into Uno header plug!
+
+    # 4) Servo #1 (Base): starts cleanly inside base SG90 housing -> sweeps ACROSS open front pedestal window (Photo #4!)
+    #    -> wraps around left side of white pedestal -> drops vertically into Uno Left Servo header!
     add_servo_ribbon("PP_Srv1", [
-        (0.0, mm(59.0), mm(46.5)), (mm(14.5), mm(53.0), mm(44.0)), (mm(16.0), mm(24.0), mm(45.0)), (uno_hdr_x, uno_y + mm(14.5), uno_hdr_z),
-    ], off_vec=(0.0, 0.0, mm(1.3)))
+        (mm(6.0), mm(52.5), mm(46.5)),
+        (mm(4.0), mm(57.5), mm(46.5)),
+        (-mm(6.0), mm(58.5), mm(46.5)),
+        (-mm(14.5), mm(55.0), mm(46.5)),
+        (-mm(15.5), mm(36.0), mm(48.0)),
+        (-mm(15.0), mm(14.0), mm(52.0)),
+        (uno_left_x, uno_y - mm(11.0), uno_hdr_top_z),
+        (uno_left_x, uno_y - mm(11.0), uno_hdr_in_z),
+    ], off_vec=(0.0, 0.0, mm(1.1)))
 
-    # 4) HC-05 Breadboard jumpers -> exiting vertical Dupont pins on breadboard -> Uno right header
-    for j_name, w_mat, dy in (
-        ("PP_BT_Red", mats["wire_red"], -mm(5.0)),
-        ("PP_BT_Blk", mats["wire_black"], -mm(2.5)),
-        ("PP_BT_Yel", mats["wire_yellow"], 0.0),
-        ("PP_BT_Org", mats["wire_orange"], mm(2.5)),
-    ):
-        wire_defs.append((j_name, w_mat, [
-            (bb_x - mm(7.0), bb_y + dy, bb_top + mm(6.0)),
-            (bb_x - mm(14.0), bb_y + dy - mm(8.0), bb_top + mm(15.0)),
-            (uno_x + uno_w * 0.5 - mm(3.2), uno_y + mm(6.0) + dy, uno_top + mm(8.5)),
-        ]))
-
-    # 5) L298N 6-wire control rainbow (exits TOP of front Dupont block -> arches over L298N -> Uno left Dupont block!)
-    for idx, (w_mat, dx) in enumerate((
-        (mats["wire_yellow"], 0.0), (mats["wire_orange"], mm(2.5)),
-        (mats["wire_purple"], mm(5.0)), (mats["wire_blue"], mm(7.5)),
-        (mats["wire_white"], mm(10.0)), (mats["wire_red"], mm(12.5)),
+    # 5) HC-05 Breadboard jumpers: exit vertically from top of each 2.54mm Dupont housing -> arch -> drop vertically into Uno Right header
+    for k, (j_name, w_mat) in enumerate((
+        ("PP_BT_Red", mats["wire_red"]),
+        ("PP_BT_Blk", mats["wire_black"]),
+        ("PP_BT_Yel", mats["wire_yellow"]),
+        ("PP_BT_Org", mats["wire_orange"]),
     )):
-        wire_defs.append((f"PP_L2_Ctrl_{idx}", w_mat, [
-            (l2_x - mm(12.0) + dx, l2_y + mm(17.5), l2_top + mm(9.2)),
-            (l2_x - mm(14.0) + dx, l2_y + mm(6.0), l2_top + mm(19.0)),
-            (l2_x - mm(12.0) + dx, mm(12.0), mm(56.0)),
-            (uno_x - uno_w * 0.5 + mm(3.2), uno_y + mm(15.0) - dx * 0.9, uno_top + mm(13.5)),
+        py_bb = bb_y - mm(3.81) + k * mm(2.54)
+        py_uno = uno_y + mm(1.0) + k * mm(2.54)
+        wire_defs.append((j_name, w_mat, [
+            (bb_x - mm(7.62), py_bb, bb_top + mm(6.0)),
+            (bb_x - mm(7.62), py_bb, bb_top + mm(10.5)),
+            (bb_x - mm(15.0), py_bb - mm(12.0), bb_top + mm(15.5)),
+            (uno_right_x, py_uno, uno_hdr_top_z),
+            (uno_right_x, py_uno, uno_hdr_in_z),
         ]))
-    # 18650 Battery leads -> plugged-in black DC barrel plug + L298N power KF301
-    wire_defs.append(("PP_Bat_Red", mats["wire_red"], [
-        (bat_x + mm(34.0), bat_y + mm(8.0), z_deck + mm(10.0)), (mm(24.0), -mm(52.0), mm(48.0)),
-        (dc_x, dc_y - mm(17.0), uno_top + mm(5.4)),
+
+    # 6) L298N 6-wire control rainbow: exit vertically from front 6-pin Dupont block (2.54mm pitch)
+    #    -> arch over L298N capacitors (clearing heatsink) -> drop vertically into Uno Left Digital header!
+    for idx, w_mat in enumerate((
+        mats["wire_yellow"], mats["wire_orange"],
+        mats["wire_purple"], mats["wire_blue"],
+        mats["wire_white"], mats["wire_red"],
+    )):
+        px_l2 = l2_x - mm(12.35) + idx * mm(2.54)
+        py_uno_l2 = uno_y + mm(15.0) - idx * mm(2.54)
+        wire_defs.append((f"PP_L2_Ctrl_{idx}", w_mat, [
+            (px_l2, l2_y + mm(17.5), l2_top + mm(9.2)),
+            (px_l2, l2_y + mm(17.5), l2_top + mm(14.5)),
+            (px_l2 - mm(2.0), l2_y + mm(4.0), l2_top + mm(21.0)),
+            (px_l2 - mm(1.5), mm(12.0), mm(57.0)),
+            (uno_left_x, py_uno_l2, uno_hdr_top_z),
+            (uno_left_x, py_uno_l2, uno_hdr_in_z),
+        ]))
+
+    # 7) 18650 Battery Leads:
+    #    - Right pair (Red + Black) -> straight into rear tail of plugged-in black DC barrel plug on Uno
+    for b_name, w_mat, dx_b in (
+        ("PP_Bat_DC_Red", mats["wire_red"], mm(0.8)),
+        ("PP_Bat_DC_Blk", mats["wire_black"], -mm(0.8)),
+    ):
+        wire_defs.append((b_name, w_mat, [
+            (bat_x + mm(35.0), bat_y + mm(12.0), z_deck + mm(8.0)),
+            (mm(24.0), -mm(52.0), mm(46.0)),
+            (dc_x + dx_b, dc_y - mm(17.2), uno_top + mm(5.4)),
+            (dc_x + dx_b, dc_y - mm(14.5), uno_top + mm(5.4)),
+        ]))
+
+    #    - Left power pair (Red +12V, Black GND) -> outer-left deck channel (clearing Uno) -> L298N 3-pin KF301 (+12V, GND)
+    for b_name, w_mat, x_ch, x_pin in (
+        ("PP_Bat_L2_Red", mats["wire_red"], -mm(41.0), l2_x - mm(15.58)),
+        ("PP_Bat_L2_Blk", mats["wire_black"], -mm(39.0), l2_x - mm(10.5)),
+    ):
+        wire_defs.append((b_name, w_mat, [
+            (bat_x - mm(35.0), bat_y + mm(12.0), z_deck + mm(8.0)),
+            (x_ch, -mm(44.0), mm(42.0)),
+            (x_ch, -mm(10.0), mm(42.0)),
+            (x_pin, l2_y - mm(21.2), l2_top + mm(3.6)),
+            (x_pin, l2_y - mm(18.0), l2_top + mm(3.6)),
+        ]))
+
+    # 8) Underside Left & Right TT Motor Leads -> soldered directly to exact brass tabs (±35.0, +5.7, 28.5 / 19.5 mm)
+    #    -> pass DEAD-CENTER through Boolean oval deck holes (-35, +6) and (+26.5, +4) -> L298N KF301 dark tunnels!
+    wire_defs.append(("PP_Mtr_L_Red", mats["wire_red"], [
+        (-mm(35.0), mm(5.7), mm(28.5)),
+        (-mm(34.2), mm(8.5), mm(28.8)),
+        (-mm(34.2), mm(6.0), mm(33.5)),
+        (-mm(34.2), mm(6.0), mm(38.5)),
+        (l2_x - mm(23.5), l2_y + mm(2.0) + mm(2.54), l2_top + mm(3.6)),
+        (l2_x - mm(21.0), l2_y + mm(2.0) + mm(2.54), l2_top + mm(3.6)),
+        (l2_x - mm(18.0), l2_y + mm(2.0) + mm(2.54), l2_top + mm(3.6)),
     ]))
-    wire_defs.append(("PP_Bat_Blk", mats["wire_black"], [
-        (bat_x - mm(34.0), bat_y + mm(8.0), z_deck + mm(10.0)), (-mm(34.0), -mm(46.0), mm(45.0)),
-        (l2_x - mm(10.5), l2_y - mm(17.0), l2_top + mm(4.0)),
+    wire_defs.append(("PP_Mtr_L_Blk", mats["wire_black"], [
+        (-mm(35.0), mm(5.7), mm(19.5)),
+        (-mm(36.2), mm(9.8), mm(21.5)),
+        (-mm(36.0), mm(8.2), mm(28.0)),
+        (-mm(35.8), mm(6.0), mm(33.5)),
+        (-mm(35.8), mm(6.0), mm(38.5)),
+        (l2_x - mm(23.5), l2_y + mm(2.0) - mm(2.54), l2_top + mm(3.6)),
+        (l2_x - mm(21.0), l2_y + mm(2.0) - mm(2.54), l2_top + mm(3.6)),
+        (l2_x - mm(18.0), l2_y + mm(2.0) - mm(2.54), l2_top + mm(3.6)),
     ]))
 
-    # 6) Underside Left & Right TT motor leads -> rise straight through BOOLEAN oval deck holes (-35, +6) and (+26.5, +4) -> L298N KF301 mouths!
-    for w_name, w_mat, dy_m, dx_f in (
-        ("PP_Mtr_L_Red", mats["wire_red"],   mm(2.0),  mm(0.8)),
-        ("PP_Mtr_L_Blk", mats["wire_black"], -mm(2.0), -mm(0.8)),
-    ):
-        wire_defs.append((w_name, w_mat, [
-            (-mm(35.0), -mm(12.0), mm(24.2)), (-mm(35.0) + dx_f, mm(6.0), mm(26.0)),
-            (-mm(35.0) + dx_f, mm(6.0), mm(42.0)), (l2_x - mm(19.5), l2_y + mm(2.0) + dy_m, l2_top + mm(4.0)),
-        ]))
-    for w_name, w_mat, dx_m in (
-        ("PP_Mtr_R_Red", mats["wire_red"],   mm(2.0)),
-        ("PP_Mtr_R_Blk", mats["wire_black"], -mm(2.0)),
-    ):
-        wire_defs.append((w_name, w_mat, [
-            (mm(35.0), -mm(12.0), mm(24.2)), (mm(26.5) + dx_m * 0.4, mm(4.0), mm(26.0)),
-            (mm(26.5) + dx_m * 0.4, mm(4.0), mm(44.0)), (mm(14.0), mm(11.0), mm(45.0)),
-            (l2_x + mm(10.5) + dx_m, l2_y - mm(19.5), l2_top + mm(4.0)),
-        ]))
+    wire_defs.append(("PP_Mtr_R_Red", mats["wire_red"], [
+        (mm(35.0), mm(5.7), mm(28.5)),
+        (mm(32.0), mm(8.5), mm(28.5)),
+        (mm(27.3), mm(4.0), mm(28.5)),
+        (mm(27.3), mm(4.0), mm(33.5)),
+        (mm(27.3), mm(4.0), mm(39.5)),
+        (mm(12.0), mm(12.5), mm(41.5)),
+        (l2_x + mm(10.5) + mm(2.54), l2_y - mm(21.2), l2_top + mm(3.6)),
+        (l2_x + mm(10.5) + mm(2.54), l2_y - mm(18.0), l2_top + mm(3.6)),
+    ]))
+    wire_defs.append(("PP_Mtr_R_Blk", mats["wire_black"], [
+        (mm(35.0), mm(5.7), mm(19.5)),
+        (mm(31.5), mm(9.5), mm(21.5)),
+        (mm(25.7), mm(6.5), mm(27.5)),
+        (mm(25.7), mm(4.0), mm(33.5)),
+        (mm(25.7), mm(4.0), mm(39.5)),
+        (mm(12.0), mm(12.5), mm(41.5)),
+        (l2_x + mm(10.5) - mm(2.54), l2_y - mm(21.2), l2_top + mm(3.6)),
+        (l2_x + mm(10.5) - mm(2.54), l2_y - mm(18.0), l2_top + mm(3.6)),
+    ]))
 
     wire_objs = [
         parts.build_wire_mesh(w_name, w_pts, w_mat, collection, radius=mm(0.72), resolution=10)

@@ -1056,10 +1056,12 @@ export function RoboticArmHero({
   const initLink2Deg = (INITIAL_IK.theta1Rad + INITIAL_IK.theta2Rad) * deg;
 
   const activeZoom = isMobileFullscreen ? fullscreenZoom : 1;
-  const vbW = VIEW_W / activeZoom;
-  const vbH = VIEW_H / activeZoom;
-  const vbX = activeZoom === 1 ? 0 : 320 - vbW / 2;
-  const vbY = activeZoom === 1 ? 0 : 212 - vbH / 2;
+  const baseW = 544;
+  const baseH = 356;
+  const vbW = baseW / activeZoom;
+  const vbH = baseH / activeZoom;
+  const vbX = activeZoom === 1 ? 28 : 300 - vbW / 2;
+  const vbY = activeZoom === 1 ? 18 : 196 - vbH / 2;
   const svgViewBox = `${vbX.toFixed(1)} ${vbY.toFixed(1)} ${vbW.toFixed(1)} ${vbH.toFixed(1)}`;
 
   return (
@@ -1160,22 +1162,24 @@ export function RoboticArmHero({
                   ? 'fixed inset-0 z-[100] flex h-[100dvh] w-screen select-none flex-col overflow-hidden rounded-none border-0 bg-[var(--sc-surface)] touch-none cursor-crosshair'
                   : `relative flex w-full select-none flex-col overflow-hidden rounded-[16px] border-[1.5px] border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)] shadow-[0_10px_28px_-6px_rgba(22,28,38,0.18),0_2px_8px_rgba(22,28,38,0.08)] touch-none cursor-crosshair ${
                       embedded
-                        ? 'mx-auto h-[min(calc(100svh-16.5rem),370px)] max-w-2xl sm:h-[min(calc(100svh-16rem),420px)] lg:h-[min(calc(100svh-10rem),600px)] lg:max-w-none'
+                        ? 'mx-auto h-[min(calc(100svh-11.5rem),470px)] max-w-[440px] sm:h-[min(calc(100svh-11rem),520px)] sm:max-w-[560px] lg:h-[min(calc(100svh-10rem),600px)] lg:max-w-none'
                         : 'flex-1 lg:flex-none lg:h-[min(calc(100svh-7.5rem),640px)]'
                     }`
               }
             >
-              {/* Top workbench header bar (sits cleanly ABOVE the SVG so buttons never cover the circuit board) */}
+              {/* Top workbench header bar (fixed height so Reset/Flip Switch never shifts or shrinks the SVG stage) */}
               <div
                 onPointerDown={(e) => e.stopPropagation()}
-                className={`relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--sc-hairline)] bg-[var(--sc-canvas)]/95 px-3 py-2 font-mono text-[11px] tracking-[0.06em] text-[var(--sc-ink-muted)] backdrop-blur-sm sm:px-4 ${
-                  isMobileFullscreen ? 'pt-[max(0.625rem,env(safe-area-inset-top))]' : ''
+                className={`relative z-10 flex shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--sc-hairline)] bg-[var(--sc-canvas)]/95 px-3 font-mono text-[11px] tracking-[0.06em] text-[var(--sc-ink-muted)] backdrop-blur-sm sm:px-4 ${
+                  isMobileFullscreen
+                    ? 'min-h-11 pt-[env(safe-area-inset-top)] sm:min-h-12'
+                    : 'h-11 sm:h-12'
                 }`}
               >
                 <span className="shrink-0">
                   <span className="hidden sm:inline">EIRA-RIG-01 / </span>LAB {activeLab.code}
                 </span>
-                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <div className="flex shrink-0 flex-nowrap items-center gap-1.5 sm:gap-2">
                   {allConnected && (
                     <button
                       type="button"
@@ -1860,92 +1864,92 @@ export function RoboticArmHero({
                 </div>
               )}
 
+                {/* Bottom-Docked Task Completion Bar (overlaid inside SVG stage so completing a lab never shrinks the rig) */}
+                {showSuccessPopup && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-label={
+                      labIndex < LAB_TASKS.length - 1
+                        ? `Circuit complete Lab ${activeLab.code}`
+                        : 'All 5 labs complete'
+                    }
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute inset-x-0 bottom-0 z-20 flex flex-col gap-2 border-t border-[var(--sc-accent)]/60 bg-[var(--sc-surface)]/95 px-3 py-2.5 backdrop-blur-md sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-4"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--sc-accent)]/60 bg-[var(--sc-raised)] text-[var(--sc-accent)]">
+                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-mono text-[10.5px] uppercase tracking-[0.08em] text-[var(--sc-accent)]">
+                          {labIndex < LAB_TASKS.length - 1
+                            ? `Circuit complete · Lab ${activeLab.code}`
+                            : 'All 5 labs complete'}
+                        </p>
+                        <p className="truncate text-xs font-medium leading-snug text-[var(--sc-ink)] sm:text-sm">
+                          {labIndex < LAB_TASKS.length - 1
+                            ? 'Continue to the next task?'
+                            : 'Ready for real certifications?'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid shrink-0 grid-cols-2 gap-2 sm:flex sm:items-center">
+                      {labIndex < LAB_TASKS.length - 1 ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              resetPartsForLab(labIndex + 1);
+                            }}
+                            className="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-[8px] bg-[var(--sc-accent)] px-3 text-xs font-medium text-white transition-colors duration-150 hover:bg-[var(--sc-accent-hover)]"
+                          >
+                            <span className="truncate">Next task</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              popupDismissedRef.current = true;
+                              setShowSuccessPopup(false);
+                            }}
+                            className="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-[8px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-raised)] px-3 text-xs font-medium text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                          >
+                            <span className="truncate">Keep testing</span>
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setIsMobileFullscreen(false);
+                              onStartTrial();
+                            }}
+                            className="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-[8px] bg-[var(--sc-accent)] px-3 text-xs font-medium text-[var(--sc-accent-ink)] transition-colors duration-150 hover:bg-[var(--sc-accent-hover)]"
+                          >
+                            <span className="truncate">Start free trial</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              resetPartsForLab(0);
+                            }}
+                            className="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-[8px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-raised)] px-3 text-xs font-medium text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                          >
+                            <span className="truncate">Replay Lab 01</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+
               </div>
-
-              {/* Bottom-Docked Task Completion Bar (never overlays or blocks the live circuit output) */}
-              {showSuccessPopup && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  aria-label={
-                    labIndex < LAB_TASKS.length - 1
-                      ? `Circuit complete Lab ${activeLab.code}`
-                      : 'All 5 labs complete'
-                  }
-                  onPointerDown={(e) => e.stopPropagation()}
-                  className="relative z-20 flex shrink-0 flex-col gap-2 border-t border-[var(--sc-accent)]/60 bg-[var(--sc-surface)]/98 px-3 py-2.5 backdrop-blur-md sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-4"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--sc-accent)]/60 bg-[var(--sc-raised)] text-[var(--sc-accent)]">
-                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-mono text-[10.5px] uppercase tracking-[0.08em] text-[var(--sc-accent)]">
-                        {labIndex < LAB_TASKS.length - 1
-                          ? `Circuit complete · Lab ${activeLab.code}`
-                          : 'All 5 labs complete'}
-                      </p>
-                      <p className="truncate text-xs font-medium leading-snug text-[var(--sc-ink)] sm:text-sm">
-                        {labIndex < LAB_TASKS.length - 1
-                          ? 'Continue to the next task?'
-                          : 'Ready for real certifications?'}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="grid shrink-0 grid-cols-2 gap-2 sm:flex sm:items-center">
-                    {labIndex < LAB_TASKS.length - 1 ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            resetPartsForLab(labIndex + 1);
-                          }}
-                          className="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-[8px] bg-[var(--sc-accent)] px-3 text-xs font-medium text-white transition-colors duration-150 hover:bg-[var(--sc-accent-hover)]"
-                        >
-                          <span className="truncate">Next task</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            popupDismissedRef.current = true;
-                            setShowSuccessPopup(false);
-                          }}
-                          className="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-[8px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-raised)] px-3 text-xs font-medium text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)]"
-                        >
-                          <span className="truncate">Keep testing</span>
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setIsMobileFullscreen(false);
-                            onStartTrial();
-                          }}
-                          className="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-[8px] bg-[var(--sc-accent)] px-3 text-xs font-medium text-[var(--sc-accent-ink)] transition-colors duration-150 hover:bg-[var(--sc-accent-hover)]"
-                        >
-                          <span className="truncate">Start free trial</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            resetPartsForLab(0);
-                          }}
-                          className="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-[8px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-raised)] px-3 text-xs font-medium text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)]"
-                        >
-                          <span className="truncate">Replay Lab 01</span>
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              )}
 
               {/* Bottom Component Status Boxes + Live Telemetry + 5-Lab Switcher Bar */}
               <div
@@ -1957,14 +1961,14 @@ export function RoboticArmHero({
                 {/* Row 0: Component Socket Status Boxes (lights up green when placed in correct socket) */}
                 <div
                   aria-label="Component placement status"
-                  className="pointer-events-none mb-2 flex flex-wrap items-center gap-1.5"
+                  className="pointer-events-none mb-2 flex h-[24px] flex-nowrap items-center gap-1.5 overflow-hidden"
                 >
                   {activeLab.parts.map((partLabel, idx) => {
                     const placed = Boolean(placedMask[idx]);
                     return (
                       <div
                         key={`${labIndex}-status-${partLabel}`}
-                        className={`inline-flex items-center gap-1.5 rounded-[6px] border px-2 py-0.5 font-mono text-[10px] font-medium tracking-[0.04em] transition-all duration-200 ${
+                        className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] border px-2 py-0.5 font-mono text-[10px] font-medium tracking-[0.04em] transition-all duration-200 ${
                           placed
                             ? 'border-[#22c55e]/75 bg-[#22c55e]/15 text-[#4ade80] shadow-[0_0_10px_rgba(34,197,94,0.28)]'
                             : 'border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)]/80 text-[var(--sc-ink-muted)]'

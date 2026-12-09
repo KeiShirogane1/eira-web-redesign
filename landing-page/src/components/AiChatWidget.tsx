@@ -103,14 +103,14 @@ export function AiChatWidget() {
   return (
     <div
       data-eira-chat-widget
-      className="fixed bottom-4 left-4 z-[45] flex flex-col items-start gap-3 sm:bottom-5 sm:left-5"
+      className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-3 z-[45] flex flex-col items-start gap-3 sm:bottom-5 sm:left-5"
     >
       {open && (
         <section
           role="dialog"
           aria-label="EIRA Support chat"
           onWheel={(e) => e.stopPropagation()}
-          className="flex h-[min(520px,calc(100svh-6.5rem))] w-[min(380px,calc(100vw-2rem))] flex-col overflow-hidden rounded-[20px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)] shadow-[0_24px_60px_rgba(0,0,0,0.45)]"
+          className="flex h-[min(520px,calc(100svh-6rem))] w-[min(380px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-[20px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)] shadow-[0_24px_60px_rgba(0,0,0,0.45)]"
         >
           <header className="flex items-center justify-between gap-3 border-b border-[var(--sc-hairline)] px-4 py-3">
             <div className="flex items-center gap-3">
@@ -125,12 +125,12 @@ export function AiChatWidget() {
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-2 sm:gap-1">
               <button
                 type="button"
                 onClick={restart}
                 aria-label="Restart chat"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[var(--sc-ink-muted)] transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-full text-[var(--sc-ink-muted)] transition-colors duration-150 hover:text-[var(--sc-ink)] sm:h-9 sm:w-9"
               >
                 <RotateCcw className="h-4 w-4" strokeWidth={1.75} />
               </button>
@@ -138,7 +138,7 @@ export function AiChatWidget() {
                 type="button"
                 onClick={() => setOpen(false)}
                 aria-label="Close chat"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[var(--sc-ink-muted)] transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-full text-[var(--sc-ink-muted)] transition-colors duration-150 hover:text-[var(--sc-ink)] sm:h-9 sm:w-9"
               >
                 <X className="h-4 w-4" strokeWidth={1.75} />
               </button>
@@ -179,13 +179,13 @@ export function AiChatWidget() {
               <p className="mb-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sc-ink-muted)]">
                 Quick questions
               </p>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-2">
                 {QUICK_QUESTIONS.map((q) => (
                   <button
                     key={q}
                     type="button"
                     onClick={() => void send(q)}
-                    className="min-h-[34px] rounded-full border border-[var(--sc-hairline-strong)] bg-[var(--sc-canvas)] px-3 text-[11.5px] font-medium text-[var(--sc-ink)] transition-colors duration-150 hover:border-[var(--sc-accent)]"
+                    className="min-h-[44px] rounded-full border border-[var(--sc-hairline-strong)] bg-[var(--sc-canvas)] px-3 text-[11.5px] font-medium text-[var(--sc-ink)] transition-colors duration-150 hover:border-[var(--sc-accent)] sm:min-h-[34px]"
                   >
                     {q}
                   </button>
@@ -215,8 +215,8 @@ export function AiChatWidget() {
                 maxLength={400}
                 placeholder="Ask about EIRA..."
                 aria-label="Type your question"
-                className={`h-11 w-full rounded-full border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] pl-4 text-sm text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] focus:border-[var(--sc-accent)] focus:outline-none ${
-                  showQuickChatBtn ? 'pr-[106px]' : 'pr-4'
+                className={`h-11 w-full rounded-full border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] pl-4 text-base text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] focus:border-[var(--sc-accent)] focus:outline-none sm:text-sm ${
+                  showQuickChatBtn ? 'pr-[114px]' : 'pr-4'
                 }`}
               />
               {showQuickChatBtn && (
@@ -224,7 +224,7 @@ export function AiChatWidget() {
                   type="button"
                   onClick={() => setQuickChatOpen((v) => !v)}
                   aria-expanded={quickChatOpen}
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-full border border-[var(--sc-accent)] bg-transparent px-2.5 py-1 text-[11px] font-medium text-[var(--sc-accent)] transition-colors duration-150 hover:bg-[var(--sc-accent)]/10"
+                  className="absolute right-1 top-1/2 min-h-[36px] -translate-y-1/2 rounded-full border border-[var(--sc-accent)] bg-transparent px-3 py-1 text-[11px] font-medium text-[var(--sc-accent)] transition-colors duration-150 hover:bg-[var(--sc-accent)]/10"
                 >
                   Quick Chat
                 </button>
@@ -247,7 +247,7 @@ export function AiChatWidget() {
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-label={open ? 'Close EIRA Support chat' : 'Open EIRA Support chat'}
-        className="inline-flex h-14 w-14 items-center justify-center rounded-full border border-[var(--sc-hairline-strong)] bg-[var(--sc-accent)] text-[var(--sc-accent-ink)] shadow-[0_10px_28px_rgba(0,0,0,0.4)] transition-transform duration-150 active:translate-y-px"
+        className="inline-flex h-12 w-12 items-center justify-center rounded-full border border-[var(--sc-hairline-strong)] bg-[var(--sc-accent)] text-[var(--sc-accent-ink)] shadow-[0_10px_28px_rgba(0,0,0,0.4)] transition-transform duration-150 active:translate-y-px sm:h-14 sm:w-14"
       >
         {open ? (
           <X className="h-6 w-6" strokeWidth={1.75} />

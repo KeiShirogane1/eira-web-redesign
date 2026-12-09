@@ -20,6 +20,9 @@ const StraightScrollLanding = lazy(() =>
 const AiChatWidget = lazy(() =>
   import('./components/AiChatWidget').then((m) => ({ default: m.AiChatWidget })),
 );
+const TopoBackground = lazy(() =>
+  import('./components/kokonutui/topo-background'),
+);
 
 const SMOOTH_SCROLL_DURATION_MS = 540;
 const NAVBAR_OFFSET_PX = 64;
@@ -277,6 +280,19 @@ export default function App() {
           </Suspense>
         ) : (
           <>
+            <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0">
+              <Suspense fallback={null}>
+                <TopoBackground
+                  className="h-full w-full min-h-0 bg-transparent"
+                  interval={0.075}
+                  speed={0.85}
+                  interactive
+                  labels
+                  children={null}
+                />
+              </Suspense>
+            </div>
+
             {/* Accessible skip link for keyboard users */}
             <a
               href="#main-content"

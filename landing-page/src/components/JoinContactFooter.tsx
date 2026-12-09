@@ -80,7 +80,7 @@ export function JoinContactFooter({
       {/* Closing Spotlight + Magnetic Commitment Band (3-Color Orange · White · Cobalt Blue) */}
       <section
         data-sc-spotlight
-        className="overflow-hidden border-b border-[var(--sc-hairline)] bg-transparent py-14 sm:py-20"
+        className="overflow-hidden border-b border-[var(--sc-hairline)] bg-transparent py-12 sm:py-20"
       >
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div
@@ -232,7 +232,7 @@ export function JoinContactFooter({
       <section
         id="contact"
         data-sc-act="flow"
-        className="border-b border-[var(--sc-hairline)] bg-[var(--sc-surface)]/50 py-20 sm:py-24"
+        className="border-b border-[var(--sc-hairline)] bg-[var(--sc-surface)]/50 py-14 sm:py-24"
       >
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div
@@ -262,7 +262,7 @@ export function JoinContactFooter({
                         <div className="text-xs text-[var(--sc-ink-muted)]">Email</div>
                         <a
                           href="mailto:erovoutika@gmail.com"
-                          className="font-medium text-[var(--sc-ink)] hover:underline"
+                          className="inline-flex min-h-[44px] items-center font-medium text-[var(--sc-ink)] hover:underline sm:min-h-0"
                         >
                           erovoutika@gmail.com
                         </a>
@@ -289,11 +289,17 @@ export function JoinContactFooter({
                     />
                     <div>
                       <div className="text-xs text-[var(--sc-ink-muted)]">Phone</div>
-                      <div className="mt-0.5 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-[var(--sc-ink)] tabular-nums">
-                        <a href="tel:09061497307" className="hover:underline">
+                      <div className="mt-0.5 flex flex-wrap gap-x-4 gap-y-2 font-mono text-xs text-[var(--sc-ink)] tabular-nums">
+                        <a
+                          href="tel:09061497307"
+                          className="inline-flex min-h-[44px] items-center hover:underline sm:min-h-0"
+                        >
                           09061497307
                         </a>
-                        <a href="tel:09653546415" className="hover:underline">
+                        <a
+                          href="tel:09653546415"
+                          className="inline-flex min-h-[44px] items-center hover:underline sm:min-h-0"
+                        >
                           09653546415
                         </a>
                       </div>
@@ -314,7 +320,7 @@ export function JoinContactFooter({
                         href="https://maps.google.com/?q=Parc+House+Building+II+Guadalupe+Nuevo+Makati+City"
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-[var(--sc-accent)] hover:underline"
+                        className="mt-1 inline-flex min-h-[44px] items-center gap-1 text-xs font-medium text-[var(--sc-accent)] hover:underline sm:mt-1.5 sm:min-h-0"
                       >
                         Open in Google Maps
                         <ExternalLink className="h-3 w-3" strokeWidth={1.5} />
@@ -351,7 +357,7 @@ export function JoinContactFooter({
                     <button
                       type="button"
                       onClick={handleOpenMailApp}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-[var(--sc-accent)] px-4 text-xs font-medium text-[var(--sc-accent-ink)]"
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[8px] bg-[var(--sc-accent)] px-4 text-xs font-medium text-[var(--sc-accent-ink)] sm:h-9 sm:min-h-0"
                     >
                       Open in email app
                       <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -362,7 +368,7 @@ export function JoinContactFooter({
                         setSubmittedRef(null);
                         setMessage('');
                       }}
-                      className="h-9 rounded-[8px] border border-[var(--sc-hairline-strong)] px-4 text-xs font-medium text-[var(--sc-ink)]"
+                      className="min-h-[44px] rounded-[8px] border border-[var(--sc-hairline-strong)] px-4 text-xs font-medium text-[var(--sc-ink)] sm:h-9 sm:min-h-0"
                     >
                       Send another message
                     </button>
@@ -381,11 +387,12 @@ export function JoinContactFooter({
                       <input
                         id="contact-first"
                         type="text"
+                        autoComplete="given-name"
                         required
                         value={firstName}
                         onChange={(e) => setFirstName(e.target.value)}
                         placeholder="Juan"
-                        className="h-11 w-full rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-surface)] px-3.5 text-sm text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] focus:border-[var(--sc-accent)] focus:outline-none"
+                        className="h-11 w-full rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-surface)] px-3.5 text-base text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] focus:border-[var(--sc-accent)] focus:outline-none sm:text-sm"
                       />
                     </div>
                     <div>
@@ -398,10 +405,11 @@ export function JoinContactFooter({
                       <input
                         id="contact-last"
                         type="text"
+                        autoComplete="family-name"
                         value={lastName}
                         onChange={(e) => setLastName(e.target.value)}
                         placeholder="Dela Cruz"
-                        className="h-11 w-full rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-surface)] px-3.5 text-sm text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] focus:border-[var(--sc-accent)] focus:outline-none"
+                        className="h-11 w-full rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-surface)] px-3.5 text-base text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] focus:border-[var(--sc-accent)] focus:outline-none sm:text-sm"
                       />
                     </div>
                   </div>
@@ -417,11 +425,12 @@ export function JoinContactFooter({
                       <input
                         id="contact-email"
                         type="email"
+                        autoComplete="email"
                         required
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
                         placeholder="you@school.edu.ph"
-                        className="h-11 w-full rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-surface)] px-3.5 text-sm text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] focus:border-[var(--sc-accent)] focus:outline-none"
+                        className="h-11 w-full rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-surface)] px-3.5 text-base text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] focus:border-[var(--sc-accent)] focus:outline-none sm:text-sm"
                       />
                     </div>
                     <div>
@@ -436,7 +445,7 @@ export function JoinContactFooter({
                           id="contact-topic"
                           value={selectedTopic}
                           onChange={(e) => onTopicChange(e.target.value)}
-                          className="h-11 w-full appearance-none rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-surface)] pl-3.5 pr-10 text-sm leading-tight text-[var(--sc-ink)] focus:border-[var(--sc-accent)] focus:outline-none"
+                          className="h-11 w-full appearance-none rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-surface)] pl-3.5 pr-10 text-base leading-tight text-[var(--sc-ink)] focus:border-[var(--sc-accent)] focus:outline-none sm:text-sm"
                         >
                           {CONTACT_TOPICS.map((topic) => (
                             <option key={topic} value={topic}>
@@ -467,7 +476,7 @@ export function JoinContactFooter({
                       value={message}
                       onChange={(e) => setMessage(e.target.value)}
                       placeholder="Share your learning goals, school cohort, or question"
-                      className="w-full rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-surface)] px-3.5 py-2.5 text-sm text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] focus:border-[var(--sc-accent)] focus:outline-none"
+                      className="w-full rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-surface)] px-3.5 py-2.5 text-base text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] focus:border-[var(--sc-accent)] focus:outline-none sm:text-sm"
                     />
                   </div>
 
@@ -486,7 +495,7 @@ export function JoinContactFooter({
       </section>
 
       {/* Compact Footer */}
-      <footer className="bg-[var(--sc-canvas)]/75 pb-24 pt-14 text-[var(--sc-ink-soft)]">
+      <footer className="bg-[var(--sc-canvas)]/75 pb-[calc(6rem+env(safe-area-inset-bottom))] pt-14 text-[var(--sc-ink-soft)]">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 gap-10 md:grid-cols-12">
             <div className="md:col-span-4">
@@ -510,12 +519,12 @@ export function JoinContactFooter({
 
             <div className="md:col-span-2">
               <h4 className="font-display text-sm font-medium text-[var(--sc-ink)]">Explore</h4>
-              <ul className="mt-3 space-y-2 text-sm">
+              <ul className="mt-3 space-y-0 text-sm sm:space-y-2">
                 <li>
                   <button
                     type="button"
                     onClick={() => onNavigateProgram('certifications')}
-                    className="transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                    className="inline-flex min-h-[44px] items-center transition-colors duration-150 hover:text-[var(--sc-ink)] sm:min-h-0"
                   >
                     Certifications
                   </button>
@@ -524,7 +533,7 @@ export function JoinContactFooter({
                   <button
                     type="button"
                     onClick={() => onNavigateProgram('training')}
-                    className="transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                    className="inline-flex min-h-[44px] items-center transition-colors duration-150 hover:text-[var(--sc-ink)] sm:min-h-0"
                   >
                     Training Courses
                   </button>
@@ -533,7 +542,7 @@ export function JoinContactFooter({
                   <button
                     type="button"
                     onClick={() => onNavigateProgram('review')}
-                    className="transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                    className="inline-flex min-h-[44px] items-center transition-colors duration-150 hover:text-[var(--sc-ink)] sm:min-h-0"
                   >
                     Online Review
                   </button>
@@ -542,7 +551,7 @@ export function JoinContactFooter({
                   <button
                     type="button"
                     onClick={() => onNavigateProgram('competitions')}
-                    className="transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                    className="inline-flex min-h-[44px] items-center transition-colors duration-150 hover:text-[var(--sc-ink)] sm:min-h-0"
                   >
                     Competitions
                   </button>
@@ -551,7 +560,7 @@ export function JoinContactFooter({
                   <button
                     type="button"
                     onClick={() => onScrollTo('story')}
-                    className="transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                    className="inline-flex min-h-[44px] items-center transition-colors duration-150 hover:text-[var(--sc-ink)] sm:min-h-0"
                   >
                     How it works
                   </button>
@@ -563,12 +572,12 @@ export function JoinContactFooter({
               <h4 className="font-display text-sm font-medium text-[var(--sc-ink)]">
                 Top Categories
               </h4>
-              <ul className="mt-3 space-y-2 text-sm">
+              <ul className="mt-3 space-y-0 text-sm sm:space-y-2">
                 <li>
                   <button
                     type="button"
                     onClick={() => onNavigateProgram('certifications', 'Robotics')}
-                    className="transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                    className="inline-flex min-h-[44px] items-center transition-colors duration-150 hover:text-[var(--sc-ink)] sm:min-h-0"
                   >
                     Robotics &amp; Automation
                   </button>
@@ -577,7 +586,7 @@ export function JoinContactFooter({
                   <button
                     type="button"
                     onClick={() => onNavigateProgram('certifications', 'AI')}
-                    className="transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                    className="inline-flex min-h-[44px] items-center transition-colors duration-150 hover:text-[var(--sc-ink)] sm:min-h-0"
                   >
                     AI &amp; Machine Learning
                   </button>
@@ -586,7 +595,7 @@ export function JoinContactFooter({
                   <button
                     type="button"
                     onClick={() => onNavigateProgram('review', 'Electronics')}
-                    className="transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                    className="inline-flex min-h-[44px] items-center transition-colors duration-150 hover:text-[var(--sc-ink)] sm:min-h-0"
                   >
                     Electronics &amp; ECT Review
                   </button>
@@ -595,7 +604,7 @@ export function JoinContactFooter({
                   <button
                     type="button"
                     onClick={() => onNavigateProgram('competitions')}
-                    className="transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                    className="inline-flex min-h-[44px] items-center transition-colors duration-150 hover:text-[var(--sc-ink)] sm:min-h-0"
                   >
                     eROBOLUTION STEM
                   </button>
@@ -611,11 +620,12 @@ export function JoinContactFooter({
               <form onSubmit={handleNewsletter} className="mt-3 flex flex-col gap-2 sm:flex-row">
                 <input
                   type="email"
+                  autoComplete="email"
                   value={newsletterEmail}
                   onChange={(e) => setNewsletterEmail(e.target.value)}
                   placeholder="Email address"
                   aria-label="Newsletter email address"
-                  className="h-11 min-h-[44px] w-full rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-surface)] px-3 text-xs text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] focus:border-[var(--sc-accent)] focus:outline-none sm:h-10 sm:min-h-0"
+                  className="h-11 min-h-[44px] w-full rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-surface)] px-3 text-base text-[var(--sc-ink)] placeholder:text-[var(--sc-ink-muted)] focus:border-[var(--sc-accent)] focus:outline-none sm:h-10 sm:min-h-0 sm:text-xs"
                 />
                 <button
                   type="submit"
@@ -629,25 +639,25 @@ export function JoinContactFooter({
 
           <div className="mt-12 flex flex-col items-start justify-between gap-4 border-t border-[var(--sc-hairline)] pt-6 text-xs text-[var(--sc-ink-muted)] sm:flex-row sm:items-center">
             <p>© 2026 Erovoutika International Academy. All rights reserved.</p>
-            <div className="flex flex-wrap gap-5">
+            <div className="flex flex-wrap gap-x-5 gap-y-1">
               <button
                 type="button"
                 onClick={() => onOpenLegal('privacy')}
-                className="transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                className="inline-flex min-h-[44px] items-center transition-colors duration-150 hover:text-[var(--sc-ink)] sm:min-h-0"
               >
                 Privacy Policy
               </button>
               <button
                 type="button"
                 onClick={() => onOpenLegal('terms')}
-                className="transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                className="inline-flex min-h-[44px] items-center transition-colors duration-150 hover:text-[var(--sc-ink)] sm:min-h-0"
               >
                 Terms of Service
               </button>
               <button
                 type="button"
                 onClick={() => onOpenLegal('cookies')}
-                className="transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                className="inline-flex min-h-[44px] items-center transition-colors duration-150 hover:text-[var(--sc-ink)] sm:min-h-0"
               >
                 Cookie Policy
               </button>

@@ -261,7 +261,7 @@ function StepMiniUi({
           e.stopPropagation();
           onStartTrial();
         }}
-        className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[8px] bg-[var(--sc-accent)] px-3 text-xs font-medium text-white transition-colors duration-150 hover:bg-[var(--sc-accent-hover)]"
+        className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-[8px] bg-[var(--sc-accent)] px-3 text-xs font-medium text-white transition-colors duration-150 hover:bg-[var(--sc-accent-hover)] sm:h-9 sm:min-h-0"
       >
         <span>Start free trial</span>
         <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -354,7 +354,7 @@ function DesktopSplitCard({
         }
       }}
       style={{ x, y, rotateZ, perspective: 1200 }}
-      className="relative h-[272px] w-full cursor-pointer select-none sm:h-[290px] lg:h-[min(340px,calc(100svh-240px))] lg:min-h-[270px] xl:h-[min(360px,calc(100svh-240px))] will-change-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sc-accent)] focus-visible:rounded-[16px]"
+      className="relative h-[272px] w-full cursor-pointer select-none sm:h-[290px] lg:h-[min(340px,calc(100svh-240px))] lg:min-h-[288px] xl:h-[min(360px,calc(100svh-240px))] will-change-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sc-accent)] focus-visible:rounded-[16px]"
     >
       <motion.div
         style={{
@@ -542,26 +542,26 @@ export function EnrollmentSplitSteps({
     );
   }
 
-  // Embedded mobile/tablet mode (<1024px): centered 2x2 grid that fits cleanly inside the 100svh horizontal panel
+  // Embedded mobile/tablet mode (<1024px): clean 1-col on phones, 2x2 grid on sm+ tablets
   if (embedded && isMobile && !prefersReducedMotion) {
     return (
       <div
         id="steps"
         aria-label="Get started in 4 easy steps"
-        className="mx-auto w-full max-w-2xl px-4 py-2 text-center sm:px-6"
+        className="mx-auto w-full max-w-2xl px-0 py-2 text-center sm:px-6"
       >
-        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sc-accent)] sm:text-[11px]">
+        <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--sc-accent)]">
           02 / 04 · HOW IT WORKS
         </p>
-        <h2 className="mt-1 font-display text-lg font-medium leading-[1.1] tracking-[-0.025em] text-[var(--sc-ink)] sm:text-2xl">
+        <h2 className="mt-1.5 font-display text-2xl font-medium leading-[1.1] tracking-[-0.025em] text-[var(--sc-ink)] sm:text-3xl">
           Get started in just 4 easy steps
         </h2>
-        <p className="mx-auto mt-1 max-w-lg text-[11px] leading-relaxed text-[var(--sc-ink-soft)] sm:text-xs">
+        <p className="mx-auto mt-1.5 max-w-lg text-sm leading-relaxed text-[var(--sc-ink-soft)]">
           Create your account, open your dashboard, settle via GCash or Maya, and launch your first
           LMS module. Tap any card to flip.
         </p>
 
-        <div className="mt-3 grid grid-cols-2 gap-2.5 text-left sm:mt-4 sm:gap-3">
+        <div className="mt-4 grid grid-cols-1 gap-3 text-left sm:grid-cols-2 sm:gap-3">
           {STEP_CARDS.map((card, idx) => {
             const Icon = card.icon;
             const isOpen = mobileFlipped[idx];
@@ -580,118 +580,61 @@ export function EnrollmentSplitSteps({
                     setMobileFlipped((prev) => prev.map((v, i) => (i === idx ? !v : v)));
                   }
                 }}
-                style={{ perspective: 1000 }}
-                className="relative h-[188px] w-full cursor-pointer select-none focus:outline-none focus-visible:rounded-[16px] focus-visible:ring-2 focus-visible:ring-[var(--sc-accent)] sm:h-[212px]"
+                className="relative flex min-h-[268px] w-full cursor-pointer select-none flex-col justify-between overflow-hidden rounded-[16px] border-[1.5px] border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)] p-4 shadow-[var(--sc-card-shadow)] transition-colors hover:border-[var(--sc-accent)]/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sc-accent)] sm:min-h-[278px]"
               >
-                <motion.div
-                  animate={{ rotateY: isOpen ? 180 : 0 }}
-                  transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
-                  style={{ transformStyle: 'preserve-3d' }}
-                  className="relative h-full w-full"
-                >
-                  {/* Front: PCB Blueprint */}
-                  <div
-                    style={{ backfaceVisibility: 'hidden' }}
-                    className="absolute inset-0 flex flex-col justify-between overflow-hidden rounded-[16px] border-[1.5px] border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)] p-3 shadow-[var(--sc-card-shadow)] sm:p-4"
-                  >
+                {!isOpen ? (
+                  <>
                     <PanoramicPcbSlice index={idx} />
-                    <div className="relative z-10 flex items-center justify-between">
-                      <span className="font-mono text-[9px] font-medium tracking-[0.08em] text-[var(--sc-ink-muted)] sm:text-[10px]">
+                    <div className="relative z-10 flex items-center justify-between gap-2">
+                      <span className="truncate font-mono text-[10px] font-medium tracking-[0.08em] text-[var(--sc-ink-muted)]">
                         {card.modCode}
                       </span>
-                      <span className="font-mono text-[9px] text-[var(--sc-accent)] sm:text-[10px]">
+                      <span className="shrink-0 font-mono text-[10px] text-[var(--sc-accent)]">
                         Tap to open
                       </span>
                     </div>
                     <div className="relative z-10 flex items-center justify-between">
                       <span
-                        className="font-display text-4xl font-medium leading-none tracking-[-0.04em] sm:text-5xl"
+                        className="font-display text-5xl font-medium leading-none tracking-[-0.04em]"
                         style={{ color: 'transparent', WebkitTextStroke: '1.5px var(--sc-accent)' }}
                       >
                         {card.step}
                       </span>
-                      <div className="flex h-9 w-9 items-center justify-center rounded-[10px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-raised)]/90 text-[var(--sc-ink)] sm:h-10 sm:w-10">
-                        <Icon className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
+                      <div className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-raised)]/90 text-[var(--sc-ink)]">
+                        <Icon className="h-5 w-5" aria-hidden="true" />
                       </div>
                     </div>
-                    <div className="relative z-10 border-t border-[var(--sc-hairline)] pt-2 sm:pt-2.5">
-                      <p className="font-display text-sm font-medium text-[var(--sc-ink)] sm:text-base">
+                    <div className="relative z-10 border-t border-[var(--sc-hairline)] pt-2.5">
+                      <p className="font-display text-base font-medium text-[var(--sc-ink)]">
                         {card.title}
                       </p>
-                      <p className="text-[11px] text-[var(--sc-ink-soft)] sm:text-xs">{card.subtitle}</p>
+                      <p className="text-xs text-[var(--sc-ink-soft)]">{card.subtitle}</p>
                     </div>
-                  </div>
-
-                  {/* Back: Open Step Card */}
-                  <div
-                    style={{ backfaceVisibility: 'hidden', transform: 'rotateY(180deg)' }}
-                    className="absolute inset-0 flex flex-col justify-between overflow-hidden rounded-[16px] border-[1.5px] border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)] p-3 shadow-[var(--sc-card-shadow)] sm:p-4"
-                  >
+                  </>
+                ) : (
+                  <>
                     <div>
                       <div className="flex items-center justify-between">
-                        <div className="flex h-7 w-7 items-center justify-center rounded-[8px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-raised)] text-[var(--sc-accent)] sm:h-8 sm:w-8">
-                          <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+                        <div className="flex h-8 w-8 items-center justify-center rounded-[8px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-raised)] text-[var(--sc-accent)]">
+                          <Icon className="h-4 w-4" aria-hidden="true" />
                         </div>
-                        <span className="font-mono text-[11px] font-medium tracking-[0.08em] text-[var(--sc-accent)] sm:text-xs">
+                        <span className="font-mono text-xs font-medium tracking-[0.08em] text-[var(--sc-accent)]">
                           {card.step} / 04
                         </span>
                       </div>
-                      <h3 className="mt-2 font-display text-sm font-medium leading-tight text-[var(--sc-ink)] sm:mt-2.5 sm:text-base">
+                      <h3 className="mt-2 font-display text-base font-medium leading-tight text-[var(--sc-ink)]">
                         {card.title}
                       </h3>
-                      <p className="mt-0.5 text-[11px] leading-snug text-[var(--sc-ink-soft)] sm:text-xs">
+                      <p className="mt-0.5 text-xs leading-snug text-[var(--sc-ink-soft)]">
                         {card.subtitle}
                       </p>
                     </div>
 
-                    {/* Compact 1-row footer on phones (<640px) so cards never clip */}
-                    <div className="sm:hidden">
-                      {idx === 0 && (
-                        <div className="flex items-center justify-between rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-raised)] p-1 text-[10px]">
-                          <span className="rounded-[6px] bg-[var(--sc-accent)] px-2 py-0.5 font-medium text-[var(--sc-accent-ink)]">
-                            Student
-                          </span>
-                          <span className="px-2 py-0.5 text-[var(--sc-ink-soft)]">Instructor</span>
-                        </div>
-                      )}
-                      {idx === 1 && (
-                        <div className="rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-raised)] px-2 py-1.5">
-                          <div className="flex items-center justify-between text-[10px] text-[var(--sc-ink-soft)]">
-                            <span>3 tracks</span>
-                            <span className="font-mono font-medium text-[var(--sc-ink)]">68%</span>
-                          </div>
-                          <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--sc-hairline)]">
-                            <div className="h-full w-[68%] rounded-full bg-[var(--sc-accent)]" />
-                          </div>
-                        </div>
-                      )}
-                      {idx === 2 && (
-                        <div className="grid grid-cols-2 gap-1.5 text-center text-[10px] font-semibold text-white">
-                          <span className="rounded-[6px] bg-[#007dfe] py-1">GCash</span>
-                          <span className="rounded-[6px] bg-[#00b14f] py-1">Maya</span>
-                        </div>
-                      )}
-                      {idx === 3 && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onStartTrial();
-                          }}
-                          className="inline-flex h-7 w-full cursor-pointer items-center justify-center gap-1 rounded-[7px] bg-[var(--sc-accent)] px-2 text-[10px] font-medium text-[var(--sc-accent-ink)]"
-                        >
-                          <span>Start free trial</span>
-                          <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Full mini UI on >= sm (640px+) */}
-                    <div className="hidden sm:block">
+                    <div className="mt-3">
                       <StepMiniUi index={idx} onStartTrial={onStartTrial} />
                     </div>
-                  </div>
-                </motion.div>
+                  </>
+                )}
               </div>
             );
           })}
