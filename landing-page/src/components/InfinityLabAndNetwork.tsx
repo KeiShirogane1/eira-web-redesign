@@ -784,17 +784,17 @@ export function InfinityLabAndNetwork() {
       className="overflow-x-clip border-b border-[var(--sc-hairline)] bg-[var(--sc-surface)]/50 py-16 sm:py-20 lg:py-24"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        {/* Chapter 4 Header & Interactive 3D Depth Infinity Canvas */}
+        {/* Chapter 12 Header & Interactive 3D Depth Infinity Canvas */}
         <div data-sc-in className="max-w-2xl">
           <p className="font-mono text-xs uppercase tracking-[0.14em] text-[var(--sc-accent)]">
-            Chapter 04 · Live Labs &amp; National Network
+            12 / Live Labs &amp; National Network
           </p>
           <h2 className="mt-2 font-display text-2xl font-medium leading-tight tracking-tight text-[var(--sc-ink)] sm:text-3xl lg:text-4xl">
             Inside EIRA arenas, backed by 61 Philippine partners
           </h2>
           <p className="mt-3 text-sm leading-relaxed text-[var(--sc-ink-soft)] sm:text-base">
-            Explore real robotics build benches, competition tracks, and accredited training
-            cohorts recognized by CompTIA and PRC.
+            Step inside our real robotics build benches, competition tracks, and CompTIA- and
+            PRC-recognized training cohorts across the country.
           </p>
         </div>
 

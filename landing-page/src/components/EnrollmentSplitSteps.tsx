@@ -496,14 +496,14 @@ export function EnrollmentSplitSteps({
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="max-w-xl">
             <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--sc-accent)]">
-              02 / 04 · HOW IT WORKS
+              06 / How It Works
             </p>
             <h2 className="mt-1.5 font-display text-[clamp(1.65rem,3vw,2.5rem)] font-medium leading-[1.08] tracking-[-0.025em] text-[var(--sc-ink)]">
-              Get started in just 4 easy steps
+              Start your robotics journey in 4 simple steps
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-[var(--sc-ink-soft)]">
-              Create your account, open your dashboard, settle via GCash or Maya if needed, and
-              launch your first LMS module.
+              Create your free account, open your learner hub, pay conveniently via GCash or Maya
+              when enrolling, and start learning right away.
             </p>
           </div>
 
@@ -551,14 +551,14 @@ export function EnrollmentSplitSteps({
         className="mx-auto w-full max-w-2xl px-0 py-2 text-center sm:px-6"
       >
         <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--sc-accent)]">
-          02 / 04 · HOW IT WORKS
+          06 / How It Works
         </p>
         <h2 className="mt-1.5 font-display text-2xl font-medium leading-[1.1] tracking-[-0.025em] text-[var(--sc-ink)] sm:text-3xl">
-          Get started in just 4 easy steps
+          Start your robotics journey in 4 simple steps
         </h2>
         <p className="mx-auto mt-1.5 max-w-lg text-sm leading-relaxed text-[var(--sc-ink-soft)]">
-          Create your account, open your dashboard, settle via GCash or Maya, and launch your first
-          LMS module. Tap any card to flip.
+          Create your free account, open your learner hub, settle via GCash or Maya when enrolling,
+          and begin your first LMS module. Tap any card to preview.
         </p>
 
         <div className="mt-4 grid grid-cols-1 gap-3 text-left sm:grid-cols-2 sm:gap-3">
@@ -659,14 +659,14 @@ export function EnrollmentSplitSteps({
               <div className="flex flex-wrap items-end justify-between gap-3 lg:gap-6">
                 <div className="max-w-2xl">
                   <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--sc-accent)] lg:text-xs">
-                    04 / GET STARTED
+                    06 / How It Works
                   </p>
                   <h2 className="mt-1 font-display text-[clamp(1.5rem,5vw,2.75rem)] font-medium leading-[1.08] tracking-[-0.025em] text-[var(--sc-ink)]">
-                    Get started in just 4 easy steps
+                    Start your robotics journey in 4 simple steps
                   </h2>
                   <p className="mt-1.5 text-xs leading-relaxed text-[var(--sc-ink-soft)] sm:text-sm">
-                    Create your account, open your dashboard, settle via GCash or Maya if needed,
-                    and launch your first LMS module.
+                    Create your free account, open your learner hub, settle via GCash or Maya when
+                    enrolling, and launch your first LMS module.
                   </p>
                 </div>
 
@@ -708,14 +708,14 @@ export function EnrollmentSplitSteps({
       <div className="block">
         <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
           <p className="font-mono text-xs uppercase tracking-[0.14em] text-[var(--sc-accent)]">
-            04 / GET STARTED
+            06 / How It Works
           </p>
           <h2 className="mt-2 font-display text-[clamp(1.75rem,5vw,2.5rem)] font-medium leading-[1.1] tracking-[-0.025em] text-[var(--sc-ink)]">
-            Get started in just 4 easy steps
+            Start your robotics journey in 4 simple steps
           </h2>
           <p className="mt-3 max-w-xl text-sm leading-relaxed text-[var(--sc-ink-soft)] sm:text-base">
-            Create your account, open your dashboard, settle via GCash or Maya if needed, and
-            launch your first LMS module.
+            Create your free account, open your learner hub, settle via GCash or Maya when
+            enrolling, and launch your first LMS module.
           </p>
 
           <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2">

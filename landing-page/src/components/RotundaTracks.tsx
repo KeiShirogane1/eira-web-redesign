@@ -69,7 +69,6 @@ export function RotundaTracks({
 
   return (
     <section
-      id="tracks"
       data-sc-act="flow"
       className="cinematic-slide border-b border-[var(--sc-hairline)] bg-transparent py-16 sm:py-24"
     >
@@ -78,16 +77,16 @@ export function RotundaTracks({
         <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-2xl">
             <div className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--sc-accent)]">
-              <span>03 / Curriculum &amp; Tracks</span>
+              <span>09 / Curriculum &amp; Tracks</span>
               <span className="h-1 w-1 rounded-full bg-[var(--sc-hairline-strong)]" />
               <span className="text-[var(--sc-ink-muted)]">{activeTabMeta.shortNote}</span>
             </div>
             <h2 className="mt-2.5 font-display text-3xl font-medium tracking-[-0.03em] text-[var(--sc-ink)] sm:text-4xl lg:text-[2.6rem] lg:leading-[1.08]">
-              Four pathways to build and certify with EIRA
+              Four welcoming pathways to learn and get certified
             </h2>
             <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-[var(--sc-ink-soft)] sm:text-base">
-              Pick a track below, preview exam specs and syllabus details in the live dossier, and
-              enroll when ready.
+              Choose a pathway below, review exam details and syllabi in the live preview, and
+              enroll whenever you&apos;re ready.
             </p>
           </div>
 

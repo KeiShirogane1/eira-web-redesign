@@ -1093,15 +1093,15 @@ export function RoboticArmHero({
             {embedded ? (
               <>
                 <p className="mb-1 font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sc-accent)] sm:mb-1.5 sm:text-[11px]">
-                  01 / 04 · 5-Task Robotics Lab
+                  05 / Interactive 5-Task Robotics Lab
                 </p>
                 <h2 className="mx-auto max-w-xl font-display text-lg font-medium leading-[1.08] tracking-[-0.03em] text-[var(--sc-ink)] sm:text-2xl lg:mx-0 lg:max-w-none lg:text-[clamp(1.75rem,3.2vw,2.75rem)]">
-                  Turn curiosity into certified robotics skills
+                  Turn your curiosity into certified robotics skills
                 </h2>
               </>
             ) : (
               <h1 className="font-display text-[clamp(2.1rem,4.4vw,3.75rem)] font-medium leading-[1.05] tracking-[-0.03em] text-[var(--sc-ink)]">
-                Turn curiosity into certified robotics skills
+                Turn your curiosity into certified robotics skills
               </h1>
             )}
 
@@ -1112,8 +1112,8 @@ export function RoboticArmHero({
                   : 'mt-4 max-w-[30rem] text-[15px] leading-relaxed text-[var(--sc-ink-soft)] sm:mt-5 sm:text-base lg:text-lg'
               }
             >
-              Build embedded AI and hardware systems through structured labs, proctored
-              certifications, and national robotics competitions across the Philippines.
+              Try our interactive robotic arm workbench right now—wire live circuits, build
+              embedded AI hardware, and prepare for proctored certifications and national arenas.
             </p>
 
             <div

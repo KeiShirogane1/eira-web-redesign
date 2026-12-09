@@ -10,6 +10,7 @@ export interface UserSession {
 
 interface NavbarProps {
   darkMode: boolean;
+  activeSection?: string;
   onToggleDark: () => void;
   onScrollTo: (sectionId: string) => void;
   onReplayStory: () => void;
@@ -21,6 +22,7 @@ interface NavbarProps {
 
 export function Navbar({
   darkMode,
+  activeSection = 'hero',
   onToggleDark,
   onScrollTo,
   onReplayStory,
@@ -48,31 +50,38 @@ export function Navbar({
       className="fixed inset-x-0 top-0 z-40 h-16 w-full border-b border-[var(--sc-hairline)] bg-[var(--sc-canvas)]/82 backdrop-blur-md transition-colors duration-200"
     >
       <div className="mx-auto flex h-full max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
-        {/* Brand */}
+        {/* Brand — Elevated EIRA / Erovoutika Credit Lockup */}
         <button
           type="button"
           onClick={() => handleSection('hero')}
-          className="flex min-h-[44px] items-center gap-3 rounded-lg py-1 text-left transition-opacity duration-150 hover:opacity-90"
-          aria-label="EIRA Academy, back to top"
+          className="group flex min-h-[44px] items-center gap-2.5 rounded-xl py-1 pr-2 text-left transition-opacity duration-150 hover:opacity-95 sm:gap-3"
+          aria-label="Erovoutika International Robotics Academy, back to top"
         >
-          {!logoError ? (
-            <img
-              src={
-                darkMode
-                  ? 'https://eira.erovoutika.ph/eiraLogoWhite.png'
-                  : 'https://eira.erovoutika.ph/eiralogo.png'
-              }
-              alt="EIRA Academy"
-              onError={() => setLogoError(true)}
-              className="h-7 w-auto object-contain"
-            />
-          ) : (
-            <span className="font-display text-lg font-medium tracking-tight text-[var(--sc-ink)]">
-              EIRA
+          <span className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)]/90 px-2 shadow-xs transition-colors duration-150 group-hover:border-[var(--sc-accent)]/60 sm:h-10 sm:px-2.5">
+            {!logoError ? (
+              <img
+                src={
+                  darkMode
+                    ? 'https://eira.erovoutika.ph/eiraLogoWhite.png'
+                    : 'https://eira.erovoutika.ph/eiralogo.png'
+                }
+                alt="EIRA — Erovoutika International Robotics Academy"
+                onError={() => setLogoError(true)}
+                className="h-6 w-auto object-contain sm:h-7"
+              />
+            ) : (
+              <span className="font-display text-base font-semibold tracking-tight text-[var(--sc-ink)]">
+                EIRA
+              </span>
+            )}
+          </span>
+          <span className="flex flex-col leading-none">
+            <span className="font-display text-xs font-semibold tracking-tight text-[var(--sc-ink)] sm:text-sm">
+              Erovoutika <span className="hidden sm:inline">International Academy</span>
             </span>
-          )}
-          <span className="hidden border-l border-[var(--sc-hairline-strong)] pl-3 text-xs text-[var(--sc-ink-muted)] sm:inline-block">
-            Erovoutika Academy
+            <span className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.12em] text-[var(--sc-accent)] sm:text-[10px]">
+              Robotics &amp; Automation Solutions
+            </span>
           </span>
         </button>
 
@@ -81,35 +90,62 @@ export function Navbar({
           <button
             type="button"
             onClick={handleReplayStory}
-            className="inline-flex h-9 items-center rounded-lg px-3 text-sm whitespace-nowrap text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)]"
+            className="inline-flex h-9 cursor-pointer items-center rounded-lg px-3 text-sm whitespace-nowrap text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)]"
           >
-            Story
+            3D Story
           </button>
           <button
             type="button"
-            onClick={() => handleSection('story')}
-            className="inline-flex h-9 items-center rounded-lg px-3 text-sm whitespace-nowrap text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)]"
+            onClick={() => handleSection('fleet')}
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-3 text-sm whitespace-nowrap transition-colors duration-150 ${
+              activeSection === 'fleet' || activeSection === 'lab'
+                ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
+                : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
+            }`}
           >
-            How it works
+            Robots &amp; Labs
           </button>
           <button
             type="button"
-            onClick={() => handleSection('tracks')}
-            className="inline-flex h-9 items-center rounded-lg px-3 text-sm whitespace-nowrap text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)]"
+            onClick={() => handleSection('how-it-works')}
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-3 text-sm whitespace-nowrap transition-colors duration-150 ${
+              activeSection === 'how-it-works'
+                ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
+                : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
+            }`}
           >
-            Certifications
+            How It Works
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSection('catalog')}
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-3 text-sm whitespace-nowrap transition-colors duration-150 ${
+              activeSection === 'catalog' || activeSection === 'credentials'
+                ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
+                : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
+            }`}
+          >
+            Programs
           </button>
           <button
             type="button"
             onClick={() => handleSection('partners')}
-            className="inline-flex h-9 items-center rounded-lg px-3 text-sm whitespace-nowrap text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)]"
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-3 text-sm whitespace-nowrap transition-colors duration-150 ${
+              activeSection === 'partners' || activeSection === 'ecosystem' || activeSection === 'community'
+                ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
+                : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
+            }`}
           >
             Network
           </button>
           <button
             type="button"
             onClick={() => handleSection('contact')}
-            className="inline-flex h-9 items-center rounded-lg px-3 text-sm whitespace-nowrap text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)]"
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-3 text-sm whitespace-nowrap transition-colors duration-150 ${
+              activeSection === 'contact'
+                ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
+                : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
+            }`}
           >
             Contact
           </button>
@@ -203,21 +239,28 @@ export function Navbar({
               onClick={handleReplayStory}
               className="flex min-h-[44px] items-center rounded-lg px-3 text-left text-sm text-[var(--sc-ink)] hover:bg-[var(--sc-raised)]"
             >
-              Story
+              3D Story
             </button>
             <button
               type="button"
-              onClick={() => handleSection('story')}
+              onClick={() => handleSection('fleet')}
               className="flex min-h-[44px] items-center rounded-lg px-3 text-left text-sm text-[var(--sc-ink)] hover:bg-[var(--sc-raised)]"
             >
-              How it works
+              Robots &amp; Labs
             </button>
             <button
               type="button"
-              onClick={() => handleSection('tracks')}
+              onClick={() => handleSection('how-it-works')}
               className="flex min-h-[44px] items-center rounded-lg px-3 text-left text-sm text-[var(--sc-ink)] hover:bg-[var(--sc-raised)]"
             >
-              Certifications
+              How It Works
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSection('catalog')}
+              className="flex min-h-[44px] items-center rounded-lg px-3 text-left text-sm text-[var(--sc-ink)] hover:bg-[var(--sc-raised)]"
+            >
+              Programs &amp; Certifications
             </button>
             <button
               type="button"

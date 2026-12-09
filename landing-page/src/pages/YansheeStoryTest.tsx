@@ -43,9 +43,9 @@ const LIGHT_BG = '#f5f7fb';
 const SLIDES: StorySlide[] = [
   {
     num: '01',
-    chapter: 'Vision',
-    title: 'Where curiosity becomes engineering',
-    body: 'Erovoutika International Academy trains learners across the Philippines in robotics, embedded AI, and real hardware.',
+    chapter: 'Welcome',
+    title: 'Welcome to Erovoutika International Academy',
+    body: 'Where curiosity grows into real-world robotics engineering. Join learners across the Philippines building autonomous machines, embedded AI, and hands-on hardware.',
     camPos: [0, 1.25, 1.16],
     lookAt: [0, 1.25, 0],
     robotYaw: 0,
@@ -60,9 +60,9 @@ const SLIDES: StorySlide[] = [
   },
   {
     num: '02',
-    chapter: 'Computer vision',
+    chapter: 'Computer Vision',
     title: 'See, sense, and decide in real time',
-    body: 'Build vision and voice pipelines directly on programmable humanoid hardware using Python and ROS.',
+    body: 'Learn to build vision and voice pipelines directly on programmable humanoid robots with Python, ROS, and guided mentor support.',
     camPos: [-0.62, 0.92, 2.78],
     lookAt: [-0.52, 0.88, 0],
     robotYaw: -0.22,
@@ -77,9 +77,9 @@ const SLIDES: StorySlide[] = [
   },
   {
     num: '03',
-    chapter: 'Precision kinematics',
-    title: 'Built on real hardware, not slides',
-    body: 'Every track pairs structured theory with hands-on servo actuation, sensor calibration, and live circuit labs.',
+    chapter: 'Hands-On Hardware',
+    title: 'Learn on real hardware, not just slides',
+    body: 'Every program pairs clear fundamentals with real servo actuation, sensor calibration, and live circuit labs designed for beginners and builders alike.',
     camPos: [0.64, 0.56, 2.38],
     lookAt: [0.54, 0.54, 0],
     robotYaw: 0.24,
@@ -94,9 +94,9 @@ const SLIDES: StorySlide[] = [
   },
   {
     num: '04',
-    chapter: 'Microcredentials',
-    title: 'Verified skills employers trust',
-    body: 'Pass timed, focus-monitored exams to earn QR-verifiable certificates aligned with CompTIA and PRC cohorts.',
+    chapter: 'Verified Credentials',
+    title: 'Earn skills that schools and employers trust',
+    body: 'Complete structured assessments to earn QR-verifiable certificates aligned with CompTIA and PRC-accredited cohorts.',
     camPos: [-0.62, 0.22, 2.38],
     lookAt: [-0.52, 0.2, 0],
     robotYaw: -0.24,
@@ -111,9 +111,9 @@ const SLIDES: StorySlide[] = [
   },
   {
     num: '05',
-    chapter: 'National arenas',
-    title: 'Compete at Robolutions, ERamps & CRABS',
-    body: 'Step onto national and international competition mats with autonomous builds engineered in EIRA cohorts.',
+    chapter: 'National Arenas',
+    title: 'Compete together at Robolutions, ERamps & CRABS',
+    body: 'Bring your team onto national and international competition mats with autonomous robots engineered inside EIRA cohorts.',
     camPos: [0.62, -0.1, 2.48],
     lookAt: [0.52, -0.12, 0],
     robotYaw: 0.2,
@@ -128,9 +128,9 @@ const SLIDES: StorySlide[] = [
   },
   {
     num: '06',
-    chapter: 'Nationwide ecosystem',
+    chapter: 'Nationwide Community',
     title: '56,000+ learners. 61 Philippine partners.',
-    body: 'Universities, schools, and industry leaders powering robotics education from Luzon to Mindanao.',
+    body: 'Join a welcoming community of universities, schools, instructors, and industry leaders advancing robotics from Luzon to Mindanao.',
     camPos: [-0.58, -0.68, 2.58],
     lookAt: [-0.48, -0.7, 0],
     robotYaw: -0.12,
@@ -145,9 +145,9 @@ const SLIDES: StorySlide[] = [
   },
   {
     num: '07',
-    chapter: 'Eye to eye',
-    title: 'Ready when you are',
-    body: 'Step into the lab with EIRA.',
+    chapter: 'Welcome In',
+    title: 'We are ready when you are',
+    body: 'Step into Erovoutika International Academy and start building with us.',
     camPos: [0, 1.275, 0.78],
     lookAt: [0, 1.275, 0],
     robotYaw: 0,
@@ -2396,21 +2396,46 @@ export function YansheeStoryTest({
           className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-3 px-4 pb-5 pt-3.5 sm:px-10 sm:pb-6 sm:pt-5"
         >
           <div className="pointer-events-auto flex items-center gap-3">
-            <img
-              src={
-                isLight
-                  ? 'https://eira.erovoutika.ph/eiralogo.png'
-                  : 'https://eira.erovoutika.ph/eiraLogoWhite.png'
-              }
-              alt="EIRA Academy"
-              className="h-6 w-auto object-contain sm:h-7"
-            />
             <span
-              style={{ color: mutedInk }}
-              className="hidden font-mono text-xs tracking-tight sm:inline"
+              style={{
+                backgroundColor: isLight
+                  ? 'rgba(255, 255, 255, 0.85)'
+                  : 'rgba(15, 23, 42, 0.72)',
+                borderColor: isLight
+                  ? 'rgba(11, 19, 36, 0.14)'
+                  : 'rgba(248, 250, 252, 0.18)',
+              }}
+              className="inline-flex h-10 items-center justify-center rounded-xl border px-2.5 backdrop-blur-md"
             >
-              Yanshee · Interactive Story
+              <img
+                src={
+                  isLight
+                    ? 'https://eira.erovoutika.ph/eiralogo.png'
+                    : 'https://eira.erovoutika.ph/eiraLogoWhite.png'
+                }
+                alt="EIRA — Erovoutika International Robotics Academy"
+                className="h-6 w-auto object-contain sm:h-7"
+              />
             </span>
+            <div className="flex flex-col leading-none">
+              <span
+                style={{
+                  color: primaryInk,
+                  textShadow: isLight
+                    ? '0 1px 10px rgba(255,255,255,0.85)'
+                    : '0 2px 12px rgba(4,8,18,0.85)',
+                }}
+                className="font-display text-xs font-semibold tracking-tight sm:text-sm"
+              >
+                Erovoutika <span className="hidden sm:inline">International Academy</span>
+              </span>
+              <span
+                style={{ color: accentColor }}
+                className="mt-0.5 font-mono text-[9px] font-medium uppercase tracking-[0.14em] sm:text-[10px]"
+              >
+                Robotics &amp; Automation Solutions
+              </span>
+            </div>
           </div>
 
           <div className="pointer-events-auto flex items-center gap-2.5 sm:gap-3.5">
@@ -2854,19 +2879,19 @@ export function YansheeStoryTest({
                       }}
                       className="inline-flex cursor-pointer items-center gap-2 rounded-full text-sm font-semibold tracking-tight transition-[transform,opacity] duration-150 hover:-translate-y-0.5 hover:opacity-95 active:scale-95 sm:text-base"
                     >
-                      <span>Enter EIRA</span>
+                      <span>Enter EIRA Academy</span>
                       <ArrowUpRight className="h-4 w-4 shrink-0" />
                     </button>
                     <span
                       style={{
-                        color: isLight ? 'rgba(11, 19, 36, 0.78)' : 'rgba(248, 250, 252, 0.74)',
+                        color: isLight ? 'rgba(11, 19, 36, 0.82)' : 'rgba(248, 250, 252, 0.82)',
                         textShadow: isLight
                           ? '0 1px 10px rgba(255, 255, 255, 0.85)'
                           : '0 2px 12px rgba(0, 0, 0, 0.85)',
                       }}
                       className="font-mono text-[10px] uppercase tracking-[0.16em]"
                     >
-                      Erovoutika International Robotics Academy
+                      Erovoutika International Robotics Academy · Welcome
                     </span>
                   </motion.div>
                 </div>

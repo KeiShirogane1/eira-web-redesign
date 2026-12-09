@@ -24,8 +24,24 @@ const TopoBackground = lazy(() =>
   import('./components/kokonutui/topo-background'),
 );
 
-const SMOOTH_SCROLL_DURATION_MS = 540;
+const SMOOTH_SCROLL_DURATION_MS = 620;
 const NAVBAR_OFFSET_PX = 64;
+
+const LANDING_SECTIONS = [
+  { id: 'hero', label: 'Home' },
+  { id: 'story', label: 'Mission' },
+  { id: 'pillars', label: 'Pillars' },
+  { id: 'fleet', label: '3D Fleet' },
+  { id: 'lab', label: 'Robotics Lab' },
+  { id: 'how-it-works', label: 'How It Works' },
+  { id: 'arenas', label: 'Arenas' },
+  { id: 'credentials', label: 'Accreditations' },
+  { id: 'catalog', label: 'Programs' },
+  { id: 'ecosystem', label: 'Ecosystem' },
+  { id: 'community', label: 'Community' },
+  { id: 'partners', label: 'Network' },
+  { id: 'contact', label: 'Contact' },
+] as const;
 
 function getInitialStage(): 'story' | 'landing' {
   if (typeof window === 'undefined') return 'story';
@@ -65,6 +81,7 @@ export default function App() {
 
   const [user, setUser] = useState<UserSession | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<string>('hero');
 
   useEffect(() => {
     const root = document.documentElement;
@@ -159,6 +176,42 @@ export default function App() {
     scrollAnimRafRef.current = window.requestAnimationFrame(step);
   };
 
+  // Track active landing section accurately for navbar & slide-rail highlight
+  useEffect(() => {
+    if (stage !== 'landing') return;
+    let rafId = 0;
+
+    const updateActiveSection = () => {
+      rafId = 0;
+      const probeY = window.scrollY + NAVBAR_OFFSET_PX + Math.min(180, window.innerHeight * 0.24);
+      let current: string = LANDING_SECTIONS[0].id;
+      for (const sec of LANDING_SECTIONS) {
+        const el = document.getElementById(sec.id);
+        if (!el) continue;
+        const top = el.getBoundingClientRect().top + window.scrollY;
+        if (top <= probeY) {
+          current = sec.id;
+        }
+      }
+      setActiveSection((prev) => (prev === current ? prev : current));
+    };
+
+    const onScroll = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(updateActiveSection);
+      }
+    };
+
+    updateActiveSection();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [stage]);
+
   const scrollTo = (id: string) => {
     if (id === 'hero') {
       smoothScrollTo(0);
@@ -166,8 +219,7 @@ export default function App() {
     }
     const el = document.getElementById(id);
     if (!el) return;
-    const offset = id === 'story' ? 0 : NAVBAR_OFFSET_PX;
-    const targetY = Math.round(el.getBoundingClientRect().top + window.scrollY - offset);
+    const targetY = Math.round(el.getBoundingClientRect().top + window.scrollY - NAVBAR_OFFSET_PX);
     smoothScrollTo(targetY);
   };
 
@@ -306,6 +358,7 @@ export default function App() {
 
             <Navbar
               darkMode={darkMode}
+              activeSection={activeSection}
               onToggleDark={() => setDarkMode((d) => !d)}
               onScrollTo={scrollTo}
               onReplayStory={handleReplayStory}
@@ -317,6 +370,43 @@ export default function App() {
               }}
               user={user}
             />
+
+            {/* Subtle right-edge section rail on wide desktop for coordinated slide navigation */}
+            <nav
+              aria-label="Page sections"
+              className="fixed right-3 top-1/2 z-30 hidden -translate-y-1/2 flex-col items-end gap-1 xl:flex"
+            >
+              {LANDING_SECTIONS.map((sec) => {
+                const isActive = activeSection === sec.id;
+                return (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    onClick={() => scrollTo(sec.id)}
+                    aria-label={`Jump to ${sec.label}`}
+                    aria-current={isActive ? 'true' : undefined}
+                    className="group flex h-6 cursor-pointer items-center justify-end gap-2 px-1"
+                  >
+                    <span
+                      className={`rounded bg-[var(--sc-surface)]/90 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--sc-ink)] shadow-xs backdrop-blur-sm transition-opacity duration-150 ${
+                        isActive
+                          ? 'opacity-100 text-[var(--sc-accent)]'
+                          : 'pointer-events-none opacity-0 group-hover:opacity-100'
+                      }`}
+                    >
+                      {sec.label}
+                    </span>
+                    <span
+                      className={`block h-[2px] rounded-full transition-[width,background-color] duration-200 ${
+                        isActive
+                          ? 'w-5 bg-[var(--sc-accent)]'
+                          : 'w-2 bg-[var(--sc-ink-muted)]/45 group-hover:w-3.5 group-hover:bg-[var(--sc-ink-soft)]'
+                      }`}
+                    />
+                  </button>
+                );
+              })}
+            </nav>
 
             {/* AI support chat (OpenRouter via server-side proxy + on-device TF-IDF retrieval) */}
             <Suspense fallback={null}>

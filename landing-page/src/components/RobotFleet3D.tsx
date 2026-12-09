@@ -399,10 +399,10 @@ export function RobotFleet3D({ darkMode }: RobotFleet3DProps) {
     <div ref={hostRef} className="mx-auto w-full max-w-6xl">
       <div className="text-center lg:text-left">
         <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#F05A1A]">
-          04 / Hardware Fleet · Interactive 3D Models
+          04 / Erovoutika Hardware Fleet · Interactive 3D
         </p>
         <h2 className="mt-2 font-display text-2xl font-medium tracking-tight sm:text-4xl">
-          Inspect our competition &amp; training robots
+          Meet the robots you&apos;ll build and compete with
         </h2>
       </div>
 

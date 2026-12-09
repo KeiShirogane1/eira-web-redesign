@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Check, ChevronDown, Copy, ExternalLink, Mail, MapPin, Phone, Send } from 'lucide-react';
 import { CONTACT_TOPICS, type LegalDocKey, type ProgramTab } from '../data/eiraData';
+import { ScrollReveal } from './ScrollReveal';
 
 export interface JoinContactFooterProps {
   selectedTopic: string;
@@ -191,18 +192,19 @@ export function JoinContactFooter({
             </svg>
 
             {/* Foreground Content */}
-            <div className="relative z-10 flex flex-col items-start justify-between gap-8 lg:flex-row lg:items-center">
+            <ScrollReveal y={18} className="relative z-10 flex flex-col items-start justify-between gap-8 lg:flex-row lg:items-center">
               <div className="max-w-2xl">
                 <span className="inline-flex items-center gap-2 rounded-full border border-[#60a5fa]/35 bg-[#1d4ed8]/25 px-3 py-1 font-mono text-[11px] uppercase tracking-[0.16em] text-[#dbeafe] tabular-nums">
                   <span className="h-1.5 w-1.5 rounded-full bg-[#f97316]" />
-                  05 / Join EIRA
+                  Join Erovoutika International Academy
                 </span>
                 <h2 className="mt-4 font-display text-3xl font-medium tracking-tight text-white sm:text-4xl">
-                  Ready to step onto the competition floor
+                  Ready to step onto the competition floor with us?
                 </h2>
                 <p className="mt-3 text-base leading-relaxed text-[#cbd8ee]">
-                  Create your account to start with AI Robotics &amp; Electronics Level II or
-                  register for the next eROBOLUTION qualifying round.
+                  Create your free account today to begin AI Robotics &amp; Electronics Level II,
+                  explore hands-on labs, or register your team for the next eROBOLUTION qualifying
+                  round.
                 </p>
               </div>
 
@@ -211,19 +213,19 @@ export function JoinContactFooter({
                   type="button"
                   data-sc-magnet="0.22"
                   onClick={onStartTrial}
-                  className="inline-flex h-11 min-h-[44px] w-full items-center justify-center rounded-[10px] bg-[#ea580c] px-6 text-sm font-medium text-white shadow-[0_10px_24px_-8px_rgba(234,88,12,0.65)] transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#f97316] active:translate-y-0 sm:w-auto"
+                  className="inline-flex h-11 min-h-[44px] w-full cursor-pointer items-center justify-center rounded-[10px] bg-[#ea580c] px-6 text-sm font-medium text-white shadow-[0_10px_24px_-8px_rgba(234,88,12,0.65)] transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#f97316] active:translate-y-0 sm:w-auto"
                 >
-                  Start free trial
+                  Join Free Trial
                 </button>
                 <button
                   type="button"
                   onClick={() => onScrollTo('contact')}
-                  className="inline-flex h-11 min-h-[44px] w-full items-center justify-center rounded-[10px] border border-white/80 bg-white px-5 text-sm font-medium text-[#0c1e42] shadow-[0_10px_24px_-12px_rgba(11,29,66,0.45)] transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#eff6ff] active:translate-y-0 sm:w-auto"
+                  className="inline-flex h-11 min-h-[44px] w-full cursor-pointer items-center justify-center rounded-[10px] border border-white/80 bg-white px-5 text-sm font-medium text-[#0c1e42] shadow-[0_10px_24px_-12px_rgba(11,29,66,0.45)] transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#eff6ff] active:translate-y-0 sm:w-auto"
                 >
-                  Contact our team
+                  Contact Our Team
                 </button>
               </div>
-            </div>
+            </ScrollReveal>
           </div>
         </div>
       </section>
@@ -241,14 +243,18 @@ export function JoinContactFooter({
             className="grid grid-cols-1 gap-8 lg:grid-cols-12"
           >
             {/* Left Office & Direct Contact Card */}
-            <div className="flex flex-col justify-between rounded-[16px] border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] p-6 sm:p-8 lg:col-span-5">
+            <ScrollReveal y={18} className="flex flex-col justify-between rounded-[16px] border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] p-6 sm:p-8 lg:col-span-5">
               <div>
-                <h2 className="font-display text-3xl font-medium tracking-tight text-[var(--sc-ink)]">
-                  Talk with the EIRA team
+                <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--sc-accent)]">
+                  13 / Connect With Us
+                </p>
+                <h2 className="mt-2 font-display text-3xl font-medium tracking-tight text-[var(--sc-ink)]">
+                  We&apos;d love to hear from you
                 </h2>
                 <p className="mt-3 text-sm leading-relaxed text-[var(--sc-ink-soft)]">
                   Reach our Makati engineering and academic team for course guidance, school
-                  partnerships, or competition inquiries.
+                  partnerships, or robotics competition inquiries. We&apos;re here to help you get
+                  started.
                 </p>
 
                 <div className="mt-8 space-y-5 text-sm">
@@ -334,10 +340,10 @@ export function JoinContactFooter({
                 <span className="h-2 w-2 rounded-full bg-[#3fa876]" />
                 Available Monday to Saturday during business hours
               </div>
-            </div>
+            </ScrollReveal>
 
             {/* Right Contact Form */}
-            <div className="rounded-[16px] border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] p-6 sm:p-8 lg:col-span-7">
+            <ScrollReveal delay={0.1} y={18} className="rounded-[16px] border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] p-6 sm:p-8 lg:col-span-7">
               <h3 className="font-display text-xl font-medium text-[var(--sc-ink)]">
                 Send a message
               </h3>
@@ -489,7 +495,7 @@ export function JoinContactFooter({
                   </button>
                 </form>
               )}
-            </div>
+            </ScrollReveal>
           </div>
         </div>
       </section>
@@ -499,22 +505,39 @@ export function JoinContactFooter({
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 gap-10 md:grid-cols-12">
             <div className="md:col-span-4">
-              <img
-                src={
-                  darkMode
-                    ? 'https://eira.erovoutika.ph/eiraLogoWhite.png'
-                    : 'https://eira.erovoutika.ph/eiralogo.png'
-                }
-                alt="EIRA Academy"
-                className="h-7 w-auto object-contain"
-              />
+              <div className="flex items-center gap-3">
+                <span className="inline-flex h-11 shrink-0 items-center justify-center rounded-xl border border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)] px-3 shadow-xs">
+                  <img
+                    src={
+                      darkMode
+                        ? 'https://eira.erovoutika.ph/eiraLogoWhite.png'
+                        : 'https://eira.erovoutika.ph/eiralogo.png'
+                    }
+                    alt="EIRA — Erovoutika International Robotics Academy"
+                    className="h-7 w-auto object-contain"
+                  />
+                </span>
+                <div className="flex flex-col leading-tight">
+                  <span className="font-display text-sm font-semibold tracking-tight text-[var(--sc-ink)]">
+                    Erovoutika International Academy
+                  </span>
+                  <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--sc-accent)]">
+                    Erovoutika Robotics &amp; Automation
+                  </span>
+                </div>
+              </div>
               <p className="mt-4 max-w-xs text-sm leading-relaxed text-[var(--sc-ink-muted)]">
-                Erovoutika International Academy: microcredentials, hands-on robotics labs, and
-                national STEM competitions.
+                Empowering Filipino learners, educators, and schools through accredited
+                microcredentials, hands-on robotics labs, and national STEM competitions.
               </p>
-              <p className="mt-3 text-xs text-[var(--sc-ink-soft)]">
-                CompTIA Authorized Training Center
-              </p>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <span className="rounded-md border border-[var(--sc-hairline)] bg-[var(--sc-surface)] px-2.5 py-1 font-mono text-[10px] text-[var(--sc-ink-soft)]">
+                  CompTIA Authorized Partner
+                </span>
+                <span className="rounded-md border border-[var(--sc-hairline)] bg-[var(--sc-surface)] px-2.5 py-1 font-mono text-[10px] text-[var(--sc-ink-soft)]">
+                  PRC CPD ECE-2022-014
+                </span>
+              </div>
             </div>
 
             <div className="md:col-span-2">
@@ -559,10 +582,10 @@ export function JoinContactFooter({
                 <li>
                   <button
                     type="button"
-                    onClick={() => onScrollTo('story')}
+                    onClick={() => onScrollTo('how-it-works')}
                     className="inline-flex min-h-[44px] items-center transition-colors duration-150 hover:text-[var(--sc-ink)] sm:min-h-0"
                   >
-                    How it works
+                    How It Works
                   </button>
                 </li>
               </ul>
@@ -638,7 +661,10 @@ export function JoinContactFooter({
           </div>
 
           <div className="mt-12 flex flex-col items-start justify-between gap-4 border-t border-[var(--sc-hairline)] pt-6 text-xs text-[var(--sc-ink-muted)] sm:flex-row sm:items-center">
-            <p>© 2026 Erovoutika International Academy. All rights reserved.</p>
+            <p>
+              © 2026 Erovoutika International Robotics Academy (EIRA) · Powered by Erovoutika
+              Robotics &amp; Automation Solutions. All rights reserved.
+            </p>
             <div className="flex flex-wrap gap-x-5 gap-y-1">
               <button
                 type="button"
