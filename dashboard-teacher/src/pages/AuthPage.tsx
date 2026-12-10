@@ -43,7 +43,7 @@ export function AuthPage() {
         <EiraLogo />
         <div className="flex items-center gap-2 sm:gap-3">
           <a
-            href={import.meta.env.DEV ? 'http://localhost:5173/' : '../'}
+            href={import.meta.env.DEV ? 'http://localhost:5173/?entered=1' : '../?entered=1'}
             className="rounded-lg border border-[var(--eira-hairline)] px-2.5 py-1.5 text-xs font-medium text-[var(--eira-ink-soft)] hover:bg-[var(--eira-raised)] hover:text-[var(--eira-ink)]"
           >
             Landing
