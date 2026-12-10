@@ -15,6 +15,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Receipt,
   School,
   Search,
   Sun,
@@ -73,6 +74,12 @@ const TEACHER_NAV: NavItem[] = [
     icon: Building2,
     matchPrefixes: ['/app/teacher/organization'],
   },
+  {
+    label: 'Payments',
+    to: '/app/teacher/payments',
+    icon: Receipt,
+    matchPrefixes: ['/app/teacher/payments'],
+  },
 ];
 
 function getRouteMeta(pathname: string): { title: string; crumbs: { label: string; to?: string }[] } {
@@ -94,6 +101,7 @@ function getRouteMeta(pathname: string): { title: string; crumbs: { label: strin
   if (pathname === '/app/teacher/certificates') return { title: 'Certificates', crumbs: [{ label: 'Certificates' }] };
   if (pathname === '/app/teacher/profile') return { title: 'Profile', crumbs: [{ label: 'Profile' }] };
   if (pathname === '/app/teacher/organization') return { title: 'Organization', crumbs: [{ label: 'Organization' }] };
+  if (pathname === '/app/teacher/payments') return { title: 'Payment Verification', crumbs: [{ label: 'Payments' }] };
   if (pathname === '/app/notifications') return { title: 'Notifications', crumbs: [{ label: 'Notifications' }] };
   return { title: 'Teacher Portal', crumbs: [{ label: 'Dashboard' }] };
 }

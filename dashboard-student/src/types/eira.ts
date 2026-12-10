@@ -163,6 +163,28 @@ export interface NotificationItem {
   actionLabel?: string;
 }
 
+export type PaymentMethod = 'gcash_qr' | 'maya_qr' | 'bank_qr' | 'manual_transfer';
+
+export interface PaymentOrder {
+  id: string;
+  referenceCode: string;
+  courseId: string;
+  courseTitle: string;
+  amount: number;
+  method: PaymentMethod;
+  channelUsed: 'qr_gateway' | 'manual_fallback';
+  senderName: string;
+  transactionRef: string;
+  receiptDataUrl: string;
+  receiptFileName: string;
+  studentName: string;
+  studentEmail: string;
+  status: 'pending_verification' | 'confirmed' | 'rejected';
+  submittedAt: string;
+  confirmedAt?: string;
+  note?: string;
+}
+
 export interface StudentPortalState {
   profile: StudentProfile;
   classrooms: ClassroomMembership[];
@@ -173,4 +195,5 @@ export interface StudentPortalState {
   certificates: EarnedCertificate[];
   notifications: NotificationItem[];
   activityDates: string[];
+  paymentOrders: PaymentOrder[];
 }

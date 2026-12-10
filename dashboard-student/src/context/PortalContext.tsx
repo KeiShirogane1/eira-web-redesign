@@ -9,6 +9,8 @@ import {
 import type {
   ClassroomMembership,
   ExamResultRecord,
+  PaymentMethod,
+  PaymentOrder,
   StudentPortalState,
   StudentProfile,
   ThemeMode,
@@ -24,6 +26,14 @@ const SESSION_KEY = 'eira_student_session_uid_v1';
 const CUSTOM_USERS_KEY = 'eira_student_custom_users_v1';
 const STATE_PREFIX = 'eira_student_state_v1_';
 const THEME_KEY = 'eira_student_theme_v1';
+export const SHARED_PAYMENTS_KEY = 'eira_shared_payment_orders_v1';
+
+export interface CheckoutTarget {
+  courseId: string;
+  courseTitle: string;
+  amount: number;
+  catalogCourseId?: string;
+}
 
 export const SEEDED_MOCK_USERS: MockUserAccount[] = mockUsersRaw as MockUserAccount[];
 
@@ -51,6 +61,21 @@ interface PortalContextValue {
   markAllNotificationsRead: () => void;
   updateProfileName: (fullName: string) => void;
   resetDemoState: () => void;
+  checkoutTarget: CheckoutTarget | null;
+  openCheckout: (target: CheckoutTarget) => void;
+  closeCheckout: () => void;
+  submitPaymentReceipt: (input: {
+    courseId: string;
+    courseTitle: string;
+    amount: number;
+    method: PaymentMethod;
+    channelUsed: 'qr_gateway' | 'manual_fallback';
+    senderName: string;
+    transactionRef: string;
+    receiptDataUrl: string;
+    receiptFileName: string;
+  }) => PaymentOrder;
+  confirmPaymentOrder: (orderId: string) => void;
 }
 
 const PortalContext = createContext<PortalContextValue | null>(null);
@@ -185,6 +210,7 @@ function buildPresetState(user: MockUserAccount): StudentPortalState {
       daysAgoIso(14),
       daysAgoIso(18),
     ],
+    paymentOrders: [],
   };
 }
 
@@ -261,6 +287,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<ThemeMode>(loadTheme);
   const [toast, setToast] = useState<string | null>(null);
   const [joinClassroomModalOpen, setJoinClassroomModalOpen] = useState(false);
+  const [checkoutTarget, setCheckoutTarget] = useState<CheckoutTarget | null>(null);
 
   // Sync theme
   useEffect(() => {
@@ -295,6 +322,85 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       // ignore
     }
   }, [sessionUserId, state]);
+
+  // Listen for cross-tab manual confirmations from Teacher/Verifier portal on same origin (GitHub Pages)
+  useEffect(() => {
+    const syncSharedOrders = () => {
+      try {
+        const raw = localStorage.getItem(SHARED_PAYMENTS_KEY);
+        if (!raw) return;
+        const shared = JSON.parse(raw) as PaymentOrder[];
+        if (!Array.isArray(shared)) return;
+
+        setState((prev) => {
+          let changed = false;
+          const nextOrders = prev.paymentOrders.map((localOrder) => {
+            const match = shared.find((s) => s.id === localOrder.id);
+            if (match && match.status !== localOrder.status) {
+              changed = true;
+              return match;
+            }
+            return localOrder;
+          });
+          if (!changed) return prev;
+
+          const newlyConfirmed = nextOrders.filter(
+            (o) =>
+              o.status === 'confirmed' &&
+              prev.paymentOrders.some((p) => p.id === o.id && p.status !== 'confirmed')
+          );
+
+          let nextEnrollments = [...prev.enrollments];
+          let nextNotifs = [...prev.notifications];
+          for (const ord of newlyConfirmed) {
+            const catCourse =
+              COURSE_CATALOG.find((c) => c.id === ord.courseId) ??
+              COURSE_CATALOG.find((c) => c.title.toLowerCase() === ord.courseTitle.toLowerCase());
+            const enrollId = catCourse?.id ?? ord.courseId;
+            if (!nextEnrollments.some((e) => e.courseId === enrollId)) {
+              const now = new Date().toISOString();
+              nextEnrollments = [
+                {
+                  courseId: enrollId,
+                  enrolledAt: now,
+                  completedLessons: 1,
+                  totalLessons: catCourse?.lessonsCount ?? 12,
+                  status: 'in_progress',
+                  lastAccessedAt: now,
+                },
+                ...nextEnrollments,
+              ];
+            }
+            nextNotifs = [
+              {
+                id: `notif-pay-conf-${ord.id}`,
+                category: 'classroom',
+                title: `Payment confirmed — ${ord.courseTitle}`,
+                detail: `Receipt ${ord.referenceCode} verified by Erovoutika. Course access is now unlocked.`,
+                createdAt: new Date().toISOString(),
+                read: false,
+                actionPath: '/app/student/classroom',
+                actionLabel: 'Open course',
+              },
+              ...nextNotifs,
+            ];
+          }
+
+          return {
+            ...prev,
+            paymentOrders: nextOrders,
+            enrollments: nextEnrollments,
+            notifications: nextNotifs,
+          };
+        });
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener('storage', syncSharedOrders);
+    return () => window.removeEventListener('storage', syncSharedOrders);
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
@@ -613,6 +719,127 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     showToast('Workspace reset to default preset');
   };
 
+  const writeSharedOrder = (order: PaymentOrder) => {
+    try {
+      const raw = localStorage.getItem(SHARED_PAYMENTS_KEY);
+      const list: PaymentOrder[] = raw ? (JSON.parse(raw) as PaymentOrder[]) : [];
+      const next = [order, ...list.filter((o) => o.id !== order.id)];
+      localStorage.setItem(SHARED_PAYMENTS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const submitPaymentReceipt = (input: {
+    courseId: string;
+    courseTitle: string;
+    amount: number;
+    method: PaymentMethod;
+    channelUsed: 'qr_gateway' | 'manual_fallback';
+    senderName: string;
+    transactionRef: string;
+    receiptDataUrl: string;
+    receiptFileName: string;
+  }): PaymentOrder => {
+    const now = new Date().toISOString();
+    const order: PaymentOrder = {
+      id: `pay-${Date.now()}`,
+      referenceCode: `EIRA-PAY-${Math.floor(10000 + Math.random() * 90000)}`,
+      courseId: input.courseId,
+      courseTitle: input.courseTitle,
+      amount: input.amount,
+      method: input.method,
+      channelUsed: input.channelUsed,
+      senderName: input.senderName.trim(),
+      transactionRef: input.transactionRef.trim(),
+      receiptDataUrl: input.receiptDataUrl,
+      receiptFileName: input.receiptFileName,
+      studentName: state.profile.fullName,
+      studentEmail: state.profile.email,
+      status: 'pending_verification',
+      submittedAt: now,
+    };
+
+    writeSharedOrder(order);
+
+    setState((prev) => ({
+      ...prev,
+      paymentOrders: [order, ...prev.paymentOrders],
+      notifications: [
+        {
+          id: `notif-pay-sub-${order.id}`,
+          category: 'system',
+          title: `Payment receipt submitted (${order.referenceCode})`,
+          detail: `Waiting for Erovoutika manual confirmation for ${order.courseTitle}.`,
+          createdAt: now,
+          read: false,
+          actionPath: '/app/student/training-assessment',
+          actionLabel: 'View status',
+        },
+        ...prev.notifications,
+      ],
+    }));
+
+    showToast(`Receipt submitted (${order.referenceCode}) — awaiting Erovoutika confirmation`);
+    return order;
+  };
+
+  const confirmPaymentOrder = (orderId: string) => {
+    const now = new Date().toISOString();
+    const today = todayIsoDate();
+    const target = state.paymentOrders.find((o) => o.id === orderId);
+    if (!target || target.status === 'confirmed') return;
+
+    const confirmedOrder: PaymentOrder = {
+      ...target,
+      status: 'confirmed',
+      confirmedAt: now,
+    };
+    writeSharedOrder(confirmedOrder);
+
+    const catCourse =
+      COURSE_CATALOG.find((c) => c.id === target.courseId) ??
+      COURSE_CATALOG.find((c) => c.title.toLowerCase() === target.courseTitle.toLowerCase());
+    const enrollId = catCourse?.id ?? target.courseId;
+
+    setState((prev) => {
+      const alreadyEnrolled = prev.enrollments.some((e) => e.courseId === enrollId);
+      return {
+        ...prev,
+        paymentOrders: prev.paymentOrders.map((o) => (o.id === orderId ? confirmedOrder : o)),
+        enrollments: alreadyEnrolled
+          ? prev.enrollments
+          : [
+              {
+                courseId: enrollId,
+                enrolledAt: now,
+                completedLessons: 1,
+                totalLessons: catCourse?.lessonsCount ?? 12,
+                status: 'in_progress',
+                lastAccessedAt: now,
+              },
+              ...prev.enrollments,
+            ],
+        activityDates: prev.activityDates.includes(today) ? prev.activityDates : [...prev.activityDates, today],
+        notifications: [
+          {
+            id: `notif-pay-ok-${orderId}`,
+            category: 'classroom',
+            title: `Payment confirmed — ${target.courseTitle}`,
+            detail: `Reference ${target.referenceCode} verified by Erovoutika. You are now enrolled.`,
+            createdAt: now,
+            read: false,
+            actionPath: '/app/student/classroom',
+            actionLabel: 'Open course',
+          },
+          ...prev.notifications,
+        ],
+      };
+    });
+
+    showToast(`Payment confirmed — ${target.courseTitle} unlocked!`);
+  };
+
   const value = useMemo<PortalContextValue>(
     () => ({
       isAuthenticated: Boolean(activeUser),
@@ -638,8 +865,13 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       markAllNotificationsRead,
       updateProfileName,
       resetDemoState,
+      checkoutTarget,
+      openCheckout: (target) => setCheckoutTarget(target),
+      closeCheckout: () => setCheckoutTarget(null),
+      submitPaymentReceipt,
+      confirmPaymentOrder,
     }),
-    [activeUser, availableMockUsers, state, theme, toast, joinClassroomModalOpen]
+    [activeUser, availableMockUsers, state, theme, toast, joinClassroomModalOpen, checkoutTarget]
   );
 
   return <PortalContext.Provider value={value}>{children}</PortalContext.Provider>;

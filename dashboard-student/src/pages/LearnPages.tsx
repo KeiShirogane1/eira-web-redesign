@@ -7,7 +7,7 @@ import { usePortal } from '../context/PortalContext';
 import { TrackSchematic } from '../components/EiraBrandMark';
 
 export function CoursesCatalogPage() {
-  const { state, enrollInCourse, showToast } = usePortal();
+  const { state, enrollInCourse, openCheckout } = usePortal();
   const [category, setCategory] = useState<'All' | 'Robotics' | 'Electronics' | 'AI' | 'Review' | 'Automation'>('All');
 
   const filtered = useMemo(
@@ -57,6 +57,9 @@ export function CoursesCatalogPage() {
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {filtered.map((course) => {
           const enrolled = state.enrollments.some((e) => e.courseId === course.id);
+          const pendingOrder = state.paymentOrders.find(
+            (o) => o.courseId === course.id && o.status === 'pending_verification'
+          );
           const isFree = course.price === 0;
           return (
             <article
@@ -112,11 +115,31 @@ export function CoursesCatalogPage() {
                     >
                       Enroll free
                     </button>
+                  ) : pendingOrder ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openCheckout({
+                          courseId: course.id,
+                          catalogCourseId: course.id,
+                          courseTitle: course.title,
+                          amount: course.price,
+                        })
+                      }
+                      className="cursor-pointer rounded-lg border border-[var(--eira-warn)]/40 bg-[var(--eira-warn-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--eira-warn)]"
+                    >
+                      Pending verification
+                    </button>
                   ) : (
                     <button
                       type="button"
                       onClick={() =>
-                        showToast(`Paid checkout for "${course.title}" (${formatPHP(course.price)}) uses GCash/Maya in live portal`)
+                        openCheckout({
+                          courseId: course.id,
+                          catalogCourseId: course.id,
+                          courseTitle: course.title,
+                          amount: course.price,
+                        })
                       }
                       className="cursor-pointer rounded-lg bg-[var(--eira-accent)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--eira-accent-hover)]"
                     >

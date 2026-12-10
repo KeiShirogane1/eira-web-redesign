@@ -22,6 +22,7 @@ import { CERTIFICATIONS, COMPETITIONS, TRAINING_COURSES } from '../data/eiraCata
 import { usePortal } from '../context/PortalContext';
 import { EiraLogo } from './EiraBrandMark';
 import { JoinClassroomModal } from './JoinClassroomModal';
+import { PaymentCheckoutModal } from './PaymentCheckoutModal';
 
 interface NavItem {
   label: string;
@@ -527,6 +528,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       )}
 
       <JoinClassroomModal />
+      <PaymentCheckoutModal />
 
       {/* Toast notification */}
       {toast && (

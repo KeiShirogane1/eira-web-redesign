@@ -9,7 +9,7 @@ import { TrackSchematic } from '../components/EiraBrandMark';
 type SectionTab = 'all' | 'training' | 'online_review' | 'assessments';
 
 export function TrainingPage() {
-  const { state, enrollInCourse, requestAssessmentAccess, showToast } = usePortal();
+  const { state, enrollInCourse, requestAssessmentAccess, openCheckout } = usePortal();
   const [tab, setTab] = useState<SectionTab>('all');
   const [query, setQuery] = useState('');
 
@@ -40,13 +40,27 @@ export function TrainingPage() {
     [q]
   );
 
+  const courseCatalogMap: Record<string, string> = {
+    'course-robotics-automation': 'cat-robotics-automation',
+    'course-ai-robotics-entry': 'cat-ai-robotics-entry',
+    'course-ai-robotics-electronics-l2': 'cat-ai-robotics-l2',
+    'review-ect-law': 'cat-ect-law',
+    'review-ect-math': 'cat-ect-math',
+    'review-ect-electronics': 'cat-ect-electronics',
+  };
+
   const handleCourseAction = (course: (typeof TRAINING_COURSES)[number]) => {
+    const mappedId = courseCatalogMap[course.id] ?? course.id;
     if (course.price === 0) {
-      // Map free training course directly to Course Catalog enrollment
-      enrollInCourse('cat-ai-robotics-l2');
+      enrollInCourse(mappedId);
       return;
     }
-    showToast(`Enrollment checkout for "${course.title}" (${formatPHP(course.price)}) opens via GCash/Maya in live portal`);
+    openCheckout({
+      courseId: course.id,
+      catalogCourseId: mappedId,
+      courseTitle: course.title,
+      amount: course.price,
+    });
   };
 
   return (
@@ -117,7 +131,11 @@ export function TrainingPage() {
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {trainingCourses.map((course) => {
               const isFree = course.price === 0;
-              const isEnrolledFree = isFree && state.enrollments.some((e) => e.courseId === 'cat-ai-robotics-l2');
+              const mappedId = courseCatalogMap[course.id] ?? course.id;
+              const isEnrolled = state.enrollments.some((e) => e.courseId === mappedId);
+              const pendingOrder = state.paymentOrders.find(
+                (o) => (o.courseId === mappedId || o.courseId === course.id) && o.status === 'pending_verification'
+              );
               return (
                 <article
                   key={course.id}
@@ -153,15 +171,23 @@ export function TrainingPage() {
                         </Link>
                         <button
                           type="button"
-                          disabled={isEnrolledFree}
+                          disabled={isEnrolled}
                           onClick={() => handleCourseAction(course)}
                           className={`cursor-pointer rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors disabled:cursor-default disabled:opacity-60 ${
-                            isFree
-                              ? 'bg-[var(--eira-blue)] text-white hover:opacity-90'
-                              : 'bg-[var(--eira-accent)] text-white hover:bg-[var(--eira-accent-hover)]'
+                            pendingOrder
+                              ? 'bg-[var(--eira-warn-soft)] text-[var(--eira-warn)] border border-[var(--eira-warn)]/40'
+                              : isFree
+                                ? 'bg-[var(--eira-blue)] text-white hover:opacity-90'
+                                : 'bg-[var(--eira-accent)] text-white hover:bg-[var(--eira-accent-hover)]'
                           }`}
                         >
-                          {isEnrolledFree ? 'Enrolled' : isFree ? 'Enroll free' : 'Enroll & pay'}
+                          {isEnrolled
+                            ? 'Enrolled'
+                            : pendingOrder
+                              ? 'Pending verification'
+                              : isFree
+                                ? 'Enroll free'
+                                : 'Enroll & pay'}
                         </button>
                       </div>
                     </div>
@@ -187,7 +213,13 @@ export function TrainingPage() {
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            {onlineReviews.map((course) => (
+            {onlineReviews.map((course) => {
+              const mappedId = courseCatalogMap[course.id] ?? course.id;
+              const isEnrolled = state.enrollments.some((e) => e.courseId === mappedId);
+              const pendingOrder = state.paymentOrders.find(
+                (o) => (o.courseId === mappedId || o.courseId === course.id) && o.status === 'pending_verification'
+              );
+              return (
               <article
                 key={course.id}
                 className="flex flex-col overflow-hidden rounded-xl border border-[var(--eira-hairline)] bg-[var(--eira-surface)]"
@@ -208,15 +240,21 @@ export function TrainingPage() {
                     </span>
                     <button
                       type="button"
+                      disabled={isEnrolled}
                       onClick={() => handleCourseAction(course)}
-                      className="cursor-pointer rounded-lg bg-[var(--eira-accent)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--eira-accent-hover)]"
+                      className={`cursor-pointer rounded-lg px-3.5 py-1.5 text-xs font-semibold disabled:cursor-default disabled:opacity-60 ${
+                        pendingOrder
+                          ? 'border border-[var(--eira-warn)]/40 bg-[var(--eira-warn-soft)] text-[var(--eira-warn)]'
+                          : 'bg-[var(--eira-accent)] text-white hover:bg-[var(--eira-accent-hover)]'
+                      }`}
                     >
-                      Enroll & pay
+                      {isEnrolled ? 'Enrolled' : pendingOrder ? 'Pending verification' : 'Enroll & pay'}
                     </button>
                   </div>
                 </div>
               </article>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}

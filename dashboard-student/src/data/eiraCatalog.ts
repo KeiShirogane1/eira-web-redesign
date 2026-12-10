@@ -406,4 +406,5 @@ export const INITIAL_PORTAL_STATE: StudentPortalState = {
   certificates: [],
   notifications: [],
   activityDates: [],
+  paymentOrders: [],
 };

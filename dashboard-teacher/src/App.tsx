@@ -7,6 +7,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { ClassroomsPage } from './pages/ClassroomsPage';
 import { LmsPage } from './pages/LmsPage';
 import { OrganizationPage } from './pages/OrganizationPage';
+import { PaymentsPage } from './pages/PaymentsPage';
 import { CertificationDetailPage, TeacherCertificationsPage } from './pages/CertificationsPages';
 import { TeacherCompetitionPage, TeacherTrainingPage } from './pages/TrainingAndCompetitionPages';
 import {
@@ -43,6 +44,7 @@ export function App() {
           <Route path="/app/teacher/certificates" element={<RequireTeacherAuth><TeacherCertificatesPage /></RequireTeacherAuth>} />
           <Route path="/app/teacher/profile" element={<RequireTeacherAuth><TeacherProfilePage /></RequireTeacherAuth>} />
           <Route path="/app/teacher/organization" element={<RequireTeacherAuth><OrganizationPage /></RequireTeacherAuth>} />
+          <Route path="/app/teacher/payments" element={<RequireTeacherAuth><PaymentsPage /></RequireTeacherAuth>} />
           <Route path="/app/notifications" element={<RequireTeacherAuth><TeacherNotificationsPage /></RequireTeacherAuth>} />
           <Route path="*" element={<Navigate to="/app/teacher/dashboard" replace />} />
         </Routes>
