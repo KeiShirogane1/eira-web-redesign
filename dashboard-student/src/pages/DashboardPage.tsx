@@ -108,16 +108,16 @@ export function DashboardPage() {
             <Link
               key={kpi.label}
               to={kpi.to}
-              className="group block px-5 py-4 transition-colors hover:bg-[var(--eira-raised)]/45"
+              className="group block px-3.5 py-3.5 transition-colors odd:border-r odd:border-[var(--eira-hairline)] hover:bg-[var(--eira-raised)]/45 sm:px-5 sm:py-4 sm:odd:border-r-0"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-[var(--eira-ink-muted)]">{kpi.label}</span>
-                <Icon className="h-4 w-4 text-[var(--eira-blue)]" />
+                <span className="text-[11.5px] font-medium text-[var(--eira-ink-muted)] sm:text-xs">{kpi.label}</span>
+                <Icon className="h-4 w-4 shrink-0 text-[var(--eira-blue)]" />
               </div>
-              <p className="tabular-nums mt-2 font-display text-3xl font-semibold text-[var(--eira-ink)]">
+              <p className="tabular-nums mt-2 font-display text-2xl font-semibold text-[var(--eira-ink)] sm:text-3xl">
                 {kpi.value}
               </p>
-              <p className="mt-1 text-[11.5px] text-[var(--eira-ink-muted)]">{kpi.meta}</p>
+              <p className="mt-1 text-[11px] text-[var(--eira-ink-muted)] sm:text-[11.5px]">{kpi.meta}</p>
             </Link>
           );
         })}

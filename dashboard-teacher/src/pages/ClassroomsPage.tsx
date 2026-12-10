@@ -2,10 +2,13 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, Copy, Plus, X } from 'lucide-react';
 import { useTeacher } from '../context/TeacherContext';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 export function ClassroomsPage() {
   const { state, createClassroom, toggleClassroomStatus, showToast } = useTeacher();
   const [modalOpen, setModalOpen] = useState(false);
+
+  useBodyScrollLock(modalOpen);
   const [name, setName] = useState('');
   const [subject, setSubject] = useState('');
   const [orgId, setOrgId] = useState(state.organizations[0]?.id ?? '');
@@ -166,14 +169,14 @@ export function ClassroomsPage() {
       {/* Accessible Create Room Modal */}
       {modalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#071021]/60 px-4 backdrop-blur-[1px]"
+          className="fixed inset-0 z-50 flex items-end justify-center touch-none overscroll-none bg-[#071021]/65 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="create-room-title"
           onClick={() => setModalOpen(false)}
         >
           <div
-            className="w-full max-w-md rounded-xl border border-[var(--eira-hairline-strong)] bg-[var(--eira-surface)] p-5 shadow-2xl"
+            className="max-h-[90svh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-2xl border border-[var(--eira-hairline-strong)] bg-[var(--eira-surface)] p-5 shadow-2xl sm:rounded-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-2">

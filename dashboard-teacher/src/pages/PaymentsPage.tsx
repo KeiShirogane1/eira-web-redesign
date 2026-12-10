@@ -138,21 +138,21 @@ export function PaymentsPage() {
         </button>
       </div>
 
-      {/* Unified 3-KPI Strip */}
-      <section className="grid grid-cols-3 divide-x divide-[var(--eira-hairline)] overflow-hidden rounded-xl border border-[var(--eira-hairline)] bg-[var(--eira-surface)]">
-        <div className="px-5 py-3.5">
+      {/* Unified 3-KPI Strip (2-col + full-width total on mobile so PHP amounts never clip) */}
+      <section className="grid grid-cols-2 divide-y divide-[var(--eira-hairline)] overflow-hidden rounded-xl border border-[var(--eira-hairline)] bg-[var(--eira-surface)] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+        <div className="border-r border-[var(--eira-hairline)] px-4 py-3.5 sm:border-r-0 sm:px-5">
           <p className="text-xs text-[var(--eira-ink-muted)]">Pending verification</p>
           <p className="tabular-nums mt-1 font-display text-2xl font-semibold text-[var(--eira-ink)]">
             {pendingCount}
           </p>
         </div>
-        <div className="px-5 py-3.5">
+        <div className="px-4 py-3.5 sm:px-5">
           <p className="text-xs text-[var(--eira-ink-muted)]">Confirmed receipts</p>
           <p className="tabular-nums mt-1 font-display text-2xl font-semibold text-[var(--eira-ink)]">
             {confirmedCount}
           </p>
         </div>
-        <div className="px-5 py-3.5">
+        <div className="col-span-2 px-4 py-3.5 sm:col-span-1 sm:px-5">
           <p className="text-xs text-[var(--eira-ink-muted)]">Verified total</p>
           <p className="tabular-nums mt-1 font-mono text-xl font-semibold text-[var(--eira-ink)]">
             {verifiedTotal === 0 ? '₱0.00' : formatPHP(verifiedTotal)}

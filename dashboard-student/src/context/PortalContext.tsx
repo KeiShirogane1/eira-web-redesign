@@ -75,6 +75,13 @@ interface PortalContextValue {
     receiptDataUrl: string;
     receiptFileName: string;
   }) => PaymentOrder;
+  completeInstantPayment: (input: {
+    courseId: string;
+    courseTitle: string;
+    amount: number;
+    method: PaymentMethod;
+    payerLabel: string;
+  }) => PaymentOrder;
   confirmPaymentOrder: (orderId: string) => void;
 }
 
@@ -784,6 +791,80 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     return order;
   };
 
+  const completeInstantPayment = (input: {
+    courseId: string;
+    courseTitle: string;
+    amount: number;
+    method: PaymentMethod;
+    payerLabel: string;
+  }): PaymentOrder => {
+    const now = new Date().toISOString();
+    const today = todayIsoDate();
+    const order: PaymentOrder = {
+      id: `pay-inst-${Date.now()}`,
+      referenceCode: `EIRA-INST-${Math.floor(10000 + Math.random() * 90000)}`,
+      courseId: input.courseId,
+      courseTitle: input.courseTitle,
+      amount: input.amount,
+      method: input.method,
+      channelUsed: 'qr_gateway',
+      senderName: input.payerLabel,
+      transactionRef: `INST-${Math.floor(100000000 + Math.random() * 900000000)}`,
+      receiptDataUrl: '',
+      receiptFileName: 'instant-gateway-receipt',
+      studentName: state.profile.fullName,
+      studentEmail: state.profile.email,
+      status: 'confirmed',
+      submittedAt: now,
+      confirmedAt: now,
+    };
+
+    writeSharedOrder(order);
+
+    const catCourse =
+      COURSE_CATALOG.find((c) => c.id === input.courseId) ??
+      COURSE_CATALOG.find((c) => c.title.toLowerCase() === input.courseTitle.toLowerCase());
+    const enrollId = catCourse?.id ?? input.courseId;
+
+    setState((prev) => {
+      const alreadyEnrolled = prev.enrollments.some((e) => e.courseId === enrollId);
+      return {
+        ...prev,
+        paymentOrders: [order, ...prev.paymentOrders],
+        enrollments: alreadyEnrolled
+          ? prev.enrollments
+          : [
+              {
+                courseId: enrollId,
+                enrolledAt: now,
+                completedLessons: 1,
+                totalLessons: catCourse?.lessonsCount ?? 12,
+                status: 'in_progress',
+                lastAccessedAt: now,
+              },
+              ...prev.enrollments,
+            ],
+        activityDates: prev.activityDates.includes(today) ? prev.activityDates : [...prev.activityDates, today],
+        notifications: [
+          {
+            id: `notif-inst-${order.id}`,
+            category: 'classroom',
+            title: `Payment confirmed — ${input.courseTitle}`,
+            detail: `Instant payment (${order.referenceCode}) completed. Course access is now unlocked.`,
+            createdAt: now,
+            read: false,
+            actionPath: '/app/student/classroom',
+            actionLabel: 'Open course',
+          },
+          ...prev.notifications,
+        ],
+      };
+    });
+
+    showToast(`Payment completed (${order.referenceCode}) — course unlocked!`);
+    return order;
+  };
+
   const confirmPaymentOrder = (orderId: string) => {
     const now = new Date().toISOString();
     const today = todayIsoDate();
@@ -869,6 +950,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       openCheckout: (target) => setCheckoutTarget(target),
       closeCheckout: () => setCheckoutTarget(null),
       submitPaymentReceipt,
+      completeInstantPayment,
       confirmPaymentOrder,
     }),
     [activeUser, availableMockUsers, state, theme, toast, joinClassroomModalOpen, checkoutTarget]

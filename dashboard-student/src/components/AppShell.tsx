@@ -23,6 +23,7 @@ import { usePortal } from '../context/PortalContext';
 import { EiraLogo } from './EiraBrandMark';
 import { JoinClassroomModal } from './JoinClassroomModal';
 import { PaymentCheckoutModal } from './PaymentCheckoutModal';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 interface NavItem {
   label: string;
@@ -138,6 +139,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const notifRef = useRef<HTMLDivElement | null>(null);
+
+  useBodyScrollLock(mobileNavOpen || searchOpen);
 
   const unreadCount = useMemo(() => state.notifications.filter((n) => !n.read).length, [state.notifications]);
   const routeMeta = useMemo(() => getRouteMeta(location.pathname), [location.pathname]);
@@ -317,12 +320,17 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {/* Mobile drawer */}
       {mobileNavOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
+        <div
+          className="fixed inset-0 z-50 flex touch-none overscroll-none lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+        >
           <div
-            className="fixed inset-0 bg-[#071021]/60 backdrop-blur-[1px]"
+            className="fixed inset-0 bg-[#071021]/65 backdrop-blur-[2px]"
             onClick={() => setMobileNavOpen(false)}
           />
-          <div className="relative z-10 w-64 max-w-[82vw] border-r border-[var(--eira-hairline)] shadow-xl">
+          <div className="relative z-10 h-full w-72 max-w-[85vw] overscroll-contain border-r border-[var(--eira-hairline)] shadow-2xl">
             {sidebarContent}
           </div>
         </div>
@@ -469,14 +477,14 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Quick Search / Command Palette */}
       {searchOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-start justify-center bg-[#071021]/60 px-4 pt-20 backdrop-blur-[1px]"
+          className="fixed inset-0 z-50 flex items-start justify-center touch-none overscroll-none bg-[#071021]/65 px-4 pt-16 backdrop-blur-[2px] sm:pt-20"
           role="dialog"
           aria-modal="true"
           aria-label="Quick navigation search"
           onClick={() => setSearchOpen(false)}
         >
           <div
-            className="w-full max-w-lg overflow-hidden rounded-xl border border-[var(--eira-hairline-strong)] bg-[var(--eira-surface)] shadow-2xl"
+            className="w-full max-w-lg overflow-hidden overscroll-contain rounded-xl border border-[var(--eira-hairline-strong)] bg-[var(--eira-surface)] shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-2.5 border-b border-[var(--eira-hairline)] px-3.5 py-3">

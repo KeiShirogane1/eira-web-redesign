@@ -163,7 +163,15 @@ export interface NotificationItem {
   actionLabel?: string;
 }
 
-export type PaymentMethod = 'gcash_qr' | 'maya_qr' | 'bank_qr' | 'manual_transfer';
+export type PaymentMethod =
+  | 'gcash_app'
+  | 'maya_app'
+  | 'credit_card'
+  | 'online_banking'
+  | 'instapay_qr_manual'
+  | 'gcash_qr_manual'
+  | 'maya_qr_manual'
+  | 'bank_manual';
 
 export interface PaymentOrder {
   id: string;

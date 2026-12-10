@@ -1,11 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import { usePortal } from '../context/PortalContext';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 export function JoinClassroomModal() {
   const { joinClassroomModalOpen, closeJoinClassroom, joinClassroomByCode } = usePortal();
   const [input, setInput] = useState('');
   const [error, setError] = useState<string | null>(null);
+
+  useBodyScrollLock(joinClassroomModalOpen);
 
   useEffect(() => {
     if (!joinClassroomModalOpen) {
@@ -34,14 +37,14 @@ export function JoinClassroomModal() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#071021]/60 px-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-end justify-center touch-none overscroll-none bg-[#071021]/65 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="join-classroom-title"
       onClick={closeJoinClassroom}
     >
       <div
-        className="w-full max-w-md rounded-xl border border-[var(--eira-hairline-strong)] bg-[var(--eira-surface)] p-5 shadow-2xl"
+        className="w-full max-w-md overscroll-contain rounded-t-2xl border border-[var(--eira-hairline-strong)] bg-[var(--eira-surface)] p-5 shadow-2xl sm:rounded-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
