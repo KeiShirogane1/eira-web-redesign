@@ -29,11 +29,11 @@ export function JoinContactFooter({
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
   const [message, setMessage] = useState('');
-  const [submittedRef, setSubmittedRef] = useState<string | null>(null);
+  const [submitted, setSubmitted] = useState(false);
   const [newsletterEmail, setNewsletterEmail] = useState('');
 
   useEffect(() => {
-    setSubmittedRef(null);
+    setSubmitted(false);
   }, [selectedTopic]);
 
   const handleCopyEmail = async () => {
@@ -53,9 +53,8 @@ export function JoinContactFooter({
       onShowToast('Please fill in your name, email, and message.');
       return;
     }
-    const refCode = `EIRA-${Math.floor(10000 + Math.random() * 90000)}`;
-    setSubmittedRef(refCode);
-    onShowToast(`Inquiry recorded (${refCode})`);
+    setSubmitted(true);
+    onShowToast('Message draft ready — open in your email app to send.');
   };
 
   const handleOpenMailApp = () => {
@@ -78,11 +77,8 @@ export function JoinContactFooter({
 
   return (
     <>
-      {/* Closing Spotlight + Magnetic Commitment Band (3-Color Orange · White · Cobalt Blue) */}
-      <section
-        data-sc-spotlight
-        className="overflow-hidden border-b border-[var(--sc-hairline)] bg-transparent py-12 sm:py-20"
-      >
+      {/* Closing Commitment Band (3-Color Orange · White · Cobalt Blue — no leftover spotlight blob) */}
+      <section className="overflow-hidden border-b border-[var(--sc-hairline)] bg-transparent py-12 sm:py-20">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div
             data-sc-in
@@ -194,35 +190,32 @@ export function JoinContactFooter({
             {/* Foreground Content */}
             <ScrollReveal y={18} className="relative z-10 flex flex-col items-start justify-between gap-8 lg:flex-row lg:items-center">
               <div className="max-w-2xl">
-                <span className="inline-flex items-center gap-2 rounded-full border border-[#60a5fa]/35 bg-[#1d4ed8]/25 px-3 py-1 font-mono text-[11px] uppercase tracking-[0.16em] text-[#dbeafe] tabular-nums">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#f97316]" />
-                  Join Erovoutika International Academy
-                </span>
-                <h2 className="mt-4 font-display text-3xl font-medium tracking-tight text-white sm:text-4xl">
-                  Ready to step onto the competition floor with us?
+                <p className="text-xs font-medium tracking-wide text-[#93c5fd]">
+                  Erovoutika International Robotics Academy
+                </p>
+                <h2 className="mt-3 font-display text-3xl font-medium tracking-tight text-white sm:text-4xl">
+                  Step onto the competition floor
                 </h2>
                 <p className="mt-3 text-base leading-relaxed text-[#cbd8ee]">
-                  Create your free account today to begin AI Robotics &amp; Electronics Level II,
-                  explore hands-on labs, or register your team for the next eROBOLUTION qualifying
-                  round.
+                  Start with a free trial of AI Robotics &amp; Electronics Level II, try our
+                  hands-on labs, or register your school team for the next eROBOLUTION qualifier.
                 </p>
               </div>
 
               <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:items-center">
                 <button
                   type="button"
-                  data-sc-magnet="0.22"
                   onClick={onStartTrial}
                   className="inline-flex h-11 min-h-[44px] w-full cursor-pointer items-center justify-center rounded-[10px] bg-[#ea580c] px-6 text-sm font-medium text-white shadow-[0_10px_24px_-8px_rgba(234,88,12,0.65)] transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#f97316] active:translate-y-0 sm:w-auto"
                 >
-                  Join Free Trial
+                  Start free trial
                 </button>
                 <button
                   type="button"
                   onClick={() => onScrollTo('contact')}
                   className="inline-flex h-11 min-h-[44px] w-full cursor-pointer items-center justify-center rounded-[10px] border border-white/80 bg-white px-5 text-sm font-medium text-[#0c1e42] shadow-[0_10px_24px_-12px_rgba(11,29,66,0.45)] transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#eff6ff] active:translate-y-0 sm:w-auto"
                 >
-                  Contact Our Team
+                  Contact our team
                 </button>
               </div>
             </ScrollReveal>
@@ -245,16 +238,12 @@ export function JoinContactFooter({
             {/* Left Office & Direct Contact Card */}
             <ScrollReveal y={18} className="flex flex-col justify-between rounded-[16px] border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] p-6 sm:p-8 lg:col-span-5">
               <div>
-                <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--sc-accent)]">
-                  13 / Connect With Us
-                </p>
-                <h2 className="mt-2 font-display text-3xl font-medium tracking-tight text-[var(--sc-ink)]">
-                  We&apos;d love to hear from you
+                <h2 className="font-display text-3xl font-medium tracking-tight text-[var(--sc-ink)]">
+                  Talk to our Makati team
                 </h2>
                 <p className="mt-3 text-sm leading-relaxed text-[var(--sc-ink-soft)]">
-                  Reach our Makati engineering and academic team for course guidance, school
-                  partnerships, or robotics competition inquiries. We&apos;re here to help you get
-                  started.
+                  Reach our engineering and academic coordinators for course guidance, school
+                  partnerships, or robotics competition registration.
                 </p>
 
                 <div className="mt-8 space-y-5 text-sm">
@@ -336,9 +325,8 @@ export function JoinContactFooter({
                 </div>
               </div>
 
-              <div className="mt-8 flex items-center gap-2 border-t border-[var(--sc-hairline)] pt-5 text-xs text-[var(--sc-ink-muted)]">
-                <span className="h-2 w-2 rounded-full bg-[#3fa876]" />
-                Available Monday to Saturday during business hours
+              <div className="mt-8 border-t border-[var(--sc-hairline)] pt-5 text-xs text-[var(--sc-ink-muted)]">
+                Office hours: Monday to Saturday, 9:00 AM – 6:00 PM PHT
               </div>
             </ScrollReveal>
 
@@ -348,22 +336,22 @@ export function JoinContactFooter({
                 Send a message
               </h3>
 
-              {submittedRef ? (
+              {submitted ? (
                 <div className="mt-6 rounded-[12px] border border-[#3fa876]/40 bg-[#3fa876]/10 p-6">
-                  <div className="font-mono text-xs text-[#3fa876]">Reference {submittedRef}</div>
-                  <h4 className="mt-1 font-display text-lg font-medium text-[var(--sc-ink)]">
-                    Message prepared for our team
+                  <h4 className="font-display text-lg font-medium text-[var(--sc-ink)]">
+                    Draft ready to email
                   </h4>
                   <p className="mt-2 text-sm text-[var(--sc-ink-soft)]">
-                    Thank you, {firstName}. Your inquiry about{' '}
+                    Thank you, {firstName}. Your message about{' '}
                     <span className="font-medium text-[var(--sc-ink)]">{selectedTopic}</span> is
-                    ready. You can also send it directly from your email client below.
+                    formatted for <span className="font-medium text-[var(--sc-ink)]">erovoutika@gmail.com</span>.
+                    Open your email app below to send it directly.
                   </p>
                   <div className="mt-5 flex flex-wrap gap-3">
                     <button
                       type="button"
                       onClick={handleOpenMailApp}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[8px] bg-[var(--sc-accent)] px-4 text-xs font-medium text-[var(--sc-accent-ink)] sm:h-9 sm:min-h-0"
+                      className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-[8px] bg-[var(--sc-accent)] px-4 text-xs font-medium text-[var(--sc-accent-ink)] sm:h-9 sm:min-h-0"
                     >
                       Open in email app
                       <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -371,12 +359,12 @@ export function JoinContactFooter({
                     <button
                       type="button"
                       onClick={() => {
-                        setSubmittedRef(null);
+                        setSubmitted(false);
                         setMessage('');
                       }}
-                      className="min-h-[44px] rounded-[8px] border border-[var(--sc-hairline-strong)] px-4 text-xs font-medium text-[var(--sc-ink)] sm:h-9 sm:min-h-0"
+                      className="min-h-[44px] cursor-pointer rounded-[8px] border border-[var(--sc-hairline-strong)] px-4 text-xs font-medium text-[var(--sc-ink)] sm:h-9 sm:min-h-0"
                     >
-                      Send another message
+                      Edit or write another
                     </button>
                   </div>
                 </div>

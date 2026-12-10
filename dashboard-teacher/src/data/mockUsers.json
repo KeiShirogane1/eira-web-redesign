@@ -1,0 +1,26 @@
+[
+  {
+    "id": "tch-eira-001",
+    "fullName": "Mark John Rey Mana-ay",
+    "email": "mark.teacher@eira.local",
+    "password": "demo1234",
+    "role": "teacher",
+    "accountStatus": "pending_verification",
+    "department": "Robotics & Automation Faculty",
+    "joinedAt": "2026-12-03",
+    "preset": "fresh",
+    "label": "Fresh teacher (0 orgs, 0 rooms)"
+  },
+  {
+    "id": "tch-eira-002",
+    "fullName": "Engr. Marco Villanueva",
+    "email": "marco.teacher@eira.local",
+    "password": "demo1234",
+    "role": "teacher",
+    "accountStatus": "verified",
+    "department": "Embedded Systems & AI Robotics",
+    "joinedAt": "2025-08-18",
+    "preset": "active",
+    "label": "Active instructor (2 orgs, 3 rooms, 86 students)"
+  }
+]

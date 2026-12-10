@@ -76,11 +76,9 @@ export function RotundaTracks({
         {/* Editorial Header */}
         <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-2xl">
-            <div className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--sc-accent)]">
-              <span>09 / Curriculum &amp; Tracks</span>
-              <span className="h-1 w-1 rounded-full bg-[var(--sc-hairline-strong)]" />
-              <span className="text-[var(--sc-ink-muted)]">{activeTabMeta.shortNote}</span>
-            </div>
+            <p className="text-sm font-medium text-[var(--sc-accent)]">
+              Curriculum &amp; tracks · <span className="text-[var(--sc-ink-muted)]">{activeTabMeta.shortNote}</span>
+            </p>
             <h2 className="mt-2.5 font-display text-3xl font-medium tracking-[-0.03em] text-[var(--sc-ink)] sm:text-4xl lg:text-[2.6rem] lg:leading-[1.08]">
               Four welcoming pathways to learn and get certified
             </h2>

@@ -1094,8 +1094,8 @@ export function RoboticArmHero({
           <div className={embedded ? 'text-center lg:col-span-5 lg:text-left' : 'lg:col-span-5'}>
             {embedded ? (
               <>
-                <p className="mb-1 font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sc-accent)] sm:mb-1.5 sm:text-[11px]">
-                  05 / Interactive 5-Task Robotics Lab
+                <p className="mb-1 text-xs font-medium text-[var(--sc-accent)] sm:mb-1.5 sm:text-sm">
+                  Interactive 5-task robotics lab
                 </p>
                 <h2 className="mx-auto max-w-xl font-display text-lg font-medium leading-[1.08] tracking-[-0.03em] text-[var(--sc-ink)] sm:text-2xl lg:mx-0 lg:max-w-none lg:text-[clamp(1.75rem,3.2vw,2.75rem)]">
                   Turn your curiosity into certified robotics skills

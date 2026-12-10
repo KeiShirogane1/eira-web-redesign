@@ -1,0 +1,26 @@
+[
+  {
+    "id": "stu-eira-001",
+    "fullName": "Mark John Rey Mana-ay",
+    "email": "mark.student@eira.local",
+    "password": "demo1234",
+    "role": "student",
+    "accountStatus": "pending_verification",
+    "school": "Erovoutika International Academy",
+    "joinedAt": "2026-12-03",
+    "preset": "fresh",
+    "label": "Fresh student (0 enrollments)"
+  },
+  {
+    "id": "stu-eira-002",
+    "fullName": "Clara Reyes",
+    "email": "clara.student@eira.local",
+    "password": "demo1234",
+    "role": "student",
+    "accountStatus": "verified",
+    "school": "Technological University of the Philippines",
+    "joinedAt": "2026-10-14",
+    "preset": "active",
+    "label": "Active learner (populated data)"
+  }
+]

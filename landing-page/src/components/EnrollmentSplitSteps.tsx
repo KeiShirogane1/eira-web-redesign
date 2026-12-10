@@ -495,8 +495,8 @@ export function EnrollmentSplitSteps({
       >
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="max-w-xl">
-            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--sc-accent)]">
-              06 / How It Works
+            <p className="text-sm font-medium text-[var(--sc-accent)]">
+              How it works
             </p>
             <h2 className="mt-1.5 font-display text-[clamp(1.65rem,3vw,2.5rem)] font-medium leading-[1.08] tracking-[-0.025em] text-[var(--sc-ink)]">
               Start your robotics journey in 4 simple steps
@@ -505,19 +505,6 @@ export function EnrollmentSplitSteps({
               Create your free account, open your learner hub, pay conveniently via GCash or Maya
               when enrolling, and start learning right away.
             </p>
-          </div>
-
-          <div className="flex flex-col items-end gap-2">
-            <div className="inline-flex items-center gap-2 rounded-full border border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)] px-3.5 py-1.5 font-mono text-[11px] tracking-[0.06em] text-[var(--sc-ink-soft)]">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--sc-accent)]" />
-              <span>Blueprint → Split → Flip</span>
-            </div>
-            <div className="h-1 w-40 overflow-hidden rounded-full bg-[var(--sc-hairline)]">
-              <motion.div
-                style={{ scaleX: progressScaleX }}
-                className="h-full w-full origin-left bg-[var(--sc-accent)]"
-              />
-            </div>
           </div>
         </div>
 
@@ -550,8 +537,8 @@ export function EnrollmentSplitSteps({
         aria-label="Get started in 4 easy steps"
         className="mx-auto w-full max-w-2xl px-0 py-2 text-center sm:px-6"
       >
-        <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--sc-accent)]">
-          06 / How It Works
+        <p className="text-sm font-medium text-[var(--sc-accent)]">
+          How it works
         </p>
         <h2 className="mt-1.5 font-display text-2xl font-medium leading-[1.1] tracking-[-0.025em] text-[var(--sc-ink)] sm:text-3xl">
           Start your robotics journey in 4 simple steps

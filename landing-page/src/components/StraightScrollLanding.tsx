@@ -33,20 +33,11 @@ export interface StraightScrollLandingProps {
   onScrollTo: (id: string) => void;
 }
 
-const MANIFESTO_TEXT =
-  'For over twenty-five years, Erovoutika has welcomed curious minds into real robotics labs—mentoring Filipino engineers and turning classrooms into vibrant autonomous arenas.';
-
-const ACCENT_WORDS = new Set([
-  'Erovoutika',
-  'welcomed',
-  'robotics',
-  'Filipino',
-  'engineers',
-  'autonomous',
-  'arenas.',
-]);
-
-const MANIFESTO_WORDS = MANIFESTO_TEXT.split(' ');
+const MISSION_HIGHLIGHTS = [
+  { label: '25+ Years', detail: 'Philippine robotics & automation engineering' },
+  { label: 'Luzon to Mindanao', detail: '61 partner schools, colleges & universities' },
+  { label: 'Hardware-First', detail: 'Trained on real kits, never just slides' },
+];
 
 const SPINE_CHAPTERS = [
   {
@@ -149,18 +140,17 @@ export function StraightScrollLanding({
 
             <h1
               style={{ color: inkPrimary }}
-              className="mx-auto mt-4 max-w-2xl font-display text-[clamp(2rem,4.4vw,3.75rem)] font-medium leading-[1.04] tracking-[-0.035em] lg:mx-0 lg:max-w-none"
+              className="mx-auto mt-5 max-w-2xl font-display text-[clamp(2.1rem,4.5vw,3.85rem)] font-medium leading-[1.03] tracking-[-0.035em] lg:mx-0 lg:max-w-none"
             >
-              Build the Future of Robotics, AI &amp; Automation With Us
+              Real robots. Real labs. Certified in the Philippines.
             </h1>
             <p
               style={{ color: inkSecondary }}
               className="mx-auto mt-4 max-w-xl text-sm leading-relaxed sm:text-base lg:mx-0"
             >
-              Welcome to EIRA—powered by Erovoutika Robotics &amp; Automation Solutions. Whether
-              you&apos;re taking your first step into electronics or preparing for national
-              tournaments, join us for hands-on labs, CompTIA &amp; PRC-accredited certifications,
-              and a supportive community of Filipino builders.
+              Welcome to EIRA, the training academy of Erovoutika Robotics &amp; Automation
+              Solutions. Build hands-on electronics, earn CompTIA and PRC-accredited credentials,
+              and compete on national robotics arenas.
             </p>
 
             <div className="mt-6 flex w-full flex-col items-stretch justify-center gap-3 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center lg:justify-start">
@@ -217,72 +207,98 @@ export function StraightScrollLanding({
         </button>
       </section>
 
-      {/* 2. MISSION STATEMENT */}
+      {/* 2. MISSION STATEMENT — Asymmetric Editorial Split + Layered Photo Composition */}
       <section
         id="story"
         style={{ borderColor: hairline }}
-        className="relative border-t px-5 py-16 sm:px-8 sm:py-22 lg:px-12 lg:py-28"
+        className="relative border-t px-5 py-16 sm:px-8 sm:py-24 lg:px-12 lg:py-28"
       >
-        <div className="mx-auto max-w-6xl">
-          <div className="mb-10 grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-8">
-            <ScrollReveal y={22} className="w-full max-w-none sm:max-w-sm">
-              <figure>
-                <div
-                  style={{ borderColor: hairline }}
-                  className="aspect-[16/10] overflow-hidden rounded-xl border"
-                >
+        <div className="mx-auto grid max-w-6xl items-center gap-10 lg:grid-cols-12 lg:gap-14">
+          {/* Left: Editorial Statement + Proof Strip */}
+          <ScrollReveal y={18} className="text-center lg:col-span-7 lg:text-left">
+            <p className="text-sm font-medium text-[#F05A1A]">
+              Our mission at Erovoutika
+            </p>
+            <h2
+              style={{ color: inkPrimary }}
+              className="mt-3 font-display text-[clamp(1.65rem,3.3vw,2.85rem)] font-medium leading-[1.12] tracking-[-0.03em]"
+            >
+              For over twenty-five years, Erovoutika has opened real robotics labs to Filipino
+              learners—turning classrooms into working engineering benches and autonomous arenas.
+            </h2>
+            <p
+              style={{ color: inkSecondary }}
+              className="mx-auto mt-5 max-w-xl text-sm leading-relaxed sm:text-base lg:mx-0"
+            >
+              Founded by practicing engineers in the Philippines, Erovoutika Robotics &amp;
+              Automation Solutions bridges classroom theory with real microcontrollers, sensors,
+              and competition-grade hardware.
+            </p>
+
+            <dl
+              style={{ borderColor: hairline }}
+              className="mt-8 grid grid-cols-1 gap-5 border-t pt-6 text-left sm:grid-cols-3"
+            >
+              {MISSION_HIGHLIGHTS.map((item) => (
+                <div key={item.label}>
+                  <dt
+                    style={{ color: inkPrimary }}
+                    className="font-display text-base font-semibold tracking-tight"
+                  >
+                    {item.label}
+                  </dt>
+                  <dd style={{ color: inkSecondary }} className="mt-1 text-xs leading-relaxed">
+                    {item.detail}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </ScrollReveal>
+
+          {/* Right: Layered Editorial Photo Pair (no awkward dead center gap) */}
+          <ScrollReveal delay={0.1} y={22} className="mx-auto w-full max-w-lg lg:col-span-5 lg:max-w-none">
+            <div className="relative">
+              <figure
+                style={{ borderColor: hairline, backgroundColor: cardBg }}
+                className="overflow-hidden rounded-2xl border shadow-[var(--sc-e2)]"
+              >
+                <div className="relative aspect-[4/3] overflow-hidden">
                   <SafeImage
                     src="https://eira.erovoutika.ph/hero/erovoutika-booth.jpg"
-                    alt="Erovoutika robotics hardware lab"
+                    alt="Erovoutika robotics hardware lab and exhibition bench"
                     className="h-full w-full object-cover transition-transform duration-500 hover:scale-[1.03]"
                   />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/70 via-black/30 to-transparent"
+                  />
+                  <figcaption className="absolute inset-x-4 top-3 flex items-center justify-between gap-2 text-xs font-medium text-white/95">
+                    <span>Erovoutika Hardware Labs</span>
+                    <span className="font-mono text-[10px] text-white/80">Makati &amp; Nationwide</span>
+                  </figcaption>
                 </div>
-                <figcaption
-                  style={{ color: inkSecondary }}
-                  className="mt-2 font-mono text-[10px] uppercase tracking-[0.16em]"
-                >
-                  FIG 01 · EROVOUTIKA HARDWARE LABS
-                </figcaption>
               </figure>
-            </ScrollReveal>
 
-            <ScrollReveal delay={0.1} y={22} className="flex sm:justify-end">
-              <figure className="w-full max-w-none sm:max-w-sm">
-                <div
-                  style={{ borderColor: hairline }}
-                  className="aspect-[16/10] overflow-hidden rounded-xl border"
-                >
+              <figure
+                style={{ borderColor: hairline }}
+                className="relative z-10 -mt-10 ml-auto w-[66%] overflow-hidden rounded-xl border bg-[var(--sc-surface)] shadow-[var(--sc-e3)] ring-4 ring-[var(--sc-canvas)] sm:-mt-14 sm:w-[62%]"
+              >
+                <div className="relative aspect-[16/10] overflow-hidden">
                   <SafeImage
                     src="https://eira.erovoutika.ph/hero/robotics-humanoid.jpg"
-                    alt="Autonomous humanoid robotics systems"
+                    alt="Autonomous humanoid robotics systems at Erovoutika"
                     className="h-full w-full object-cover transition-transform duration-500 hover:scale-[1.03]"
                   />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/75 to-transparent"
+                  />
+                  <figcaption className="absolute inset-x-3 bottom-2 text-[11px] font-medium text-white/95">
+                    Autonomous Humanoid Systems
+                  </figcaption>
                 </div>
-                <figcaption
-                  style={{ color: inkSecondary }}
-                  className="mt-2 text-left font-mono text-[10px] uppercase tracking-[0.16em] sm:text-right"
-                >
-                  FIG 02 · AUTONOMOUS SYSTEMS
-                </figcaption>
               </figure>
-            </ScrollReveal>
-          </div>
-
-          <ScrollReveal delay={0.14} y={20}>
-            <p className="text-center font-mono text-[11px] uppercase tracking-[0.2em] text-[#F05A1A] lg:text-left">
-              02 / Our Mission · Erovoutika International Academy
-            </p>
-            <p className="mx-auto mt-4 max-w-4xl text-center font-display text-[clamp(1.5rem,3.6vw,3.15rem)] font-medium leading-[1.15] tracking-[-0.028em] lg:mx-0 lg:max-w-none lg:text-left">
-              {MANIFESTO_WORDS.map((word, idx) => (
-                <span
-                  key={`${word}-${idx}`}
-                  style={{ color: ACCENT_WORDS.has(word) ? '#F05A1A' : inkPrimary }}
-                  className="mr-[0.26em] inline-block"
-                >
-                  {word}
-                </span>
-              ))}
-            </p>
+            </div>
           </ScrollReveal>
         </div>
       </section>
@@ -295,10 +311,8 @@ export function StraightScrollLanding({
       >
         <div className="mx-auto max-w-6xl">
           <ScrollReveal y={18} className="text-center">
-            <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#F05A1A]">
-              03 / Why Learn With EIRA
-            </p>
-            <h2 className="mt-3 font-display text-[clamp(1.9rem,4vw,3.35rem)] font-medium leading-[1.06] tracking-[-0.03em]">
+            <p className="text-sm font-medium text-[#F05A1A]">Why learners choose EIRA</p>
+            <h2 className="mt-2 font-display text-[clamp(1.9rem,4vw,3.35rem)] font-medium leading-[1.06] tracking-[-0.03em]">
               Four pillars powering Philippine robotics
             </h2>
           </ScrollReveal>
@@ -403,9 +417,7 @@ export function StraightScrollLanding({
       >
         <div className="mx-auto grid w-full max-w-6xl items-center gap-8 text-center lg:grid-cols-12 lg:text-left">
           <ScrollReveal y={18} className="lg:col-span-5">
-            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#F05A1A]">
-              07 / National Arenas
-            </p>
+            <p className="text-sm font-medium text-[#F05A1A]">National arenas</p>
             <h2 className="mt-2 font-display text-2xl font-medium tracking-tight sm:text-4xl">
               Compete at Robolutions, ERamps &amp; CRABS
             </h2>
@@ -444,7 +456,7 @@ export function StraightScrollLanding({
         </div>
       </section>
 
-      {/* 8. VERIFIED CREDENTIALS */}
+      {/* 8. VERIFIED CREDENTIALS — Architectural 3-Column Credential Ledger */}
       <section
         id="credentials"
         style={{ borderColor: hairline }}
@@ -452,33 +464,44 @@ export function StraightScrollLanding({
       >
         <div className="mx-auto w-full max-w-6xl text-center lg:text-left">
           <ScrollReveal y={18}>
-            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#F05A1A]">
-              08 / Verified Credentials
-            </p>
+            <p className="text-sm font-medium text-[#F05A1A]">Verified credentials</p>
             <h2 className="mt-2 font-display text-2xl font-medium tracking-tight sm:text-4xl">
               Industry-recognized accreditations you can trust
             </h2>
           </ScrollReveal>
-          <div className="mt-8 grid gap-4 text-left sm:grid-cols-2 lg:grid-cols-3">
-            {ACCREDITATIONS.slice(0, 3).map((acc, idx) => (
-              <ScrollReveal key={acc.id} delay={idx * 0.08} y={20}>
+          <ScrollReveal delay={0.08} y={20}>
+            <div
+              style={{ backgroundColor: cardBg, borderColor: hairline }}
+              className="mt-8 grid divide-y rounded-2xl border text-left backdrop-blur-md lg:grid-cols-3 lg:divide-x lg:divide-y-0"
+            >
+              {ACCREDITATIONS.slice(0, 3).map((acc) => (
                 <div
-                  style={{ backgroundColor: cardBg, borderColor: hairline }}
-                  className="h-full rounded-xl border p-5 transition-colors hover:border-[#F05A1A]/50"
+                  key={acc.id}
+                  style={{ borderColor: hairline }}
+                  className="flex flex-col justify-between p-6 sm:p-7"
                 >
-                  <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.14em] text-[#F05A1A]">
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    <span>{acc.issuer}</span>
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-medium text-[#F05A1A]">
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      <span>{acc.issuer}</span>
+                    </div>
+                    <h3 className="mt-3 font-display text-lg font-medium">{acc.title}</h3>
+                    <p style={{ color: inkSecondary }} className="mt-2 text-sm leading-relaxed">
+                      {acc.detail}
+                    </p>
                   </div>
-                  <h3 className="mt-3 font-display text-lg font-medium">{acc.title}</h3>
-                  <p style={{ color: inkSecondary }} className="mt-2 text-sm leading-relaxed">
-                    {acc.detail}
-                  </p>
-                  {acc.code && <p className="mt-3 font-mono text-xs text-[#F05A1A]">{acc.code}</p>}
+                  {acc.code && (
+                    <p
+                      style={{ borderColor: hairline }}
+                      className="mt-5 border-t pt-3 font-mono text-xs text-[#F05A1A]"
+                    >
+                      {acc.code}
+                    </p>
+                  )}
                 </div>
-              </ScrollReveal>
-            ))}
-          </div>
+              ))}
+            </div>
+          </ScrollReveal>
         </div>
       </section>
 
@@ -496,7 +519,7 @@ export function StraightScrollLanding({
         </ScrollReveal>
       </div>
 
-      {/* 10. CONNECTED ECOSYSTEM */}
+      {/* 10. CONNECTED ECOSYSTEM — 2x2 Directory with Left Accent Rule */}
       <section
         id="ecosystem"
         style={{ borderColor: hairline }}
@@ -504,24 +527,22 @@ export function StraightScrollLanding({
       >
         <div className="mx-auto w-full max-w-6xl text-center lg:text-left">
           <ScrollReveal y={18}>
-            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#F05A1A]">
-              10 / Connected Ecosystem
-            </p>
+            <p className="text-sm font-medium text-[#F05A1A]">Connected ecosystem</p>
             <h2 className="mt-2 font-display text-2xl font-medium tracking-tight sm:text-4xl">
               One unified robotics &amp; ICT ecosystem
             </h2>
           </ScrollReveal>
-          <div className="mt-8 grid grid-cols-1 gap-4 text-left sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-8 grid grid-cols-1 gap-x-10 gap-y-6 text-left sm:grid-cols-2">
             {ECOSYSTEM_NODES.map((node, idx) => (
-              <ScrollReveal key={node.id} delay={idx * 0.06} y={20}>
+              <ScrollReveal key={node.id} delay={idx * 0.05} y={16}>
                 <div
-                  style={{ backgroundColor: cardBg, borderColor: hairline }}
-                  className="flex h-full flex-col rounded-xl border p-5 transition-colors hover:border-[#F05A1A]/50"
+                  style={{ borderColor: hairline }}
+                  className="group flex h-full flex-col border-l-2 pl-5 transition-colors hover:border-[#F05A1A]"
                 >
-                  <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#F05A1A]">
+                  <span style={{ color: inkSecondary }} className="text-xs font-medium">
                     {node.subtitle}
                   </span>
-                  <h3 className="mt-2 font-display text-lg font-medium">{node.name}</h3>
+                  <h3 className="mt-1 font-display text-xl font-medium">{node.name}</h3>
                   <p style={{ color: inkSecondary }} className="mt-2 text-sm leading-relaxed">
                     {node.description}
                   </p>
@@ -530,7 +551,7 @@ export function StraightScrollLanding({
                       href={node.url}
                       target="_blank"
                       rel="noreferrer"
-                      className="mt-auto inline-flex min-h-[44px] items-center gap-1 py-2 font-mono text-xs text-[#F05A1A] hover:underline"
+                      className="mt-auto inline-flex min-h-[44px] items-center gap-1 pt-3 text-xs font-semibold text-[#F05A1A] hover:underline"
                     >
                       <span>{node.ctaLabel}</span>
                       <ArrowUpRight className="h-3.5 w-3.5" />
@@ -542,7 +563,7 @@ export function StraightScrollLanding({
                         if (node.targetTab) onTabChange(node.targetTab);
                         onScrollTo('catalog');
                       }}
-                      className="mt-auto inline-flex min-h-[44px] cursor-pointer items-center gap-1 py-2 font-mono text-xs text-[#F05A1A] hover:underline"
+                      className="mt-auto inline-flex min-h-[44px] cursor-pointer items-center gap-1 pt-3 text-xs font-semibold text-[#F05A1A] hover:underline"
                     >
                       <span>{node.ctaLabel}</span>
                       <ArrowUpRight className="h-3.5 w-3.5" />
@@ -561,26 +582,24 @@ export function StraightScrollLanding({
         style={{ borderColor: hairline }}
         className="relative border-t px-5 py-16 sm:px-8 lg:px-12 lg:py-24"
       >
-        <div className="mx-auto grid w-full max-w-6xl gap-8 lg:grid-cols-12">
+        <div className="mx-auto grid w-full max-w-6xl gap-10 lg:grid-cols-12">
           <ScrollReveal y={18} className="text-center lg:col-span-5 lg:text-left">
-            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#F05A1A]">
-              11 / Community Voices
-            </p>
+            <p className="text-sm font-medium text-[#F05A1A]">Community voices</p>
             <h2 className="mt-2 font-display text-2xl font-medium tracking-tight sm:text-3xl">
-              Hear from our Filipino learners &amp; coaches
+              Hear from Filipino learners &amp; coaches
             </h2>
-            <div className="mt-5 space-y-3 text-left">
+            <div className="mt-6 space-y-6 text-left">
               {TESTIMONIALS.slice(0, 2).map((t) => (
                 <blockquote
                   key={t.id}
-                  style={{ backgroundColor: cardBg, borderColor: hairline }}
-                  className="rounded-xl border p-4"
+                  className="border-l-2 border-[#F05A1A] pl-5"
                 >
-                  <p style={{ color: inkPrimary }} className="text-sm leading-relaxed">
+                  <p style={{ color: inkPrimary }} className="text-[15px] leading-relaxed">
                     “{t.quote}”
                   </p>
-                  <footer className="mt-2.5 font-mono text-[10px] text-[#F05A1A]">
-                    {t.author} · {t.role}, {t.institution}
+                  <footer style={{ color: inkSecondary }} className="mt-2.5 text-xs">
+                    <span className="font-medium text-[#F05A1A]">{t.author}</span> · {t.role},{' '}
+                    {t.institution}
                   </footer>
                 </blockquote>
               ))}
@@ -588,9 +607,7 @@ export function StraightScrollLanding({
           </ScrollReveal>
 
           <ScrollReveal delay={0.1} y={18} className="text-center lg:col-span-7 lg:text-left">
-            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#F05A1A]">
-              Frequently Asked Questions
-            </p>
+            <p className="text-sm font-medium text-[#F05A1A]">Frequently asked questions</p>
             <div className="mt-4 space-y-2.5 text-left">
               {FAQ_ITEMS.slice(0, 5).map((item) => {
                 const open = openFaqId === item.id;

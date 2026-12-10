@@ -592,11 +592,14 @@ export default function TopoBackground({
     canvas.style.opacity = '1';
     start();
 
-    const resizeObserver = new ResizeObserver(() => {
+    const onWindowResize = () => {
       resize();
       paint(performance.now());
-    });
+    };
+    const resizeObserver = new ResizeObserver(onWindowResize);
+    resizeObserver.observe(root);
     resizeObserver.observe(canvas);
+    window.addEventListener('resize', onWindowResize, { passive: true });
 
     let onScreen = true;
     const updateVisible = () => {
@@ -657,6 +660,7 @@ export default function TopoBackground({
       cancelAnimationFrame(raf);
       themeObserver.disconnect();
       resizeObserver.disconnect();
+      window.removeEventListener('resize', onWindowResize);
       intersection.disconnect();
       document.removeEventListener('visibilitychange', updateVisible);
       window.removeEventListener('pointermove', onMove);

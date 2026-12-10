@@ -1,0 +1,94 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Space Grotesk", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+}
+
+/* Light Lab — Eye-friendly Cool Ice-Slate (zero #FFFFFF glare) */
+:root {
+  --eira-canvas: #ebf1f8;
+  --eira-surface: #f7faff;
+  --eira-raised: #e1ebf7;
+  --eira-ink: #0d1f3c;
+  --eira-ink-soft: #3b5274;
+  --eira-ink-muted: #5d7496;
+  --eira-blue: #1d4ed8;
+  --eira-blue-soft: rgba(29, 78, 216, 0.1);
+  --eira-accent: #e04f16;
+  --eira-accent-hover: #c5400d;
+  --eira-accent-soft: rgba(224, 79, 22, 0.11);
+  --eira-success: #0f766e;
+  --eira-success-soft: rgba(15, 118, 110, 0.11);
+  --eira-warn: #b45309;
+  --eira-warn-soft: rgba(180, 83, 9, 0.12);
+  --eira-danger: #be123c;
+  --eira-hairline: rgba(13, 31, 60, 0.13);
+  --eira-hairline-strong: rgba(13, 31, 60, 0.24);
+  --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Dark Lab — Midnight Blueprint Navy */
+:root.dark {
+  --eira-canvas: #0b1324;
+  --eira-surface: #111c33;
+  --eira-raised: #172644;
+  --eira-ink: #edf3fc;
+  --eira-ink-soft: #a9bdd8;
+  --eira-ink-muted: #7e96b8;
+  --eira-blue: #60a5fa;
+  --eira-blue-soft: rgba(96, 165, 250, 0.14);
+  --eira-accent: #f05a1a;
+  --eira-accent-hover: #ff6e2f;
+  --eira-accent-soft: rgba(240, 90, 26, 0.15);
+  --eira-success: #2dd4bf;
+  --eira-success-soft: rgba(45, 212, 191, 0.14);
+  --eira-warn: #fbbf24;
+  --eira-warn-soft: rgba(251, 191, 36, 0.14);
+  --eira-danger: #fb7185;
+  --eira-hairline: rgba(148, 185, 238, 0.14);
+  --eira-hairline-strong: rgba(148, 185, 238, 0.28);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--eira-canvas);
+    color: var(--eira-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.025em;
+  }
+
+  button,
+  a,
+  input,
+  select {
+    outline-color: var(--eira-blue);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0s !important;
+    transition-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -371,43 +371,6 @@ export default function App() {
               user={user}
             />
 
-            {/* Subtle right-edge section rail on wide desktop for coordinated slide navigation */}
-            <nav
-              aria-label="Page sections"
-              className="fixed right-3 top-1/2 z-30 hidden -translate-y-1/2 flex-col items-end gap-1 xl:flex"
-            >
-              {LANDING_SECTIONS.map((sec) => {
-                const isActive = activeSection === sec.id;
-                return (
-                  <button
-                    key={sec.id}
-                    type="button"
-                    onClick={() => scrollTo(sec.id)}
-                    aria-label={`Jump to ${sec.label}`}
-                    aria-current={isActive ? 'true' : undefined}
-                    className="group flex h-6 cursor-pointer items-center justify-end gap-2 px-1"
-                  >
-                    <span
-                      className={`rounded bg-[var(--sc-surface)]/90 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--sc-ink)] shadow-xs backdrop-blur-sm transition-opacity duration-150 ${
-                        isActive
-                          ? 'opacity-100 text-[var(--sc-accent)]'
-                          : 'pointer-events-none opacity-0 group-hover:opacity-100'
-                      }`}
-                    >
-                      {sec.label}
-                    </span>
-                    <span
-                      className={`block h-[2px] rounded-full transition-[width,background-color] duration-200 ${
-                        isActive
-                          ? 'w-5 bg-[var(--sc-accent)]'
-                          : 'w-2 bg-[var(--sc-ink-muted)]/45 group-hover:w-3.5 group-hover:bg-[var(--sc-ink-soft)]'
-                      }`}
-                    />
-                  </button>
-                );
-              })}
-            </nav>
-
             {/* AI support chat (OpenRouter via server-side proxy + on-device TF-IDF retrieval) */}
             <Suspense fallback={null}>
               <AiChatWidget />

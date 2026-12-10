@@ -784,10 +784,10 @@ export function InfinityLabAndNetwork() {
       className="overflow-x-clip border-b border-[var(--sc-hairline)] bg-[var(--sc-surface)]/50 py-16 sm:py-20 lg:py-24"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        {/* Chapter 12 Header & Interactive 3D Depth Infinity Canvas */}
+        {/* Live Labs & National Network */}
         <div data-sc-in className="max-w-2xl">
-          <p className="font-mono text-xs uppercase tracking-[0.14em] text-[var(--sc-accent)]">
-            12 / Live Labs &amp; National Network
+          <p className="text-sm font-medium text-[var(--sc-accent)]">
+            Live labs &amp; national network
           </p>
           <h2 className="mt-2 font-display text-2xl font-medium leading-tight tracking-tight text-[var(--sc-ink)] sm:text-3xl lg:text-4xl">
             Inside EIRA arenas, backed by 61 Philippine partners

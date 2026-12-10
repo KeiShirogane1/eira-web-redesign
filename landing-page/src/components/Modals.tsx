@@ -187,6 +187,34 @@ export function AuthModal({
           {tab === 'login' ? 'Log in to Dashboard' : 'Start free trial'}
         </button>
       </form>
+
+      <div className="mt-5 border-t border-[var(--sc-hairline)] pt-4">
+        <p className="text-xs font-medium text-[var(--sc-ink-muted)]">
+          Or open dedicated EIRA portals directly:
+        </p>
+        <div className="mt-2.5 grid grid-cols-2 gap-2">
+          <a
+            href={
+              import.meta.env.DEV
+                ? 'http://localhost:5174/auth'
+                : `${import.meta.env.BASE_URL}student/#/auth`
+            }
+            className="flex h-10 items-center justify-center rounded-[8px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-canvas)] text-xs font-semibold text-[var(--sc-ink)] transition-colors hover:border-[var(--sc-accent)]"
+          >
+            Student Dashboard
+          </a>
+          <a
+            href={
+              import.meta.env.DEV
+                ? 'http://localhost:5175/auth'
+                : `${import.meta.env.BASE_URL}teacher/#/auth`
+            }
+            className="flex h-10 items-center justify-center rounded-[8px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-canvas)] text-xs font-semibold text-[var(--sc-ink)] transition-colors hover:border-[var(--sc-accent)]"
+          >
+            Teacher Dashboard
+          </a>
+        </div>
+      </div>
     </ModalShell>
   );
 }
