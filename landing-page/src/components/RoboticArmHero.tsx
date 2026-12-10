@@ -1178,10 +1178,10 @@ export function RoboticArmHero({
                     : 'h-11 sm:h-12'
                 }`}
               >
-                <span className="shrink-0">
+                <span className="shrink-0 whitespace-nowrap">
                   <span className="hidden sm:inline">EIRA-RIG-01 / </span>LAB {activeLab.code}
                 </span>
-                <div className="flex shrink-0 flex-nowrap items-center gap-1.5 sm:gap-2">
+                <div className="flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-1.5 sm:gap-2">
                   {allConnected && (
                     <button
                       type="button"
@@ -1200,7 +1200,7 @@ export function RoboticArmHero({
                               color: 'var(--sc-ink)',
                             }
                       }
-                      className="inline-flex h-7 cursor-pointer items-center justify-center whitespace-nowrap rounded-[7px] border px-2.5 text-[11px] font-medium tracking-[0.02em] transition-colors duration-150 sm:h-8 sm:px-3 sm:text-xs"
+                      className="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-[7px] border px-2 text-[11px] font-medium tracking-[0.02em] transition-colors duration-150 sm:h-8 sm:px-3 sm:text-xs"
                     >
                       {activeLab.actionLabel}: {powerOn ? 'ON' : 'OFF'}
                     </button>
@@ -1210,14 +1210,14 @@ export function RoboticArmHero({
                       type="button"
                       onClick={handleResetCircuit}
                       onPointerDown={(e) => e.stopPropagation()}
-                      className="inline-flex h-7 cursor-pointer items-center justify-center whitespace-nowrap rounded-[7px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-raised)] px-2.5 text-[11px] font-medium tracking-[0.02em] text-[var(--sc-ink)] transition-colors duration-150 hover:border-[var(--sc-accent)] hover:text-[var(--sc-accent)] sm:h-8 sm:px-3 sm:text-xs"
+                      className="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-[7px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-raised)] px-2 text-[11px] font-medium tracking-[0.02em] text-[var(--sc-ink)] transition-colors duration-150 hover:border-[var(--sc-accent)] hover:text-[var(--sc-accent)] sm:h-8 sm:px-3 sm:text-xs"
                     >
                       Reset
                     </button>
                   )}
-                  <span className="flex shrink-0 items-center gap-1.5">
+                  <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
                     <span
-                      className="inline-block h-1.5 w-1.5 rounded-full"
+                      className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
                       style={{
                         backgroundColor: circuitLive
                           ? activeLab.liveColor
@@ -1226,7 +1226,7 @@ export function RoboticArmHero({
                             : 'var(--sc-ink-muted)',
                       }}
                     />
-                    <span className="text-[var(--sc-ink-soft)]">{controlMode}</span>
+                    <span className="truncate text-[var(--sc-ink-soft)]">{controlMode}</span>
                   </span>
                   <button
                     type="button"
@@ -1236,7 +1236,7 @@ export function RoboticArmHero({
                     }}
                     onPointerDown={(e) => e.stopPropagation()}
                     aria-label={isMobileFullscreen ? 'Exit full screen lab' : 'Open full screen lab'}
-                    className="inline-flex h-7 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-raised)] px-2 text-[11px] font-medium tracking-[0.02em] text-[var(--sc-ink)] transition-colors duration-150 hover:border-[var(--sc-accent)] hover:text-[var(--sc-accent)] lg:hidden"
+                    className="inline-flex h-7 w-[64px] shrink-0 cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--sc-hairline-strong)] bg-[var(--sc-raised)] px-2 text-[11px] font-medium tracking-[0.02em] text-[var(--sc-ink)] transition-colors duration-150 hover:border-[var(--sc-accent)] hover:text-[var(--sc-accent)] lg:hidden"
                   >
                     {isMobileFullscreen ? (
                       <>
