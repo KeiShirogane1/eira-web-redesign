@@ -26,8 +26,9 @@
   --eira-warn: #b45309;
   --eira-warn-soft: rgba(180, 83, 9, 0.12);
   --eira-danger: #be123c;
-  --eira-hairline: rgba(13, 31, 60, 0.13);
-  --eira-hairline-strong: rgba(13, 31, 60, 0.24);
+  --eira-hairline: rgba(13, 31, 60, 0.25);
+  --eira-hairline-strong: rgba(13, 31, 60, 0.4);
+  --eira-card-shadow: 0 2px 8px -2px rgba(13, 31, 60, 0.12), 0 1px 2px rgba(13, 31, 60, 0.07);
   --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -49,8 +50,9 @@
   --eira-warn: #fbbf24;
   --eira-warn-soft: rgba(251, 191, 36, 0.14);
   --eira-danger: #fb7185;
-  --eira-hairline: rgba(148, 185, 238, 0.14);
-  --eira-hairline-strong: rgba(148, 185, 238, 0.28);
+  --eira-hairline: rgba(148, 185, 238, 0.24);
+  --eira-hairline-strong: rgba(148, 185, 238, 0.4);
+  --eira-card-shadow: 0 4px 14px -4px rgba(2, 6, 18, 0.55), 0 1px 3px rgba(2, 6, 18, 0.4);
 }
 
 @layer base {
@@ -81,6 +83,14 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Crisp, tactile 1.5px box edges & subtle grounded elevation on all surface panels/cards */
+article[class*="bg-[var(--eira-surface)]"][class*="border"],
+section[class*="bg-[var(--eira-surface)]"][class*="border"],
+div[class*="bg-[var(--eira-surface)]"][class*="rounded-xl"][class*="border"] {
+  border-width: 1.5px;
+  box-shadow: var(--eira-card-shadow);
 }
 
 @media (prefers-reduced-motion: reduce) {
