@@ -52,6 +52,27 @@ function ModalShell({
   );
 }
 
+const DEMO_ACCOUNTS = [
+  { label: 'Clara (Student — Active)', email: 'clara.student@eira.local', role: 'Student' as const },
+  { label: 'Mark (Student — Fresh)', email: 'mark.student@eira.local', role: 'Student' as const },
+  { label: 'Engr. Marco (Teacher — Active)', email: 'marco.teacher@eira.local', role: 'Educator' as const },
+  { label: 'Mark (Teacher — Fresh)', email: 'mark.teacher@eira.local', role: 'Educator' as const },
+];
+
+function getPortalRedirectUrl(role: 'Student' | 'Educator', email: string): string {
+  const encoded = encodeURIComponent(email.trim().toLowerCase());
+  const isTeacher = role === 'Educator' || email.toLowerCase().includes('teacher');
+  if (import.meta.env.DEV) {
+    return isTeacher
+      ? `http://localhost:5175/app/teacher/dashboard?demoUser=${encoded}`
+      : `http://localhost:5174/app/student/dashboard?demoUser=${encoded}`;
+  }
+  const base = import.meta.env.BASE_URL;
+  return isTeacher
+    ? `${base}teacher/?demoUser=${encoded}#/app/teacher/dashboard`
+    : `${base}student/?demoUser=${encoded}#/app/student/dashboard`;
+}
+
 export function AuthModal({
   mode,
   onClose,
@@ -64,14 +85,16 @@ export function AuthModal({
   const [tab, setTab] = useState<'login' | 'signup'>(mode);
   const [role, setRole] = useState<'Student' | 'Educator'>('Student');
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [email, setEmail] = useState('clara.student@eira.local');
+  const [password, setPassword] = useState('demo1234');
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!email.trim() || !password.trim()) return;
     const displayName = name.trim() || email.split('@')[0];
-    onAuthenticate(displayName, email.trim(), role);
+    const resolvedRole = email.toLowerCase().includes('teacher') ? 'Educator' : role;
+    onAuthenticate(displayName, email.trim(), resolvedRole);
+    window.location.assign(getPortalRedirectUrl(resolvedRole, email.trim()));
   };
 
   return (
@@ -105,42 +128,60 @@ export function AuthModal({
       </div>
 
       <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-        {tab === 'signup' && (
-          <>
-            <div className="grid grid-cols-2 gap-2">
-              {(['Student', 'Educator'] as const).map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  onClick={() => setRole(r)}
-                  className={`rounded-[8px] border py-2 text-xs font-medium transition-colors duration-150 ${
-                    role === r
-                      ? 'border-[var(--sc-accent)] bg-[var(--sc-accent)]/10 text-[var(--sc-ink)]'
-                      : 'border-[var(--sc-hairline)] text-[var(--sc-ink-soft)]'
-                  }`}
-                >
-                  {r}
-                </button>
-              ))}
-            </div>
-            <div>
-              <label
-                htmlFor="auth-name"
-                className="mb-1.5 block text-xs font-medium text-[var(--sc-ink-soft)]"
+        <div className="grid grid-cols-2 gap-2">
+          {(['Student', 'Educator'] as const).map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => setRole(r)}
+              className={`rounded-[8px] border py-2 text-xs font-medium transition-colors duration-150 ${
+                role === r
+                  ? 'border-[var(--sc-accent)] bg-[var(--sc-accent)]/10 text-[var(--sc-ink)]'
+                  : 'border-[var(--sc-hairline)] text-[var(--sc-ink-soft)]'
+              }`}
+            >
+              {r === 'Educator' ? 'Teacher' : 'Student'}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'login' && (
+          <div className="flex flex-wrap gap-1.5">
+            {DEMO_ACCOUNTS.map((acc) => (
+              <button
+                key={acc.email}
+                type="button"
+                onClick={() => {
+                  setRole(acc.role);
+                  setEmail(acc.email);
+                  setPassword('demo1234');
+                }}
+                className="cursor-pointer rounded-md border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] px-2 py-1 text-[11px] text-[var(--sc-ink-soft)] hover:border-[var(--sc-accent)] hover:text-[var(--sc-ink)]"
               >
-                Full name
-              </label>
-              <input
-                id="auth-name"
-                type="text"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Juan Dela Cruz"
-                className="h-10 w-full rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] px-3.5 text-sm text-[var(--sc-ink)] focus:border-[var(--sc-accent)] focus:outline-none"
-              />
-            </div>
-          </>
+                {acc.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {tab === 'signup' && (
+          <div>
+            <label
+              htmlFor="auth-name"
+              className="mb-1.5 block text-xs font-medium text-[var(--sc-ink-soft)]"
+            >
+              Full name
+            </label>
+            <input
+              id="auth-name"
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Juan Dela Cruz"
+              className="h-10 w-full rounded-[8px] border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] px-3.5 text-sm text-[var(--sc-ink)] focus:border-[var(--sc-accent)] focus:outline-none"
+            />
+          </div>
         )}
 
         <div>

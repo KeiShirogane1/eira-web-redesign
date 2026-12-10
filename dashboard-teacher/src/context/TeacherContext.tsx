@@ -265,8 +265,17 @@ export function TeacherProvider({ children }: { children: ReactNode }) {
 
   const [sessionUserId, setSessionUserId] = useState<string | null>(() => {
     try {
+      const allUsers = [...SEEDED_TEACHERS, ...loadCustomUsers()];
+      const demoParam = new URLSearchParams(window.location.search).get('demoUser')?.trim().toLowerCase();
+      if (demoParam) {
+        const matched = allUsers.find((u) => u.email.toLowerCase() === demoParam) ?? SEEDED_TEACHERS[0];
+        localStorage.setItem(SESSION_KEY, matched.id);
+        const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+        window.history.replaceState({}, '', cleanUrl);
+        return matched.id;
+      }
       const saved = localStorage.getItem(SESSION_KEY);
-      if (saved && [...SEEDED_TEACHERS, ...loadCustomUsers()].some((u) => u.id === saved)) {
+      if (saved && allUsers.some((u) => u.id === saved)) {
         return saved;
       }
     } catch {

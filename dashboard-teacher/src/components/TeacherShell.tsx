@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
+  ArrowLeft,
   Award,
   Bell,
   BookOpen,
@@ -218,6 +219,16 @@ export function TeacherShell({ children }: { children: ReactNode }) {
       </nav>
 
       <div className="border-t border-[var(--eira-hairline)] p-2.5">
+        <a
+          href={import.meta.env.DEV ? 'http://localhost:5173/' : '../'}
+          title={isCompact ? 'Back to Landing' : undefined}
+          className={`mb-1 flex w-full items-center rounded-lg px-2.5 py-2 text-[13px] font-medium text-[var(--eira-ink-soft)] transition-colors hover:bg-[var(--eira-raised)]/70 hover:text-[var(--eira-ink)] ${
+            isCompact ? 'justify-center' : 'gap-2'
+          }`}
+        >
+          <ArrowLeft className="h-4 w-4 shrink-0 text-[var(--eira-ink-muted)]" />
+          {!isCompact && <span>Back to Landing</span>}
+        </a>
         {!isCompact && (
           <Link
             to="/app/teacher/profile"
@@ -308,6 +319,13 @@ export function TeacherShell({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2">
+            <a
+              href={import.meta.env.DEV ? 'http://localhost:5173/' : '../'}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--eira-hairline)] bg-[var(--eira-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--eira-ink-soft)] transition-colors hover:border-[var(--eira-hairline-strong)] hover:text-[var(--eira-ink)]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Landing</span>
+            </a>
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
