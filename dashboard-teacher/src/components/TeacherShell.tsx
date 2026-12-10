@@ -27,6 +27,7 @@ import { TEACHER_CERTIFICATIONS } from '../data/teacherCatalog';
 import { useTeacher } from '../context/TeacherContext';
 import { EiraLogo } from './EiraBrandMark';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
+import { PaymentCheckoutModal } from './PaymentCheckoutModal';
 
 interface NavItem {
   label: string;
@@ -492,6 +493,8 @@ export function TeacherShell({ children }: { children: ReactNode }) {
           </div>
         </div>
       )}
+
+      <PaymentCheckoutModal />
 
       {toast && (
         <div

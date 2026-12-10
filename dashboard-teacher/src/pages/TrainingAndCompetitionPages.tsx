@@ -5,7 +5,7 @@ import { useTeacher } from '../context/TeacherContext';
 import { TrackSchematic } from '../components/EiraBrandMark';
 
 export function TeacherTrainingPage() {
-  const { state, unlockFreeCourse, showToast } = useTeacher();
+  const { state, unlockFreeCourse, openCheckout, paymentOrders, showToast } = useTeacher();
 
   const training = TEACHER_TRAINING_COURSES.filter((c) => c.kind === 'training');
   const reviews = TEACHER_TRAINING_COURSES.filter((c) => c.kind === 'online_review');
@@ -27,6 +27,9 @@ export function TeacherTrainingPage() {
           {training.map((course) => {
             const isFree = course.price === 0;
             const unlocked = state.unlockedCourseIds.includes(course.id);
+            const pendingOrder = paymentOrders.find(
+              (o) => o.courseId === course.id && o.status === 'pending_verification'
+            );
             return (
               <article
                 key={course.id}
@@ -60,11 +63,21 @@ export function TeacherTrainingPage() {
                       >
                         Access free
                       </button>
+                    ) : pendingOrder ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openCheckout({ courseId: course.id, courseTitle: course.title, amount: course.price })
+                        }
+                        className="cursor-pointer rounded-lg border border-[var(--eira-warn)]/40 bg-[var(--eira-warn-soft)] px-3.5 py-1.5 text-xs font-semibold text-[var(--eira-warn)]"
+                      >
+                        Pending verification
+                      </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() =>
-                          showToast(`Checkout for ${course.title} (${formatPHP(course.price)}) runs in live portal`)
+                          openCheckout({ courseId: course.id, courseTitle: course.title, amount: course.price })
                         }
                         className="cursor-pointer rounded-lg bg-[var(--eira-accent)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--eira-accent-hover)]"
                       >
@@ -83,7 +96,12 @@ export function TeacherTrainingPage() {
       <section className="space-y-3">
         <h2 className="font-display text-base font-semibold text-[var(--eira-ink)]">Offered online review</h2>
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {reviews.map((course) => (
+          {reviews.map((course) => {
+            const unlocked = state.unlockedCourseIds.includes(course.id);
+            const pendingOrder = paymentOrders.find(
+              (o) => o.courseId === course.id && o.status === 'pending_verification'
+            );
+            return (
             <article
               key={course.id}
               className="flex flex-col overflow-hidden rounded-xl border border-[var(--eira-hairline)] bg-[var(--eira-surface)]"
@@ -99,17 +117,40 @@ export function TeacherTrainingPage() {
                   <span className="tabular-nums font-mono text-sm font-semibold text-[var(--eira-ink)]">
                     {formatPHP(course.price)}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => showToast(`Checkout for ${course.title} runs in live portal`)}
-                    className="cursor-pointer rounded-lg bg-[var(--eira-accent)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--eira-accent-hover)]"
-                  >
-                    Enroll &amp; pay
-                  </button>
+                  {unlocked ? (
+                    <button
+                      type="button"
+                      onClick={() => showToast(`Opened ${course.title} curriculum`)}
+                      className="cursor-pointer rounded-lg border border-[var(--eira-hairline-strong)] px-3.5 py-1.5 text-xs font-semibold text-[var(--eira-ink)] hover:bg-[var(--eira-raised)]"
+                    >
+                      Open course
+                    </button>
+                  ) : pendingOrder ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openCheckout({ courseId: course.id, courseTitle: course.title, amount: course.price })
+                      }
+                      className="cursor-pointer rounded-lg border border-[var(--eira-warn)]/40 bg-[var(--eira-warn-soft)] px-3.5 py-1.5 text-xs font-semibold text-[var(--eira-warn)]"
+                    >
+                      Pending verification
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openCheckout({ courseId: course.id, courseTitle: course.title, amount: course.price })
+                      }
+                      className="cursor-pointer rounded-lg bg-[var(--eira-accent)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--eira-accent-hover)]"
+                    >
+                      Enroll &amp; pay
+                    </button>
+                  )}
                 </div>
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       </section>
 

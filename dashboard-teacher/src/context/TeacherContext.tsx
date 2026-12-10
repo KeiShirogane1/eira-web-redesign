@@ -14,6 +14,32 @@ const SESSION_KEY = 'eira_teacher_session_uid_v1';
 const CUSTOM_USERS_KEY = 'eira_teacher_custom_users_v1';
 const STATE_PREFIX = 'eira_teacher_state_v1_';
 const THEME_KEY = 'eira_teacher_theme_v1';
+const SHARED_PAYMENTS_KEY = 'eira_shared_payment_orders_v1';
+
+export interface TeacherCheckoutTarget {
+  courseId: string;
+  courseTitle: string;
+  amount: number;
+}
+
+export interface TeacherPaymentOrder {
+  id: string;
+  referenceCode: string;
+  courseId: string;
+  courseTitle: string;
+  amount: number;
+  method: string;
+  channelUsed: 'qr_gateway' | 'manual_fallback';
+  senderName: string;
+  transactionRef: string;
+  receiptDataUrl: string;
+  receiptFileName: string;
+  studentName: string;
+  studentEmail: string;
+  status: 'pending_verification' | 'confirmed' | 'rejected';
+  submittedAt: string;
+  confirmedAt?: string;
+}
 
 const SEEDED_TEACHERS = mockUsersRaw as MockTeacherAccount[];
 
@@ -45,6 +71,28 @@ interface TeacherContextValue {
   markAllNotificationsRead: () => void;
   updateProfileName: (fullName: string) => void;
   resetDemoState: () => void;
+  checkoutTarget: TeacherCheckoutTarget | null;
+  openCheckout: (target: TeacherCheckoutTarget) => void;
+  closeCheckout: () => void;
+  paymentOrders: TeacherPaymentOrder[];
+  completeInstantPayment: (input: {
+    courseId: string;
+    courseTitle: string;
+    amount: number;
+    method: string;
+    payerLabel: string;
+  }) => TeacherPaymentOrder;
+  submitPaymentReceipt: (input: {
+    courseId: string;
+    courseTitle: string;
+    amount: number;
+    method: string;
+    senderName: string;
+    transactionRef: string;
+    receiptDataUrl: string;
+    receiptFileName: string;
+  }) => TeacherPaymentOrder;
+  confirmPaymentOrder: (orderId: string) => void;
 }
 
 const TeacherContext = createContext<TeacherContextValue | null>(null);
@@ -294,6 +342,15 @@ export function TeacherProvider({ children }: { children: ReactNode }) {
   );
   const [theme, setTheme] = useState<ThemeMode>(loadTheme);
   const [toast, setToast] = useState<string | null>(null);
+  const [checkoutTarget, setCheckoutTarget] = useState<TeacherCheckoutTarget | null>(null);
+  const [paymentOrders, setPaymentOrders] = useState<TeacherPaymentOrder[]>(() => {
+    try {
+      const raw = localStorage.getItem(SHARED_PAYMENTS_KEY);
+      return raw ? (JSON.parse(raw) as TeacherPaymentOrder[]) : [];
+    } catch {
+      return [];
+    }
+  });
 
   useEffect(() => {
     const root = document.documentElement;
@@ -548,6 +605,106 @@ export function TeacherProvider({ children }: { children: ReactNode }) {
     showToast('Workspace reset to default preset');
   };
 
+  const writeSharedOrder = (order: TeacherPaymentOrder) => {
+    setPaymentOrders((prev) => {
+      const next = [order, ...prev.filter((o) => o.id !== order.id)];
+      try {
+        localStorage.setItem(SHARED_PAYMENTS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const completeInstantPayment = (input: {
+    courseId: string;
+    courseTitle: string;
+    amount: number;
+    method: string;
+    payerLabel: string;
+  }): TeacherPaymentOrder => {
+    const now = new Date().toISOString();
+    const order: TeacherPaymentOrder = {
+      id: `tpay-inst-${Date.now()}`,
+      referenceCode: `EIRA-INST-${Math.floor(10000 + Math.random() * 90000)}`,
+      courseId: input.courseId,
+      courseTitle: input.courseTitle,
+      amount: input.amount,
+      method: input.method,
+      channelUsed: 'qr_gateway',
+      senderName: input.payerLabel,
+      transactionRef: `INST-${Math.floor(100000000 + Math.random() * 900000000)}`,
+      receiptDataUrl: '',
+      receiptFileName: 'instant-gateway-receipt',
+      studentName: state.profile.fullName,
+      studentEmail: state.profile.email,
+      status: 'confirmed',
+      submittedAt: now,
+      confirmedAt: now,
+    };
+    writeSharedOrder(order);
+    setState((prev) => ({
+      ...prev,
+      unlockedCourseIds: prev.unlockedCourseIds.includes(input.courseId)
+        ? prev.unlockedCourseIds
+        : [...prev.unlockedCourseIds, input.courseId],
+    }));
+    showToast(`Payment completed (${order.referenceCode}) — course unlocked!`);
+    return order;
+  };
+
+  const submitPaymentReceipt = (input: {
+    courseId: string;
+    courseTitle: string;
+    amount: number;
+    method: string;
+    senderName: string;
+    transactionRef: string;
+    receiptDataUrl: string;
+    receiptFileName: string;
+  }): TeacherPaymentOrder => {
+    const now = new Date().toISOString();
+    const order: TeacherPaymentOrder = {
+      id: `tpay-${Date.now()}`,
+      referenceCode: `EIRA-PAY-${Math.floor(10000 + Math.random() * 90000)}`,
+      courseId: input.courseId,
+      courseTitle: input.courseTitle,
+      amount: input.amount,
+      method: input.method,
+      channelUsed: 'manual_fallback',
+      senderName: input.senderName.trim(),
+      transactionRef: input.transactionRef.trim(),
+      receiptDataUrl: input.receiptDataUrl,
+      receiptFileName: input.receiptFileName,
+      studentName: state.profile.fullName,
+      studentEmail: state.profile.email,
+      status: 'pending_verification',
+      submittedAt: now,
+    };
+    writeSharedOrder(order);
+    showToast(`Receipt submitted (${order.referenceCode}) — awaiting Erovoutika confirmation`);
+    return order;
+  };
+
+  const confirmPaymentOrder = (orderId: string) => {
+    const target = paymentOrders.find((o) => o.id === orderId);
+    if (!target || target.status === 'confirmed') return;
+    const confirmed: TeacherPaymentOrder = {
+      ...target,
+      status: 'confirmed',
+      confirmedAt: new Date().toISOString(),
+    };
+    writeSharedOrder(confirmed);
+    setState((prev) => ({
+      ...prev,
+      unlockedCourseIds: prev.unlockedCourseIds.includes(target.courseId)
+        ? prev.unlockedCourseIds
+        : [...prev.unlockedCourseIds, target.courseId],
+    }));
+    showToast(`Payment confirmed — ${target.courseTitle} unlocked!`);
+  };
+
   const value = useMemo<TeacherContextValue>(
     () => ({
       isAuthenticated: Boolean(activeUser),
@@ -570,8 +727,15 @@ export function TeacherProvider({ children }: { children: ReactNode }) {
       markAllNotificationsRead,
       updateProfileName,
       resetDemoState,
+      checkoutTarget,
+      openCheckout: (t) => setCheckoutTarget(t),
+      closeCheckout: () => setCheckoutTarget(null),
+      paymentOrders,
+      completeInstantPayment,
+      submitPaymentReceipt,
+      confirmPaymentOrder,
     }),
-    [activeUser, availableMockUsers, state, theme, toast]
+    [activeUser, availableMockUsers, state, theme, toast, checkoutTarget, paymentOrders]
   );
 
   return <TeacherContext.Provider value={value}>{children}</TeacherContext.Provider>;
