@@ -73,6 +73,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const matchRef = useRef(createInitialMatchState(true, DEFAULT_SPEED_LEVEL));
   const sceneRef = useRef<SoccerArenaSceneController | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
+  const nativeFsEnteredRef = useRef(false);
   const joystickRef = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
   const smoothInputRef = useRef<{ throttle: number; turn: number }>({ throttle: 0, turn: 0 });
   const povDragRef = useRef<{ pointerId: number | null; lastX: number; lastY: number }>({
@@ -174,10 +175,18 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     };
   }, []);
 
-  // Unlock orientation if user exits native browser fullscreen (e.g. Back gesture)
+  // Keep React fullscreen state synced if user exits native browser fullscreen (Esc / Back gesture)
   useEffect(() => {
     const onFsChange = () => {
-      if (!document.fullscreenElement && fullscreen) {
+      const fsEl =
+        document.fullscreenElement ??
+        (document as Document & { webkitFullscreenElement?: Element | null })
+          .webkitFullscreenElement;
+      if (fsEl) {
+        nativeFsEnteredRef.current = true;
+      } else if (nativeFsEnteredRef.current) {
+        nativeFsEnteredRef.current = false;
+        setFullscreen(false);
         const orient = screen.orientation as { unlock?: () => void } | undefined;
         try {
           orient?.unlock?.();
@@ -187,8 +196,12 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       }
     };
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, [fullscreen]);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
+  }, []);
 
   const isPortraitMobile = viewport.h > viewport.w && viewport.w < 900;
   const isCssRotatedLandscape = fullscreen && isPortraitMobile;
@@ -268,27 +281,56 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       setShowJoystick(true);
     }
 
-    // Only request native fullscreen on the root <html> (never on stageRef, which would
-    // let the browser's *:fullscreen UA rule override our 90-deg CSS landscape rotation).
-    try {
-      const orient = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
-      if (isTouchOrNarrow && orient?.lock && document.documentElement.requestFullscreen && !document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-        await orient.lock('landscape');
+    // Request true browser fullscreen on <html> (hides browser search/address bar on desktop & Android)
+    const rootEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    const fsEl =
+      document.fullscreenElement ??
+      (document as Document & { webkitFullscreenElement?: Element | null })
+        .webkitFullscreenElement;
+
+    if (!fsEl) {
+      try {
+        if (rootEl.requestFullscreen) {
+          await rootEl.requestFullscreen({ navigationUI: 'hide' });
+          nativeFsEnteredRef.current = true;
+        } else if (rootEl.webkitRequestFullscreen) {
+          await rootEl.webkitRequestFullscreen();
+          nativeFsEnteredRef.current = true;
+        }
+      } catch {
+        // Fallback: CSS fullscreen overlay (e.g. iOS Safari where Fullscreen API is unavailable)
       }
-    } catch {
-      // iOS Safari, locked auto-rotate, or unsupported browsers:
-      // isCssRotatedLandscape automatically rotates stageRef 90deg into true landscape!
+    }
+
+    // Separately lock to landscape on mobile/touch devices when supported
+    if (isTouchOrNarrow) {
+      try {
+        const orient = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
+        if (orient?.lock) {
+          await orient.lock('landscape');
+        }
+      } catch {
+        // isCssRotatedLandscape automatically rotates stageRef 90deg into landscape
+      }
     }
   }, []);
 
   const exitFullscreen = useCallback(async () => {
     setFullscreen(false);
+    nativeFsEnteredRef.current = false;
     try {
       const orient = screen.orientation as { unlock?: () => void } | undefined;
       orient?.unlock?.();
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        webkitExitFullscreen?: () => Promise<void> | void;
+      };
+      if (doc.fullscreenElement && doc.exitFullscreen) {
+        await doc.exitFullscreen();
+      } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
+        await doc.webkitExitFullscreen();
       }
     } catch {
       // ignore
@@ -397,7 +439,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       if (e.code === 'Escape' && isActive) {
         keysRef.current.clear();
         setArenaFocused(false);
-        if (fullscreen) setFullscreen(false);
+        if (fullscreen) void exitFullscreen();
         return;
       }
 
@@ -451,7 +493,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [arenaFocused, fullscreen, handleTogglePlay, syncHudFromState]);
+  }, [arenaFocused, fullscreen, exitFullscreen, handleTogglePlay, syncHudFromState]);
 
   // Main simulation & render loop (only runs while visible)
   useEffect(() => {
