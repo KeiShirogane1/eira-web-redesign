@@ -77,6 +77,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const keysRef = useRef<Set<string>>(new Set());
   const nativeFsEnteredRef = useRef(false);
   const joystickRef = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
+  const joystickP2Ref = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
   const smoothInputRef = useRef<{ throttle: number; turn: number }>({ throttle: 0, turn: 0 });
   const smoothP2InputRef = useRef<{ throttle: number; turn: number }>({ throttle: 0, turn: 0 });
   const povDragRef = useRef<{ pointerId: number | null; lastX: number; lastY: number }>({
@@ -451,6 +452,17 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     }
   }, []);
 
+  const handleJoystickP2Change = useCallback((output: JoystickOutput) => {
+    joystickP2Ref.current = output;
+    if (output.active && (Math.abs(output.throttle) > 0.05 || Math.abs(output.turn) > 0.05)) {
+      const s = matchRef.current;
+      if (s.phase === 'READY' || s.phase === 'PAUSED') {
+        s.phase = 'PLAYING';
+      }
+      setArenaFocused(true);
+    }
+  }, []);
+
   // Desktop keyboard controls (WASD / Arrows / 0-9 / Space / Esc)
   useEffect(() => {
     const DRIVE_CODES = new Set([
@@ -579,6 +591,11 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         if (keys.has('ArrowDown')) p2Throttle -= 1;
         if (keys.has('ArrowLeft')) p2Turn += 1;
         if (keys.has('ArrowRight')) p2Turn -= 1;
+
+        if (joystickP2Ref.current.active) {
+          p2Throttle = joystickP2Ref.current.throttle;
+          p2Turn = joystickP2Ref.current.turn;
+        }
 
         smoothP2InputRef.current.throttle +=
           (p2Throttle - smoothP2InputRef.current.throttle) * inputAlpha;
@@ -1097,7 +1114,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             </div>
           )}
 
-          {/* Mobile Legends-style Dynamic Floating Joystick Overlay (only while playing) */}
+          {/* Mobile Legends-style Dynamic Floating Joystick Overlay (Dual P1+P2 in 2P 1v1!) */}
           {showJoystick &&
             hud.phase !== 'READY' &&
             hud.phase !== 'MODE_SELECT' &&
@@ -1106,7 +1123,9 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
               darkMode={darkMode || fullscreen}
               speedLevel={speedLevel}
               rotatedLandscape={isCssRotatedLandscape}
+              dualMode={hud.mode === '2p-1v1'}
               onChange={handleJoystickChange}
+              onChangeP2={handleJoystickP2Change}
               onSpeedChange={setSpeedLevel}
               onStop={handleStopNow}
             />
