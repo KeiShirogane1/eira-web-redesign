@@ -621,9 +621,9 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
 
       sceneRef.current?.syncState(matchRef.current, dt);
 
-      // Throttle React HUD state updates to ~15Hz for smooth 60fps WebGL
+      // Throttle React HUD state updates to ~8Hz for smooth 60fps WebGL
       hudTimer += dt;
-      if (hudTimer >= 0.065) {
+      if (hudTimer >= 0.125) {
         hudTimer = 0;
         syncHudFromState();
       }

@@ -524,15 +524,30 @@ function buildProceduralRobot(color: RobotColor): RobotVisual {
   const accentColor =
     color === 'orange' ? 0xfbbf24 : color === 'blue' ? 0x38bdf8 : 0xfca5a5;
 
+  // Soft ground contact shadow disc (0-cost alternative to expensive per-mesh shadow maps)
+  const shadowDisc = new THREE.Mesh(
+    new THREE.CircleGeometry(0.27, 20),
+    new THREE.MeshBasicMaterial({
+      color: 0x020617,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    }),
+  );
+  shadowDisc.rotation.x = -Math.PI / 2;
+  shadowDisc.position.y = 0.004;
+  root.add(shadowDisc);
+
   const ringMat = new THREE.MeshBasicMaterial({
     color: primaryColor,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.45,
     side: THREE.DoubleSide,
+    depthWrite: false,
   });
-  const ring = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.305, 32), ringMat);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.24, 0.295, 24), ringMat);
   ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.006;
+  ring.position.y = 0.007;
   root.add(ring);
 
   const chassisMat = new THREE.MeshStandardMaterial({
@@ -612,7 +627,11 @@ function buildProceduralRobot(color: RobotColor): RobotVisual {
 }
 
 /** Normalize loaded e-soccerbot-v1.glb to arena scale and tint for Orange / Blue / Red */
-function prepareGlbRobot(source: THREE.Group, color: RobotColor): THREE.Group {
+function prepareGlbRobot(
+  source: THREE.Group,
+  color: RobotColor,
+  sharedTintCache: Map<string, THREE.Material>,
+): THREE.Group {
   const clone = source.clone(true);
 
   const toRemove: THREE.Object3D[] = [];
@@ -641,11 +660,16 @@ function prepareGlbRobot(source: THREE.Group, color: RobotColor): THREE.Group {
 
   clone.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
-      obj.castShadow = true;
-      obj.receiveShadow = true;
+      // Disable expensive per-mesh shadow passes (using 0-cost contact shadow discs instead)
+      obj.castShadow = false;
+      obj.receiveShadow = false;
 
       if ((color === 'blue' || color === 'red') && obj.material) {
         const tintMaterial = (mat: THREE.Material): THREE.Material => {
+          const cacheKey = `${color}:${mat.uuid}`;
+          const cached = sharedTintCache.get(cacheKey);
+          if (cached) return cached;
+
           const clonedMat = mat.clone();
           if (clonedMat instanceof THREE.MeshStandardMaterial) {
             const hsl = { h: 0, s: 0, l: 0 };
@@ -658,6 +682,7 @@ function prepareGlbRobot(source: THREE.Group, color: RobotColor): THREE.Group {
               }
             }
           }
+          sharedTintCache.set(cacheKey, clonedMat);
           return clonedMat;
         };
 
@@ -699,17 +724,19 @@ export function createSoccerArenaScene(
   let chaseYawOffset = 0;
   let chasePitchAngle = 0.56; // elevation angle in radians (~32 deg)
 
+  const dpr = window.devicePixelRatio || 1;
+  const isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
   const renderer = new THREE.WebGLRenderer({
-    antialias: true,
+    antialias: dpr <= 1.5 && !isCoarsePointer,
     alpha: false,
     powerPreference: 'high-performance',
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  renderer.setPixelRatio(Math.min(dpr, isCoarsePointer ? 1.2 : 1.4));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // Disable real-time shadow map pass (huge FPS win in 3v3 with 6 GLB robots; contact shadows used instead)
+  renderer.shadowMap.enabled = false;
   renderer.domElement.style.width = '100%';
   renderer.domElement.style.height = '100%';
   renderer.domElement.style.display = 'block';
@@ -734,15 +761,6 @@ export function createSoccerArenaScene(
 
   const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
   dirLight.position.set(3.2, 6.8, 3.6);
-  dirLight.castShadow = true;
-  dirLight.shadow.mapSize.set(1024, 1024);
-  dirLight.shadow.camera.near = 1.0;
-  dirLight.shadow.camera.far = 18;
-  dirLight.shadow.camera.left = -4.5;
-  dirLight.shadow.camera.right = 4.5;
-  dirLight.shadow.camera.top = 3.5;
-  dirLight.shadow.camera.bottom = -3.5;
-  dirLight.shadow.bias = -0.0006;
   scene.add(dirLight);
 
   const rimLight = new THREE.DirectionalLight(0x60a5fa, 0.55);
@@ -815,13 +833,14 @@ export function createSoccerArenaScene(
   ballShadow.position.set(0, 0.005, 0);
   scene.add(ballShadow);
 
-  // 3. Dynamic Robot Pool (supports 2 robots in 1v1 and 6 robots in 3v3)
+  // 3. Dynamic Robot Pool (supports 2 robots in 1v1 and 6 robots in 3v3 with shared materials)
   const robotVisuals = new Map<string, RobotVisual>();
+  const sharedTintCache = new Map<string, THREE.Material>();
   let loadedGlbSource: THREE.Group | null = null;
 
   const upgradeVisualWithGlb = (visual: RobotVisual) => {
     if (!loadedGlbSource || visual.hasGlb) return;
-    const glbClone = prepareGlbRobot(loadedGlbSource, visual.color);
+    const glbClone = prepareGlbRobot(loadedGlbSource, visual.color, sharedTintCache);
     disposeObject3D(visual.modelSlot);
     visual.modelSlot.clear();
     visual.modelSlot.add(glbClone);
@@ -1005,6 +1024,10 @@ export function createSoccerArenaScene(
       disposed = true;
       dracoLoader.dispose();
       envTarget.dispose();
+      for (const m of sharedTintCache.values()) {
+        m.dispose();
+      }
+      sharedTintCache.clear();
       disposeObject3D(scene);
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
