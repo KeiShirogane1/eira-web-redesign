@@ -9,27 +9,30 @@ import {
   Play,
   RotateCcw,
   RefreshCw,
+  Users,
+  Swords,
 } from 'lucide-react';
 import { MobileJoystick, type JoystickOutput } from './MobileJoystick';
 import {
   createInitialMatchState,
   DEFAULT_SPEED_LEVEL,
   resetFullMatch,
-  resetPositionsForKickoff,
+  setMatchMode,
   speedLevelToPwm,
   stepMatchPhysics,
 } from './physics';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from './scene';
-import type { CameraMode, MatchPhase, TeamSide } from './types';
+import type { CameraMode, GameMode, MatchPhase, TeamSide } from './types';
 
 export interface SoccerBotArenaProps {
   darkMode: boolean;
 }
 
 interface HudSnapshot {
+  mode: GameMode;
   phase: MatchPhase;
-  scoreOrange: number;
-  scoreBlue: number;
+  scoreHome: number;
+  scoreAway: number;
   lastScorer: TeamSide | null;
   idleCountdown: number | null;
   pwmLeft: number;
@@ -62,7 +65,6 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     return { w: window.innerWidth, h: window.innerHeight };
   });
   const [cameraMode, setCameraMode] = useState<CameraMode>('overhead');
-  const [cpuEnabled, setCpuEnabled] = useState(true);
   const [speedLevel, setSpeedLevel] = useState<number>(DEFAULT_SPEED_LEVEL);
   const [showJoystick, setShowJoystick] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -70,12 +72,13 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   });
   const [glbReady, setGlbReady] = useState<boolean | null>(null);
 
-  const matchRef = useRef(createInitialMatchState(true, DEFAULT_SPEED_LEVEL));
+  const matchRef = useRef(createInitialMatchState('1v1-cpu', DEFAULT_SPEED_LEVEL));
   const sceneRef = useRef<SoccerArenaSceneController | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
   const nativeFsEnteredRef = useRef(false);
   const joystickRef = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
   const smoothInputRef = useRef<{ throttle: number; turn: number }>({ throttle: 0, turn: 0 });
+  const smoothP2InputRef = useRef<{ throttle: number; turn: number }>({ throttle: 0, turn: 0 });
   const povDragRef = useRef<{ pointerId: number | null; lastX: number; lastY: number }>({
     pointerId: null,
     lastX: 0,
@@ -87,9 +90,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   speedLevelRef.current = speedLevel;
 
   const [hud, setHud] = useState<HudSnapshot>(() => ({
+    mode: '1v1-cpu',
     phase: 'READY',
-    scoreOrange: 0,
-    scoreBlue: 0,
+    scoreHome: 0,
+    scoreAway: 0,
     lastScorer: null,
     idleCountdown: null,
     pwmLeft: 0,
@@ -102,9 +106,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     setHud((prev) => {
       const nextIdle = s.idleCountdown !== null ? Number(s.idleCountdown.toFixed(1)) : null;
       if (
+        prev.mode === s.mode &&
         prev.phase === s.phase &&
-        prev.scoreOrange === s.scoreOrange &&
-        prev.scoreBlue === s.scoreBlue &&
+        prev.scoreHome === s.scoreHome &&
+        prev.scoreAway === s.scoreAway &&
         prev.lastScorer === s.lastScorer &&
         prev.idleCountdown === nextIdle &&
         prev.pwmLeft === s.telemetry.pwmLeft &&
@@ -114,9 +119,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         return prev;
       }
       return {
+        mode: s.mode,
         phase: s.phase,
-        scoreOrange: s.scoreOrange,
-        scoreBlue: s.scoreBlue,
+        scoreHome: s.scoreHome,
+        scoreAway: s.scoreAway,
         lastScorer: s.lastScorer,
         idleCountdown: nextIdle,
         pwmLeft: s.telemetry.pwmLeft,
@@ -345,24 +351,38 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     }
   }, [fullscreen, enterFullscreen, exitFullscreen]);
 
-  // Sync CPU toggle
-  useEffect(() => {
-    matchRef.current.cpuEnabled = cpuEnabled;
-  }, [cpuEnabled]);
-
   // Actions
-  const handleStartMatch = useCallback(() => {
+  const handleOpenModeSelect = useCallback(() => {
     const s = matchRef.current;
-    s.phase = 'PLAYING';
+    s.phase = 'MODE_SELECT';
+    keysRef.current.clear();
+    joystickRef.current = { throttle: 0, turn: 0, active: false };
     setArenaFocused(true);
     syncHudFromState();
+  }, [syncHudFromState]);
 
-    const isTouchOrNarrow =
-      window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
-    if (isTouchOrNarrow && !fullscreen) {
-      void enterFullscreen();
-    }
-  }, [fullscreen, enterFullscreen, syncHudFromState]);
+  const handleSelectMode = useCallback(
+    (mode: GameMode) => {
+      const s = matchRef.current;
+      setMatchMode(s, mode);
+      s.phase = 'PLAYING';
+      keysRef.current.clear();
+      smoothInputRef.current = { throttle: 0, turn: 0 };
+      smoothP2InputRef.current = { throttle: 0, turn: 0 };
+      setArenaFocused(true);
+      syncHudFromState();
+
+      // Immediately sync scene so new robots appear right away
+      sceneRef.current?.syncState(s, 0.016);
+
+      const isTouchOrNarrow =
+        window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
+      if (isTouchOrNarrow && !fullscreen) {
+        void enterFullscreen();
+      }
+    },
+    [fullscreen, enterFullscreen, syncHudFromState],
+  );
 
   const handleTogglePlay = useCallback(() => {
     const s = matchRef.current;
@@ -370,28 +390,32 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       s.phase = 'PAUSED';
       syncHudFromState();
     } else if (s.phase === 'READY') {
-      handleStartMatch();
+      handleOpenModeSelect();
+    } else if (s.phase === 'MODE_SELECT') {
+      handleSelectMode(s.mode);
     } else {
       s.phase = 'PLAYING';
       setArenaFocused(true);
       syncHudFromState();
     }
-  }, [handleStartMatch, syncHudFromState]);
+  }, [handleOpenModeSelect, handleSelectMode, syncHudFromState]);
 
+  /** Kickoff = Restart current match (0:0 + kickoff positions) and keep playing */
   const handleKickoff = useCallback(() => {
     const s = matchRef.current;
-    resetPositionsForKickoff(s);
-    if (s.phase === 'GOAL_CELEBRATION') {
+    resetFullMatch(s);
+    if (s.phase !== 'READY' && s.phase !== 'MODE_SELECT') {
       s.phase = 'PLAYING';
     }
+    setArenaFocused(true);
     syncHudFromState();
+    sceneRef.current?.syncState(s, 0.016);
   }, [syncHudFromState]);
 
+  /** Reset = Open game mode picker so player can choose a new mode */
   const handleReset = useCallback(() => {
-    const s = matchRef.current;
-    resetFullMatch(s);
-    syncHudFromState();
-  }, [syncHudFromState]);
+    handleOpenModeSelect();
+  }, [handleOpenModeSelect]);
 
   const handleStartOver = useCallback(() => {
     const s = matchRef.current;
@@ -404,12 +428,15 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const handleStopNow = useCallback(() => {
     keysRef.current.clear();
     joystickRef.current = { throttle: 0, turn: 0, active: false };
-    const s = matchRef.current;
-    s.player.vx = 0;
-    s.player.vz = 0;
-    s.player.omega = 0;
-    s.player.pwmLeft = 0;
-    s.player.pwmRight = 0;
+    smoothInputRef.current = { throttle: 0, turn: 0 };
+    const p1 = matchRef.current.robots[0];
+    if (p1) {
+      p1.vx = 0;
+      p1.vz = 0;
+      p1.omega = 0;
+      p1.pwmLeft = 0;
+      p1.pwmRight = 0;
+    }
     syncHudFromState();
   }, [syncHudFromState]);
 
@@ -523,25 +550,52 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
 
       // Merge keyboard + mobile joystick inputs
       const keys = keysRef.current;
-      let throttle = 0;
-      let turn = 0;
+      const isTwoPlayer = matchRef.current.mode === '2p-1v1';
 
-      if (keys.has('KeyW') || keys.has('ArrowUp')) throttle += 1;
-      if (keys.has('KeyS') || keys.has('ArrowDown')) throttle -= 1;
-      if (keys.has('KeyA') || keys.has('ArrowLeft')) turn += 1;
-      if (keys.has('KeyD') || keys.has('ArrowRight')) turn -= 1;
+      let p1Throttle = 0;
+      let p1Turn = 0;
+      if (keys.has('KeyW') || (!isTwoPlayer && keys.has('ArrowUp'))) p1Throttle += 1;
+      if (keys.has('KeyS') || (!isTwoPlayer && keys.has('ArrowDown'))) p1Throttle -= 1;
+      if (keys.has('KeyA') || (!isTwoPlayer && keys.has('ArrowLeft'))) p1Turn += 1;
+      if (keys.has('KeyD') || (!isTwoPlayer && keys.has('ArrowRight'))) p1Turn -= 1;
 
       if (joystickRef.current.active) {
-        throttle = joystickRef.current.throttle;
-        turn = joystickRef.current.turn;
+        p1Throttle = joystickRef.current.throttle;
+        p1Turn = joystickRef.current.turn;
       }
 
-      // Exponential low-pass filter on drive input so thumb/key transitions feel silky smooth
+      // Exponential low-pass filter on drive inputs so thumb/key transitions feel silky smooth
       const inputAlpha = 1 - Math.exp(-15 * dt);
-      smoothInputRef.current.throttle += (throttle - smoothInputRef.current.throttle) * inputAlpha;
-      smoothInputRef.current.turn += (turn - smoothInputRef.current.turn) * inputAlpha;
+      smoothInputRef.current.throttle += (p1Throttle - smoothInputRef.current.throttle) * inputAlpha;
+      smoothInputRef.current.turn += (p1Turn - smoothInputRef.current.turn) * inputAlpha;
       if (Math.abs(smoothInputRef.current.throttle) < 0.005) smoothInputRef.current.throttle = 0;
       if (Math.abs(smoothInputRef.current.turn) < 0.005) smoothInputRef.current.turn = 0;
+
+      let p2Input = null;
+      if (isTwoPlayer) {
+        let p2Throttle = 0;
+        let p2Turn = 0;
+        if (keys.has('ArrowUp')) p2Throttle += 1;
+        if (keys.has('ArrowDown')) p2Throttle -= 1;
+        if (keys.has('ArrowLeft')) p2Turn += 1;
+        if (keys.has('ArrowRight')) p2Turn -= 1;
+
+        smoothP2InputRef.current.throttle +=
+          (p2Throttle - smoothP2InputRef.current.throttle) * inputAlpha;
+        smoothP2InputRef.current.turn += (p2Turn - smoothP2InputRef.current.turn) * inputAlpha;
+        if (Math.abs(smoothP2InputRef.current.throttle) < 0.005) {
+          smoothP2InputRef.current.throttle = 0;
+        }
+        if (Math.abs(smoothP2InputRef.current.turn) < 0.005) {
+          smoothP2InputRef.current.turn = 0;
+        }
+        p2Input = {
+          throttle: smoothP2InputRef.current.throttle,
+          turn: smoothP2InputRef.current.turn,
+          speedLevel: speedLevelRef.current,
+          controlMode: 'arcade' as const,
+        };
+      }
 
       // Keyboard Q/E third-person POV orbit
       if (cameraModeRef.current === 'chase') {
@@ -561,6 +615,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           speedLevel: speedLevelRef.current,
           controlMode: cameraModeRef.current === 'overhead' ? 'arcade' : 'car',
         },
+        p2Input,
         dt,
       );
 
@@ -708,15 +763,31 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           {/* Scoreboard + (non-fullscreen portrait mobile) top-right Fullscreen button */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-mono text-xs sm:text-sm">
-              <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F05A1A]/15 px-2.5 py-1 font-bold text-[#F05A1A]">
-                <span className="h-2 w-2 rounded-full bg-[#F05A1A]" />
-                {cpuEnabled ? 'YOU' : 'ORANGE'} {hud.scoreOrange}
-              </span>
-              <span className="font-bold opacity-50">:</span>
-              <span className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-2.5 py-1 font-bold text-sky-400">
-                {hud.scoreBlue} {cpuEnabled ? 'CPU' : 'BLUE'}
-                <span className="h-2 w-2 rounded-full bg-sky-400" />
-              </span>
+              {hud.mode === '3v3-cpu' ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-2.5 py-1 font-bold text-sky-400">
+                    <span className="h-2 w-2 rounded-full bg-sky-400" />
+                    BLUE (YOU) {hud.scoreHome}
+                  </span>
+                  <span className="font-bold opacity-50">:</span>
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-red-500/15 px-2.5 py-1 font-bold text-red-400">
+                    {hud.scoreAway} RED
+                    <span className="h-2 w-2 rounded-full bg-red-400" />
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F05A1A]/15 px-2.5 py-1 font-bold text-[#F05A1A]">
+                    <span className="h-2 w-2 rounded-full bg-[#F05A1A]" />
+                    {hud.mode === '2p-1v1' ? 'P1 ORANGE' : 'YOU'} {hud.scoreHome}
+                  </span>
+                  <span className="font-bold opacity-50">:</span>
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-2.5 py-1 font-bold text-sky-400">
+                    {hud.scoreAway} {hud.mode === '2p-1v1' ? 'BLUE P2' : 'CPU'}
+                    <span className="h-2 w-2 rounded-full bg-sky-400" />
+                  </span>
+                </>
+              )}
             </div>
 
             {!fullscreen && (
@@ -754,7 +825,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 e.stopPropagation();
                 handleKickoff();
               }}
-              title="Reset robot and ball to center kickoff"
+              title="Restart match (0:0 kickoff)"
               className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2 py-1 font-mono text-[11px] transition-colors hover:bg-current/10 sm:px-2.5 sm:py-1.5 sm:text-xs"
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -767,7 +838,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 e.stopPropagation();
                 handleReset();
               }}
-              title="Reset match score and positions"
+              title="Reset and pick a new game mode"
               className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2 py-1 font-mono text-[11px] transition-colors hover:bg-current/10 sm:px-2.5 sm:py-1.5 sm:text-xs"
             >
               <RotateCcw className="h-3.5 w-3.5" />
@@ -778,16 +849,19 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setCpuEnabled((v) => !v);
+                handleOpenModeSelect();
               }}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors sm:px-2.5 sm:py-1.5 sm:text-xs ${
-                cpuEnabled
-                  ? 'border-sky-400/40 bg-sky-500/15 text-sky-400'
-                  : 'border-current/15 opacity-75 hover:opacity-100'
-              }`}
+              title="Change game mode"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/15 px-2 py-1 font-mono text-[11px] text-sky-400 transition-colors hover:bg-sky-500/25 sm:px-2.5 sm:py-1.5 sm:text-xs"
             >
-              <Bot className="h-3.5 w-3.5" />
-              <span>CPU:{cpuEnabled ? 'ON' : 'OFF'}</span>
+              {hud.mode === '2p-1v1' ? (
+                <Users className="h-3.5 w-3.5" />
+              ) : hud.mode === '3v3-cpu' ? (
+                <Swords className="h-3.5 w-3.5" />
+              ) : (
+                <Bot className="h-3.5 w-3.5" />
+              )}
+              <span>{hud.mode === '2p-1v1' ? '2P 1v1' : hud.mode === '3v3-cpu' ? '3v3' : '1v1 CPU'}</span>
             </button>
 
             <button
@@ -869,7 +943,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  handleStartMatch();
+                  handleOpenModeSelect();
                 }}
                 className="pointer-events-auto inline-flex cursor-pointer items-center gap-2.5 rounded-full bg-[#F05A1A] px-6 py-3 font-display text-sm font-semibold text-white shadow-xl shadow-[#F05A1A]/30 transition-transform hover:scale-105 active:scale-95 sm:text-base"
               >
@@ -877,11 +951,75 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 Start Match
               </button>
               <p className="mt-3 hidden rounded-full bg-slate-950/75 px-3.5 py-1 font-mono text-[11px] text-slate-200 sm:block">
-                Desktop: WASD / Arrows · Speed 0–9 · Space Pause
+                1v1 vs CPU · 2 Player (1v1) · 3v3 Arena (1P + 5 CPU)
               </p>
               <p className="mt-2.5 rounded-full bg-slate-950/75 px-3 py-1 font-mono text-[10px] text-slate-200 sm:hidden">
-                Opens fullscreen landscape · Touch left area to drive
+                Tap Start Match to choose game mode
               </p>
+            </div>
+          )}
+
+          {/* Mode Selection Modal (after Start Match or Reset) */}
+          {hud.phase === 'MODE_SELECT' && (
+            <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm sm:p-5">
+              <div className="w-full max-w-2xl rounded-2xl border border-white/15 bg-slate-950/90 p-4 text-center text-white shadow-2xl backdrop-blur-md sm:p-6">
+                <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#F05A1A]">
+                  Select Game Mode
+                </p>
+                <h3 className="mt-1 font-display text-lg font-semibold sm:text-xl">
+                  Choose Your Arena Match
+                </h3>
+
+                <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
+                  {/* 2 Player 1v1 */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleSelectMode('2p-1v1');
+                    }}
+                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-white/15 bg-white/5 p-3.5 text-center transition-all hover:border-[#F05A1A] hover:bg-[#F05A1A]/15 active:scale-[0.98]"
+                  >
+                    <Users className="h-6 w-6 text-[#F05A1A]" />
+                    <span className="mt-2 font-display text-sm font-semibold">2 Player (1v1)</span>
+                    <span className="mt-1 font-mono text-[10px] text-slate-300">
+                      Orange (WASD) vs Blue (Arrows)
+                    </span>
+                  </button>
+
+                  {/* 3v3 Arena: 1P (Orange on Blue team) + 5 CPU vs Red */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleSelectMode('3v3-cpu');
+                    }}
+                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-sky-400/35 bg-sky-500/10 p-3.5 text-center transition-all hover:border-sky-400 hover:bg-sky-500/20 active:scale-[0.98]"
+                  >
+                    <Swords className="h-6 w-6 text-sky-400" />
+                    <span className="mt-2 font-display text-sm font-semibold">3v3 Arena</span>
+                    <span className="mt-1 font-mono text-[10px] text-slate-300">
+                      Blue Team (You: Orange + 2 CPU) vs 3 Red CPU
+                    </span>
+                  </button>
+
+                  {/* 1v1 vs CPU */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleSelectMode('1v1-cpu');
+                    }}
+                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-white/15 bg-white/5 p-3.5 text-center transition-all hover:border-white/40 hover:bg-white/10 active:scale-[0.98]"
+                  >
+                    <Bot className="h-6 w-6 text-slate-200" />
+                    <span className="mt-2 font-display text-sm font-semibold">1v1 vs CPU</span>
+                    <span className="mt-1 font-mono text-[10px] text-slate-300">
+                      You (Orange) vs 1 Blue CPU
+                    </span>
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 
@@ -925,12 +1063,27 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             <div className="pointer-events-none absolute inset-x-0 top-6 z-20 flex justify-center px-4">
               <div
                 className={`rounded-2xl border px-6 py-3 text-center font-display text-lg font-bold tracking-wide text-white shadow-2xl backdrop-blur-md sm:text-2xl ${
-                  hud.lastScorer === 'orange'
-                    ? 'border-[#F05A1A]/70 bg-[#F05A1A]/90'
-                    : 'border-sky-400/70 bg-sky-600/90'
+                  hud.mode === '3v3-cpu'
+                    ? hud.lastScorer === 'home'
+                      ? 'border-sky-400/70 bg-sky-600/90'
+                      : 'border-red-400/70 bg-red-600/90'
+                    : hud.lastScorer === 'home'
+                      ? 'border-[#F05A1A]/70 bg-[#F05A1A]/90'
+                      : 'border-sky-400/70 bg-sky-600/90'
                 }`}
               >
-                GOAL! · {hud.lastScorer === 'orange' ? (cpuEnabled ? 'YOU SCORED!' : 'ORANGE SCORES!') : (cpuEnabled ? 'CPU SCORES!' : 'BLUE SCORES!')}
+                GOAL! ·{' '}
+                {hud.mode === '3v3-cpu'
+                  ? hud.lastScorer === 'home'
+                    ? 'BLUE TEAM SCORES!'
+                    : 'RED TEAM SCORES!'
+                  : hud.mode === '2p-1v1'
+                    ? hud.lastScorer === 'home'
+                      ? 'P1 ORANGE SCORES!'
+                      : 'P2 BLUE SCORES!'
+                    : hud.lastScorer === 'home'
+                      ? 'YOU SCORED!'
+                      : 'CPU SCORES!'}
               </div>
             </div>
           )}
@@ -945,7 +1098,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           )}
 
           {/* Mobile Legends-style Dynamic Floating Joystick Overlay (only while playing) */}
-          {showJoystick && hud.phase !== 'READY' && hud.phase !== 'PAUSED' && (
+          {showJoystick &&
+            hud.phase !== 'READY' &&
+            hud.phase !== 'MODE_SELECT' &&
+            hud.phase !== 'PAUSED' && (
             <MobileJoystick
               darkMode={darkMode || fullscreen}
               speedLevel={speedLevel}
@@ -966,9 +1122,16 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           }`}
         >
           <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
-            <span>
-              <strong className="text-[#F05A1A]">WASD</strong> / Arrows: Drive
-            </span>
+            {hud.mode === '2p-1v1' ? (
+              <span>
+                <strong className="text-[#F05A1A]">P1: WASD</strong> ·{' '}
+                <strong className="text-sky-400">P2: Arrow Keys</strong>
+              </span>
+            ) : (
+              <span>
+                <strong className="text-[#F05A1A]">WASD</strong> / Arrows: Drive
+              </span>
+            )}
             <span className="hidden sm:inline opacity-40">·</span>
             <span className="hidden sm:inline">
               <strong>0–9</strong>: Speed

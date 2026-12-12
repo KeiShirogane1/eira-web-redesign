@@ -1,6 +1,14 @@
-export type TeamSide = 'orange' | 'blue';
+export type TeamSide = 'home' | 'away';
 
-export type MatchPhase = 'READY' | 'PLAYING' | 'PAUSED' | 'GOAL_CELEBRATION';
+export type RobotColor = 'orange' | 'blue' | 'red';
+
+export type GameMode = '1v1-cpu' | '2p-1v1' | '3v3-cpu';
+
+export type RobotController = 'player1' | 'player2' | 'cpu';
+
+export type RobotRole = 'striker' | 'wing' | 'defender';
+
+export type MatchPhase = 'READY' | 'MODE_SELECT' | 'PLAYING' | 'PAUSED' | 'GOAL_CELEBRATION';
 
 export type CameraMode = 'overhead' | 'chase';
 
@@ -18,7 +26,14 @@ export interface DriveInput {
 }
 
 export interface RobotState {
-  id: TeamSide;
+  id: string;
+  team: TeamSide;
+  color: RobotColor;
+  controller: RobotController;
+  role: RobotRole;
+  homeX: number;
+  homeZ: number;
+  homeHeading: number;
   x: number;
   z: number;
   /** Heading in radians (Three.js rotation.y: 0 faces +X, PI faces -X, +PI/2 faces -Z) */
@@ -51,20 +66,19 @@ export interface ArenaTelemetry {
 }
 
 export interface MatchState {
+  mode: GameMode;
   phase: MatchPhase;
-  scoreOrange: number;
-  scoreBlue: number;
+  scoreHome: number;
+  scoreAway: number;
   lastScorer: TeamSide | null;
   goalBannerTimer: number;
   /** Seconds remaining before an idle/wedged ball resets to center, or null if active */
   idleCountdown: number | null;
   idleElapsed: number;
-  /** Silent timer tracking how long both robots have been battling over the ball */
+  /** Silent timer tracking how long opposing robots have been battling over the ball */
   dualTouchElapsed: number;
   elapsedTime: number;
-  cpuEnabled: boolean;
-  player: RobotState;
-  cpu: RobotState;
+  robots: RobotState[];
   ball: BallState;
   telemetry: ArenaTelemetry;
 }
