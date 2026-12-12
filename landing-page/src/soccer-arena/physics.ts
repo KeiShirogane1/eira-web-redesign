@@ -41,6 +41,7 @@ const BALL_WALL_RESTITUTION = 0.78;
 const BALL_ROBOT_RESTITUTION = 0.48;
 
 const GOAL_CELEBRATION_SECONDS = 2.2;
+const DUAL_TOUCH_BOUNCE_SECONDS = 3.0; // silent 3s timer before 2-robot ball battle pops out
 const IDLE_TRIGGER_DELAY = 2.0; // seconds stationary before countdown appears
 const IDLE_COUNTDOWN_SECONDS = 6.0; // seconds shown in "BALL IDLE — CENTER IN 6.0s"
 const IDLE_SPEED_EPSILON = 0.07;
@@ -112,6 +113,7 @@ export function createInitialMatchState(
     goalBannerTimer: 0,
     idleCountdown: null,
     idleElapsed: 0,
+    dualTouchElapsed: 0,
     elapsedTime: 0,
     cpuEnabled,
     player: createRobot('orange', -1.65, 0, 0),
@@ -154,6 +156,7 @@ export function resetPositionsForKickoff(state: MatchState): void {
 
   state.idleElapsed = 0;
   state.idleCountdown = null;
+  state.dualTouchElapsed = 0;
 }
 
 /** Full match reset: 0:0 score and kickoff positions */
@@ -581,10 +584,10 @@ function resolveRobotVsBall(
 }
 
 /**
- * Prevent the ball from glitching/jittering when pinched between two robots
- * or crushed between a robot and a wall: pop it cleanly perpendicular to the pinch axis.
+ * Prevent the ball from clipping when crushed between a robot and a wall.
+ * (2-robot battles are handled separately by the silent 3-second dual-touch bounce-out.)
  */
-function resolveBallPinch(
+function resolveWallPinch(
   ball: BallState,
   player: RobotState,
   cpu: RobotState,
@@ -592,16 +595,17 @@ function resolveBallPinch(
 ): void {
   if (contacts.length < 2) return;
 
-  // Check any pair of opposing contacts from distinct sources
   for (let i = 0; i < contacts.length; i++) {
     for (let j = i + 1; j < contacts.length; j++) {
       const a = contacts[i];
       const b = contacts[j];
       if (a.source === b.source) continue;
 
+      const isWallPinch = a.source === 'wall' || b.source === 'wall';
+      if (!isWallPinch) continue;
+
       const dot = a.nx * b.nx + a.nz * b.nz;
       if (dot < -0.45) {
-        // Opposing squeeze detected! Choose perpendicular escape vector pointing toward open space
         const px1 = -a.nz;
         const pz1 = a.nx;
         const px2 = a.nz;
@@ -609,54 +613,80 @@ function resolveBallPinch(
 
         const toCenterX = -ball.x;
         const toCenterZ = -ball.z;
-        const centerDist = Math.hypot(toCenterX, toCenterZ);
-        let useFirst: boolean;
-        if (centerDist < 0.08) {
-          // Near exact center (e.g. head-on kickoff): deterministically pick the side with slight offset
-          useFirst = ball.z >= 0;
-        } else {
-          useFirst = px1 * toCenterX + pz1 * toCenterZ >= px2 * toCenterX + pz2 * toCenterZ;
-        }
+        const useFirst = px1 * toCenterX + pz1 * toCenterZ >= px2 * toCenterX + pz2 * toCenterZ;
         const ex = useFirst ? px1 : px2;
         const ez = useFirst ? pz1 : pz2;
 
-        const isRobotPinch =
-          (a.source === 'orange' && b.source === 'blue') ||
-          (a.source === 'blue' && b.source === 'orange');
+        ball.x += ex * 0.22;
+        ball.z += ez * 0.22;
+        ball.vx = ex * 2.1;
+        ball.vz = ez * 2.1;
 
-        // Pop ball clear past the 4-prong C-scoop cage so head-on challenges never deadlock
-        const popOffset = isRobotPinch ? 0.34 : 0.22;
-        const popSpeed = isRobotPinch ? 2.6 : 2.1;
-
-        ball.x += ex * popOffset;
-        ball.z += ez * popOffset;
-        ball.vx = ex * popSpeed;
-        ball.vz = ez * popSpeed;
-
-        // Recoil squeezing robot(s) slightly so they don't immediately re-trap the ball
         if (a.source === 'orange' || b.source === 'orange') {
           const n = a.source === 'orange' ? a : b;
           player.x -= n.nx * 0.08;
           player.z -= n.nz * 0.08;
-          player.vx -= n.nx * 0.45;
-          player.vz -= n.nz * 0.45;
           clampCircleToOvalArena(player, ARENA_DIM.robotRadius, 0.05, false);
         }
         if (a.source === 'blue' || b.source === 'blue') {
           const n = a.source === 'blue' ? a : b;
           cpu.x -= n.nx * 0.08;
           cpu.z -= n.nz * 0.08;
-          cpu.vx -= n.nx * 0.45;
-          cpu.vz -= n.nz * 0.45;
           clampCircleToOvalArena(cpu, ARENA_DIM.robotRadius, 0.05, false);
         }
 
-        // Guarantee popped ball remains inside the oval arena
         clampCircleToOvalArena(ball, ball.radius, BALL_WALL_RESTITUTION, true);
         return;
       }
     }
   }
+}
+
+/** Bounce the ball cleanly out sideways after both cars have been locked on it for 3 seconds */
+function bounceOutFromDualTouch(state: MatchState): void {
+  const { ball, player, cpu } = state;
+  const dx = cpu.x - player.x;
+  const dz = cpu.z - player.z;
+  const dist = Math.hypot(dx, dz) || 1;
+  const ax = dx / dist;
+  const az = dz / dist;
+
+  // Perpendicular escape directions
+  const px1 = -az;
+  const pz1 = ax;
+  const px2 = az;
+  const pz2 = -ax;
+
+  // Favor bouncing toward open space (away from nearest side wall / toward center)
+  const toCenterX = -ball.x;
+  const toCenterZ = -ball.z;
+  const centerDist = Math.hypot(toCenterX, toCenterZ);
+  const useFirst =
+    centerDist < 0.08
+      ? ball.z >= 0
+      : px1 * toCenterX + pz1 * toCenterZ >= px2 * toCenterX + pz2 * toCenterZ;
+  const ex = useFirst ? px1 : px2;
+  const ez = useFirst ? pz1 : pz2;
+
+  ball.x += ex * 0.36;
+  ball.z += ez * 0.36;
+  ball.vx = ex * 2.75;
+  ball.vz = ez * 2.75;
+
+  // Light recoil on both robots so they separate cleanly
+  player.x -= ax * 0.08;
+  player.z -= az * 0.08;
+  player.vx -= ax * 0.45;
+  player.vz -= az * 0.45;
+
+  cpu.x += ax * 0.08;
+  cpu.z += az * 0.08;
+  cpu.vx += ax * 0.45;
+  cpu.vz += az * 0.45;
+
+  clampCircleToOvalArena(player, ARENA_DIM.robotRadius, 0.05, false);
+  clampCircleToOvalArena(cpu, ARENA_DIM.robotRadius, 0.05, false);
+  clampCircleToOvalArena(ball, ball.radius, BALL_WALL_RESTITUTION, true);
 }
 
 function stepBallPhysics(
@@ -776,6 +806,8 @@ export function stepMatchPhysics(
 
   const subDt = dt / PHYSICS_SUBSTEPS;
   let scorer: TeamSide | null = null;
+  let orangeTouchedBall = false;
+  let blueTouchedBall = false;
 
   for (let step = 0; step < PHYSICS_SUBSTEPS; step++) {
     const contacts: ContactNormal[] = [];
@@ -792,11 +824,38 @@ export function stepMatchPhysics(
       resolveRobotVsBall(state.cpu, state.ball, subDt, contacts);
     }
 
+    for (const c of contacts) {
+      if (c.source === 'orange') orangeTouchedBall = true;
+      if (c.source === 'blue') blueTouchedBall = true;
+    }
+
     scorer = stepBallPhysics(state.ball, subDt, contacts);
     if (scorer) break;
 
-    // Pop ball cleanly if squeezed between robots or robot + wall
-    resolveBallPinch(state.ball, state.player, state.cpu, contacts);
+    // Prevent robot+wall crushing/clipping immediately
+    resolveWallPinch(state.ball, state.player, state.cpu, contacts);
+  }
+
+  // Silent 3-second dual-touch bounce-out when both cars are locked on the ball (no countdown UI)
+  if (!scorer && state.cpuEnabled) {
+    const battleRange = ARENA_DIM.robotRadius + state.ball.radius + 0.14;
+    const playerDist = Math.hypot(state.ball.x - state.player.x, state.ball.z - state.player.z);
+    const cpuDist = Math.hypot(state.ball.x - state.cpu.x, state.ball.z - state.cpu.z);
+    const bothEngaged =
+      (orangeTouchedBall && blueTouchedBall) ||
+      (playerDist <= battleRange && cpuDist <= battleRange);
+
+    if (bothEngaged) {
+      state.dualTouchElapsed += dt;
+      if (state.dualTouchElapsed >= DUAL_TOUCH_BOUNCE_SECONDS) {
+        bounceOutFromDualTouch(state);
+        state.dualTouchElapsed = 0;
+      }
+    } else {
+      state.dualTouchElapsed = 0;
+    }
+  } else {
+    state.dualTouchElapsed = 0;
   }
 
   if (scorer) {

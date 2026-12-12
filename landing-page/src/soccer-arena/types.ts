@@ -59,6 +59,8 @@ export interface MatchState {
   /** Seconds remaining before an idle/wedged ball resets to center, or null if active */
   idleCountdown: number | null;
   idleElapsed: number;
+  /** Silent timer tracking how long both robots have been battling over the ball */
+  dualTouchElapsed: number;
   elapsedTime: number;
   cpuEnabled: boolean;
   player: RobotState;
