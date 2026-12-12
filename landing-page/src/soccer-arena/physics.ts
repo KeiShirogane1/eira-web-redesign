@@ -36,9 +36,9 @@ const ROBOT_LINEAR_DAMPING = 9.5;
 const ROBOT_ANGULAR_DAMPING = 12.0;
 
 const BALL_FRICTION = 1.45; // exponential drag per second
-const BALL_MAX_SPEED = 4.6;
-const BALL_WALL_RESTITUTION = 0.78;
-const BALL_ROBOT_RESTITUTION = 0.48;
+const BALL_MAX_SPEED = 4.2;
+const BALL_WALL_RESTITUTION = 0.72;
+const BALL_ROBOT_RESTITUTION = 0.06; // smooth solid pushing instead of bouncy/kicking rebounds
 
 const GOAL_CELEBRATION_SECONDS = 2.2;
 const DUAL_TOUCH_BOUNCE_SECONDS = 3.0; // silent 3s timer before 2-robot ball battle pops out
@@ -468,7 +468,6 @@ function resolveCircleBallCollision(
   cvz: number,
   ball: BallState,
   restitution: number,
-  kickBoost: number,
   pushRobotBack?: (dx: number, dz: number) => void,
 ): { hit: boolean; nx: number; nz: number } {
   const dx = ball.x - cx;
@@ -481,11 +480,11 @@ function resolveCircleBallCollision(
     const nz = dist > 0.0001 ? dz / dist : 0;
     const overlap = minDist - dist;
 
-    // Share a small fraction of separation with the robot so it never crushes the ball through walls
+    // Share separation gently with the robot so opposing pushes never crush/teleport the ball
     if (pushRobotBack) {
-      ball.x += nx * overlap * 0.78;
-      ball.z += nz * overlap * 0.78;
-      pushRobotBack(-nx * overlap * 0.22, -nz * overlap * 0.22);
+      ball.x += nx * overlap * 0.55;
+      ball.z += nz * overlap * 0.55;
+      pushRobotBack(-nx * overlap * 0.45, -nz * overlap * 0.45);
     } else {
       ball.x += nx * overlap;
       ball.z += nz * overlap;
@@ -496,7 +495,8 @@ function resolveCircleBallCollision(
     const vn = rvx * nx + rvz * nz;
 
     if (vn < 0) {
-      const j = clamp(-(1 + restitution) * vn + kickBoost, 0, 3.2);
+      // Pure push impulse (no artificial kick charge) so the ball rolls smoothly with the robot
+      const j = clamp(-(1 + restitution) * vn, 0, 2.2);
       ball.vx += nx * j;
       ball.vz += nz * j;
     }
@@ -521,9 +521,8 @@ function resolveRobotVsBall(
     robot.z += pz;
   };
 
-  // 1. Main robot chassis collision
+  // 1. Main robot chassis collision (smooth push, zero kick charge)
   const forwardSpeed = robot.vx * fx + robot.vz * fz;
-  const kickBoost = forwardSpeed > 0.4 ? Math.min(0.45, forwardSpeed * 0.18) : 0;
   const bodyHit = resolveCircleBallCollision(
     robot.x,
     robot.z,
@@ -532,14 +531,13 @@ function resolveRobotVsBall(
     robot.vz,
     ball,
     BALL_ROBOT_RESTITUTION,
-    kickBoost,
     pushBack,
   );
   if (bodyHit.hit) {
     contacts.push({ nx: bodyHit.nx, nz: bodyHit.nz, source: robot.id });
   }
 
-  // 2. Left & right front scoop prong colliders (C-fork)
+  // 2. Left & right front scoop prong colliders (soft guiding rails, no bounce kick)
   const leftProngX = robot.x + fx * SCOOP_PRONG_X - rx * SCOOP_PRONG_Z;
   const leftProngZ = robot.z + fz * SCOOP_PRONG_X - rz * SCOOP_PRONG_Z;
   const rightProngX = robot.x + fx * SCOOP_PRONG_X + rx * SCOOP_PRONG_Z;
@@ -552,8 +550,7 @@ function resolveRobotVsBall(
     robot.vx,
     robot.vz,
     ball,
-    0.3,
-    0,
+    0.04,
   );
   const rightHit = resolveCircleBallCollision(
     rightProngX,
@@ -562,8 +559,7 @@ function resolveRobotVsBall(
     robot.vx,
     robot.vz,
     ball,
-    0.3,
-    0,
+    0.04,
   );
   if ((leftHit.hit || rightHit.hit) && !bodyHit.hit) {
     const h = leftHit.hit ? leftHit : rightHit;
@@ -577,7 +573,7 @@ function resolveRobotVsBall(
   const localZ = relX * rx + relZ * rz;
 
   if (localX > 0.16 && localX < 0.48 && Math.abs(localZ) < 0.17 && forwardSpeed > -0.15) {
-    const lateralPull = -localZ * 4.2 * dt;
+    const lateralPull = -localZ * 3.6 * dt;
     ball.vx += rx * lateralPull;
     ball.vz += rz * lateralPull;
   }
@@ -668,10 +664,10 @@ function bounceOutFromDualTouch(state: MatchState): void {
   const ex = useFirst ? px1 : px2;
   const ez = useFirst ? pz1 : pz2;
 
-  ball.x += ex * 0.36;
-  ball.z += ez * 0.36;
-  ball.vx = ex * 2.75;
-  ball.vz = ez * 2.75;
+  ball.x += ex * 0.34;
+  ball.z += ez * 0.34;
+  ball.vx = ex * 1.65;
+  ball.vz = ez * 1.65;
 
   // Light recoil on both robots so they separate cleanly
   player.x -= ax * 0.08;
@@ -746,7 +742,7 @@ function stepBallPhysics(
     [ARENA_DIM.pitchHalfX, ARENA_DIM.goalHalfZ],
   ];
   for (const [px, pz] of posts) {
-    const postHit = resolveCircleBallCollision(px, pz, 0.045, 0, 0, ball, 0.78, 0);
+    const postHit = resolveCircleBallCollision(px, pz, 0.045, 0, 0, ball, 0.72);
     if (postHit.hit) {
       contacts.push({ nx: postHit.nx, nz: postHit.nz, source: 'wall' });
     }
@@ -824,9 +820,26 @@ export function stepMatchPhysics(
       resolveRobotVsBall(state.cpu, state.ball, subDt, contacts);
     }
 
+    let subOrange = false;
+    let subBlue = false;
     for (const c of contacts) {
-      if (c.source === 'orange') orangeTouchedBall = true;
-      if (c.source === 'blue') blueTouchedBall = true;
+      if (c.source === 'orange') {
+        orangeTouchedBall = true;
+        subOrange = true;
+      }
+      if (c.source === 'blue') {
+        blueTouchedBall = true;
+        subBlue = true;
+      }
+    }
+
+    // When both robots press the ball at once, blend smoothly to their net push velocity
+    // instead of bouncing/charging back and forth between the two scoops
+    if (subOrange && subBlue) {
+      const avgVx = (state.player.vx + state.cpu.vx) * 0.5;
+      const avgVz = (state.player.vz + state.cpu.vz) * 0.5;
+      state.ball.vx = state.ball.vx * 0.35 + avgVx * 0.65;
+      state.ball.vz = state.ball.vz * 0.35 + avgVz * 0.65;
     }
 
     scorer = stepBallPhysics(state.ball, subDt, contacts);
