@@ -20,10 +20,11 @@ export interface MobileJoystickProps {
   onStop: () => void;
 }
 
-const BASE_SIZE = 124;
-const KNOB_SIZE = 50;
-const MAX_RADIUS = 46;
-const DEADZONE = 0.12;
+const BASE_SIZE = 136;
+const KNOB_SIZE = 52;
+const MAX_RADIUS = 54;
+const FOLLOW_THRESHOLD = 72; // Mobile Legends-style soft follow when thumb drifts far past rim
+const DEADZONE = 0.1;
 
 export function MobileJoystick({
   darkMode,
@@ -89,8 +90,10 @@ export function MobileJoystick({
         return;
       }
 
-      const scaledMag = Math.min(1, (mag - DEADZONE) / (1 - DEADZONE));
-      const scale = scaledMag / mag;
+      // Smooth non-linear precision curve: fine control near center, full speed at rim
+      const linearMag = Math.min(1, (mag - DEADZONE) / (1 - DEADZONE));
+      const curvedMag = Math.pow(linearMag, 1.4);
+      const scale = curvedMag / mag;
       const throttle = normY * scale;
       const turn = -normX * scale; // +1 left, -1 right
 
@@ -134,8 +137,29 @@ export function MobileJoystick({
     e.stopPropagation();
 
     const local = clientToZoneLocal(e.clientX, e.clientY);
-    const dx = local.x - originLocalRef.current.x;
-    const dy = local.y - originLocalRef.current.y;
+    let dx = local.x - originLocalRef.current.x;
+    let dy = local.y - originLocalRef.current.y;
+    const dist = Math.hypot(dx, dy);
+
+    // Mobile Legends-style soft base follow: if thumb slides far past rim, gently pull center along
+    // so reversing direction feels instant instead of dragging across the whole screen
+    if (dist > FOLLOW_THRESHOLD && dist > 0.001) {
+      const pull = (dist - FOLLOW_THRESHOLD) * 0.55;
+      const half = BASE_SIZE * 0.5;
+      const nextOriginX = Math.max(
+        half * 0.65,
+        Math.min(local.w - half * 0.65, originLocalRef.current.x + (dx / dist) * pull),
+      );
+      const nextOriginY = Math.max(
+        half * 0.65,
+        Math.min(local.h - half * 0.65, originLocalRef.current.y + (dy / dist) * pull),
+      );
+      originLocalRef.current = { x: nextOriginX, y: nextOriginY };
+      setSpawnPos({ x: nextOriginX, y: nextOriginY });
+      dx = local.x - nextOriginX;
+      dy = local.y - nextOriginY;
+    }
+
     emitFromLocalDelta(dx, dy);
   };
 

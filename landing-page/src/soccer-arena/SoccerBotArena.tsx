@@ -74,6 +74,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const sceneRef = useRef<SoccerArenaSceneController | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
   const joystickRef = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
+  const smoothInputRef = useRef<{ throttle: number; turn: number }>({ throttle: 0, turn: 0 });
   const povDragRef = useRef<{ pointerId: number | null; lastX: number; lastY: number }>({
     pointerId: null,
     lastX: 0,
@@ -485,6 +486,13 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         turn = joystickRef.current.turn;
       }
 
+      // Exponential low-pass filter on drive input so thumb/key transitions feel silky smooth
+      const inputAlpha = 1 - Math.exp(-15 * dt);
+      smoothInputRef.current.throttle += (throttle - smoothInputRef.current.throttle) * inputAlpha;
+      smoothInputRef.current.turn += (turn - smoothInputRef.current.turn) * inputAlpha;
+      if (Math.abs(smoothInputRef.current.throttle) < 0.005) smoothInputRef.current.throttle = 0;
+      if (Math.abs(smoothInputRef.current.turn) < 0.005) smoothInputRef.current.turn = 0;
+
       // Keyboard Q/E third-person POV orbit
       if (cameraModeRef.current === 'chase') {
         let povTurn = 0;
@@ -498,8 +506,8 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       stepMatchPhysics(
         matchRef.current,
         {
-          throttle,
-          turn,
+          throttle: smoothInputRef.current.throttle,
+          turn: smoothInputRef.current.turn,
           speedLevel: speedLevelRef.current,
           controlMode: cameraModeRef.current === 'overhead' ? 'arcade' : 'car',
         },

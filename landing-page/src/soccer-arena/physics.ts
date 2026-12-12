@@ -29,11 +29,11 @@ export const DEFAULT_SPEED_LEVEL = 6;
 const PHYSICS_SUBSTEPS = 4;
 
 const MAX_LINEAR_SPEED = 2.65; // m/s at 255 PWM
-const MAX_ANGULAR_SPEED = 3.1; // calm, controllable turn rate (rad/s)
+const MAX_ANGULAR_SPEED = 4.4; // responsive yet smooth turn rate (rad/s)
 const WHEELBASE = 0.28; // effective differential-drive track width
 const WHEEL_RADIUS = 0.065;
-const ROBOT_LINEAR_DAMPING = 8.5;
-const ROBOT_ANGULAR_DAMPING = 10.5;
+const ROBOT_LINEAR_DAMPING = 9.5;
+const ROBOT_ANGULAR_DAMPING = 12.0;
 
 const BALL_FRICTION = 1.45; // exponential drag per second
 const BALL_MAX_SPEED = 4.6;
@@ -278,9 +278,9 @@ function computeDifferentialPwm(
 }
 
 /**
- * Compute intuitive player wheel PWM:
- * - 'arcade' (Overhead camera): WASD / Joystick steers directly toward screen direction!
- * - 'car' (Chase camera): Smooth, controllable car-like forward/reverse + gentle steering.
+ * Compute smooth, intuitive player wheel PWM:
+ * - 'arcade' (Overhead camera): Robot smoothly glides & arcs directly toward stick/WASD direction.
+ * - 'car' (Chase camera): Smooth, precision-curved car steering (gentle near center, crisp at full lock).
  */
 function computePlayerPwm(
   robot: RobotState,
@@ -295,20 +295,39 @@ function computePlayerPwm(
     const dirX = -input.turn; // +1 right (+X), -1 left (-X)
     const dirUp = input.throttle; // +1 up (-Z), -1 down (+Z)
     const mag = Math.min(1, Math.hypot(dirX, dirUp));
-    if (mag < 0.05) {
+    if (mag < 0.04) {
       return { pwmLeft: 0, pwmRight: 0, speedPwm };
     }
 
     const desiredHeading = Math.atan2(dirUp, dirX);
     const angleErr = normalizeAngle(desiredHeading - robot.heading);
-    const turnCmd = clamp(angleErr / 0.65, -1, 1);
-    const alignment = Math.cos(clamp(angleErr, -Math.PI, Math.PI));
-    const fwdCmd = alignment > -0.15 ? mag * clamp(alignment, 0.28, 1) : 0;
+    const absErr = Math.abs(angleErr);
 
-    return computeDifferentialPwm(fwdCmd, turnCmd, input.speedLevel, false);
+    // Deadband eliminates micro-wobble when driving straight
+    const turnCmd = absErr < 0.04 ? 0 : clamp(angleErr / 0.55, -1, 1);
+
+    // Smoothly carve arcs instead of hard-stopping on sharp reversals
+    const alignFactor = Math.max(0.18, Math.cos(Math.min(absErr, Math.PI * 0.65)));
+    const fwdCmd = mag * alignFactor;
+
+    // Directly mix forward + turn for silky arcade feel
+    const turnGain = 0.68;
+    let left = fwdCmd - turnCmd * turnGain;
+    let right = fwdCmd + turnCmd * turnGain;
+    const peak = Math.max(1, Math.abs(left), Math.abs(right));
+    left /= peak;
+    right /= peak;
+
+    return {
+      pwmLeft: Math.round(clamp(left, -1, 1) * speedPwm),
+      pwmRight: Math.round(clamp(right, -1, 1) * speedPwm),
+      speedPwm,
+    };
   }
 
-  return computeDifferentialPwm(input.throttle, input.turn, input.speedLevel, true);
+  // Chase ('car') mode: apply gentle steering curve so small joystick tilts feel buttery smooth
+  const curvedTurn = Math.sign(input.turn) * Math.pow(Math.abs(input.turn), 1.45);
+  return computeDifferentialPwm(input.throttle, curvedTurn, input.speedLevel, true);
 }
 
 function stepRobotKinematics(
