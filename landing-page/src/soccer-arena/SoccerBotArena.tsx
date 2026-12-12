@@ -630,7 +630,11 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           throttle: smoothInputRef.current.throttle,
           turn: smoothInputRef.current.turn,
           speedLevel: speedLevelRef.current,
-          controlMode: cameraModeRef.current === 'overhead' ? 'arcade' : 'car',
+          controlMode: isTwoPlayer
+            ? 'arcade'
+            : cameraModeRef.current === 'overhead'
+              ? 'arcade'
+              : 'car',
         },
         p2Input,
         dt,
@@ -765,11 +769,11 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
               }`
         }
       >
-        {/* Top HUD Bar — single row in fullscreen/desktop, 2 tidy rows on portrait mobile card */}
+        {/* Top HUD Bar — single non-wrapping row in fullscreen/desktop, 2 tidy rows on portrait mobile card */}
         <div
-          className={`z-20 flex gap-2 border-b px-3 py-2 sm:px-4 ${
+          className={`z-20 flex gap-2 border-b px-2.5 py-1.5 sm:px-4 sm:py-2 ${
             fullscreen
-              ? 'flex-row items-center justify-between'
+              ? 'flex-row items-center justify-between overflow-x-auto'
               : 'flex-col sm:flex-row sm:items-center sm:justify-between'
           } ${
             darkMode || fullscreen
@@ -778,29 +782,29 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           } backdrop-blur-md`}
         >
           {/* Scoreboard + (non-fullscreen portrait mobile) top-right Fullscreen button */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 font-mono text-xs sm:text-sm">
+          <div className="flex shrink-0 items-center justify-between gap-2">
+            <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-[11px] sm:gap-2 sm:text-xs">
               {hud.mode === '3v3-cpu' ? (
                 <>
-                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-2.5 py-1 font-bold text-sky-400">
+                  <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-sky-500/15 px-2 py-1 font-bold text-sky-400">
                     <span className="h-2 w-2 rounded-full bg-sky-400" />
-                    BLUE (YOU) {hud.scoreHome}
+                    BLUE {hud.scoreHome}
                   </span>
                   <span className="font-bold opacity-50">:</span>
-                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-red-500/15 px-2.5 py-1 font-bold text-red-400">
+                  <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-red-500/15 px-2 py-1 font-bold text-red-400">
                     {hud.scoreAway} RED
                     <span className="h-2 w-2 rounded-full bg-red-400" />
                   </span>
                 </>
               ) : (
                 <>
-                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F05A1A]/15 px-2.5 py-1 font-bold text-[#F05A1A]">
+                  <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#F05A1A]/15 px-2 py-1 font-bold text-[#F05A1A]">
                     <span className="h-2 w-2 rounded-full bg-[#F05A1A]" />
-                    {hud.mode === '2p-1v1' ? 'P1 ORANGE' : 'YOU'} {hud.scoreHome}
+                    {hud.mode === '2p-1v1' ? 'P1' : 'YOU'} {hud.scoreHome}
                   </span>
                   <span className="font-bold opacity-50">:</span>
-                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-2.5 py-1 font-bold text-sky-400">
-                    {hud.scoreAway} {hud.mode === '2p-1v1' ? 'BLUE P2' : 'CPU'}
+                  <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-sky-500/15 px-2 py-1 font-bold text-sky-400">
+                    {hud.scoreAway} {hud.mode === '2p-1v1' ? 'P2' : 'CPU'}
                     <span className="h-2 w-2 rounded-full bg-sky-400" />
                   </span>
                 </>
@@ -815,15 +819,15 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                   void handleToggleFullscreen();
                 }}
                 title="Fullscreen Arena (Landscape on Mobile)"
-                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/20 px-2.5 py-1.5 font-mono text-xs transition-colors hover:bg-current/10 sm:hidden"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-current/20 px-2.5 py-1.5 font-mono text-xs transition-colors hover:bg-current/10 sm:hidden"
               >
                 <Maximize2 className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
 
-          {/* Row 2 on mobile (single compact row) / Right side on desktop */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          {/* Action Controls — single non-wrapping row with horizontal scroll if needed */}
+          <div className="flex shrink-0 flex-nowrap items-center gap-1 overflow-x-auto whitespace-nowrap sm:gap-1.5">
             <button
               type="button"
               onClick={(e) => {
@@ -976,10 +980,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             </div>
           )}
 
-          {/* Mode Selection Modal (after Start Match or Reset) */}
+          {/* Mode Selection Modal (scrollable on short mobile screens) */}
           {hud.phase === 'MODE_SELECT' && (
-            <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm sm:p-5">
-              <div className="w-full max-w-2xl rounded-2xl border border-white/15 bg-slate-950/90 p-4 text-center text-white shadow-2xl backdrop-blur-md sm:p-6">
+            <div className="pointer-events-auto absolute inset-0 z-30 flex items-start justify-center overflow-y-auto bg-slate-950/75 p-3 backdrop-blur-sm sm:items-center sm:p-5">
+              <div className="my-auto w-full max-w-2xl rounded-2xl border border-white/15 bg-slate-950/95 p-4 text-center text-white shadow-2xl backdrop-blur-md sm:p-6">
                 <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#F05A1A]">
                   Select Game Mode
                 </p>

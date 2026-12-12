@@ -35,6 +35,7 @@ interface SingleStickZoneProps {
   label: string;
   darkMode: boolean;
   rotatedLandscape: boolean;
+  centerVertically?: boolean;
   widthClass: string;
   onChange: (output: JoystickOutput) => void;
 }
@@ -45,6 +46,7 @@ function FloatingStickZone({
   label,
   darkMode,
   rotatedLandscape,
+  centerVertically = false,
   widthClass,
   onChange,
 }: SingleStickZoneProps) {
@@ -217,9 +219,25 @@ function FloatingStickZone({
                 left: spawnPos.x - BASE_SIZE * 0.5,
                 top: spawnPos.y - BASE_SIZE * 0.5,
               }
-            : side === 'left'
-              ? { width: BASE_SIZE, height: BASE_SIZE, left: 18, bottom: 18 }
-              : { width: BASE_SIZE, height: BASE_SIZE, right: 18, bottom: 18 }
+            : centerVertically
+              ? side === 'left'
+                ? {
+                    width: BASE_SIZE,
+                    height: BASE_SIZE,
+                    left: 18,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                  }
+                : {
+                    width: BASE_SIZE,
+                    height: BASE_SIZE,
+                    right: 18,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                  }
+              : side === 'left'
+                ? { width: BASE_SIZE, height: BASE_SIZE, left: 18, bottom: 18 }
+                : { width: BASE_SIZE, height: BASE_SIZE, right: 18, bottom: 18 }
         }
         className={`pointer-events-none absolute flex items-center justify-center rounded-full border backdrop-blur-sm shadow-xl transition-opacity duration-150 ${
           dragging ? ringActiveClass : ringIdleClass
@@ -275,9 +293,10 @@ export function MobileJoystick({
       <FloatingStickZone
         side="left"
         accent="orange"
-        label={dualMode ? 'P1 Orange (Left)' : 'Touch Left Area to Drive'}
+        label={dualMode ? 'P1 Orange' : 'Touch Left Area to Drive'}
         darkMode={darkMode}
         rotatedLandscape={rotatedLandscape}
+        centerVertically={dualMode}
         widthClass={dualMode ? 'w-[50%]' : 'w-[54%]'}
         onChange={onChange}
       />
@@ -287,9 +306,10 @@ export function MobileJoystick({
         <FloatingStickZone
           side="right"
           accent="blue"
-          label="P2 Blue (Right)"
+          label="P2 Blue"
           darkMode={darkMode}
           rotatedLandscape={rotatedLandscape}
+          centerVertically
           widthClass="w-[50%]"
           onChange={onChangeP2}
         />
