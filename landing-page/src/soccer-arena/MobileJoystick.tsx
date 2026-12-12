@@ -2,9 +2,9 @@ import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent }
 import { Square } from 'lucide-react';
 
 export interface JoystickOutput {
-  /** Forward/reverse in [-1, 1] (+1 up/forward, -1 down/reverse) */
+  /** Forward/reverse (car) or screen Up/Down (arcade) in [-1, 1] */
   throttle: number;
-  /** Turn in [-1, 1] (+1 left/CCW, -1 right/CW) */
+  /** Left/right turn in [-1, 1] (+1 left, -1 right) */
   turn: number;
   /** True while user is actively holding/dragging the stick */
   active: boolean;
@@ -13,38 +13,63 @@ export interface JoystickOutput {
 export interface MobileJoystickProps {
   darkMode: boolean;
   speedLevel: number;
+  /** True when the fullscreen container is CSS-rotated 90deg CW on portrait mobile */
+  rotatedLandscape?: boolean;
   onChange: (output: JoystickOutput) => void;
   onSpeedChange: (level: number) => void;
   onStop: () => void;
 }
 
-const BASE_SIZE = 128;
+const BASE_SIZE = 124;
 const KNOB_SIZE = 50;
-const MAX_RADIUS = (BASE_SIZE - KNOB_SIZE) * 0.5 + 8;
+const MAX_RADIUS = 46;
 const DEADZONE = 0.12;
 
 export function MobileJoystick({
   darkMode,
   speedLevel,
+  rotatedLandscape = false,
   onChange,
   onSpeedChange,
   onStop,
 }: MobileJoystickProps) {
-  const baseRef = useRef<HTMLDivElement>(null);
+  const zoneRef = useRef<HTMLDivElement>(null);
   const activePointerId = useRef<number | null>(null);
-  const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const originLocalRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+
   const [dragging, setDragging] = useState(false);
+  const [spawnPos, setSpawnPos] = useState<{ x: number; y: number } | null>(null);
+  const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
-  const emitFromClient = useCallback(
+  /** Convert screen client (X, Y) into visual local (X, Y) inside the touch zone */
+  const clientToZoneLocal = useCallback(
     (clientX: number, clientY: number) => {
-      const el = baseRef.current;
-      if (!el) return;
+      const el = zoneRef.current;
+      if (!el) return { x: 0, y: 0, w: 200, h: 200 };
       const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width * 0.5;
-      const cy = rect.top + rect.height * 0.5;
+      if (rotatedLandscape) {
+        // Container is rotated +90deg CW: visual +X = screen +Y, visual +Y = screen -X
+        return {
+          x: clientY - rect.top,
+          y: rect.right - clientX,
+          w: rect.height,
+          h: rect.width,
+        };
+      }
+      return {
+        x: clientX - rect.left,
+        y: clientY - rect.top,
+        w: rect.width,
+        h: rect.height,
+      };
+    },
+    [rotatedLandscape],
+  );
 
-      let dx = clientX - cx;
-      let dy = clientY - cy;
+  const emitFromLocalDelta = useCallback(
+    (rawDx: number, rawDy: number) => {
+      let dx = rawDx;
+      let dy = rawDy;
       const dist = Math.hypot(dx, dy);
 
       if (dist > MAX_RADIUS) {
@@ -55,8 +80,8 @@ export function MobileJoystick({
 
       setKnobOffset({ x: dx, y: dy });
 
-      const normX = dx / MAX_RADIUS; // +1 right, -1 left
-      const normY = -dy / MAX_RADIUS; // +1 up (forward), -1 down (reverse)
+      const normX = dx / MAX_RADIUS; // +1 visual right, -1 visual left
+      const normY = -dy / MAX_RADIUS; // +1 visual up, -1 visual down
       const mag = Math.hypot(normX, normY);
 
       if (mag < DEADZONE) {
@@ -64,12 +89,10 @@ export function MobileJoystick({
         return;
       }
 
-      // Smoothly rescale past deadzone
       const scaledMag = Math.min(1, (mag - DEADZONE) / (1 - DEADZONE));
       const scale = scaledMag / mag;
       const throttle = normY * scale;
-      // Turn: +1 = left (CCW), -1 = right (CW) -> invert screen X
-      const turn = -normX * scale;
+      const turn = -normX * scale; // +1 left, -1 right
 
       onChange({ throttle, turn, active: true });
     },
@@ -79,29 +102,47 @@ export function MobileJoystick({
   const resetStick = useCallback(() => {
     activePointerId.current = null;
     setDragging(false);
+    setSpawnPos(null);
     setKnobOffset({ x: 0, y: 0 });
     onChange({ throttle: 0, turn: 0, active: false });
   }, [onChange]);
 
-  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+  const handleZonePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (activePointerId.current !== null) return;
     e.preventDefault();
     e.stopPropagation();
+
+    const local = clientToZoneLocal(e.clientX, e.clientY);
+    const half = BASE_SIZE * 0.5;
+    // Clamp spawn center slightly inside zone edges so the ring stays visible
+    const clampedX = Math.max(half * 0.7, Math.min(local.w - half * 0.7, local.x));
+    const clampedY = Math.max(half * 0.7, Math.min(local.h - half * 0.7, local.y));
+
     activePointerId.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
+
+    originLocalRef.current = { x: clampedX, y: clampedY };
+    setSpawnPos({ x: clampedX, y: clampedY });
+    setKnobOffset({ x: 0, y: 0 });
     setDragging(true);
-    emitFromClient(e.clientX, e.clientY);
+    onChange({ throttle: 0, turn: 0, active: true });
   };
 
-  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+  const handleZonePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (activePointerId.current !== e.pointerId) return;
     e.preventDefault();
-    emitFromClient(e.clientX, e.clientY);
+    e.stopPropagation();
+
+    const local = clientToZoneLocal(e.clientX, e.clientY);
+    const dx = local.x - originLocalRef.current.x;
+    const dy = local.y - originLocalRef.current.y;
+    emitFromLocalDelta(dx, dy);
   };
 
-  const handlePointerUpOrCancel = (e: ReactPointerEvent<HTMLDivElement>) => {
+  const handleZonePointerUpOrCancel = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (activePointerId.current !== e.pointerId) return;
     e.preventDefault();
+    e.stopPropagation();
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
@@ -112,52 +153,52 @@ export function MobileJoystick({
     ? 'bg-slate-950/75 border-white/15 text-slate-100'
     : 'bg-white/85 border-slate-900/15 text-slate-900';
 
-  return (
-    <div className="pointer-events-none flex items-end justify-between gap-3">
-      {/* Analog Virtual Thumbstick */}
-      <div className="pointer-events-auto flex flex-col items-center gap-1.5">
-        <div
-          ref={baseRef}
-          role="application"
-          aria-label="Virtual soccerbot driving joystick"
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUpOrCancel}
-          onPointerCancel={handlePointerUpOrCancel}
-          style={{
-            width: BASE_SIZE,
-            height: BASE_SIZE,
-            touchAction: 'none',
-          }}
-          className={`relative flex select-none items-center justify-center rounded-full border backdrop-blur-md shadow-xl transition-colors ${
-            dragging
-              ? 'border-[#F05A1A]/80 bg-slate-950/80 ring-2 ring-[#F05A1A]/35'
-              : darkMode
-                ? 'border-white/20 bg-slate-950/65'
-                : 'border-slate-900/20 bg-white/75'
-          }`}
-        >
-          {/* Subtle cardinal ticks */}
-          <span className="pointer-events-none absolute top-2 font-mono text-[9px] font-bold tracking-wider opacity-60">
-            F
-          </span>
-          <span className="pointer-events-none absolute bottom-2 font-mono text-[9px] font-bold tracking-wider opacity-60">
-            B
-          </span>
-          <span className="pointer-events-none absolute left-2.5 font-mono text-[9px] font-bold tracking-wider opacity-60">
-            L
-          </span>
-          <span className="pointer-events-none absolute right-2.5 font-mono text-[9px] font-bold tracking-wider opacity-60">
-            R
-          </span>
+  const ringBaseClass = dragging
+    ? 'border-[#F05A1A]/85 bg-slate-950/75 ring-2 ring-[#F05A1A]/35 opacity-100'
+    : darkMode
+      ? 'border-white/25 bg-slate-950/45 opacity-55'
+      : 'border-slate-900/25 bg-white/55 opacity-65';
 
-          {/* Inner guide ring */}
+  return (
+    <div className="pointer-events-none absolute inset-0 z-20 select-none">
+      {/* Left-half Mobile Legends-style dynamic floating joystick zone */}
+      <div
+        ref={zoneRef}
+        role="application"
+        aria-label="Touch anywhere on left half to spawn virtual driving joystick"
+        onPointerDown={handleZonePointerDown}
+        onPointerMove={handleZonePointerMove}
+        onPointerUp={handleZonePointerUpOrCancel}
+        onPointerCancel={handleZonePointerUpOrCancel}
+        style={{ touchAction: 'none' }}
+        className="pointer-events-auto absolute inset-y-0 left-0 w-[54%]"
+      >
+        {/* Joystick Ring: spawns at touch point when pressed, rests in bottom-left when idle */}
+        <div
+          style={
+            spawnPos
+              ? {
+                  width: BASE_SIZE,
+                  height: BASE_SIZE,
+                  left: spawnPos.x - BASE_SIZE * 0.5,
+                  top: spawnPos.y - BASE_SIZE * 0.5,
+                }
+              : {
+                  width: BASE_SIZE,
+                  height: BASE_SIZE,
+                  left: 18,
+                  bottom: 18,
+                }
+          }
+          className={`pointer-events-none absolute flex items-center justify-center rounded-full border backdrop-blur-sm shadow-xl transition-opacity duration-150 ${ringBaseClass}`}
+        >
+          {/* Inner dashed guide ring */}
           <div
             aria-hidden="true"
-            className="pointer-events-none h-14 w-14 rounded-full border border-dashed border-current opacity-20"
+            className="h-14 w-14 rounded-full border border-dashed border-white/30"
           />
 
-          {/* Draggable Knob */}
+          {/* Draggable Thumb Knob */}
           <div
             aria-hidden="true"
             style={{
@@ -165,26 +206,30 @@ export function MobileJoystick({
               height: KNOB_SIZE,
               transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
             }}
-            className={`pointer-events-none absolute flex items-center justify-center rounded-full border-2 shadow-lg transition-transform ${
+            className={`absolute flex items-center justify-center rounded-full border-2 shadow-lg ${
               dragging
-                ? 'duration-0 border-white/80 bg-[#F05A1A] shadow-[#F05A1A]/40'
-                : 'duration-150 border-[#F05A1A]/80 bg-[#F05A1A]/90'
+                ? 'border-white/90 bg-[#F05A1A] shadow-[#F05A1A]/50'
+                : 'border-[#F05A1A]/80 bg-[#F05A1A]/85'
             }`}
           >
-            <span className="h-2.5 w-2.5 rounded-full bg-white/90" />
+            <span className="h-2.5 w-2.5 rounded-full bg-white/95" />
           </div>
         </div>
-        <span className="rounded-full bg-slate-950/70 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-slate-200">
-          Drag to Drive
-        </span>
+
+        {/* Subtle resting hint */}
+        {!dragging && (
+          <span className="pointer-events-none absolute bottom-1.5 left-4 rounded-full bg-slate-950/65 px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-slate-200">
+            Touch Left Area to Drive
+          </span>
+        )}
       </div>
 
-      {/* Right-hand quick Speed & Stop pad */}
+      {/* Bottom-right quick Speed & Stop cluster */}
       <div
-        className={`pointer-events-auto flex flex-col items-end gap-2 rounded-2xl border p-2.5 backdrop-blur-md shadow-lg ${panelBg}`}
+        className={`pointer-events-auto absolute bottom-3 right-3 flex flex-col items-end gap-2 rounded-2xl border p-2.5 backdrop-blur-md shadow-lg sm:bottom-5 sm:right-5 ${panelBg}`}
       >
         <div className="flex items-center gap-2">
-          <span className="font-mono text-[10px] uppercase tracking-wider opacity-75">
+          <span className="font-mono text-[10px] uppercase tracking-wider opacity-80">
             SPD {speedLevel}
           </span>
           <input

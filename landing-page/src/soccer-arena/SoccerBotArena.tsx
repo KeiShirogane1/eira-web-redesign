@@ -57,6 +57,13 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const [inView, setInView] = useState(false);
   const [arenaFocused, setArenaFocused] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [isPortraitMobile, setIsPortraitMobile] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.innerHeight > window.innerWidth &&
+      (window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900)
+    );
+  });
   const [cameraMode, setCameraMode] = useState<CameraMode>('overhead');
   const [cpuEnabled, setCpuEnabled] = useState(true);
   const [speedLevel, setSpeedLevel] = useState<number>(DEFAULT_SPEED_LEVEL);
@@ -150,6 +157,39 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     };
   }, []);
 
+  // Track portrait mobile orientation for automatic fullscreen landscape rotation
+  useEffect(() => {
+    const updateOrientation = () => {
+      const coarse = window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
+      setIsPortraitMobile(coarse && window.innerHeight > window.innerWidth);
+    };
+    updateOrientation();
+    window.addEventListener('resize', updateOrientation);
+    window.addEventListener('orientationchange', updateOrientation);
+    return () => {
+      window.removeEventListener('resize', updateOrientation);
+      window.removeEventListener('orientationchange', updateOrientation);
+    };
+  }, []);
+
+  // Unlock orientation if user exits native browser fullscreen (e.g. Back gesture)
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement && fullscreen) {
+        const orient = screen.orientation as { unlock?: () => void } | undefined;
+        try {
+          orient?.unlock?.();
+        } catch {
+          // ignore
+        }
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, [fullscreen]);
+
+  const isCssRotatedLandscape = fullscreen && isPortraitMobile;
+
   // Lock body scroll and hide global navbar/chat widget in fullscreen mode
   useEffect(() => {
     if (!fullscreen) return;
@@ -202,13 +242,61 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     sceneRef.current?.setCameraMode(cameraMode);
   }, [cameraMode]);
 
-  // Resize when toggling fullscreen
+  // Resize when toggling fullscreen or rotating into landscape
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => {
       sceneRef.current?.resize();
     });
-    return () => window.cancelAnimationFrame(raf);
-  }, [fullscreen]);
+    const t = window.setTimeout(() => {
+      sceneRef.current?.resize();
+    }, 180);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
+  }, [fullscreen, isCssRotatedLandscape]);
+
+  const enterFullscreen = useCallback(async () => {
+    setFullscreen(true);
+    const isTouchOrNarrow =
+      window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
+
+    if (isTouchOrNarrow) {
+      setShowJoystick(true);
+    }
+    try {
+      if (isTouchOrNarrow && stageRef.current?.requestFullscreen && !document.fullscreenElement) {
+        await stageRef.current.requestFullscreen();
+      }
+      const orient = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
+      if (isTouchOrNarrow && orient?.lock) {
+        await orient.lock('landscape');
+      }
+    } catch {
+      // CSS rotated landscape fallback handles portrait mobile seamlessly
+    }
+  }, []);
+
+  const exitFullscreen = useCallback(async () => {
+    setFullscreen(false);
+    try {
+      const orient = screen.orientation as { unlock?: () => void } | undefined;
+      orient?.unlock?.();
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    if (fullscreen) {
+      await exitFullscreen();
+    } else {
+      await enterFullscreen();
+    }
+  }, [fullscreen, enterFullscreen, exitFullscreen]);
 
   // Sync CPU toggle
   useEffect(() => {
@@ -216,16 +304,32 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   }, [cpuEnabled]);
 
   // Actions
+  const handleStartMatch = useCallback(() => {
+    const s = matchRef.current;
+    s.phase = 'PLAYING';
+    setArenaFocused(true);
+    syncHudFromState();
+
+    const isTouchOrNarrow =
+      window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
+    if (isTouchOrNarrow && !fullscreen) {
+      void enterFullscreen();
+    }
+  }, [fullscreen, enterFullscreen, syncHudFromState]);
+
   const handleTogglePlay = useCallback(() => {
     const s = matchRef.current;
     if (s.phase === 'PLAYING') {
       s.phase = 'PAUSED';
+      syncHudFromState();
+    } else if (s.phase === 'READY') {
+      handleStartMatch();
     } else {
       s.phase = 'PLAYING';
       setArenaFocused(true);
+      syncHudFromState();
     }
-    syncHudFromState();
-  }, [syncHudFromState]);
+  }, [handleStartMatch, syncHudFromState]);
 
   const handleKickoff = useCallback(() => {
     const s = matchRef.current;
@@ -420,10 +524,12 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
 
   const handleCanvasPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (povDragRef.current.pointerId !== e.pointerId) return;
-    const dx = e.clientX - povDragRef.current.lastX;
-    const dy = e.clientY - povDragRef.current.lastY;
+    const rawDx = e.clientX - povDragRef.current.lastX;
+    const rawDy = e.clientY - povDragRef.current.lastY;
     povDragRef.current.lastX = e.clientX;
     povDragRef.current.lastY = e.clientY;
+    const dx = isCssRotatedLandscape ? rawDy : rawDx;
+    const dy = isCssRotatedLandscape ? -rawDx : rawDy;
     sceneRef.current?.rotateChasePov(-dx * 0.007, dy * 0.005);
   };
 
@@ -494,37 +600,65 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             setArenaFocused(false);
           }
         }}
-        style={{ borderColor: arenaFocused ? '#F05A1A' : hairline }}
+        style={
+          isCssRotatedLandscape
+            ? {
+                borderColor: arenaFocused ? '#F05A1A' : hairline,
+                width: '100dvh',
+                height: '100dvw',
+                top: '50%',
+                left: '50%',
+                transform: 'translate(-50%, -50%) rotate(90deg)',
+              }
+            : { borderColor: arenaFocused ? '#F05A1A' : hairline }
+        }
         className={
           fullscreen
-            ? 'fixed inset-0 z-[75] flex flex-col bg-[#070d19]'
+            ? isCssRotatedLandscape
+              ? 'fixed z-[75] flex flex-col bg-[#070d19] outline-none'
+              : 'fixed inset-0 z-[75] flex flex-col bg-[#070d19] outline-none'
             : `relative overflow-hidden rounded-2xl border shadow-[var(--sc-e3)] outline-none transition-colors ${
                 arenaFocused ? 'ring-2 ring-[#F05A1A]/35' : ''
               }`
         }
       >
-        {/* Top HUD Bar */}
+        {/* Top HUD Bar — Fullscreen pinned at top-right on both mobile & desktop */}
         <div
-          className={`z-20 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2.5 sm:px-4 ${
+          className={`z-20 flex flex-col gap-2 border-b px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:px-4 ${
             darkMode || fullscreen
               ? 'border-white/10 bg-slate-950/85 text-slate-100'
               : 'border-slate-900/10 bg-white/90 text-slate-900'
           } backdrop-blur-md`}
         >
-          {/* Scoreboard */}
-          <div className="flex items-center gap-2.5 font-mono text-xs sm:text-sm">
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F05A1A]/15 px-2.5 py-1 font-bold text-[#F05A1A]">
-              <span className="h-2 w-2 rounded-full bg-[#F05A1A]" />
-              {cpuEnabled ? 'YOU' : 'ORANGE'} {hud.scoreOrange}
-            </span>
-            <span className="font-bold opacity-50">:</span>
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-2.5 py-1 font-bold text-sky-400">
-              {hud.scoreBlue} {cpuEnabled ? 'CPU' : 'BLUE'}
-              <span className="h-2 w-2 rounded-full bg-sky-400" />
-            </span>
+          {/* Row 1 on mobile: Scoreboard (left) + Fullscreen button (pinned top-right) */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-mono text-xs sm:text-sm">
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F05A1A]/15 px-2.5 py-1 font-bold text-[#F05A1A]">
+                <span className="h-2 w-2 rounded-full bg-[#F05A1A]" />
+                {cpuEnabled ? 'YOU' : 'ORANGE'} {hud.scoreOrange}
+              </span>
+              <span className="font-bold opacity-50">:</span>
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-2.5 py-1 font-bold text-sky-400">
+                {hud.scoreBlue} {cpuEnabled ? 'CPU' : 'BLUE'}
+                <span className="h-2 w-2 rounded-full bg-sky-400" />
+              </span>
+            </div>
+
+            {/* Mobile top-right Fullscreen button (always visible at top-right) */}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleToggleFullscreen();
+              }}
+              title={fullscreen ? 'Exit Fullscreen' : 'Fullscreen Arena (Landscape on Mobile)'}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/20 px-2.5 py-1.5 font-mono text-xs transition-colors hover:bg-current/10 sm:hidden"
+            >
+              {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            </button>
           </div>
 
-          {/* Action Controls */}
+          {/* Row 2 on mobile (single compact row) / Right side on desktop */}
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -532,7 +666,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 e.stopPropagation();
                 handleTogglePlay();
               }}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#F05A1A] px-3 py-1.5 font-mono text-xs font-semibold text-white shadow-sm transition-opacity hover:opacity-90"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#F05A1A] px-2.5 py-1 font-mono text-[11px] font-semibold text-white shadow-sm transition-opacity hover:opacity-90 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs"
             >
               {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
               {isPlaying ? 'Pause' : 'Play'}
@@ -545,7 +679,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 handleKickoff();
               }}
               title="Reset robot and ball to center kickoff"
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2.5 py-1.5 font-mono text-xs transition-colors hover:bg-current/10"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2 py-1 font-mono text-[11px] transition-colors hover:bg-current/10 sm:px-2.5 sm:py-1.5 sm:text-xs"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Kickoff</span>
@@ -558,7 +692,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 handleReset();
               }}
               title="Reset match score and positions"
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2.5 py-1.5 font-mono text-xs transition-colors hover:bg-current/10"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2 py-1 font-mono text-[11px] transition-colors hover:bg-current/10 sm:px-2.5 sm:py-1.5 sm:text-xs"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Reset</span>
@@ -570,14 +704,14 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 e.stopPropagation();
                 setCpuEnabled((v) => !v);
               }}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 font-mono text-xs transition-colors ${
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors sm:px-2.5 sm:py-1.5 sm:text-xs ${
                 cpuEnabled
                   ? 'border-sky-400/40 bg-sky-500/15 text-sky-400'
                   : 'border-current/15 opacity-75 hover:opacity-100'
               }`}
             >
               <Bot className="h-3.5 w-3.5" />
-              CPU: {cpuEnabled ? 'ON' : 'OFF'}
+              <span>CPU:{cpuEnabled ? 'ON' : 'OFF'}</span>
             </button>
 
             <button
@@ -586,7 +720,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 e.stopPropagation();
                 setCameraMode((m) => (m === 'overhead' ? 'chase' : 'overhead'));
               }}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2.5 py-1.5 font-mono text-xs transition-colors hover:bg-current/10"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2 py-1 font-mono text-[11px] transition-colors hover:bg-current/10 sm:px-2.5 sm:py-1.5 sm:text-xs"
             >
               <Camera className="h-3.5 w-3.5" />
               {cameraMode === 'overhead' ? 'Overhead' : 'Chase'}
@@ -599,7 +733,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 setShowJoystick((v) => !v);
               }}
               title="Toggle touch joystick overlay"
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 font-mono text-xs transition-colors ${
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors sm:px-2.5 sm:py-1.5 sm:text-xs ${
                 showJoystick
                   ? 'border-[#F05A1A]/50 bg-[#F05A1A]/15 text-[#F05A1A]'
                   : 'border-current/15 opacity-75 hover:opacity-100'
@@ -609,14 +743,15 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
               <span className="hidden md:inline">Joystick</span>
             </button>
 
+            {/* Desktop top-right Fullscreen button */}
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setFullscreen((f) => !f);
+                void handleToggleFullscreen();
               }}
-              title={fullscreen ? 'Exit Fullscreen' : 'Fullscreen Arena'}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2 py-1.5 font-mono text-xs transition-colors hover:bg-current/10"
+              title={fullscreen ? 'Exit Fullscreen' : 'Fullscreen Arena (Landscape on Mobile)'}
+              className="hidden cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2.5 py-1.5 font-mono text-xs transition-colors hover:bg-current/10 sm:inline-flex"
             >
               {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
             </button>
@@ -626,7 +761,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         {/* 3D WebGL Viewport */}
         <div
           className={`relative w-full ${
-            fullscreen ? 'flex-1 min-h-0' : 'h-[400px] sm:h-[480px] lg:h-[540px]'
+            fullscreen ? 'flex-1 min-h-0' : 'h-[320px] sm:h-[480px] lg:h-[540px]'
           }`}
         >
           <div
@@ -651,20 +786,23 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
 
           {/* Start / Click-to-Drive Overlay */}
           {hud.phase === 'READY' && (
-            <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-slate-950/30 p-4 text-center backdrop-blur-[1px]">
+            <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/30 p-4 text-center backdrop-blur-[1px]">
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  handleTogglePlay();
+                  handleStartMatch();
                 }}
                 className="pointer-events-auto inline-flex cursor-pointer items-center gap-2.5 rounded-full bg-[#F05A1A] px-6 py-3 font-display text-sm font-semibold text-white shadow-xl shadow-[#F05A1A]/30 transition-transform hover:scale-105 active:scale-95 sm:text-base"
               >
                 <Play className="h-4 w-4 fill-current" />
                 Start Match
               </button>
-              <p className="mt-3 rounded-full bg-slate-950/75 px-3.5 py-1 font-mono text-[11px] text-slate-200">
-                Desktop: WASD / Arrows · Speed 0–9 · Space Pause · Mobile: Touch Joystick
+              <p className="mt-3 hidden rounded-full bg-slate-950/75 px-3.5 py-1 font-mono text-[11px] text-slate-200 sm:block">
+                Desktop: WASD / Arrows · Speed 0–9 · Space Pause
+              </p>
+              <p className="mt-2.5 rounded-full bg-slate-950/75 px-3 py-1 font-mono text-[10px] text-slate-200 sm:hidden">
+                Opens fullscreen landscape · Touch left area to drive
               </p>
             </div>
           )}
@@ -693,23 +831,22 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             </div>
           )}
 
-          {/* Virtual Mobile Joystick Overlay */}
-          {showJoystick && (
-            <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 sm:inset-x-5 sm:bottom-5">
-              <MobileJoystick
-                darkMode={darkMode || fullscreen}
-                speedLevel={speedLevel}
-                onChange={handleJoystickChange}
-                onSpeedChange={setSpeedLevel}
-                onStop={handleStopNow}
-              />
-            </div>
+          {/* Mobile Legends-style Dynamic Floating Joystick Overlay (hidden on READY preview) */}
+          {showJoystick && hud.phase !== 'READY' && (
+            <MobileJoystick
+              darkMode={darkMode || fullscreen}
+              speedLevel={speedLevel}
+              rotatedLandscape={isCssRotatedLandscape}
+              onChange={handleJoystickChange}
+              onSpeedChange={setSpeedLevel}
+              onStop={handleStopNow}
+            />
           )}
         </div>
 
-        {/* Bottom Controls Legend & Speed Selector */}
+        {/* Bottom Controls Legend & Speed Selector (desktop only — mobile uses floating joystick pad) */}
         <div
-          className={`z-20 flex flex-wrap items-center justify-between gap-3 border-t px-3 py-2 text-xs sm:px-4 ${
+          className={`z-20 hidden flex-wrap items-center justify-between gap-3 border-t px-3 py-2 text-xs sm:flex sm:px-4 ${
             darkMode || fullscreen
               ? 'border-white/10 bg-slate-950/85 text-slate-300'
               : 'border-slate-900/10 bg-white/90 text-slate-700'
