@@ -33,6 +33,7 @@ const LANDING_SECTIONS = [
   { id: 'pillars', label: 'Pillars' },
   { id: 'fleet', label: '3D Fleet' },
   { id: 'lab', label: 'Robotics Lab' },
+  { id: 'soccer-arena', label: 'Soccer Arena' },
   { id: 'how-it-works', label: 'How It Works' },
   { id: 'arenas', label: 'Arenas' },
   { id: 'credentials', label: 'Accreditations' },

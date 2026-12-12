@@ -20,6 +20,9 @@ import { YansheeRobot3D } from './YansheeRobot3D';
 const RobotFleet3D = lazy(() =>
   import('./RobotFleet3D').then((m) => ({ default: m.RobotFleet3D })),
 );
+const SoccerBotArena = lazy(() =>
+  import('../soccer-arena/SoccerBotArena').then((m) => ({ default: m.SoccerBotArena })),
+);
 
 export interface StraightScrollLandingProps {
   darkMode: boolean;
@@ -392,6 +395,17 @@ export function StraightScrollLanding({
             onExploreTracks={() => onScrollTo('catalog')}
           />
         </div>
+      </section>
+
+      {/* 5B. 3D SOCCERBOT ARENA (no contain/transform wrapper so mobile Fullscreen fixed inset-0 fills 100dvh) */}
+      <section
+        id="soccer-arena"
+        style={{ borderColor: hairline }}
+        className="relative border-t px-4 py-16 sm:px-8 lg:px-12 lg:py-24"
+      >
+        <Suspense fallback={<div className="mx-auto h-[540px] max-w-6xl" />}>
+          <SoccerBotArena darkMode={darkMode} />
+        </Suspense>
       </section>
 
       {/* 6. HOW IT WORKS — 4 SIMPLE STEPS */}

@@ -1,0 +1,755 @@
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  Bot,
+  Camera,
+  Gamepad2,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  RotateCcw,
+  RefreshCw,
+} from 'lucide-react';
+import { MobileJoystick, type JoystickOutput } from './MobileJoystick';
+import {
+  createInitialMatchState,
+  DEFAULT_SPEED_LEVEL,
+  resetFullMatch,
+  resetPositionsForKickoff,
+  speedLevelToPwm,
+  stepMatchPhysics,
+} from './physics';
+import { createSoccerArenaScene, type SoccerArenaSceneController } from './scene';
+import type { CameraMode, MatchPhase, TeamSide } from './types';
+
+export interface SoccerBotArenaProps {
+  darkMode: boolean;
+}
+
+interface HudSnapshot {
+  phase: MatchPhase;
+  scoreOrange: number;
+  scoreBlue: number;
+  lastScorer: TeamSide | null;
+  idleCountdown: number | null;
+  pwmLeft: number;
+  pwmRight: number;
+  speedPwm: number;
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable
+  );
+}
+
+export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const canvasHostRef = useRef<HTMLDivElement>(null);
+
+  const [nearViewport, setNearViewport] = useState(false);
+  const [inView, setInView] = useState(false);
+  const [arenaFocused, setArenaFocused] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [cameraMode, setCameraMode] = useState<CameraMode>('overhead');
+  const [cpuEnabled, setCpuEnabled] = useState(true);
+  const [speedLevel, setSpeedLevel] = useState<number>(DEFAULT_SPEED_LEVEL);
+  const [showJoystick, setShowJoystick] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
+  });
+  const [glbReady, setGlbReady] = useState<boolean | null>(null);
+
+  const matchRef = useRef(createInitialMatchState(true, DEFAULT_SPEED_LEVEL));
+  const sceneRef = useRef<SoccerArenaSceneController | null>(null);
+  const keysRef = useRef<Set<string>>(new Set());
+  const joystickRef = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
+  const povDragRef = useRef<{ pointerId: number | null; lastX: number; lastY: number }>({
+    pointerId: null,
+    lastX: 0,
+    lastY: 0,
+  });
+  const cameraModeRef = useRef<CameraMode>(cameraMode);
+  cameraModeRef.current = cameraMode;
+  const speedLevelRef = useRef(speedLevel);
+  speedLevelRef.current = speedLevel;
+
+  const [hud, setHud] = useState<HudSnapshot>(() => ({
+    phase: 'READY',
+    scoreOrange: 0,
+    scoreBlue: 0,
+    lastScorer: null,
+    idleCountdown: null,
+    pwmLeft: 0,
+    pwmRight: 0,
+    speedPwm: speedLevelToPwm(DEFAULT_SPEED_LEVEL),
+  }));
+
+  const syncHudFromState = useCallback(() => {
+    const s = matchRef.current;
+    setHud((prev) => {
+      const nextIdle = s.idleCountdown !== null ? Number(s.idleCountdown.toFixed(1)) : null;
+      if (
+        prev.phase === s.phase &&
+        prev.scoreOrange === s.scoreOrange &&
+        prev.scoreBlue === s.scoreBlue &&
+        prev.lastScorer === s.lastScorer &&
+        prev.idleCountdown === nextIdle &&
+        prev.pwmLeft === s.telemetry.pwmLeft &&
+        prev.pwmRight === s.telemetry.pwmRight &&
+        prev.speedPwm === s.telemetry.speedPwm
+      ) {
+        return prev;
+      }
+      return {
+        phase: s.phase,
+        scoreOrange: s.scoreOrange,
+        scoreBlue: s.scoreBlue,
+        lastScorer: s.lastScorer,
+        idleCountdown: nextIdle,
+        pwmLeft: s.telemetry.pwmLeft,
+        pwmRight: s.telemetry.pwmRight,
+        speedPwm: s.telemetry.speedPwm,
+      };
+    });
+  }, []);
+
+  // Lazy-mount WebGL when scrolled near & pause animation when offscreen
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+
+    const mountObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setNearViewport(true);
+          mountObserver.disconnect();
+        }
+      },
+      { rootMargin: '360px' },
+    );
+    mountObserver.observe(el);
+
+    const viewObserver = new IntersectionObserver(
+      (entries) => {
+        setInView(Boolean(entries[0]?.isIntersecting));
+      },
+      { threshold: 0.05 },
+    );
+    viewObserver.observe(el);
+
+    return () => {
+      mountObserver.disconnect();
+      viewObserver.disconnect();
+    };
+  }, []);
+
+  // Lock body scroll and hide global navbar/chat widget in fullscreen mode
+  useEffect(() => {
+    if (!fullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.body.classList.add('eira-lab-fullscreen');
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.body.classList.remove('eira-lab-fullscreen');
+    };
+  }, [fullscreen]);
+
+  // Mount Three.js scene once nearViewport
+  useEffect(() => {
+    if (!nearViewport) return;
+    const container = canvasHostRef.current;
+    if (!container) return;
+
+    const controller = createSoccerArenaScene(container, {
+      darkMode,
+      cameraMode,
+      onModelLoaded: (ok) => setGlbReady(ok),
+    });
+    sceneRef.current = controller;
+
+    // Initial render
+    controller.syncState(matchRef.current, 0.016);
+
+    const ro = new ResizeObserver(() => {
+      controller.resize();
+    });
+    ro.observe(container);
+
+    return () => {
+      ro.disconnect();
+      controller.dispose();
+      sceneRef.current = null;
+    };
+    // Theme & cameraMode are updated reactively via dedicated effects below
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nearViewport]);
+
+  // Sync dark/light theme to Three.js background
+  useEffect(() => {
+    sceneRef.current?.setTheme(darkMode);
+  }, [darkMode]);
+
+  // Sync camera mode
+  useEffect(() => {
+    sceneRef.current?.setCameraMode(cameraMode);
+  }, [cameraMode]);
+
+  // Resize when toggling fullscreen
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      sceneRef.current?.resize();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [fullscreen]);
+
+  // Sync CPU toggle
+  useEffect(() => {
+    matchRef.current.cpuEnabled = cpuEnabled;
+  }, [cpuEnabled]);
+
+  // Actions
+  const handleTogglePlay = useCallback(() => {
+    const s = matchRef.current;
+    if (s.phase === 'PLAYING') {
+      s.phase = 'PAUSED';
+    } else {
+      s.phase = 'PLAYING';
+      setArenaFocused(true);
+    }
+    syncHudFromState();
+  }, [syncHudFromState]);
+
+  const handleKickoff = useCallback(() => {
+    const s = matchRef.current;
+    resetPositionsForKickoff(s);
+    if (s.phase === 'GOAL_CELEBRATION') {
+      s.phase = 'PLAYING';
+    }
+    syncHudFromState();
+  }, [syncHudFromState]);
+
+  const handleReset = useCallback(() => {
+    const s = matchRef.current;
+    resetFullMatch(s);
+    syncHudFromState();
+  }, [syncHudFromState]);
+
+  const handleStopNow = useCallback(() => {
+    keysRef.current.clear();
+    joystickRef.current = { throttle: 0, turn: 0, active: false };
+    const s = matchRef.current;
+    s.player.vx = 0;
+    s.player.vz = 0;
+    s.player.omega = 0;
+    s.player.pwmLeft = 0;
+    s.player.pwmRight = 0;
+    syncHudFromState();
+  }, [syncHudFromState]);
+
+  const handleJoystickChange = useCallback((output: JoystickOutput) => {
+    joystickRef.current = output;
+    if (output.active && (Math.abs(output.throttle) > 0.05 || Math.abs(output.turn) > 0.05)) {
+      const s = matchRef.current;
+      if (s.phase === 'READY' || s.phase === 'PAUSED') {
+        s.phase = 'PLAYING';
+      }
+      setArenaFocused(true);
+    }
+  }, []);
+
+  // Desktop keyboard controls (WASD / Arrows / 0-9 / Space / Esc)
+  useEffect(() => {
+    const DRIVE_CODES = new Set([
+      'KeyW',
+      'KeyA',
+      'KeyS',
+      'KeyD',
+      'ArrowUp',
+      'ArrowDown',
+      'ArrowLeft',
+      'ArrowRight',
+      'KeyQ',
+      'KeyE',
+    ]);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableElement(e.target)) return;
+
+      const isActive = arenaFocused || fullscreen;
+
+      if (e.code === 'Escape' && isActive) {
+        keysRef.current.clear();
+        setArenaFocused(false);
+        if (fullscreen) setFullscreen(false);
+        return;
+      }
+
+      if (!isActive) return;
+
+      // Speed keys 0-9
+      if (e.key >= '0' && e.key <= '9' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        setSpeedLevel(Number(e.key));
+        return;
+      }
+
+      if (e.code === 'KeyR' && cameraModeRef.current === 'chase') {
+        sceneRef.current?.resetChasePov();
+        return;
+      }
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        handleTogglePlay();
+        return;
+      }
+
+      if (DRIVE_CODES.has(e.code)) {
+        e.preventDefault();
+        keysRef.current.add(e.code);
+        if (e.code !== 'KeyQ' && e.code !== 'KeyE') {
+          const s = matchRef.current;
+          if (s.phase === 'READY' || s.phase === 'PAUSED') {
+            s.phase = 'PLAYING';
+            syncHudFromState();
+          }
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (DRIVE_CODES.has(e.code)) {
+        keysRef.current.delete(e.code);
+      }
+    };
+
+    const onBlur = () => {
+      keysRef.current.clear();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [arenaFocused, fullscreen, handleTogglePlay, syncHudFromState]);
+
+  // Main simulation & render loop (only runs while visible)
+  useEffect(() => {
+    if (!nearViewport || (!inView && !fullscreen)) return;
+
+    let rafId = 0;
+    let lastTime = performance.now();
+    let hudTimer = 0;
+
+    const tick = (now: number) => {
+      rafId = window.requestAnimationFrame(tick);
+      if (document.hidden) {
+        lastTime = now;
+        return;
+      }
+
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+
+      // Merge keyboard + mobile joystick inputs
+      const keys = keysRef.current;
+      let throttle = 0;
+      let turn = 0;
+
+      if (keys.has('KeyW') || keys.has('ArrowUp')) throttle += 1;
+      if (keys.has('KeyS') || keys.has('ArrowDown')) throttle -= 1;
+      if (keys.has('KeyA') || keys.has('ArrowLeft')) turn += 1;
+      if (keys.has('KeyD') || keys.has('ArrowRight')) turn -= 1;
+
+      if (joystickRef.current.active) {
+        throttle = joystickRef.current.throttle;
+        turn = joystickRef.current.turn;
+      }
+
+      // Keyboard Q/E third-person POV orbit
+      if (cameraModeRef.current === 'chase') {
+        let povTurn = 0;
+        if (keys.has('KeyQ')) povTurn += 1;
+        if (keys.has('KeyE')) povTurn -= 1;
+        if (povTurn !== 0) {
+          sceneRef.current?.rotateChasePov(povTurn * 2.1 * dt, 0);
+        }
+      }
+
+      stepMatchPhysics(
+        matchRef.current,
+        {
+          throttle,
+          turn,
+          speedLevel: speedLevelRef.current,
+          controlMode: cameraModeRef.current === 'overhead' ? 'arcade' : 'car',
+        },
+        dt,
+      );
+
+      sceneRef.current?.syncState(matchRef.current, dt);
+
+      // Throttle React HUD state updates to ~15Hz for smooth 60fps WebGL
+      hudTimer += dt;
+      if (hudTimer >= 0.065) {
+        hudTimer = 0;
+        syncHudFromState();
+      }
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [nearViewport, inView, fullscreen, syncHudFromState]);
+
+  const handleCanvasPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (cameraMode !== 'chase' || povDragRef.current.pointerId !== null) return;
+    povDragRef.current = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleCanvasPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (povDragRef.current.pointerId !== e.pointerId) return;
+    const dx = e.clientX - povDragRef.current.lastX;
+    const dy = e.clientY - povDragRef.current.lastY;
+    povDragRef.current.lastX = e.clientX;
+    povDragRef.current.lastY = e.clientY;
+    sceneRef.current?.rotateChasePov(-dx * 0.007, dy * 0.005);
+  };
+
+  const handleCanvasPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (povDragRef.current.pointerId !== e.pointerId) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    povDragRef.current.pointerId = null;
+  };
+
+  const cardBg = darkMode ? 'rgba(15, 23, 42, 0.78)' : 'rgba(255, 255, 255, 0.9)';
+  const hairline = darkMode ? 'rgba(233, 237, 245, 0.14)' : 'rgba(11, 19, 36, 0.12)';
+  const inkSecondary = darkMode ? '#94A3B8' : '#475569';
+
+  const isPlaying = hud.phase === 'PLAYING' || hud.phase === 'GOAL_CELEBRATION';
+
+  return (
+    <div ref={hostRef} className="mx-auto max-w-6xl">
+      {/* Section Header */}
+      <div className="mb-6 flex flex-col items-center justify-between gap-4 text-center sm:mb-8 lg:flex-row lg:items-end lg:text-left">
+        <div>
+          <p className="font-mono text-xs uppercase tracking-[0.18em] text-[#F05A1A]">
+            Interactive 3D Robotics Game
+          </p>
+          <h2 className="mt-2 font-display text-2xl font-medium tracking-tight sm:text-4xl">
+            E-SoccerBot V1 Arena
+          </h2>
+          <p
+            style={{ color: inkSecondary }}
+            className="mt-2 max-w-2xl text-sm leading-relaxed sm:text-base"
+          >
+            Drive the Erobot V1.5 SoccerBot on our 3D indoor pitch using{' '}
+            <span className="font-mono text-xs font-semibold text-[#F05A1A]">WASD</span> / Arrow
+            keys or the touch joystick. Trap the ball in the front scoop, outmaneuver the CPU bot,
+            and score.
+          </p>
+        </div>
+
+        {/* Live Telemetry Chip */}
+        <div
+          style={{ borderColor: hairline, backgroundColor: cardBg }}
+          className="inline-flex items-center gap-3 rounded-xl border px-3.5 py-2 font-mono text-[11px] backdrop-blur-md"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                isPlaying ? 'animate-pulse bg-emerald-400' : 'bg-amber-400'
+              }`}
+            />
+            <span>{isPlaying ? 'LIVE' : 'STANDBY'}</span>
+          </span>
+          <span className="opacity-30">|</span>
+          <span>L:{hud.pwmLeft}</span>
+          <span>R:{hud.pwmRight}</span>
+          <span className="text-[#F05A1A]">SPD:{hud.speedPwm}</span>
+        </div>
+      </div>
+
+      {/* Main Arena Stage (supports full-viewport mobile fullscreen) */}
+      <div
+        ref={stageRef}
+        tabIndex={0}
+        onClick={() => setArenaFocused(true)}
+        onFocus={() => setArenaFocused(true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setArenaFocused(false);
+          }
+        }}
+        style={{ borderColor: arenaFocused ? '#F05A1A' : hairline }}
+        className={
+          fullscreen
+            ? 'fixed inset-0 z-[75] flex flex-col bg-[#070d19]'
+            : `relative overflow-hidden rounded-2xl border shadow-[var(--sc-e3)] outline-none transition-colors ${
+                arenaFocused ? 'ring-2 ring-[#F05A1A]/35' : ''
+              }`
+        }
+      >
+        {/* Top HUD Bar */}
+        <div
+          className={`z-20 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2.5 sm:px-4 ${
+            darkMode || fullscreen
+              ? 'border-white/10 bg-slate-950/85 text-slate-100'
+              : 'border-slate-900/10 bg-white/90 text-slate-900'
+          } backdrop-blur-md`}
+        >
+          {/* Scoreboard */}
+          <div className="flex items-center gap-2.5 font-mono text-xs sm:text-sm">
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F05A1A]/15 px-2.5 py-1 font-bold text-[#F05A1A]">
+              <span className="h-2 w-2 rounded-full bg-[#F05A1A]" />
+              {cpuEnabled ? 'YOU' : 'ORANGE'} {hud.scoreOrange}
+            </span>
+            <span className="font-bold opacity-50">:</span>
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-2.5 py-1 font-bold text-sky-400">
+              {hud.scoreBlue} {cpuEnabled ? 'CPU' : 'BLUE'}
+              <span className="h-2 w-2 rounded-full bg-sky-400" />
+            </span>
+          </div>
+
+          {/* Action Controls */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleTogglePlay();
+              }}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#F05A1A] px-3 py-1.5 font-mono text-xs font-semibold text-white shadow-sm transition-opacity hover:opacity-90"
+            >
+              {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+              {isPlaying ? 'Pause' : 'Play'}
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleKickoff();
+              }}
+              title="Reset robot and ball to center kickoff"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2.5 py-1.5 font-mono text-xs transition-colors hover:bg-current/10"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Kickoff</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleReset();
+              }}
+              title="Reset match score and positions"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2.5 py-1.5 font-mono text-xs transition-colors hover:bg-current/10"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Reset</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setCpuEnabled((v) => !v);
+              }}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 font-mono text-xs transition-colors ${
+                cpuEnabled
+                  ? 'border-sky-400/40 bg-sky-500/15 text-sky-400'
+                  : 'border-current/15 opacity-75 hover:opacity-100'
+              }`}
+            >
+              <Bot className="h-3.5 w-3.5" />
+              CPU: {cpuEnabled ? 'ON' : 'OFF'}
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setCameraMode((m) => (m === 'overhead' ? 'chase' : 'overhead'));
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2.5 py-1.5 font-mono text-xs transition-colors hover:bg-current/10"
+            >
+              <Camera className="h-3.5 w-3.5" />
+              {cameraMode === 'overhead' ? 'Overhead' : 'Chase'}
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowJoystick((v) => !v);
+              }}
+              title="Toggle touch joystick overlay"
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 font-mono text-xs transition-colors ${
+                showJoystick
+                  ? 'border-[#F05A1A]/50 bg-[#F05A1A]/15 text-[#F05A1A]'
+                  : 'border-current/15 opacity-75 hover:opacity-100'
+              }`}
+            >
+              <Gamepad2 className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Joystick</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setFullscreen((f) => !f);
+              }}
+              title={fullscreen ? 'Exit Fullscreen' : 'Fullscreen Arena'}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2 py-1.5 font-mono text-xs transition-colors hover:bg-current/10"
+            >
+              {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+        </div>
+
+        {/* 3D WebGL Viewport */}
+        <div
+          className={`relative w-full ${
+            fullscreen ? 'flex-1 min-h-0' : 'h-[400px] sm:h-[480px] lg:h-[540px]'
+          }`}
+        >
+          <div
+            ref={canvasHostRef}
+            onPointerDown={handleCanvasPointerDown}
+            onPointerMove={handleCanvasPointerMove}
+            onPointerUp={handleCanvasPointerUp}
+            onPointerCancel={handleCanvasPointerUp}
+            onDoubleClick={() => {
+              if (cameraMode === 'chase') sceneRef.current?.resetChasePov();
+            }}
+            style={{ touchAction: cameraMode === 'chase' ? 'none' : 'auto' }}
+            className={`h-full w-full ${cameraMode === 'chase' ? 'cursor-grab active:cursor-grabbing' : ''}`}
+          />
+
+          {/* Chase POV Rotation Hint */}
+          {cameraMode === 'chase' && hud.phase !== 'READY' && (
+            <div className="pointer-events-none absolute right-3 top-3 z-10 rounded-full border border-white/15 bg-slate-950/70 px-3 py-1 font-mono text-[10px] text-slate-200 backdrop-blur-md">
+              Drag or Q/E to rotate POV · Dbl-click/R to center
+            </div>
+          )}
+
+          {/* Start / Click-to-Drive Overlay */}
+          {hud.phase === 'READY' && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-slate-950/30 p-4 text-center backdrop-blur-[1px]">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleTogglePlay();
+                }}
+                className="pointer-events-auto inline-flex cursor-pointer items-center gap-2.5 rounded-full bg-[#F05A1A] px-6 py-3 font-display text-sm font-semibold text-white shadow-xl shadow-[#F05A1A]/30 transition-transform hover:scale-105 active:scale-95 sm:text-base"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                Start Match
+              </button>
+              <p className="mt-3 rounded-full bg-slate-950/75 px-3.5 py-1 font-mono text-[11px] text-slate-200">
+                Desktop: WASD / Arrows · Speed 0–9 · Space Pause · Mobile: Touch Joystick
+              </p>
+            </div>
+          )}
+
+          {/* Goal Celebration Banner */}
+          {hud.phase === 'GOAL_CELEBRATION' && hud.lastScorer && (
+            <div className="pointer-events-none absolute inset-x-0 top-6 z-20 flex justify-center px-4">
+              <div
+                className={`rounded-2xl border px-6 py-3 text-center font-display text-lg font-bold tracking-wide text-white shadow-2xl backdrop-blur-md sm:text-2xl ${
+                  hud.lastScorer === 'orange'
+                    ? 'border-[#F05A1A]/70 bg-[#F05A1A]/90'
+                    : 'border-sky-400/70 bg-sky-600/90'
+                }`}
+              >
+                GOAL! · {hud.lastScorer === 'orange' ? (cpuEnabled ? 'YOU SCORED!' : 'ORANGE SCORES!') : (cpuEnabled ? 'CPU SCORES!' : 'BLUE SCORES!')}
+              </div>
+            </div>
+          )}
+
+          {/* Idle-Ball Auto-Reset Countdown */}
+          {hud.idleCountdown !== null && hud.phase === 'PLAYING' && (
+            <div className="pointer-events-none absolute inset-x-0 top-4 z-20 flex justify-center px-4">
+              <div className="rounded-full border border-amber-400/50 bg-slate-950/85 px-4 py-1.5 font-mono text-xs font-semibold text-amber-300 shadow-lg backdrop-blur-md">
+                BALL IDLE — CENTER IN {hud.idleCountdown.toFixed(1)}s
+              </div>
+            </div>
+          )}
+
+          {/* Virtual Mobile Joystick Overlay */}
+          {showJoystick && (
+            <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 sm:inset-x-5 sm:bottom-5">
+              <MobileJoystick
+                darkMode={darkMode || fullscreen}
+                speedLevel={speedLevel}
+                onChange={handleJoystickChange}
+                onSpeedChange={setSpeedLevel}
+                onStop={handleStopNow}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Controls Legend & Speed Selector */}
+        <div
+          className={`z-20 flex flex-wrap items-center justify-between gap-3 border-t px-3 py-2 text-xs sm:px-4 ${
+            darkMode || fullscreen
+              ? 'border-white/10 bg-slate-950/85 text-slate-300'
+              : 'border-slate-900/10 bg-white/90 text-slate-700'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+            <span>
+              <strong className="text-[#F05A1A]">WASD</strong> / Arrows: Drive
+            </span>
+            <span className="hidden sm:inline opacity-40">·</span>
+            <span className="hidden sm:inline">
+              <strong>0–9</strong>: Speed
+            </span>
+            <span className="hidden md:inline opacity-40">·</span>
+            <span className="hidden md:inline">
+              <strong>Space</strong>: Pause · <strong>Esc</strong>: Release keys
+            </span>
+            {glbReady === true && (
+              <span className="hidden lg:inline text-emerald-400">· E-SoccerBot GLB Active</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 font-mono text-[11px]">
+            <span className="opacity-75">Speed</span>
+            <input
+              type="range"
+              min={1}
+              max={9}
+              step={1}
+              value={speedLevel}
+              aria-label="Desktop motor speed level"
+              onChange={(e) => setSpeedLevel(Number(e.target.value))}
+              className="h-1.5 w-24 cursor-pointer accent-[#F05A1A]"
+            />
+            <span className="w-16 text-right text-[#F05A1A]">
+              {speedLevel} · {hud.speedPwm}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
