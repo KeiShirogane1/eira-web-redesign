@@ -393,6 +393,14 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     syncHudFromState();
   }, [syncHudFromState]);
 
+  const handleStartOver = useCallback(() => {
+    const s = matchRef.current;
+    resetFullMatch(s);
+    s.phase = 'PLAYING';
+    setArenaFocused(true);
+    syncHudFromState();
+  }, [syncHudFromState]);
+
   const handleStopNow = useCallback(() => {
     keysRef.current.clear();
     joystickRef.current = { throttle: 0, turn: 0, active: false };
@@ -877,6 +885,41 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             </div>
           )}
 
+          {/* Paused Overlay — Continue or Start Over */}
+          {hud.phase === 'PAUSED' && (
+            <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]">
+              <div className="flex flex-col items-center gap-4 rounded-2xl border border-white/15 bg-slate-950/85 px-7 py-6 text-center text-white shadow-2xl backdrop-blur-md">
+                <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-amber-400">
+                  Match Paused
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleTogglePlay();
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[#F05A1A] px-6 py-2.5 font-display text-sm font-semibold text-white shadow-lg shadow-[#F05A1A]/30 transition-transform hover:scale-105 active:scale-95"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    Continue
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleStartOver();
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/20 bg-white/10 px-5 py-2.5 font-display text-sm font-semibold text-white transition-colors hover:bg-white/20 active:scale-95"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    Start Over
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Goal Celebration Banner */}
           {hud.phase === 'GOAL_CELEBRATION' && hud.lastScorer && (
             <div className="pointer-events-none absolute inset-x-0 top-6 z-20 flex justify-center px-4">
@@ -901,8 +944,8 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             </div>
           )}
 
-          {/* Mobile Legends-style Dynamic Floating Joystick Overlay (hidden on READY preview) */}
-          {showJoystick && hud.phase !== 'READY' && (
+          {/* Mobile Legends-style Dynamic Floating Joystick Overlay (only while playing) */}
+          {showJoystick && hud.phase !== 'READY' && hud.phase !== 'PAUSED' && (
             <MobileJoystick
               darkMode={darkMode || fullscreen}
               speedLevel={speedLevel}
