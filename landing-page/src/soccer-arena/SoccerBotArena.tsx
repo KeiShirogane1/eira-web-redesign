@@ -994,8 +994,12 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           )}
 
           {/* Chase POV Rotation Hint */}
-          {cameraMode === 'chase' && hud.phase !== 'READY' && (
-            <div className="pointer-events-none absolute right-3 top-3 z-10 rounded-full border border-white/15 bg-slate-950/70 px-3 py-1 font-mono text-[10px] text-slate-200 backdrop-blur-md">
+          {cameraMode === 'chase' && hud.phase !== 'READY' && hud.phase !== 'MODE_SELECT' && (
+            <div
+              className={`pointer-events-none absolute z-10 rounded-full border border-white/15 bg-slate-950/70 px-3 py-1 font-mono text-[10px] text-slate-200 backdrop-blur-md ${
+                hud.mode === '2p-1v1' ? 'bottom-3 left-1/2 -translate-x-1/2' : 'right-3 top-3'
+              }`}
+            >
               Drag or Q/E to rotate POV · Dbl-click/R to center
             </div>
           )}
