@@ -919,17 +919,21 @@ export function createSoccerArenaScene(
         Math.min(window.innerWidth, window.innerHeight) < 540 ||
         window.innerWidth < 900;
 
-      if (isMobileDevice) {
-        // Pure 90-degree bird's-eye straight-down top view on mobile only
+      // Mobile starts in the angled 3D preview view, then smoothly sweeps up to pure 90-deg top view on Start!
+      const useMobileTopView =
+        isMobileDevice && state.phase !== 'READY' && state.phase !== 'MODE_SELECT';
+
+      if (useMobileTopView) {
         desiredCamPos.set(0, 6.25 * aspectBoost, 0.01);
         desiredCamTarget.set(0, 0, 0);
       } else {
-        // Desktop web keeps the angled 3D broadcast overhead view
         desiredCamPos.set(0, 4.95 * aspectBoost, 3.65 * aspectBoost);
         desiredCamTarget.set(0, 0, 0.14);
       }
 
-      const alpha = 1 - Math.exp(-7.5 * clampedDt);
+      // Smooth cinematic glide during the 3-2-1 countdown into top view
+      const lerpRate = state.phase === 'COUNTDOWN' ? 3.2 : 6.5;
+      const alpha = 1 - Math.exp(-lerpRate * clampedDt);
       camPos.lerp(desiredCamPos, alpha);
       camTarget.lerp(desiredCamTarget, alpha);
     } else {
