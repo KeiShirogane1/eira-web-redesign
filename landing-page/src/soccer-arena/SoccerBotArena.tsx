@@ -629,7 +629,12 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           throttle: smoothP2InputRef.current.throttle,
           turn: smoothP2InputRef.current.turn,
           speedLevel: speedLevelRef.current,
-          controlMode: 'arcade' as const,
+          // Touch joystick uses 360-deg arcade steering in Overhead; PC Arrow Keys use direct car steering!
+          controlMode: (
+            joystickP2Ref.current.active && cameraModeRef.current === 'overhead'
+              ? 'arcade'
+              : 'car'
+          ) as 'arcade' | 'car',
         };
       }
 
@@ -649,9 +654,9 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           throttle: smoothInputRef.current.throttle,
           turn: smoothInputRef.current.turn,
           speedLevel: speedLevelRef.current,
-          controlMode: isTwoPlayer
-            ? 'arcade'
-            : cameraModeRef.current === 'overhead'
+          // Touch joystick uses 360-deg arcade steering in Overhead; PC WASD/Arrows use direct car steering!
+          controlMode:
+            joystickRef.current.active && cameraModeRef.current === 'overhead'
               ? 'arcade'
               : 'car',
         },
@@ -971,6 +976,22 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             style={{ touchAction: cameraMode === 'chase' ? 'none' : 'auto' }}
             className={`h-full w-full ${cameraMode === 'chase' ? 'cursor-grab active:cursor-grabbing' : ''}`}
           />
+
+          {/* Split-Screen Divider & P1/P2 Overhead Labels in 2-Player 1v1 */}
+          {hud.mode === '2p-1v1' && hud.phase !== 'READY' && hud.phase !== 'MODE_SELECT' && (
+            <>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-1/2 z-10 w-[2px] -translate-x-1/2 bg-white/30 shadow-[0_0_8px_rgba(255,255,255,0.4)]"
+              />
+              <div className="pointer-events-none absolute left-3 top-2.5 z-10 rounded-md border border-[#F05A1A]/50 bg-slate-950/75 px-2 py-0.5 font-mono text-[10px] font-bold text-[#F05A1A] backdrop-blur-sm">
+                P1 ORANGE
+              </div>
+              <div className="pointer-events-none absolute right-3 top-2.5 z-10 rounded-md border border-sky-400/50 bg-slate-950/75 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-400 backdrop-blur-sm">
+                P2 BLUE
+              </div>
+            </>
+          )}
 
           {/* Chase POV Rotation Hint */}
           {cameraMode === 'chase' && hud.phase !== 'READY' && (

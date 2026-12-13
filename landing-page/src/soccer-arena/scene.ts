@@ -770,14 +770,24 @@ export function createSoccerArenaScene(
   const initW = Math.max(container.clientWidth, 300);
   const initH = Math.max(container.clientHeight, 260);
   const camera = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 40);
+  const cameraP2 = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 40);
   renderer.setSize(initW, initH, false);
 
   const camPos = new THREE.Vector3(0, 5.1, 3.7);
   const camTarget = new THREE.Vector3(0, 0, 0.12);
   const desiredCamPos = new THREE.Vector3();
   const desiredCamTarget = new THREE.Vector3();
+
+  const camP2Pos = new THREE.Vector3(1.65, 3.6, 2.2);
+  const camP2Target = new THREE.Vector3(1.65, 0, 0);
+  const desiredCamP2Pos = new THREE.Vector3();
+  const desiredCamP2Target = new THREE.Vector3();
+  let smoothChaseYawP2 = Math.PI;
+
   camera.position.copy(camPos);
   camera.lookAt(camTarget);
+  cameraP2.position.copy(camP2Pos);
+  cameraP2.lookAt(camP2Target);
 
   // 1. 3D Oval Arena Board
   const { board: arenaBoard, leftGoal, rightGoal } = buildArenaBoard();
@@ -908,7 +918,7 @@ export function createSoccerArenaScene(
     }
   };
 
-  const updateCamera = (state: MatchState, dt: number) => {
+  const updateSingleCamera = (state: MatchState, dt: number) => {
     const aspect = camera.aspect || 1.6;
     const clampedDt = Math.min(dt, 0.05);
 
@@ -931,7 +941,6 @@ export function createSoccerArenaScene(
         desiredCamTarget.set(0, 0, 0.14);
       }
 
-      // Smooth cinematic glide during the 3-2-1 countdown into top view
       const lerpRate = state.phase === 'COUNTDOWN' ? 3.2 : 6.5;
       const alpha = 1 - Math.exp(-lerpRate * clampedDt);
       camPos.lerp(desiredCamPos, alpha);
@@ -939,7 +948,6 @@ export function createSoccerArenaScene(
     } else {
       const p = state.robots[0];
       if (!p) return;
-      // Smoothly rotate the third-person POV around Player 1 as it turns
       const yawErr = normalizeAngle(p.heading - smoothChaseYaw);
       const yawAlpha = 1 - Math.exp(-9.5 * clampedDt);
       smoothChaseYaw = normalizeAngle(smoothChaseYaw + yawErr * yawAlpha);
@@ -962,6 +970,65 @@ export function createSoccerArenaScene(
 
     camera.position.copy(camPos);
     camera.lookAt(camTarget);
+  };
+
+  const updateSplitCameras = (state: MatchState, dt: number) => {
+    const p1 = state.robots[0];
+    const p2 = state.robots[1];
+    if (!p1 || !p2) return;
+
+    const clampedDt = Math.min(dt, 0.05);
+    const isMobileDevice =
+      isCoarsePointer ||
+      Math.min(window.innerWidth, window.innerHeight) < 540 ||
+      window.innerWidth < 900;
+
+    if (cameraMode === 'overhead') {
+      // Overhead follow camera centered over each player's robot
+      const yH = isMobileDevice ? 4.35 : 3.7;
+      const zOff = isMobileDevice ? 0.01 : 2.15;
+
+      desiredCamPos.set(p1.x, yH, p1.z + zOff);
+      desiredCamTarget.set(p1.x, 0, p1.z);
+
+      desiredCamP2Pos.set(p2.x, yH, p2.z + zOff);
+      desiredCamP2Target.set(p2.x, 0, p2.z);
+
+      const alpha = 1 - Math.exp(-8.0 * clampedDt);
+      camPos.lerp(desiredCamPos, alpha);
+      camTarget.lerp(desiredCamTarget, alpha);
+      camP2Pos.lerp(desiredCamP2Pos, alpha);
+      camP2Target.lerp(desiredCamP2Target, alpha);
+    } else {
+      // Third-person chase split-screen: P1 on left, P2 on right
+      const yawAlpha = 1 - Math.exp(-9.5 * clampedDt);
+      const posAlpha = 1 - Math.exp(-12.0 * clampedDt);
+
+      smoothChaseYaw = normalizeAngle(
+        smoothChaseYaw + normalizeAngle(p1.heading - smoothChaseYaw) * yawAlpha,
+      );
+      const fx1 = Math.cos(smoothChaseYaw + chaseYawOffset);
+      const fz1 = -Math.sin(smoothChaseYaw + chaseYawOffset);
+      desiredCamPos.set(p1.x - fx1 * 1.65, 1.05, p1.z - fz1 * 1.65);
+      desiredCamTarget.set(p1.x + fx1 * 0.85, 0.15, p1.z + fz1 * 0.85);
+      camPos.lerp(desiredCamPos, posAlpha);
+      camTarget.lerp(desiredCamTarget, posAlpha);
+
+      smoothChaseYawP2 = normalizeAngle(
+        smoothChaseYawP2 + normalizeAngle(p2.heading - smoothChaseYawP2) * yawAlpha,
+      );
+      const fx2 = Math.cos(smoothChaseYawP2);
+      const fz2 = -Math.sin(smoothChaseYawP2);
+      desiredCamP2Pos.set(p2.x - fx2 * 1.65, 1.05, p2.z - fz2 * 1.65);
+      desiredCamP2Target.set(p2.x + fx2 * 0.85, 0.15, p2.z + fz2 * 0.85);
+      camP2Pos.lerp(desiredCamP2Pos, posAlpha);
+      camP2Target.lerp(desiredCamP2Target, posAlpha);
+    }
+
+    camera.position.copy(camPos);
+    camera.lookAt(camTarget);
+    cameraP2.position.copy(camP2Pos);
+    cameraP2.lookAt(camP2Target);
   };
 
   return {
@@ -998,8 +1065,47 @@ export function createSoccerArenaScene(
       ballMesh.position.set(state.ball.x, state.ball.radius, state.ball.z);
       ballShadow.position.set(state.ball.x, 0.005, state.ball.z);
 
-      updateCamera(state, dt);
-      renderer.render(scene, camera);
+      const fullW = Math.max(container.clientWidth, 260);
+      const fullH = Math.max(container.clientHeight, 220);
+      const isSplitScreen =
+        state.mode === '2p-1v1' &&
+        state.phase !== 'READY' &&
+        state.phase !== 'MODE_SELECT' &&
+        state.robots.length >= 2;
+
+      if (isSplitScreen) {
+        const halfW = Math.floor(fullW / 2);
+        const rightW = fullW - halfW;
+
+        camera.aspect = halfW / fullH;
+        camera.updateProjectionMatrix();
+        cameraP2.aspect = rightW / fullH;
+        cameraP2.updateProjectionMatrix();
+
+        updateSplitCameras(state, dt);
+
+        renderer.setScissorTest(true);
+
+        // Left half: Player 1 (Orange) overhead/chase
+        renderer.setViewport(0, 0, halfW, fullH);
+        renderer.setScissor(0, 0, halfW, fullH);
+        renderer.render(scene, camera);
+
+        // Right half: Player 2 (Blue) overhead/chase
+        renderer.setViewport(halfW, 0, rightW, fullH);
+        renderer.setScissor(halfW, 0, rightW, fullH);
+        renderer.render(scene, cameraP2);
+
+        renderer.setScissorTest(false);
+      } else {
+        camera.aspect = fullW / fullH;
+        camera.updateProjectionMatrix();
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, fullW, fullH);
+
+        updateSingleCamera(state, dt);
+        renderer.render(scene, camera);
+      }
     },
 
     setCameraMode(mode: CameraMode) {
