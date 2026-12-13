@@ -629,12 +629,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           throttle: smoothP2InputRef.current.throttle,
           turn: smoothP2InputRef.current.turn,
           speedLevel: speedLevelRef.current,
-          // Touch joystick uses 360-deg arcade steering in Overhead; PC Arrow Keys use direct car steering!
-          controlMode: (
-            joystickP2Ref.current.active && cameraModeRef.current === 'overhead'
-              ? 'arcade'
-              : 'car'
-          ) as 'arcade' | 'car',
+          // Overhead = screen-relative (Right/Left/Up/Down); Chase = behind-the-car (Up=forward)
+          controlMode: (cameraModeRef.current === 'overhead' ? 'arcade' : 'car') as
+            | 'arcade'
+            | 'car',
         };
       }
 
@@ -654,11 +652,8 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           throttle: smoothInputRef.current.throttle,
           turn: smoothInputRef.current.turn,
           speedLevel: speedLevelRef.current,
-          // Touch joystick uses 360-deg arcade steering in Overhead; PC WASD/Arrows use direct car steering!
-          controlMode:
-            joystickRef.current.active && cameraModeRef.current === 'overhead'
-              ? 'arcade'
-              : 'car',
+          // Overhead = screen-relative (D=right/forward, A=left, W=up, S=down); Chase = behind-the-car (W=forward)
+          controlMode: cameraModeRef.current === 'overhead' ? 'arcade' : 'car',
         },
         p2Input,
         dt,
