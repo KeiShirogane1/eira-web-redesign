@@ -914,8 +914,14 @@ export function createSoccerArenaScene(
 
     if (cameraMode === 'overhead') {
       const aspectBoost = aspect < 1.3 ? Math.min(2.4, 1.35 / Math.max(aspect, 0.55)) : 1;
-      desiredCamPos.set(0, 4.95 * aspectBoost, 3.65 * aspectBoost);
-      desiredCamTarget.set(0, 0, 0.14);
+      if (isCoarsePointer) {
+        // Phone-only crisp top-down view so the full oval pitch fills landscape edge-to-edge
+        desiredCamPos.set(0, 6.0 * aspectBoost, 0.35 * aspectBoost);
+        desiredCamTarget.set(0, 0, 0);
+      } else {
+        desiredCamPos.set(0, 4.95 * aspectBoost, 3.65 * aspectBoost);
+        desiredCamTarget.set(0, 0, 0.14);
+      }
 
       const alpha = 1 - Math.exp(-7.5 * clampedDt);
       camPos.lerp(desiredCamPos, alpha);

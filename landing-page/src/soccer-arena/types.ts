@@ -8,7 +8,13 @@ export type RobotController = 'player1' | 'player2' | 'cpu';
 
 export type RobotRole = 'striker' | 'wing' | 'defender';
 
-export type MatchPhase = 'READY' | 'MODE_SELECT' | 'PLAYING' | 'PAUSED' | 'GOAL_CELEBRATION';
+export type MatchPhase =
+  | 'READY'
+  | 'MODE_SELECT'
+  | 'COUNTDOWN'
+  | 'PLAYING'
+  | 'PAUSED'
+  | 'GOAL_CELEBRATION';
 
 export type CameraMode = 'overhead' | 'chase';
 
@@ -72,6 +78,10 @@ export interface MatchState {
   scoreAway: number;
   lastScorer: TeamSide | null;
   goalBannerTimer: number;
+  /** Kickoff 3-2-1 countdown timer in seconds (when phase === 'COUNTDOWN') */
+  countdownTimer: number;
+  /** Brief "START!" flash timer right after countdown finishes */
+  startFlashTimer: number;
   /** Seconds remaining before an idle/wedged ball resets to center, or null if active */
   idleCountdown: number | null;
   idleElapsed: number;

@@ -45,6 +45,8 @@ const BALL_WALL_RESTITUTION = 0.72;
 const BALL_ROBOT_RESTITUTION = 0.06; // smooth solid pushing instead of bouncy/kicking rebounds
 
 const GOAL_CELEBRATION_SECONDS = 2.2;
+const COUNTDOWN_SECONDS = 3.0; // 3, 2, 1 before kickoff
+const START_FLASH_SECONDS = 0.65; // brief "START!" banner after 3-2-1
 const DUAL_TOUCH_BOUNCE_SECONDS = 3.0; // silent 3s timer before opposing-robot ball battle pops out
 const IDLE_TRIGGER_DELAY = 2.0;
 const IDLE_COUNTDOWN_SECONDS = 6.0;
@@ -161,6 +163,8 @@ export function createInitialMatchState(
     scoreAway: 0,
     lastScorer: null,
     goalBannerTimer: 0,
+    countdownTimer: 0,
+    startFlashTimer: 0,
     idleCountdown: null,
     idleElapsed: 0,
     dualTouchElapsed: 0,
@@ -177,6 +181,16 @@ export function createInitialMatchState(
   };
 }
 
+/** Begin a 3-2-1 kickoff countdown from kickoff positions */
+export function startKickoffCountdown(state: MatchState): void {
+  resetPositionsForKickoff(state);
+  state.lastScorer = null;
+  state.goalBannerTimer = 0;
+  state.countdownTimer = COUNTDOWN_SECONDS;
+  state.startFlashTimer = 0;
+  state.phase = 'COUNTDOWN';
+}
+
 /** Switch game mode, reset score to 0:0, and spawn mode-specific robots */
 export function setMatchMode(state: MatchState, mode: GameMode): void {
   state.mode = mode;
@@ -184,6 +198,8 @@ export function setMatchMode(state: MatchState, mode: GameMode): void {
   state.scoreAway = 0;
   state.lastScorer = null;
   state.goalBannerTimer = 0;
+  state.countdownTimer = 0;
+  state.startFlashTimer = 0;
   state.idleElapsed = 0;
   state.idleCountdown = null;
   state.dualTouchElapsed = 0;
@@ -830,6 +846,23 @@ export function stepMatchPhysics(
     return;
   }
 
+  if (state.phase === 'COUNTDOWN') {
+    state.countdownTimer -= dt;
+    state.telemetry.pwmLeft = 0;
+    state.telemetry.pwmRight = 0;
+    state.telemetry.ballSpeed = 0;
+    if (state.countdownTimer <= 0) {
+      state.countdownTimer = 0;
+      state.startFlashTimer = START_FLASH_SECONDS;
+      state.phase = 'PLAYING';
+    }
+    return;
+  }
+
+  if (state.startFlashTimer > 0) {
+    state.startFlashTimer = Math.max(0, state.startFlashTimer - dt);
+  }
+
   if (state.phase === 'GOAL_CELEBRATION') {
     state.goalBannerTimer -= dt;
     state.ball.vx *= Math.exp(-4.0 * dt);
@@ -838,10 +871,7 @@ export function stepMatchPhysics(
     state.ball.z += state.ball.vz * dt;
 
     if (state.goalBannerTimer <= 0) {
-      resetPositionsForKickoff(state);
-      state.lastScorer = null;
-      state.goalBannerTimer = 0;
-      state.phase = 'PLAYING';
+      startKickoffCountdown(state);
     }
     return;
   }

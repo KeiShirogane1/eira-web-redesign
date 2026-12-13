@@ -19,6 +19,7 @@ import {
   resetFullMatch,
   setMatchMode,
   speedLevelToPwm,
+  startKickoffCountdown,
   stepMatchPhysics,
 } from './physics';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from './scene';
@@ -34,6 +35,7 @@ interface HudSnapshot {
   scoreHome: number;
   scoreAway: number;
   lastScorer: TeamSide | null;
+  countdownLabel: '3' | '2' | '1' | 'START!' | null;
   idleCountdown: number | null;
   pwmLeft: number;
   pwmRight: number;
@@ -96,6 +98,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     scoreHome: 0,
     scoreAway: 0,
     lastScorer: null,
+    countdownLabel: null,
     idleCountdown: null,
     pwmLeft: 0,
     pwmRight: 0,
@@ -106,12 +109,21 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     const s = matchRef.current;
     setHud((prev) => {
       const nextIdle = s.idleCountdown !== null ? Number(s.idleCountdown.toFixed(1)) : null;
+      let nextCountdown: '3' | '2' | '1' | 'START!' | null = null;
+      if (s.phase === 'COUNTDOWN') {
+        const n = Math.ceil(s.countdownTimer);
+        nextCountdown = n >= 3 ? '3' : n === 2 ? '2' : '1';
+      } else if (s.phase === 'PLAYING' && s.startFlashTimer > 0) {
+        nextCountdown = 'START!';
+      }
+
       if (
         prev.mode === s.mode &&
         prev.phase === s.phase &&
         prev.scoreHome === s.scoreHome &&
         prev.scoreAway === s.scoreAway &&
         prev.lastScorer === s.lastScorer &&
+        prev.countdownLabel === nextCountdown &&
         prev.idleCountdown === nextIdle &&
         prev.pwmLeft === s.telemetry.pwmLeft &&
         prev.pwmRight === s.telemetry.pwmRight &&
@@ -125,6 +137,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         scoreHome: s.scoreHome,
         scoreAway: s.scoreAway,
         lastScorer: s.lastScorer,
+        countdownLabel: nextCountdown,
         idleCountdown: nextIdle,
         pwmLeft: s.telemetry.pwmLeft,
         pwmRight: s.telemetry.pwmRight,
@@ -366,28 +379,33 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     (mode: GameMode) => {
       const s = matchRef.current;
       setMatchMode(s, mode);
-      s.phase = 'PLAYING';
+      startKickoffCountdown(s);
       keysRef.current.clear();
       smoothInputRef.current = { throttle: 0, turn: 0 };
       smoothP2InputRef.current = { throttle: 0, turn: 0 };
       setArenaFocused(true);
       syncHudFromState();
 
-      // Immediately sync scene so new robots appear right away
-      sceneRef.current?.syncState(s, 0.016);
-
       const isTouchOrNarrow =
         window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
-      if (isTouchOrNarrow && !fullscreen) {
-        void enterFullscreen();
+      if (isTouchOrNarrow) {
+        // Force clean Top View on phone when starting
+        setCameraMode('overhead');
+        sceneRef.current?.setCameraMode('overhead');
+        if (!fullscreen) {
+          void enterFullscreen();
+        }
       }
+
+      // Immediately sync scene so new robots appear right away
+      sceneRef.current?.syncState(s, 0.016);
     },
     [fullscreen, enterFullscreen, syncHudFromState],
   );
 
   const handleTogglePlay = useCallback(() => {
     const s = matchRef.current;
-    if (s.phase === 'PLAYING') {
+    if (s.phase === 'PLAYING' || s.phase === 'COUNTDOWN') {
       s.phase = 'PAUSED';
       syncHudFromState();
     } else if (s.phase === 'READY') {
@@ -401,12 +419,12 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     }
   }, [handleOpenModeSelect, handleSelectMode, syncHudFromState]);
 
-  /** Kickoff = Restart current match (0:0 + kickoff positions) and keep playing */
+  /** Kickoff = Restart current match (0:0 + 3-2-1 countdown) */
   const handleKickoff = useCallback(() => {
     const s = matchRef.current;
     resetFullMatch(s);
     if (s.phase !== 'READY' && s.phase !== 'MODE_SELECT') {
-      s.phase = 'PLAYING';
+      startKickoffCountdown(s);
     }
     setArenaFocused(true);
     syncHudFromState();
@@ -421,9 +439,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const handleStartOver = useCallback(() => {
     const s = matchRef.current;
     resetFullMatch(s);
-    s.phase = 'PLAYING';
+    startKickoffCountdown(s);
     setArenaFocused(true);
     syncHudFromState();
+    sceneRef.current?.syncState(s, 0.016);
   }, [syncHudFromState]);
 
   const handleStopNow = useCallback(() => {
@@ -683,7 +702,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const hairline = darkMode ? 'rgba(233, 237, 245, 0.14)' : 'rgba(11, 19, 36, 0.12)';
   const inkSecondary = darkMode ? '#94A3B8' : '#475569';
 
-  const isPlaying = hud.phase === 'PLAYING' || hud.phase === 'GOAL_CELEBRATION';
+  const isPlaying =
+    hud.phase === 'PLAYING' ||
+    hud.phase === 'COUNTDOWN' ||
+    hud.phase === 'GOAL_CELEBRATION';
 
   return (
     <div ref={hostRef} className="mx-auto max-w-6xl">
@@ -1075,6 +1097,21 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                     Start Over
                   </button>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* 3 - 2 - 1 - START! Kickoff Countdown Banner */}
+          {hud.countdownLabel && (
+            <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
+              <div
+                className={`rounded-2xl border px-8 py-4 font-display font-extrabold tracking-wider text-white shadow-2xl backdrop-blur-md ${
+                  hud.countdownLabel === 'START!'
+                    ? 'border-emerald-400/70 bg-emerald-500/90 text-3xl sm:text-5xl'
+                    : 'border-[#F05A1A]/70 bg-slate-950/85 text-5xl sm:text-6xl'
+                }`}
+              >
+                {hud.countdownLabel}
               </div>
             </div>
           )}
