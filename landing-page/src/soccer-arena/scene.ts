@@ -914,11 +914,17 @@ export function createSoccerArenaScene(
 
     if (cameraMode === 'overhead') {
       const aspectBoost = aspect < 1.3 ? Math.min(2.4, 1.35 / Math.max(aspect, 0.55)) : 1;
-      if (isCoarsePointer) {
-        // Phone-only crisp top-down view so the full oval pitch fills landscape edge-to-edge
-        desiredCamPos.set(0, 6.0 * aspectBoost, 0.35 * aspectBoost);
+      const isMobileDevice =
+        isCoarsePointer ||
+        Math.min(window.innerWidth, window.innerHeight) < 540 ||
+        window.innerWidth < 900;
+
+      if (isMobileDevice) {
+        // Pure 90-degree bird's-eye straight-down top view on mobile only
+        desiredCamPos.set(0, 6.25 * aspectBoost, 0.01);
         desiredCamTarget.set(0, 0, 0);
       } else {
+        // Desktop web keeps the angled 3D broadcast overhead view
         desiredCamPos.set(0, 4.95 * aspectBoost, 3.65 * aspectBoost);
         desiredCamTarget.set(0, 0, 0.14);
       }
