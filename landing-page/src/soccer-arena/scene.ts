@@ -1068,6 +1068,7 @@ export function createSoccerArenaScene(
       const fullW = Math.max(container.clientWidth, 260);
       const fullH = Math.max(container.clientHeight, 220);
       const isSplitScreen =
+        cameraMode === 'chase' &&
         state.mode === '2p-1v1' &&
         state.phase !== 'READY' &&
         state.phase !== 'MODE_SELECT' &&

@@ -977,8 +977,11 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             className={`h-full w-full ${cameraMode === 'chase' ? 'cursor-grab active:cursor-grabbing' : ''}`}
           />
 
-          {/* Split-Screen Divider & P1/P2 Overhead Labels in 2-Player 1v1 */}
-          {hud.mode === '2p-1v1' && hud.phase !== 'READY' && hud.phase !== 'MODE_SELECT' && (
+          {/* Split-Screen Divider & P1/P2 Labels (2-Player 1v1 Chase view only) */}
+          {cameraMode === 'chase' &&
+            hud.mode === '2p-1v1' &&
+            hud.phase !== 'READY' &&
+            hud.phase !== 'MODE_SELECT' && (
             <>
               <div
                 aria-hidden="true"
