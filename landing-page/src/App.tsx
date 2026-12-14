@@ -103,6 +103,48 @@ export default function App() {
     return () => window.cancelAnimationFrame(raf);
   }, []);
 
+  // Scroll to URL hash target (e.g. #soccer-arena, #lab) once lazy StraightScrollLanding mounts
+  useEffect(() => {
+    if (stage !== 'landing') return;
+    const rawHash = window.location.hash.replace(/^#/, '').trim();
+    if (!rawHash || rawHash === 'hero') return;
+
+    let attempts = 0;
+    let timerId = 0;
+    let settledTimerId = 0;
+
+    const scrollToHash = () => {
+      const target = document.getElementById(rawHash);
+      if (target) {
+        const y = Math.max(0, Math.round(target.getBoundingClientRect().top + window.scrollY - NAVBAR_OFFSET_PX));
+        window.scrollTo({ top: y, behavior: 'instant' as ScrollBehavior });
+        // Re-align once after lazy sections/images above settle
+        settledTimerId = window.setTimeout(() => {
+          const el = document.getElementById(rawHash);
+          if (!el) return;
+          const settledY = Math.max(
+            0,
+            Math.round(el.getBoundingClientRect().top + window.scrollY - NAVBAR_OFFSET_PX),
+          );
+          if (Math.abs(window.scrollY - settledY) > 40) {
+            window.scrollTo({ top: settledY, behavior: 'instant' as ScrollBehavior });
+          }
+        }, 350);
+        return;
+      }
+      if (attempts < 25) {
+        attempts += 1;
+        timerId = window.setTimeout(scrollToHash, 80);
+      }
+    };
+
+    timerId = window.setTimeout(scrollToHash, 40);
+    return () => {
+      window.clearTimeout(timerId);
+      window.clearTimeout(settledTimerId);
+    };
+  }, [stage]);
+
   // Cancel any in-flight programmatic smooth scroll the instant the user scrolls or interacts
   const cancelSmoothScroll = () => {
     if (scrollAnimRafRef.current !== null) {
