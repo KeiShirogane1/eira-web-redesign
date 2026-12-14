@@ -132,99 +132,162 @@ function createPitchTexture(): THREE.CanvasTexture {
     return new THREE.CanvasTexture(canvas);
   }
 
-  // Deep indoor robotics arena blue-slate base
-  const grad = ctx.createRadialGradient(w / 2, h / 2, 60, w / 2, h / 2, w * 0.65);
-  grad.addColorStop(0, '#14335c');
-  grad.addColorStop(1, '#0b1e38');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
+  // Helper to paint all pitch markings + ERovoutika logo & text cleanly
+  const renderPitch = (logoImg?: HTMLImageElement) => {
+    // Deep indoor robotics arena blue-slate base
+    const grad = ctx.createRadialGradient(w / 2, h / 2, 60, w / 2, h / 2, w * 0.65);
+    grad.addColorStop(0, '#14335c');
+    grad.addColorStop(1, '#0b1e38');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
 
-  // Subtle calibration grid
-  ctx.strokeStyle = 'rgba(148, 197, 255, 0.11)';
-  ctx.lineWidth = 1;
-  const step = 40;
-  for (let x = 0; x <= w; x += step) {
+    // Subtle calibration grid
+    ctx.strokeStyle = 'rgba(148, 197, 255, 0.11)';
+    ctx.lineWidth = 1;
+    const step = 40;
+    for (let x = 0; x <= w; x += step) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
+      ctx.stroke();
+    }
+    for (let y = 0; y <= h; y += step) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+    }
+
+    // Subtle team-side floor glow accents near goals
+    const leftGlow = ctx.createRadialGradient(40, h / 2, 10, 40, h / 2, 230);
+    leftGlow.addColorStop(0, 'rgba(240, 90, 26, 0.24)');
+    leftGlow.addColorStop(1, 'rgba(240, 90, 26, 0)');
+    ctx.fillStyle = leftGlow;
+    ctx.fillRect(0, 0, 290, h);
+
+    const rightGlow = ctx.createRadialGradient(w - 40, h / 2, 10, w - 40, h / 2, 230);
+    rightGlow.addColorStop(0, 'rgba(56, 189, 248, 0.24)');
+    rightGlow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    ctx.fillStyle = rightGlow;
+    ctx.fillRect(w - 290, 0, 290, h);
+
+    // Center-circle ERovoutika logo watermark (championship court style)
+    if (logoImg && logoImg.naturalWidth > 0 && logoImg.naturalHeight > 0) {
+      const targetW = 164;
+      const targetH = (logoImg.naturalHeight / logoImg.naturalWidth) * targetW;
+      ctx.save();
+      ctx.globalAlpha = 0.24;
+      ctx.drawImage(logoImg, w / 2 - targetW / 2, h / 2 - targetH / 2 - 4, targetW, targetH);
+      ctx.restore();
+    }
+
+    // Crisp white stadium-oval pitch markings
+    ctx.strokeStyle = 'rgba(241, 245, 249, 0.88)';
+    ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
+    ctx.lineWidth = 6;
+
+    const pad = 22;
+    const cornerR = (ARENA_DIM.cornerRadius / ARENA_DIM.pitchLength) * w - pad;
+
+    // Rounded-oval outer touchline matching the 3D stadium wall
     ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, h);
+    ctx.roundRect(pad, pad, w - pad * 2, h - pad * 2, Math.max(40, cornerR));
     ctx.stroke();
-  }
-  for (let y = 0; y <= h; y += step) {
+
+    // Halfway line (stops cleanly above bottom ERovoutika brand strip so line never cuts through text)
     ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
+    ctx.moveTo(w / 2, pad);
+    ctx.lineTo(w / 2, h - 84);
     ctx.stroke();
-  }
 
-  // Subtle team-side floor glow accents near goals
-  const leftGlow = ctx.createRadialGradient(40, h / 2, 10, 40, h / 2, 230);
-  leftGlow.addColorStop(0, 'rgba(240, 90, 26, 0.24)');
-  leftGlow.addColorStop(1, 'rgba(240, 90, 26, 0)');
-  ctx.fillStyle = leftGlow;
-  ctx.fillRect(0, 0, 290, h);
+    // Center circle & center spot
+    ctx.beginPath();
+    ctx.arc(w / 2, h / 2, 108, 0, Math.PI * 2);
+    ctx.stroke();
 
-  const rightGlow = ctx.createRadialGradient(w - 40, h / 2, 10, w - 40, h / 2, 230);
-  rightGlow.addColorStop(0, 'rgba(56, 189, 248, 0.24)');
-  rightGlow.addColorStop(1, 'rgba(56, 189, 248, 0)');
-  ctx.fillStyle = rightGlow;
-  ctx.fillRect(w - 290, 0, 290, h);
+    ctx.beginPath();
+    ctx.arc(w / 2, h / 2, 11, 0, Math.PI * 2);
+    ctx.fill();
 
-  // Crisp white stadium-oval pitch markings
-  ctx.strokeStyle = 'rgba(241, 245, 249, 0.88)';
-  ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
-  ctx.lineWidth = 6;
+    // Left & right goal creases (semicircular hockey/soccer arcs)
+    const creaseR = 148;
+    ctx.beginPath();
+    ctx.arc(pad, h / 2, creaseR, -Math.PI / 2, Math.PI / 2);
+    ctx.stroke();
 
-  const pad = 22;
-  const cornerR = (ARENA_DIM.cornerRadius / ARENA_DIM.pitchLength) * w - pad;
+    ctx.beginPath();
+    ctx.arc(w - pad, h / 2, creaseR, Math.PI / 2, Math.PI * 1.5);
+    ctx.stroke();
 
-  // Rounded-oval outer touchline matching the 3D stadium wall
-  ctx.beginPath();
-  ctx.roundRect(pad, pad, w - pad * 2, h - pad * 2, Math.max(40, cornerR));
-  ctx.stroke();
+    // Penalty spots
+    ctx.beginPath();
+    ctx.arc(pad + 190, h / 2, 7, 0, Math.PI * 2);
+    ctx.fill();
 
-  // Halfway line
-  ctx.beginPath();
-  ctx.moveTo(w / 2, pad);
-  ctx.lineTo(w / 2, h - pad);
-  ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(w - pad - 190, h / 2, 7, 0, Math.PI * 2);
+    ctx.fill();
 
-  // Center circle & center spot
-  ctx.beginPath();
-  ctx.arc(w / 2, h / 2, 108, 0, Math.PI * 2);
-  ctx.stroke();
+    // Bottom sideline ERovoutika logo + text lockup
+    const brandY = h - 52;
+    ctx.save();
+    ctx.textBaseline = 'middle';
+    const mainText = 'EROVOUTIKA';
+    const subText = 'SOCCER ARENA';
+    ctx.font = '800 28px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
+    const mainW = ctx.measureText(mainText).width;
+    ctx.font = '700 18px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const subW = ctx.measureText(subText).width;
 
-  ctx.beginPath();
-  ctx.arc(w / 2, h / 2, 11, 0, Math.PI * 2);
-  ctx.fill();
+    const hasLogo = Boolean(logoImg && logoImg.naturalWidth > 0 && logoImg.naturalHeight > 0);
+    const logoH = 44;
+    const logoW = hasLogo && logoImg ? (logoImg.naturalWidth / logoImg.naturalHeight) * logoH : 0;
+    const gap1 = hasLogo ? 14 : 0;
+    const dotGap = 24;
+    const totalW = logoW + gap1 + mainW + dotGap + subW;
+    let curX = w / 2 - totalW / 2;
 
-  // Left & right goal creases (semicircular hockey/soccer arcs)
-  const creaseR = 148;
-  ctx.beginPath();
-  ctx.arc(pad, h / 2, creaseR, -Math.PI / 2, Math.PI / 2);
-  ctx.stroke();
+    if (hasLogo && logoImg) {
+      ctx.globalAlpha = 0.88;
+      ctx.drawImage(logoImg, curX, brandY - logoH / 2 - 2, logoW, logoH);
+      curX += logoW + gap1;
+    }
 
-  ctx.beginPath();
-  ctx.arc(w - pad, h / 2, creaseR, Math.PI / 2, Math.PI * 1.5);
-  ctx.stroke();
+    ctx.globalAlpha = 0.86;
+    ctx.textAlign = 'left';
+    ctx.font = '800 28px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(mainText, curX, brandY);
+    curX += mainW + dotGap / 2;
 
-  // Penalty spots
-  ctx.beginPath();
-  ctx.arc(pad + 190, h / 2, 7, 0, Math.PI * 2);
-  ctx.fill();
+    // Erovoutika orange accent separator dot
+    ctx.fillStyle = '#f97316';
+    ctx.beginPath();
+    ctx.arc(curX, brandY, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    curX += dotGap / 2;
 
-  ctx.beginPath();
-  ctx.arc(w - pad - 190, h / 2, 7, 0, Math.PI * 2);
-  ctx.fill();
+    ctx.globalAlpha = 0.62;
+    ctx.font = '700 18px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText(subText, curX, brandY + 1);
+    ctx.restore();
+  };
 
-  // Subtle center brand watermark
-  ctx.font = '700 22px ui-monospace, SFMono-Regular, Menlo, monospace';
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(241, 245, 249, 0.18)';
-  ctx.fillText('EROBOT SOCCER ARENA', w / 2, h - 42);
+  renderPitch();
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 8;
+
+  const logoImg = new Image();
+  logoImg.crossOrigin = 'anonymous';
+  logoImg.onload = () => {
+    renderPitch(logoImg);
+    texture.needsUpdate = true;
+  };
+  logoImg.src = `${import.meta.env.BASE_URL}erovoutika-logo-white.png`;
+
   return texture;
 }
 
