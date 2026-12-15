@@ -114,11 +114,19 @@ export function buildDynamicBracket(seedRooms: SeedRoomConfig[]): BracketMatch[]
       const isBye = !rightSrc;
       const matchId = `r${r}-m${p}`;
       const stageRoomId = isBye ? null : nextStageRoomId++;
+      const shortRound =
+        r === totalRounds - 1
+          ? 'Final'
+          : r === totalRounds - 2
+            ? 'SF'
+            : r === totalRounds - 3
+              ? 'QF'
+              : `R${r + 1}`;
       const stageLabel = isBye
-        ? `${title} ${p + 1} · BYE`
+        ? `${shortRound} ${p + 1} · BYE`
         : r === totalRounds - 1
-          ? 'Grand Final Room'
-          : `${title} ${p + 1} Room`;
+          ? 'Grand Final'
+          : `${shortRound} ${p + 1}`;
 
       const matchNode: BracketMatch = {
         id: matchId,

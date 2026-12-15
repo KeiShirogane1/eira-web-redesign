@@ -894,47 +894,48 @@ export function TournamentHubPage() {
                 : 'cursor-pointer border-slate-700/80 bg-slate-900/90 hover:border-slate-500'
         }`}
       >
-        <div className="flex items-center justify-between gap-1">
-          <div className="flex items-center gap-1.5">
-            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-sky-300">
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="truncate whitespace-nowrap font-mono text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
               {m.label}
             </span>
-            {!m.isBye && (
-              <>
-                <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#F05A1A]">
-                  {modeShortLabel(m.mode)}
-                </span>
-                <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-300">
-                  {m.targetScore === null ? 'DM 3:00' : `FT ${m.targetScore}`}
-                </span>
-              </>
-            )}
-          </div>
-          <span
-            className={`rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold ${
-              m.isBye
-                ? 'bg-amber-500/20 text-amber-300'
+            <span
+              className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold ${
+                m.isBye
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : m.status === 'FINISHED'
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : liveRoom?.phase === 'PLAYING'
+                      ? 'bg-[#F05A1A]/25 text-[#F05A1A]'
+                      : liveRoom?.waitingForOpponent
+                        ? 'bg-sky-500/20 text-sky-300'
+                        : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              {m.isBye
+                ? 'BYE'
                 : m.status === 'FINISHED'
-                  ? 'bg-emerald-500/20 text-emerald-300'
+                  ? 'DONE'
                   : liveRoom?.phase === 'PLAYING'
-                    ? 'bg-[#F05A1A]/25 text-[#F05A1A]'
+                    ? 'LIVE'
                     : liveRoom?.waitingForOpponent
-                      ? 'bg-sky-500/20 text-sky-300'
-                      : 'bg-slate-800 text-slate-400'
-            }`}
-          >
-            {m.isBye
-              ? 'BYE'
-              : m.status === 'FINISHED'
-                ? 'DONE'
-                : liveRoom?.phase === 'PLAYING'
-                  ? 'LIVE'
-                  : liveRoom?.waitingForOpponent
-                    ? 'WAITING'
-                    : liveRoom
-                      ? `${liveRoom.readyCount}/${liveRoom.connectedCount} RDY`
-                      : 'WAIT'}
-          </span>
+                      ? 'WAITING'
+                      : liveRoom
+                        ? `${liveRoom.readyCount}/${liveRoom.connectedCount} RDY`
+                        : 'WAIT'}
+            </span>
+          </div>
+
+          {!m.isBye && (
+            <div className="flex items-center gap-1">
+              <span className="whitespace-nowrap rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#F05A1A]">
+                {modeShortLabel(m.mode)}
+              </span>
+              <span className="whitespace-nowrap rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-300">
+                {m.targetScore === null ? 'DM 3:00' : `FT ${m.targetScore}`}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Home Team Row (Green = Winner, Red = Loser) */}
@@ -1140,7 +1141,7 @@ export function TournamentHubPage() {
 
           <div
             className="grid flex-1 items-center gap-3"
-            style={{ gridTemplateColumns: `repeat(${Math.max(rounds.length, 1)}, minmax(150px, 1fr))` }}
+            style={{ gridTemplateColumns: `repeat(${Math.max(rounds.length, 1)}, minmax(168px, 1fr))` }}
           >
             {rounds.map((roundMatches, rIdx) => (
               <div key={rIdx} className="flex flex-col justify-around gap-3">
