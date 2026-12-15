@@ -31,10 +31,12 @@ import {
 import {
   createInitialMatchState,
   DEFAULT_SPEED_LEVEL,
+  DEFAULT_TARGET_SCORE,
   MATCH_DURATION_SECONDS,
   resetFullMatch,
   setMatchMode,
   setRobotColors,
+  setTargetScore,
   speedLevelToPwm,
   startKickoffCountdown,
   stepMatchPhysics,
@@ -62,6 +64,13 @@ interface SlotDescriptor {
   body: RobotColor;
   arm: RobotColor;
 }
+
+const WIN_RULE_OPTIONS: ReadonlyArray<{ label: string; target: number | null }> = [
+  { label: 'First to 3', target: 3 },
+  { label: 'First to 5', target: 5 },
+  { label: 'First to 10', target: 10 },
+  { label: '3:00 Deathmatch', target: null },
+];
 
 function formatMatchClock(seconds: number): string {
   const s = Math.max(0, Math.ceil(seconds));
@@ -137,6 +146,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     return window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
   });
   const [modePicked, setModePicked] = useState(false);
+  const [targetScoreState, setTargetScoreState] = useState<number | null>(DEFAULT_TARGET_SCORE);
   const [glbReady, setGlbReady] = useState<boolean | null>(null);
   const [phoneModalOpen, setPhoneModalOpen] = useState(false);
   const [phoneHostStatus, setPhoneHostStatus] = useState<WirelessHostStatus | null>(null);
@@ -722,10 +732,16 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     [customColors],
   );
 
+  const handleChangeTargetScore = useCallback((nextTarget: number | null) => {
+    setTargetScoreState(nextTarget);
+    setTargetScore(matchRef.current, nextTarget);
+  }, []);
+
   const handleStartGameFromHub = useCallback(() => {
     setActiveQrSlot(null);
     setActiveColorWheel(null);
     setPhoneModalOpen(false);
+    setTargetScore(matchRef.current, targetScoreState);
     resetFullMatch(matchRef.current);
     startKickoffCountdown(matchRef.current);
     syncHudFromState();
@@ -740,7 +756,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         void enterFullscreen();
       }
     }
-  }, [fullscreen, enterFullscreen, syncHudFromState]);
+  }, [fullscreen, enterFullscreen, syncHudFromState, targetScoreState]);
 
   useEffect(() => {
     if (phoneModalOpen) {
@@ -857,13 +873,14 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           speedLevel: remoteSlotsRef.current.p2.connected
             ? remoteSlotsRef.current.p2.speedLevel
             : speedLevelRef.current,
-          controlMode: (cameraModeRef.current === 'overhead' ? 'arcade' : 'car') as
-            | 'arcade'
-            | 'car',
+          controlMode: (remoteSlotsRef.current.p2.active || cameraModeRef.current === 'chase'
+            ? 'car'
+            : 'arcade') as 'arcade' | 'car',
         };
       }
 
       // Build remote phone inputs map for all connected 3v3 / 1v1 slots (p1..p6)
+      // E-Robot Split Phone Controller (FWD/BWD + LEFT/RIGHT) always steers in intuitive car/tank mode
       const remoteInputs: Partial<Record<PlayerSlot, DriveInput>> = {};
       const ctrlMode = (cameraModeRef.current === 'overhead' ? 'arcade' : 'car') as
         | 'arcade'
@@ -875,7 +892,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             throttle: rs.throttle,
             turn: rs.turn,
             speedLevel: rs.speedLevel,
-            controlMode: ctrlMode,
+            controlMode: 'car',
           };
         }
       });
@@ -896,7 +913,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           throttle: smoothInputRef.current.throttle,
           turn: smoothInputRef.current.turn,
           speedLevel: speedLevelRef.current,
-          controlMode: ctrlMode,
+          controlMode: remoteSlotsRef.current.p1.active ? 'car' : ctrlMode,
         },
         p2Input,
         dt,
@@ -1338,6 +1355,36 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                         ? '3v3 ARENA · READY'
                         : '1v1 VS CPU · READY'}
                   </p>
+
+                  {/* Win Condition Selector: First to 3 / 5 / 10 or 3:00 Deathmatch */}
+                  <div className="flex flex-col items-center gap-1.5">
+                    <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                      Win Condition
+                    </span>
+                    <div className="flex flex-wrap items-center justify-center gap-1.5">
+                      {WIN_RULE_OPTIONS.map((opt) => {
+                        const active = targetScoreState === opt.target;
+                        return (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleChangeTargetScore(opt.target);
+                            }}
+                            className={`cursor-pointer rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold transition-colors ${
+                              active
+                                ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                                : 'border-white/15 bg-white/5 text-slate-300 hover:border-white/35 hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-center gap-2.5">
                     <button
                       type="button"
@@ -1348,7 +1395,9 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                       className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-emerald-500 px-6 py-3 font-display text-sm font-extrabold text-slate-950 shadow-xl transition-transform hover:scale-105 active:scale-95 sm:text-base"
                     >
                       <Play className="h-4 w-4 fill-current" />
-                      Start Game (3:00)
+                      {targetScoreState !== null
+                        ? `Start Game (First to ${targetScoreState})`
+                        : 'Start Deathmatch (3:00)'}
                     </button>
                     <button
                       type="button"
@@ -1549,7 +1598,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
               <div className="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-[#F05A1A]/50 bg-slate-950/95 px-6 py-6 text-center text-white shadow-2xl">
                 <p className="font-mono text-[11px] font-bold uppercase tracking-[0.22em] text-amber-400">
-                  FULL TIME · 3:00 COMPLETE
+                  {targetScoreState !== null &&
+                  (hud.scoreHome >= targetScoreState || hud.scoreAway >= targetScoreState)
+                    ? `FIRST TO ${targetScoreState} · MATCH COMPLETE`
+                    : 'FULL TIME · 3:00 COMPLETE'}
                 </p>
                 <h3 className="font-display text-2xl font-extrabold tracking-tight sm:text-3xl">
                   {hud.scoreHome === hud.scoreAway
@@ -1879,7 +1931,9 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                     className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 font-display text-sm font-extrabold text-slate-950 shadow-lg hover:bg-emerald-400"
                   >
                     <Play className="h-4 w-4" />
-                    Start Game (3:00)
+                    {targetScoreState !== null
+                      ? `Start Game (First to ${targetScoreState})`
+                      : 'Start Deathmatch (3:00)'}
                   </button>
                 </div>
               </div>

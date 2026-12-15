@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Lock,
   Maximize2,
   Minimize2,
@@ -30,8 +34,8 @@ const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
   high: 9, // 255 PWM
 };
 
-const JOY_MAX_RADIUS = 56;
-const JOY_DEADZONE = 0.08;
+const PAD_MAX_TRAVEL = 64;
+const PAD_DEADZONE = 0.08;
 
 function parseColorParam(raw: string | null, fallback: RobotColor): RobotColor {
   if (!raw) return resolveRobotHex(fallback);
@@ -45,7 +49,7 @@ function getInitialQueryParams(): {
   arm: RobotColor;
 } {
   if (typeof window === 'undefined') {
-    return { room: '', slot: 'p1', body: 'orange', arm: 'orange' };
+    return { room: '', slot: 'p1', body: '#F05A1A', arm: '#F05A1A' };
   }
   const params = new URLSearchParams(window.location.search);
   const room = sanitizeRoomCode(params.get('room') || '');
@@ -76,34 +80,34 @@ export function PhoneControllerPage() {
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
   );
 
+  // Dual E-Robot split pad visuals: Left = Vertical (FWD/BWD), Right = Horizontal (LEFT/RIGHT)
+  const [leftKnobDy, setLeftKnobDy] = useState(0);
+  const [leftActive, setLeftActive] = useState(false);
+  const [rightKnobDx, setRightKnobDx] = useState(0);
+  const [rightActive, setRightActive] = useState(false);
+
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const connStateRef = useRef<ConnState>(connState);
   connStateRef.current = connState;
   const roomInputRef = useRef(roomInput);
   roomInputRef.current = roomInput;
 
-  const [joyVisual, setJoyVisual] = useState<{
-    active: boolean;
-    originX: number;
-    originY: number;
-    dx: number;
-    dy: number;
-  }>({
-    active: false,
-    originX: 0,
-    originY: 0,
-    dx: 0,
-    dy: 0,
-  });
-
   const clientRef = useRef<PhoneControllerClient | null>(null);
-  const joyZoneRef = useRef<HTMLDivElement>(null);
-  const activePointerRef = useRef<number | null>(null);
-  const joyOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const driveRef = useRef<{ throttle: number; turn: number; active: boolean }>({
+  const leftPadRef = useRef<HTMLDivElement>(null);
+  const rightPadRef = useRef<HTMLDivElement>(null);
+  const leftPointerRef = useRef<number | null>(null);
+  const rightPointerRef = useRef<number | null>(null);
+
+  const driveRef = useRef<{
+    throttle: number;
+    turn: number;
+    leftHeld: boolean;
+    rightHeld: boolean;
+  }>({
     throttle: 0,
     turn: 0,
-    active: false,
+    leftHeld: false,
+    rightHeld: false,
   });
   const lastSendAtRef = useRef<number>(0);
 
@@ -175,11 +179,26 @@ export function PhoneControllerPage() {
     }
   }, [requestLandscapeFullscreen]);
 
-  const resetJoystickPointer = useCallback(() => {
-    activePointerRef.current = null;
+  const resetAllPads = useCallback(() => {
+    leftPointerRef.current = null;
+    rightPointerRef.current = null;
+    setLeftActive(false);
+    setRightActive(false);
+    setLeftKnobDy(0);
+    setRightKnobDx(0);
     setBoostHeld(false);
-    setJoyVisual((prev) => (prev.active ? { ...prev, active: false, dx: 0, dy: 0 } : prev));
-    driveRef.current = { throttle: 0, turn: 0, active: false };
+    driveRef.current = { throttle: 0, turn: 0, leftHeld: false, rightHeld: false };
+  }, []);
+
+  const emitDrive = useCallback((force = false) => {
+    if (connStateRef.current !== 'connected') return;
+    const now = performance.now();
+    if (force || now - lastSendAtRef.current >= 30) {
+      lastSendAtRef.current = now;
+      const d = driveRef.current;
+      const active = d.leftHeld || d.rightHeld || Math.abs(d.throttle) > 0 || Math.abs(d.turn) > 0;
+      clientRef.current?.sendDrive(d.throttle, d.turn, effectiveSpeedRef.current, active);
+    }
   }, []);
 
   const handleConnect = useCallback(
@@ -190,7 +209,7 @@ export function PhoneControllerPage() {
         return;
       }
 
-      resetJoystickPointer();
+      resetAllPads();
       clientRef.current?.disconnect();
       clientRef.current = connectPhoneController({
         roomCode: code,
@@ -200,7 +219,7 @@ export function PhoneControllerPage() {
           setConnState(state);
           if (msg) setStatusMsg(msg);
           if (state === 'disconnected' || state === 'rejected') {
-            resetJoystickPointer();
+            resetAllPads();
           }
           if (state === 'connected' && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
             try {
@@ -212,20 +231,18 @@ export function PhoneControllerPage() {
         },
       });
     },
-    [lockedSlot, resetJoystickPointer],
+    [lockedSlot, resetAllPads],
   );
 
-  // Auto-connect on load + automatic recovery when phone wakes from sleep/background
   useEffect(() => {
     if (initial.current.room.length >= 4) {
       handleConnect(initial.current.room);
     }
 
     const handleWakeOrOnline = () => {
-      resetJoystickPointer();
+      resetAllPads();
       if (document.visibilityState === 'hidden') return;
       void acquireWakeLock();
-      // If connection dropped while phone was asleep/locked, auto-reconnect immediately without reloading page!
       if (
         (connStateRef.current === 'disconnected' || connStateRef.current === 'idle') &&
         sanitizeRoomCode(roomInputRef.current).length >= 4
@@ -235,7 +252,7 @@ export function PhoneControllerPage() {
     };
 
     const handleBlurOrHide = () => {
-      resetJoystickPointer();
+      resetAllPads();
       if (connStateRef.current === 'connected') {
         clientRef.current?.sendDrive(0, 0, effectiveSpeedRef.current, false);
       }
@@ -260,20 +277,9 @@ export function PhoneControllerPage() {
 
   useEffect(() => {
     if (connState === 'connected') {
-      const d = driveRef.current;
-      clientRef.current?.sendDrive(d.throttle, d.turn, effectiveSpeedLevel, d.active);
+      emitDrive(true);
     }
-  }, [connState, effectiveSpeedLevel]);
-
-  const emitDrive = (throttle: number, turn: number, active: boolean, force = false) => {
-    driveRef.current = { throttle, turn, active };
-    if (connState !== 'connected') return;
-    const now = performance.now();
-    if (force || now - lastSendAtRef.current >= 32) {
-      lastSendAtRef.current = now;
-      clientRef.current?.sendDrive(throttle, turn, effectiveSpeedRef.current, active);
-    }
-  };
+  }, [connState, effectiveSpeedLevel, emitDrive]);
 
   const sendAction = (action: ControllerAction) => {
     if (connState !== 'connected') return;
@@ -287,70 +293,99 @@ export function PhoneControllerPage() {
     clientRef.current?.sendAction(action);
   };
 
-  const handleJoyDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (connState !== 'connected' || activePointerRef.current !== null) return;
-    const zone = joyZoneRef.current;
-    if (!zone) return;
+  // LEFT PAD: Vertical Throttle (↑ FWD / ↓ BWD)
+  const updateLeftThrottle = (clientY: number, force = false) => {
+    const pad = leftPadRef.current;
+    if (!pad) return;
+    const rect = pad.getBoundingClientRect();
+    const cy = rect.top + rect.height / 2;
+    const maxTravel = Math.min(PAD_MAX_TRAVEL, rect.height * 0.34);
+    const dy = Math.max(-maxTravel, Math.min(maxTravel, clientY - cy));
+    const norm = -dy / (maxTravel || 1); // up (-dy) = +1 FWD, down (+dy) = -1 BWD
+    const mag = Math.abs(norm);
+    const throttle =
+      mag > PAD_DEADZONE
+        ? Number((Math.sign(norm) * ((mag - PAD_DEADZONE) / (1 - PAD_DEADZONE))).toFixed(3))
+        : 0;
+
+    setLeftKnobDy(dy);
+    driveRef.current.throttle = throttle;
+    driveRef.current.leftHeld = true;
+    emitDrive(force);
+  };
+
+  const handleLeftDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (connState !== 'connected' || leftPointerRef.current !== null) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    activePointerRef.current = e.pointerId;
-
-    const rect = zone.getBoundingClientRect();
-    const ox = e.clientX - rect.left;
-    const oy = e.clientY - rect.top;
-    joyOriginRef.current = { x: ox, y: oy };
-
-    setJoyVisual({ active: true, originX: ox, originY: oy, dx: 0, dy: 0 });
-    emitDrive(0, 0, true, true);
+    leftPointerRef.current = e.pointerId;
+    setLeftActive(true);
+    updateLeftThrottle(e.clientY, true);
   };
 
-  const handleJoyMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (activePointerRef.current !== e.pointerId) return;
-    const zone = joyZoneRef.current;
-    if (!zone) return;
-
-    const rect = zone.getBoundingClientRect();
-    let dx = e.clientX - rect.left - joyOriginRef.current.x;
-    let dy = e.clientY - rect.top - joyOriginRef.current.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > JOY_MAX_RADIUS) {
-      const s = JOY_MAX_RADIUS / dist;
-      dx *= s;
-      dy *= s;
-    }
-
-    const normMag = Math.min(1, dist / JOY_MAX_RADIUS);
-    let throttle = 0;
-    let turn = 0;
-    if (normMag > JOY_DEADZONE) {
-      const scaled = (normMag - JOY_DEADZONE) / (1 - JOY_DEADZONE);
-      const ux = dx / (dist || 1);
-      const uy = dy / (dist || 1);
-      throttle = Number((-uy * scaled).toFixed(3));
-      turn = Number((-ux * scaled).toFixed(3));
-    }
-
-    setJoyVisual({
-      active: true,
-      originX: joyOriginRef.current.x,
-      originY: joyOriginRef.current.y,
-      dx,
-      dy,
-    });
-    emitDrive(throttle, turn, true, false);
+  const handleLeftMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (leftPointerRef.current !== e.pointerId) return;
+    updateLeftThrottle(e.clientY, false);
   };
 
-  const handleJoyUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (activePointerRef.current !== e.pointerId) return;
-    activePointerRef.current = null;
-    setJoyVisual((prev) => ({ ...prev, active: false, dx: 0, dy: 0 }));
-    emitDrive(0, 0, false, true);
+  const handleLeftUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (leftPointerRef.current !== e.pointerId) return;
+    leftPointerRef.current = null;
+    setLeftActive(false);
+    setLeftKnobDy(0);
+    driveRef.current.throttle = 0;
+    driveRef.current.leftHeld = false;
+    emitDrive(true);
+  };
+
+  // RIGHT PAD: Horizontal Steering (← LEFT / → RIGHT)
+  const updateRightSteer = (clientX: number, force = false) => {
+    const pad = rightPadRef.current;
+    if (!pad) return;
+    const rect = pad.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const maxTravel = Math.min(PAD_MAX_TRAVEL, rect.width * 0.34);
+    const dx = Math.max(-maxTravel, Math.min(maxTravel, clientX - cx));
+    const norm = -dx / (maxTravel || 1); // left (-dx) = +1 turn left, right (+dx) = -1 turn right
+    const mag = Math.abs(norm);
+    const turn =
+      mag > PAD_DEADZONE
+        ? Number((Math.sign(norm) * ((mag - PAD_DEADZONE) / (1 - PAD_DEADZONE))).toFixed(3))
+        : 0;
+
+    setRightKnobDx(dx);
+    driveRef.current.turn = turn;
+    driveRef.current.rightHeld = true;
+    emitDrive(force);
+  };
+
+  const handleRightDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (connState !== 'connected' || rightPointerRef.current !== null) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    rightPointerRef.current = e.pointerId;
+    setRightActive(true);
+    updateRightSteer(e.clientX, true);
+  };
+
+  const handleRightMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (rightPointerRef.current !== e.pointerId) return;
+    updateRightSteer(e.clientX, false);
+  };
+
+  const handleRightUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (rightPointerRef.current !== e.pointerId) return;
+    rightPointerRef.current = null;
+    setRightActive(false);
+    setRightKnobDx(0);
+    driveRef.current.turn = 0;
+    driveRef.current.rightHeld = false;
+    emitDrive(true);
   };
 
   const pwmValue = SPEED_PWM_TABLE[effectiveSpeedLevel] ?? 186;
 
   return (
     <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] select-none flex-col overflow-hidden bg-[#060d19] text-slate-100 touch-none">
-      {/* 1-Tap Fullscreen + Auto-Landscape Launch Gate on Phones (satisfies browser user-gesture requirement) */}
+      {/* 1-Tap Fullscreen + Auto-Landscape Launch Gate on Phones */}
       {!launchedFullscreen && connState !== 'rejected' && (
         <div
           onClick={() => {
@@ -371,7 +406,7 @@ export function PhoneControllerPage() {
             Tap to Launch {playerLabel}
           </h2>
           <p className="max-w-xs font-mono text-xs text-slate-300">
-            Enters <strong className="text-white">Fullscreen Landscape</strong> and keeps your screen awake while driving.
+            Enters <strong className="text-white">Fullscreen Landscape</strong> with E-Robot dual controls (FWD/BWD left · LEFT/RIGHT right).
           </p>
           <button
             type="button"
@@ -432,7 +467,7 @@ export function PhoneControllerPage() {
         <div className="flex items-center justify-between gap-2 border-b border-amber-400/30 bg-amber-500/15 px-3 py-1.5 text-[11px] text-amber-200">
           <span className="flex items-center gap-1.5 font-medium">
             <Smartphone className="h-3.5 w-3.5 rotate-90 shrink-0" />
-            Rotate phone to landscape for best gamepad grip
+            Rotate phone to landscape for best E-Robot grip
           </span>
           <button
             type="button"
@@ -444,155 +479,116 @@ export function PhoneControllerPage() {
         </div>
       )}
 
-      {/* Main Landscape Gamepad Chassis */}
-      <div className="grid min-h-0 flex-1 grid-cols-12 gap-2 p-2.5 sm:gap-3 sm:p-4">
-        {/* LEFT HALF: Floating Analog Joystick Zone */}
+      {/* E-Robot Official Dual-Pad Layout: Left FWD/BWD · Middle Buttons & Speed · Right LEFT/RIGHT */}
+      <div className="grid min-h-0 flex-1 grid-cols-12 gap-2.5 p-2.5 sm:gap-3.5 sm:p-4">
+        {/* LEFT PAD: Vertical Throttle (↑ FWD / ↓ BWD) */}
         <div
-          ref={joyZoneRef}
-          onPointerDown={handleJoyDown}
-          onPointerMove={handleJoyMove}
-          onPointerUp={handleJoyUp}
-          onPointerCancel={handleJoyUp}
-          className="relative col-span-5 flex items-center justify-center overflow-hidden rounded-3xl border-2 bg-slate-900/75 shadow-inner"
-          style={{ touchAction: 'none', borderColor: `${bodyHex}99` }}
+          ref={leftPadRef}
+          onPointerDown={handleLeftDown}
+          onPointerMove={handleLeftMove}
+          onPointerUp={handleLeftUp}
+          onPointerCancel={handleLeftUp}
+          className="relative col-span-4 flex flex-col items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 py-4 shadow-inner"
+          style={{ touchAction: 'none', borderColor: leftActive ? bodyHex : `${bodyHex}66` }}
         >
-          {!joyVisual.active && (
-            <div className="pointer-events-none flex flex-col items-center gap-2 opacity-70">
-              <div
-                className="flex h-28 w-28 items-center justify-center rounded-full border-2 border-dashed sm:h-36 sm:w-36"
-                style={{ borderColor: bodyHex }}
-              >
-                <div
-                  className="h-12 w-12 rounded-full border-2 border-white/60 shadow-lg sm:h-14 sm:w-14"
-                  style={{ backgroundColor: armHex }}
-                />
-              </div>
-              <span className="font-mono text-[10px] uppercase tracking-widest text-slate-400">
-                Touch Anywhere to Steer
-              </span>
-            </div>
-          )}
+          <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+            <ChevronUp className="h-4 w-4 text-slate-400" />
+            <span>FWD</span>
+          </div>
 
-          {joyVisual.active && (
+          {/* Vertical track guide + draggable circular knob */}
+          <div className="pointer-events-none relative flex flex-1 items-center justify-center">
+            <div className="h-28 w-1.5 rounded-full bg-slate-800/90" />
             <div
-              className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 bg-slate-950/60"
+              className="absolute flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 border-white/80 text-white shadow-2xl sm:h-20 sm:w-20"
               style={{
-                left: joyVisual.originX,
-                top: joyVisual.originY,
-                width: JOY_MAX_RADIUS * 2,
-                height: JOY_MAX_RADIUS * 2,
-                borderColor: bodyHex,
+                backgroundColor: bodyHex,
+                transform: `translateY(${leftKnobDy}px)`,
               }}
             >
-              <div
-                className="absolute left-1/2 top-1/2 h-14 w-14 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white/80 shadow-xl"
-                style={{
-                  backgroundColor: armHex,
-                  transform: `translate(calc(-50% + ${joyVisual.dx}px), calc(-50% + ${joyVisual.dy}px))`,
-                }}
-              />
+              <ChevronUp className="h-4 w-4 -mb-0.5" />
+              <ChevronDown className="h-4 w-4 -mt-0.5" />
             </div>
-          )}
+          </div>
 
-          {/* Robot Body + Arm Color Badge */}
-          <div className="pointer-events-none absolute left-3 top-2.5 flex items-center gap-2 font-mono text-[10px] font-bold uppercase tracking-wider">
-            <span className="text-white">{playerLabel}</span>
-            <span className="inline-flex items-center gap-1 rounded-full bg-slate-950/80 px-2 py-0.5 text-[9px] text-slate-300">
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: bodyHex }} />
-              {bodyColor} body
-            </span>
-            <span className="inline-flex items-center gap-1 rounded-full bg-slate-950/80 px-2 py-0.5 text-[9px] text-slate-300">
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: armHex }} />
-              {armColor} arm
-            </span>
+          <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+            <span>BWD</span>
+            <ChevronDown className="h-4 w-4 text-slate-400" />
           </div>
         </div>
 
-        {/* CENTER CONSOLE: Erovoutika OLED Telemetry (Locked to Scanned Slot) */}
-        <div className="col-span-3 flex flex-col justify-between gap-2 rounded-2xl border border-slate-700/80 bg-[#040914] p-2.5 shadow-xl sm:p-3">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-            <span className="truncate font-mono text-[10px] font-bold tracking-wider text-sky-300">
-              EROVOUTIKA
-            </span>
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold ${
-                connState === 'connected'
-                  ? 'bg-emerald-500/20 text-emerald-300'
-                  : connState === 'connecting'
-                    ? 'bg-amber-500/20 text-amber-300'
-                    : 'bg-slate-800 text-slate-400'
-              }`}
-            >
-              {connState === 'connected' ? (
-                <Wifi className="h-2.5 w-2.5" />
-              ) : (
-                <WifiOff className="h-2.5 w-2.5" />
-              )}
-              {connState === 'connected' ? 'LIVE' : connState === 'connecting' ? 'WAIT' : 'OFF'}
-            </span>
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <label className="font-mono text-[9px] uppercase tracking-wider text-slate-400">
-              Room Code
-            </label>
-            <div className="flex gap-1">
-              <input
-                type="text"
-                value={roomInput}
-                onChange={(e) => setRoomInput(sanitizeRoomCode(e.target.value))}
-                placeholder="ER42"
-                maxLength={6}
-                className="w-full min-w-0 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-center font-mono text-xs font-bold uppercase tracking-widest text-white outline-none focus:border-sky-400"
+        {/* CENTER COLUMN: All Controls, Speed & Action Buttons in the Middle */}
+        <div className="col-span-4 flex flex-col justify-between gap-2 rounded-2xl border border-slate-700/80 bg-[#040914] p-2.5 shadow-xl sm:p-3.5">
+          {/* Header Row */}
+          <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: bodyHex }} />
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/60"
+                style={{ backgroundColor: armHex }}
               />
+              <span className="truncate font-mono text-[10px] font-bold tracking-wider text-white">
+                {playerLabel}
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold ${
+                  connState === 'connected'
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : connState === 'connecting'
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : 'bg-slate-800 text-slate-400'
+                }`}
+              >
+                {connState === 'connected' ? (
+                  <Wifi className="h-2.5 w-2.5" />
+                ) : (
+                  <WifiOff className="h-2.5 w-2.5" />
+                )}
+                {connState === 'connected' ? 'LIVE' : connState === 'connecting' ? 'WAIT' : 'OFF'}
+              </span>
               <button
                 type="button"
-                onClick={() => {
-                  void requestLandscapeFullscreen();
-                  handleConnect();
-                }}
-                style={{ backgroundColor: bodyHex }}
-                className="shrink-0 rounded-lg px-2 py-1 font-mono text-[10px] font-bold text-white"
+                onClick={() => void toggleFullscreen()}
+                className="inline-flex items-center rounded border border-slate-700 p-1 text-slate-200 hover:bg-slate-800"
+                title="Toggle Fullscreen"
               >
-                {connState === 'connected' ? 'OK' : 'GO'}
+                {isFullscreen ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
               </button>
             </div>
-            <p className="truncate font-mono text-[9px] text-slate-400" title={statusMsg}>
-              {statusMsg}
-            </p>
           </div>
 
-          {/* Locked Player Identity Pill (1 Device Only) */}
-          <div className="flex flex-col items-center gap-1 rounded-xl border border-slate-800 bg-slate-900/70 px-2 py-1.5 text-center">
-            <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-white">
-              <Lock className="h-3 w-3 text-emerald-400" />
-              {playerLabel} LOCKED
-            </span>
-            <span className="font-mono text-[9px] uppercase text-slate-400">
-              {bodyColor} body · {armColor} arm
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between border-t border-slate-800 pt-1.5 font-mono text-[9px] text-slate-400">
-            <span>PWM:{pwmValue}</span>
+          {/* Compact Room Code Row */}
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={roomInput}
+              onChange={(e) => setRoomInput(sanitizeRoomCode(e.target.value))}
+              placeholder="ROOM"
+              maxLength={6}
+              className="w-full min-w-0 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-center font-mono text-[11px] font-bold uppercase tracking-widest text-white outline-none focus:border-sky-400"
+            />
             <button
               type="button"
-              onClick={() => void toggleFullscreen()}
-              className="inline-flex items-center gap-1 rounded border border-slate-700 px-1.5 py-0.5 text-slate-200 hover:bg-slate-800"
+              onClick={() => {
+                void requestLandscapeFullscreen();
+                handleConnect();
+              }}
+              style={{ backgroundColor: bodyHex }}
+              className="shrink-0 rounded-lg px-2.5 py-1 font-mono text-[10px] font-bold text-white"
             >
-              {isFullscreen ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
-              FS
+              {connState === 'connected' ? 'OK' : 'GO'}
             </button>
           </div>
-        </div>
 
-        {/* RIGHT HALF: 3-Way Speed Switch + Ergonomic Action Buttons */}
-        <div className="col-span-4 flex flex-col justify-between gap-2.5 rounded-3xl border border-slate-700/80 bg-slate-900/75 p-3">
+          {/* 3-Way Speed Selector */}
           <div className="flex flex-col gap-1">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
-              3-Way Speed · {pwmValue} PWM
-            </span>
-            <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-950 p-1">
+            <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-wider text-slate-400">
+              <span>Speed</span>
+              <span className="text-slate-200">{pwmValue} PWM</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950 p-1">
               {(['low', 'med', 'high'] as const).map((preset) => {
                 const active = speedPreset === preset && !boostHeld;
                 return (
@@ -601,7 +597,7 @@ export function PhoneControllerPage() {
                     type="button"
                     onClick={() => setSpeedPreset(preset)}
                     style={active ? { backgroundColor: bodyHex } : undefined}
-                    className={`rounded-lg py-2 font-mono text-[11px] font-bold uppercase transition-colors ${
+                    className={`rounded-lg py-1.5 font-mono text-[10px] font-bold uppercase transition-colors ${
                       active ? 'text-white shadow' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
@@ -612,40 +608,78 @@ export function PhoneControllerPage() {
             </div>
           </div>
 
-          <div className="grid flex-1 grid-cols-2 gap-2">
+          {/* Middle Action Buttons: BOOST + PLAY/PAUSE + KICKOFF */}
+          <div className="flex flex-col gap-1.5">
             <button
               type="button"
               onPointerDown={() => setBoostHeld(true)}
               onPointerUp={() => setBoostHeld(false)}
               onPointerLeave={() => setBoostHeld(false)}
               onPointerCancel={() => setBoostHeld(false)}
-              className={`col-span-2 flex items-center justify-center gap-2 rounded-2xl border-2 font-display text-sm font-extrabold tracking-wider transition-transform active:scale-95 ${
+              className={`flex items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-transform active:scale-95 ${
                 boostHeld
                   ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/40'
                   : 'border-amber-400/50 bg-amber-500/15 text-amber-300'
               }`}
             >
-              <Zap className="h-4 w-4" />
-              HOLD BOOST (MAX 255)
+              <Zap className="h-3.5 w-3.5" />
+              HOLD BOOST
             </button>
 
-            <button
-              type="button"
-              onClick={() => sendAction('pause')}
-              className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-emerald-400/40 bg-emerald-500/15 py-2 font-mono text-[10px] font-bold text-emerald-300 active:scale-95"
-            >
-              <Pause className="h-4 w-4" />
-              PLAY/PAUSE
-            </button>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => sendAction('pause')}
+                className="flex items-center justify-center gap-1 rounded-xl border border-emerald-400/40 bg-emerald-500/15 py-2 font-mono text-[10px] font-bold text-emerald-300 active:scale-95"
+              >
+                <Pause className="h-3.5 w-3.5" />
+                PAUSE
+              </button>
+              <button
+                type="button"
+                onClick={() => sendAction('kickoff')}
+                className="flex items-center justify-center gap-1 rounded-xl border border-slate-600 bg-slate-800/80 py-2 font-mono text-[10px] font-bold text-slate-200 active:scale-95"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                KICKOFF
+              </button>
+            </div>
+          </div>
+        </div>
 
-            <button
-              type="button"
-              onClick={() => sendAction('kickoff')}
-              className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-slate-600 bg-slate-800/80 py-2 font-mono text-[10px] font-bold text-slate-200 active:scale-95"
+        {/* RIGHT PAD: Horizontal Steering (← LEFT / → RIGHT) */}
+        <div
+          ref={rightPadRef}
+          onPointerDown={handleRightDown}
+          onPointerMove={handleRightMove}
+          onPointerUp={handleRightUp}
+          onPointerCancel={handleRightUp}
+          className="relative col-span-4 flex items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 px-3 shadow-inner sm:px-5"
+          style={{ touchAction: 'none', borderColor: rightActive ? armHex : `${armHex}66` }}
+        >
+          <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+            <ChevronLeft className="h-4 w-4 text-slate-400" />
+            <span>LEFT</span>
+          </div>
+
+          {/* Horizontal track guide + draggable circular knob */}
+          <div className="pointer-events-none relative flex flex-1 items-center justify-center">
+            <div className="h-1.5 w-28 rounded-full bg-slate-800/90" />
+            <div
+              className="absolute flex h-16 w-16 items-center justify-center rounded-full border-2 border-white/80 text-white shadow-2xl sm:h-20 sm:w-20"
+              style={{
+                backgroundColor: armHex,
+                transform: `translateX(${rightKnobDx}px)`,
+              }}
             >
-              <RotateCcw className="h-4 w-4" />
-              KICKOFF
-            </button>
+              <ChevronLeft className="h-4 w-4 -mr-0.5" />
+              <ChevronRight className="h-4 w-4 -ml-0.5" />
+            </div>
+          </div>
+
+          <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+            <ChevronRight className="h-4 w-4 text-slate-400" />
+            <span>RIGHT</span>
           </div>
         </div>
       </div>

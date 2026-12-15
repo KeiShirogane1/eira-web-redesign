@@ -115,6 +115,8 @@ export interface MatchState {
   deadlockAnchorZ: number;
   /** Match countdown timer in seconds (starts at 180 = 3:00, ends in GAME_OVER at 0) */
   matchTimeRemaining: number;
+  /** Target score to win (e.g. 3, 5, 10), or null for 3:00 Deathmatch (highest score at timeout wins) */
+  targetScore: number | null;
   elapsedTime: number;
   robots: RobotState[];
   ball: BallState;

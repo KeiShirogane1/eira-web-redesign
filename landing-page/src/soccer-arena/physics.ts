@@ -31,6 +31,7 @@ export const ARENA_DIM: ArenaDimensions = {
 export const SPEED_PWM_TABLE = [0, 75, 98, 120, 142, 163, 186, 209, 232, 255] as const;
 export const DEFAULT_SPEED_LEVEL = 6;
 export const MATCH_DURATION_SECONDS = 180; // 3-minute match timer
+export const DEFAULT_TARGET_SCORE: number | null = 5; // default: first to 5 points wins
 
 const PHYSICS_SUBSTEPS = 4;
 
@@ -191,6 +192,7 @@ export function createInitialMatchState(
     deadlockAnchorX: 0,
     deadlockAnchorZ: 0,
     matchTimeRemaining: MATCH_DURATION_SECONDS,
+    targetScore: DEFAULT_TARGET_SCORE,
     elapsedTime: 0,
     robots: createRobotsForMode(mode),
     ball: createBall(),
@@ -274,6 +276,11 @@ export function resetFullMatch(state: MatchState): void {
   if (state.phase === 'GOAL_CELEBRATION' || state.phase === 'GAME_OVER') {
     state.phase = 'PLAYING';
   }
+}
+
+/** Set win condition: first to N points (3/5/10) or null for 3:00 Deathmatch */
+export function setTargetScore(state: MatchState, target: number | null): void {
+  state.targetScore = target;
 }
 
 /** Customize a robot's body and arm colors live by player slot */
@@ -1154,8 +1161,33 @@ export function stepMatchPhysics(
     }
     state.lastScorer = scorer;
     state.goalBannerTimer = GOAL_CELEBRATION_SECONDS;
-    // Continuous play: place ball at exact center (0, 0) if clear, else just to the side along x = 0
-    respawnBallAfterGoal(state);
+
+    const reachedTarget =
+      state.targetScore !== null &&
+      (state.scoreHome >= state.targetScore || state.scoreAway >= state.targetScore);
+
+    if (reachedTarget) {
+      state.deadlockCount = null;
+      state.dualTouchElapsed = 0;
+      state.idleCountdown = null;
+      state.idleElapsed = 0;
+      state.ball.vx = 0;
+      state.ball.vz = 0;
+      for (const r of state.robots) {
+        r.vx = 0;
+        r.vz = 0;
+        r.omega = 0;
+        r.pwmLeft = 0;
+        r.pwmRight = 0;
+      }
+      state.telemetry.pwmLeft = 0;
+      state.telemetry.pwmRight = 0;
+      state.telemetry.ballSpeed = 0;
+      state.phase = 'GAME_OVER';
+    } else {
+      // Continuous play: place ball at exact center (0, 0) if clear, else just to the side along x = 0
+      respawnBallAfterGoal(state);
+    }
   } else {
     const ballSpeed = Math.hypot(state.ball.vx, state.ball.vz);
     const distFromCenter = Math.hypot(state.ball.x, state.ball.z);
