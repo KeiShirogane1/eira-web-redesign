@@ -3,6 +3,7 @@ import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ARENA_DIM } from './physics';
+import { resolveRobotHex } from './types';
 import type { CameraMode, GameMode, MatchState, RobotColor, RobotState } from './types';
 
 export interface SoccerArenaSceneOptions {
@@ -580,24 +581,6 @@ function buildArenaBoard(): { board: THREE.Group; leftGoal: GoalVisual; rightGoa
 }
 
 /** Procedural Erobot V1.5 SoccerBot fallback (front scoop faces +X) */
-const ROBOT_COLOR_HEX: Record<RobotColor, number> = {
-  orange: 0xf05a1a,
-  blue: 0x2563eb,
-  red: 0xef4444,
-  green: 0x22c55e,
-  yellow: 0xeab308,
-  purple: 0xa855f7,
-};
-
-const ROBOT_COLOR_CSS: Record<RobotColor, string> = {
-  orange: '#f05a1a',
-  blue: '#38bdf8',
-  red: '#ef4444',
-  green: '#22c55e',
-  yellow: '#eab308',
-  purple: '#a855f7',
-};
-
 function createRobotLabelSprite(
   label: string,
   bodyColor: RobotColor,
@@ -612,7 +595,7 @@ function createRobotLabelSprite(
   if (ctx) {
     // Dark rounded pill background
     ctx.fillStyle = 'rgba(7, 13, 25, 0.86)';
-    ctx.strokeStyle = ROBOT_COLOR_CSS[bodyColor] ?? '#f05a1a';
+    ctx.strokeStyle = resolveRobotHex(bodyColor);
     ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.roundRect(12, 10, w - 24, h - 20, 24);
@@ -620,7 +603,7 @@ function createRobotLabelSprite(
     ctx.stroke();
 
     // Small arm-color indicator dot on left
-    ctx.fillStyle = ROBOT_COLOR_CSS[armColor] ?? '#f05a1a';
+    ctx.fillStyle = resolveRobotHex(armColor);
     ctx.beginPath();
     ctx.arc(46, h / 2, 10, 0, Math.PI * 2);
     ctx.fill();
@@ -663,8 +646,8 @@ function buildProceduralRobot(
   const modelSlot = new THREE.Group();
   root.add(modelSlot);
 
-  const primaryColor = ROBOT_COLOR_HEX[color] ?? 0xf05a1a;
-  const armHex = ROBOT_COLOR_HEX[armColor] ?? 0xf05a1a;
+  const primaryColor = new THREE.Color(resolveRobotHex(color));
+  const armHex = new THREE.Color(resolveRobotHex(armColor));
   const accentColor = armHex;
 
   // Soft ground contact shadow disc (0-cost alternative to expensive per-mesh shadow maps)
@@ -829,13 +812,14 @@ function prepareGlbRobot(
           const isPlaMat = /erovoutika_orange_pla/i.test(mat.name);
           if (!isPlaMat) return mat;
 
-          const cacheKey = `pla:${targetColor}:${mat.uuid}`;
+          const resolvedHex = resolveRobotHex(targetColor);
+          const cacheKey = `pla:${resolvedHex}:${mat.uuid}`;
           const cached = sharedTintCache.get(cacheKey);
           if (cached) return cached;
 
           const clonedMat = mat.clone();
           if (clonedMat instanceof THREE.MeshStandardMaterial) {
-            clonedMat.color.setHex(ROBOT_COLOR_HEX[targetColor] ?? 0xf05a1a);
+            clonedMat.color.set(resolvedHex);
           }
           sharedTintCache.set(cacheKey, clonedMat);
           return clonedMat;

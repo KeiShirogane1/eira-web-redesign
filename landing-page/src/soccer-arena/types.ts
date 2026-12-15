@@ -1,6 +1,20 @@
 export type TeamSide = 'home' | 'away';
 
-export type RobotColor = 'orange' | 'blue' | 'red' | 'green' | 'yellow' | 'purple';
+export type RobotColor = string;
+
+export const ROBOT_COLOR_PRESETS: Record<string, string> = {
+  orange: '#F05A1A',
+  blue: '#2563EB',
+  red: '#EF4444',
+  green: '#22C55E',
+  yellow: '#EAB308',
+  purple: '#A855F7',
+};
+
+export function resolveRobotHex(color: RobotColor): string {
+  if (/^#[0-9a-fA-F]{6}$/.test(color)) return color.toUpperCase();
+  return ROBOT_COLOR_PRESETS[color.toLowerCase()] ?? '#F05A1A';
+}
 
 export type PlayerSlot = 'p1' | 'p2' | 'p3' | 'p4' | 'p5' | 'p6';
 

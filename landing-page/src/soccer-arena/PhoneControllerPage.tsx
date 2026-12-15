@@ -11,7 +11,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { SPEED_PWM_TABLE } from './physics';
-import type { PlayerSlot, RobotColor } from './types';
+import { resolveRobotHex, type PlayerSlot, type RobotColor } from './types';
 import {
   connectPhoneController,
   isPlayerSlot,
@@ -32,27 +32,9 @@ const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
 const JOY_MAX_RADIUS = 56;
 const JOY_DEADZONE = 0.08;
 
-const COLOR_HEX: Record<RobotColor, string> = {
-  orange: '#F05A1A',
-  blue: '#38BDF8',
-  red: '#EF4444',
-  green: '#22C55E',
-  yellow: '#EAB308',
-  purple: '#A855F7',
-};
-
 function parseColorParam(raw: string | null, fallback: RobotColor): RobotColor {
-  if (
-    raw === 'orange' ||
-    raw === 'blue' ||
-    raw === 'red' ||
-    raw === 'green' ||
-    raw === 'yellow' ||
-    raw === 'purple'
-  ) {
-    return raw;
-  }
-  return fallback;
+  if (!raw) return resolveRobotHex(fallback);
+  return resolveRobotHex(raw);
 }
 
 function getInitialQueryParams(): {
@@ -119,8 +101,8 @@ export function PhoneControllerPage() {
   const effectiveSpeedRef = useRef(effectiveSpeedLevel);
   effectiveSpeedRef.current = effectiveSpeedLevel;
 
-  const bodyHex = COLOR_HEX[bodyColor];
-  const armHex = COLOR_HEX[armColor];
+  const bodyHex = resolveRobotHex(bodyColor);
+  const armHex = resolveRobotHex(armColor);
   const playerLabel = `PLAYER ${lockedSlot.slice(1)}`;
 
   useEffect(() => {

@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
+import { ColorWheelPicker } from './ColorWheelPicker';
 import { MobileJoystick, type JoystickOutput } from './MobileJoystick';
 import {
   buildControllerUrl,
@@ -39,14 +40,15 @@ import {
   stepMatchPhysics,
 } from './physics';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from './scene';
-import type {
-  CameraMode,
-  DriveInput,
-  GameMode,
-  MatchPhase,
-  PlayerSlot,
-  RobotColor,
-  TeamSide,
+import {
+  resolveRobotHex,
+  type CameraMode,
+  type DriveInput,
+  type GameMode,
+  type MatchPhase,
+  type PlayerSlot,
+  type RobotColor,
+  type TeamSide,
 } from './types';
 
 export interface SoccerBotArenaProps {
@@ -60,17 +62,6 @@ interface SlotDescriptor {
   body: RobotColor;
   arm: RobotColor;
 }
-
-const COLOR_OPTIONS: RobotColor[] = ['orange', 'blue', 'red', 'green', 'yellow', 'purple'];
-
-const COLOR_DOT: Record<RobotColor, string> = {
-  orange: '#F05A1A',
-  blue: '#38BDF8',
-  red: '#EF4444',
-  green: '#22C55E',
-  yellow: '#EAB308',
-  purple: '#A855F7',
-};
 
 function formatMatchClock(seconds: number): string {
   const s = Math.max(0, Math.ceil(seconds));
@@ -153,6 +144,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const [customColors, setCustomColors] = useState<
     Partial<Record<PlayerSlot, { body: RobotColor; arm: RobotColor }>>
   >({});
+  const [activeColorWheel, setActiveColorWheel] = useState<{
+    slot: PlayerSlot;
+    part: 'body' | 'arm';
+  } | null>(null);
 
   const matchRef = useRef(createInitialMatchState('1v1-cpu', DEFAULT_SPEED_LEVEL));
   const sceneRef = useRef<SoccerArenaSceneController | null>(null);
@@ -1290,11 +1285,11 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                       <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-slate-950/80 px-2 py-0.5 font-mono text-[9px] font-bold text-white backdrop-blur-sm">
                         <span
                           className="h-2 w-2 rounded-full"
-                          style={{ backgroundColor: COLOR_DOT[desc.body] }}
+                          style={{ backgroundColor: resolveRobotHex(desc.body) }}
                         />
                         <span
                           className="h-2 w-2 rounded-full border border-white/60"
-                          style={{ backgroundColor: COLOR_DOT[desc.arm] }}
+                          style={{ backgroundColor: resolveRobotHex(desc.arm) }}
                         />
                         {desc.slot.toUpperCase()}
                       </span>
@@ -1613,16 +1608,16 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                       <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] uppercase text-slate-200">
                         <span
                           className="h-2 w-2 rounded-full"
-                          style={{ backgroundColor: COLOR_DOT[activeQrSlot.body] }}
+                          style={{ backgroundColor: resolveRobotHex(activeQrSlot.body) }}
                         />
-                        {activeQrSlot.body} body
+                        body
                       </span>
                       <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] uppercase text-slate-200">
                         <span
                           className="h-2 w-2 rounded-full"
-                          style={{ backgroundColor: COLOR_DOT[activeQrSlot.arm] }}
+                          style={{ backgroundColor: resolveRobotHex(activeQrSlot.arm) }}
                         />
-                        {activeQrSlot.arm} arm
+                        arm
                       </span>
                     </div>
 
@@ -1722,46 +1717,81 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                             )}
                           </div>
 
-                          {/* Custom Body & Arm Color Swatches */}
-                          <div className="flex flex-col gap-1.5 border-t border-slate-800/90 pt-2 font-mono text-[9px] uppercase text-slate-400">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="w-10 shrink-0">Body:</span>
-                              <div className="flex items-center gap-1.5">
-                                {COLOR_OPTIONS.map((c) => (
-                                  <button
-                                    key={`b-${c}`}
-                                    type="button"
-                                    title={`${desc.label} Body: ${c}`}
-                                    onClick={() => handleCustomizeColor(desc, 'body', c)}
-                                    style={{ backgroundColor: COLOR_DOT[c] }}
-                                    className={`h-4 w-4 cursor-pointer rounded-full transition-transform ${
-                                      desc.body === c
-                                        ? 'scale-110 ring-2 ring-white ring-offset-1 ring-offset-slate-950'
-                                        : 'opacity-55 hover:opacity-100'
-                                    }`}
-                                  />
-                                ))}
-                              </div>
+                          {/* Circular Color Wheel Pickers for Body & Arm */}
+                          <div className="flex flex-col gap-2 border-t border-slate-800/90 pt-2 font-mono text-[10px] uppercase text-slate-300">
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setActiveColorWheel((cur) =>
+                                    cur && cur.slot === desc.slot && cur.part === 'body'
+                                      ? null
+                                      : { slot: desc.slot, part: 'body' },
+                                  )
+                                }
+                                className={`flex cursor-pointer items-center justify-between rounded-lg border px-2 py-1.5 transition-colors ${
+                                  activeColorWheel?.slot === desc.slot &&
+                                  activeColorWheel.part === 'body'
+                                    ? 'border-white/70 bg-slate-800'
+                                    : 'border-slate-700/80 bg-slate-900/70 hover:border-slate-500'
+                                }`}
+                              >
+                                <span>Body</span>
+                                <span
+                                  className="h-4 w-4 rounded-full border border-white/70 shadow-sm"
+                                  style={{ backgroundColor: resolveRobotHex(desc.body) }}
+                                />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setActiveColorWheel((cur) =>
+                                    cur && cur.slot === desc.slot && cur.part === 'arm'
+                                      ? null
+                                      : { slot: desc.slot, part: 'arm' },
+                                  )
+                                }
+                                className={`flex cursor-pointer items-center justify-between rounded-lg border px-2 py-1.5 transition-colors ${
+                                  activeColorWheel?.slot === desc.slot &&
+                                  activeColorWheel.part === 'arm'
+                                    ? 'border-white/70 bg-slate-800'
+                                    : 'border-slate-700/80 bg-slate-900/70 hover:border-slate-500'
+                                }`}
+                              >
+                                <span>Arm</span>
+                                <span
+                                  className="h-4 w-4 rounded-full border border-white/70 shadow-sm"
+                                  style={{ backgroundColor: resolveRobotHex(desc.arm) }}
+                                />
+                              </button>
                             </div>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="w-10 shrink-0">Arm:</span>
-                              <div className="flex items-center gap-1.5">
-                                {COLOR_OPTIONS.map((c) => (
+
+                            {activeColorWheel?.slot === desc.slot && (
+                              <div className="flex flex-col items-center rounded-xl border border-slate-700 bg-slate-900/95 p-3">
+                                <div className="mb-2 flex w-full items-center justify-between text-[10px] font-bold text-slate-200">
+                                  <span>
+                                    Pick {desc.label}{' '}
+                                    {activeColorWheel.part === 'body' ? 'Body' : 'Arm'} Color
+                                  </span>
                                   <button
-                                    key={`a-${c}`}
                                     type="button"
-                                    title={`${desc.label} Arm: ${c}`}
-                                    onClick={() => handleCustomizeColor(desc, 'arm', c)}
-                                    style={{ backgroundColor: COLOR_DOT[c] }}
-                                    className={`h-4 w-4 cursor-pointer rounded-full transition-transform ${
-                                      desc.arm === c
-                                        ? 'scale-110 ring-2 ring-white ring-offset-1 ring-offset-slate-950'
-                                        : 'opacity-55 hover:opacity-100'
-                                    }`}
-                                  />
-                                ))}
+                                    onClick={() => setActiveColorWheel(null)}
+                                    className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] text-slate-300 hover:bg-slate-700"
+                                  >
+                                    Done
+                                  </button>
+                                </div>
+                                <ColorWheelPicker
+                                  value={resolveRobotHex(
+                                    activeColorWheel.part === 'body' ? desc.body : desc.arm,
+                                  )}
+                                  onChange={(hex) =>
+                                    handleCustomizeColor(desc, activeColorWheel.part, hex)
+                                  }
+                                />
                               </div>
-                            </div>
+                            )}
                           </div>
                         </div>
                       );
