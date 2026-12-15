@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -7,25 +8,29 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  Palette,
   Pause,
+  Play,
   RefreshCw,
   RotateCcw,
   Smartphone,
+  User,
   Wifi,
   WifiOff,
   Zap,
 } from 'lucide-react';
+import { ColorWheelPicker } from './ColorWheelPicker';
 import { SPEED_PWM_TABLE } from './physics';
-import { resolveRobotHex, type PlayerSlot, type RobotColor } from './types';
+import { resolveRobotHex, type GameMode, type PlayerSlot, type RobotColor } from './types';
 import {
   connectPhoneController,
-  isPlayerSlot,
   sanitizeRoomCode,
   type ControllerAction,
+  type LobbySnapshot,
   type PhoneControllerClient,
 } from './wirelessLink';
 
-type ConnState = 'idle' | 'connecting' | 'connected' | 'rejected' | 'disconnected';
+type ConnState = 'idle' | 'connecting' | 'lobby' | 'connected' | 'disconnected';
 type SpeedPreset = 'low' | 'med' | 'high';
 
 const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
@@ -37,50 +42,53 @@ const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
 const PAD_MAX_TRAVEL = 64;
 const PAD_DEADZONE = 0.08;
 
-function parseColorParam(raw: string | null, fallback: RobotColor): RobotColor {
-  if (!raw) return resolveRobotHex(fallback);
-  return resolveRobotHex(raw);
-}
-
-function getInitialQueryParams(): {
-  room: string;
-  slot: PlayerSlot;
-  body: RobotColor;
-  arm: RobotColor;
-} {
+function getInitialQueryParams(): { room: string; mode: GameMode } {
   if (typeof window === 'undefined') {
-    return { room: '', slot: 'p1', body: '#F05A1A', arm: '#F05A1A' };
+    return { room: '', mode: '2p-1v1' };
   }
   const params = new URLSearchParams(window.location.search);
   const room = sanitizeRoomCode(params.get('room') || '');
-  const rawSlot = params.get('slot');
-  const slot: PlayerSlot = isPlayerSlot(rawSlot) ? rawSlot : 'p1';
-  const defaultBody: RobotColor = slot === 'p2' ? 'blue' : 'orange';
-  const body = parseColorParam(params.get('body'), defaultBody);
-  const arm = parseColorParam(params.get('arm'), body);
-  return { room, slot, body, arm };
+  const rawMode = params.get('mode');
+  const mode: GameMode =
+    rawMode === '3v3-cpu' || rawMode === '2p-1v1' || rawMode === '1v1-cpu' ? rawMode : '2p-1v1';
+  return { room, mode };
+}
+
+function getAvailableSlotsForMode(mode: GameMode): PlayerSlot[] {
+  if (mode === '1v1-cpu') return ['p1'];
+  if (mode === '2p-1v1') return ['p1', 'p2'];
+  return ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+}
+
+function isHomeSlot(slot: PlayerSlot, mode: GameMode): boolean {
+  if (mode === '3v3-cpu') return slot === 'p1' || slot === 'p2' || slot === 'p3';
+  return slot === 'p1';
 }
 
 export function PhoneControllerPage() {
   const initial = useRef(getInitialQueryParams());
-  const lockedSlot = initial.current.slot;
-  const bodyColor = initial.current.body;
-  const armColor = initial.current.arm;
 
   const [roomInput, setRoomInput] = useState<string>(initial.current.room);
   const [connState, setConnState] = useState<ConnState>('idle');
-  const [statusMsg, setStatusMsg] = useState<string>('Scan QR or enter room code');
+  const [statusMsg, setStatusMsg] = useState<string>('Connecting to arena room…');
+  const [slotError, setSlotError] = useState<string | null>(null);
+  const [lobby, setLobby] = useState<LobbySnapshot | null>(null);
+
+  // Player selection & customization on the phone
+  const [selectedSlot, setSelectedSlot] = useState<PlayerSlot>('p1');
+  const [playerName, setPlayerName] = useState<string>('');
+  const [bodyColor, setBodyColor] = useState<RobotColor>('#F05A1A');
+  const [armColor, setArmColor] = useState<RobotColor>('#F05A1A');
+  const [activeWheel, setActiveWheel] = useState<'body' | 'arm' | null>(null);
+
   const [speedPreset, setSpeedPreset] = useState<SpeedPreset>('med');
   const [boostHeld, setBoostHeld] = useState(false);
-  const [launchedFullscreen, setLaunchedFullscreen] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 900 : false,
-  );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPortrait, setIsPortrait] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
   );
 
-  // Dual E-Robot split pad visuals: Left = Vertical (FWD/BWD), Right = Horizontal (LEFT/RIGHT)
+  // Dual E-Robot split pad visuals
   const [leftKnobDy, setLeftKnobDy] = useState(0);
   const [leftActive, setLeftActive] = useState(false);
   const [rightKnobDx, setRightKnobDx] = useState(0);
@@ -91,6 +99,14 @@ export function PhoneControllerPage() {
   connStateRef.current = connState;
   const roomInputRef = useRef(roomInput);
   roomInputRef.current = roomInput;
+  const joinedOnceRef = useRef(false);
+  const profileRef = useRef({
+    slot: selectedSlot,
+    playerName,
+    bodyColor,
+    armColor,
+  });
+  profileRef.current = { slot: selectedSlot, playerName, bodyColor, armColor };
 
   const clientRef = useRef<PhoneControllerClient | null>(null);
   const leftPadRef = useRef<HTMLDivElement>(null);
@@ -115,9 +131,15 @@ export function PhoneControllerPage() {
   const effectiveSpeedRef = useRef(effectiveSpeedLevel);
   effectiveSpeedRef.current = effectiveSpeedLevel;
 
+  const activeMode: GameMode = lobby?.mode ?? initial.current.mode;
+  const homeTeamLabel =
+    lobby?.teamNames.home || (activeMode === '3v3-cpu' ? 'BLUE TEAM' : 'ORANGE');
+  const awayTeamLabel =
+    lobby?.teamNames.away || (activeMode === '3v3-cpu' ? 'ORANGE TEAM' : 'BLUE');
+
   const bodyHex = resolveRobotHex(bodyColor);
   const armHex = resolveRobotHex(armColor);
-  const playerLabel = `PLAYER ${lockedSlot.slice(1)}`;
+  const displayPlayerName = playerName.trim() || `PLAYER ${selectedSlot.slice(1)}`;
 
   useEffect(() => {
     const onResize = () => setIsPortrait(window.innerHeight > window.innerWidth);
@@ -141,19 +163,18 @@ export function PhoneControllerPage() {
         wakeLockRef.current = await nav.wakeLock.request('screen');
       }
     } catch {
-      // Wake Lock not supported or blocked
+      // ignore if unsupported
     }
   }, []);
 
   const requestLandscapeFullscreen = useCallback(async () => {
-    setLaunchedFullscreen(true);
     void acquireWakeLock();
     try {
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
         await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
       }
     } catch {
-      // iOS Safari may not support requestFullscreen
+      // ignore on iOS Safari
     }
     try {
       const orientation = screen.orientation as ScreenOrientation & {
@@ -163,7 +184,7 @@ export function PhoneControllerPage() {
         await orientation.lock('landscape');
       }
     } catch {
-      // Orientation lock not supported on all browsers
+      // ignore
     }
   }, [acquireWakeLock]);
 
@@ -201,8 +222,8 @@ export function PhoneControllerPage() {
     }
   }, []);
 
-  const handleConnect = useCallback(
-    (codeOverride?: string) => {
+  const handleConnectRoom = useCallback(
+    (codeOverride?: string, autoRejoin = false) => {
       const code = sanitizeRoomCode(codeOverride ?? roomInputRef.current);
       if (code.length < 4) {
         setStatusMsg('Enter 4-letter room code');
@@ -210,33 +231,63 @@ export function PhoneControllerPage() {
       }
 
       resetAllPads();
+      setSlotError(null);
       clientRef.current?.disconnect();
       clientRef.current = connectPhoneController({
         roomCode: code,
-        slot: lockedSlot,
-        speedLevel: effectiveSpeedRef.current,
+        onLobbyUpdate: (snap) => {
+          setLobby(snap);
+          // Auto-select first free slot if current selection is not in this mode or already taken while in lobby
+          if (connStateRef.current !== 'connected') {
+            const avail = getAvailableSlotsForMode(snap.mode);
+            setSelectedSlot((cur) => {
+              if (avail.includes(cur) && !snap.slots[cur]?.connected) return cur;
+              const firstFree = avail.find((s) => !snap.slots[s]?.connected);
+              const next = firstFree ?? avail[0] ?? 'p1';
+              const def = snap.slots[next];
+              if (def) {
+                setBodyColor(resolveRobotHex(def.bodyColor));
+                setArmColor(resolveRobotHex(def.armColor));
+              }
+              return next;
+            });
+          }
+        },
         onStateChange: (state, msg) => {
+          if (state === 'slot_taken') {
+            setSlotError(msg || 'Slot already taken — pick another player.');
+            setConnState('lobby');
+            return;
+          }
           setConnState(state);
           if (msg) setStatusMsg(msg);
-          if (state === 'disconnected' || state === 'rejected') {
+          if (state === 'lobby' && autoRejoin && joinedOnceRef.current) {
+            clientRef.current?.joinSlot(profileRef.current);
+          }
+          if (state === 'disconnected') {
             resetAllPads();
           }
-          if (state === 'connected' && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-            try {
-              navigator.vibrate(40);
-            } catch {
-              // ignore
+          if (state === 'connected') {
+            joinedOnceRef.current = true;
+            setSlotError(null);
+            if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+              try {
+                navigator.vibrate(40);
+              } catch {
+                // ignore
+              }
             }
           }
         },
       });
     },
-    [lockedSlot, resetAllPads],
+    [resetAllPads],
   );
 
+  // Auto-connect to room lobby on load + automatic wake-from-sleep recovery
   useEffect(() => {
     if (initial.current.room.length >= 4) {
-      handleConnect(initial.current.room);
+      handleConnectRoom(initial.current.room, false);
     }
 
     const handleWakeOrOnline = () => {
@@ -247,7 +298,7 @@ export function PhoneControllerPage() {
         (connStateRef.current === 'disconnected' || connStateRef.current === 'idle') &&
         sanitizeRoomCode(roomInputRef.current).length >= 4
       ) {
-        handleConnect(roomInputRef.current);
+        handleConnectRoom(roomInputRef.current, joinedOnceRef.current);
       }
     };
 
@@ -281,6 +332,32 @@ export function PhoneControllerPage() {
     }
   }, [connState, effectiveSpeedLevel, emitDrive]);
 
+  const handleSelectSlot = (slot: PlayerSlot) => {
+    if (lobby?.slots[slot]?.connected) return;
+    setSelectedSlot(slot);
+    setSlotError(null);
+    const info = lobby?.slots[slot];
+    if (info) {
+      setBodyColor(resolveRobotHex(info.bodyColor));
+      setArmColor(resolveRobotHex(info.armColor));
+    }
+  };
+
+  const handleJoinMatch = () => {
+    if (lobby?.slots[selectedSlot]?.connected) {
+      setSlotError('That player slot is already taken! Pick another open player.');
+      return;
+    }
+    void requestLandscapeFullscreen();
+    setActiveWheel(null);
+    clientRef.current?.joinSlot({
+      slot: selectedSlot,
+      playerName: playerName.trim().slice(0, 12),
+      bodyColor: bodyHex,
+      armColor: armHex,
+    });
+  };
+
   const sendAction = (action: ControllerAction) => {
     if (connState !== 'connected') return;
     if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
@@ -301,7 +378,7 @@ export function PhoneControllerPage() {
     const cy = rect.top + rect.height / 2;
     const maxTravel = Math.min(PAD_MAX_TRAVEL, rect.height * 0.34);
     const dy = Math.max(-maxTravel, Math.min(maxTravel, clientY - cy));
-    const norm = -dy / (maxTravel || 1); // up (-dy) = +1 FWD, down (+dy) = -1 BWD
+    const norm = -dy / (maxTravel || 1);
     const mag = Math.abs(norm);
     const throttle =
       mag > PAD_DEADZONE
@@ -345,7 +422,7 @@ export function PhoneControllerPage() {
     const cx = rect.left + rect.width / 2;
     const maxTravel = Math.min(PAD_MAX_TRAVEL, rect.width * 0.34);
     const dx = Math.max(-maxTravel, Math.min(maxTravel, clientX - cx));
-    const norm = -dx / (maxTravel || 1); // left (-dx) = +1 turn left, right (+dx) = -1 turn right
+    const norm = -dx / (maxTravel || 1);
     const mag = Math.abs(norm);
     const turn =
       mag > PAD_DEADZONE
@@ -382,86 +459,228 @@ export function PhoneControllerPage() {
   };
 
   const pwmValue = SPEED_PWM_TABLE[effectiveSpeedLevel] ?? 186;
+  const availableSlots = getAvailableSlotsForMode(activeMode);
 
+  // STEP 1: PHONE JOIN & CUSTOMIZE LOBBY (before entering Landscape Gamepad)
+  if (connState !== 'connected') {
+    return (
+      <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] flex-col overflow-y-auto bg-[#060d19] p-4 text-slate-100">
+        <div className="mx-auto my-auto flex w-full max-w-md flex-col gap-4 rounded-3xl border border-slate-700/80 bg-slate-900/90 p-5 shadow-2xl">
+          {/* Header */}
+          <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div>
+              <p className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-[#F05A1A]">
+                EROVOUTIKA SOCCER ARENA
+              </p>
+              <h1 className="font-display text-lg font-extrabold text-white">
+                Join &amp; Customize Robot
+              </h1>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-mono text-[10px] font-bold ${
+                connState === 'lobby'
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : connState === 'connecting'
+                    ? 'bg-amber-500/20 text-amber-300'
+                    : 'bg-red-500/20 text-red-300'
+              }`}
+            >
+              {connState === 'lobby' ? (
+                <Wifi className="h-3 w-3" />
+              ) : (
+                <WifiOff className="h-3 w-3" />
+              )}
+              {connState === 'lobby' ? 'CONNECTED' : connState === 'connecting' ? 'CONNECTING' : 'OFFLINE'}
+            </span>
+          </div>
+
+          {/* Disconnected Retry Box */}
+          {connState === 'disconnected' && (
+            <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-amber-400/50 bg-amber-500/10 p-4 text-center">
+              <p className="font-display text-sm font-bold text-white">You Are Disconnected</p>
+              <p className="font-mono text-[11px] text-amber-200">{statusMsg}</p>
+              <button
+                type="button"
+                onClick={() => handleConnectRoom(roomInput, joinedOnceRef.current)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 font-mono text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Connect Again
+              </button>
+            </div>
+          )}
+
+          {/* Room Code (auto-filled from QR) */}
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={roomInput}
+              onChange={(e) => setRoomInput(sanitizeRoomCode(e.target.value))}
+              placeholder="ROOM CODE"
+              maxLength={6}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-center font-mono text-sm font-bold uppercase tracking-widest text-white outline-none focus:border-sky-400"
+            />
+            {connState !== 'lobby' && (
+              <button
+                type="button"
+                onClick={() => handleConnectRoom(roomInput, false)}
+                className="shrink-0 cursor-pointer rounded-xl bg-[#F05A1A] px-4 py-2 font-mono text-xs font-bold text-white"
+              >
+                Connect
+              </button>
+            )}
+          </div>
+
+          {slotError && (
+            <div className="rounded-xl border border-red-500/50 bg-red-500/15 px-3 py-2 font-mono text-[11px] text-red-200">
+              {slotError}
+            </div>
+          )}
+
+          {/* 1. Player Name Input */}
+          <div className="flex flex-col gap-1.5">
+            <label className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <User className="h-3.5 w-3.5 text-sky-400" />
+              Your Player Name (Shown Below Robot)
+            </label>
+            <input
+              type="text"
+              value={playerName}
+              onChange={(e) => setPlayerName(e.target.value.slice(0, 12))}
+              placeholder={`e.g. MARK (default: ${selectedSlot.toUpperCase()})`}
+              maxLength={12}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 font-mono text-sm font-bold text-white outline-none focus:border-[#F05A1A]"
+            />
+          </div>
+
+          {/* 2. Choose Team & Player Slot (Strictly 1 Device Per Slot) */}
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Choose Your Team &amp; Player Slot (1 Device Only)
+            </span>
+            <div className="grid grid-cols-2 gap-2">
+              {availableSlots.map((slotKey) => {
+                const info = lobby?.slots[slotKey];
+                const isTaken = Boolean(info?.connected);
+                const isSelected = selectedSlot === slotKey && !isTaken;
+                const isHome = isHomeSlot(slotKey, activeMode);
+                const teamTag = isHome ? homeTeamLabel : awayTeamLabel;
+                return (
+                  <button
+                    key={slotKey}
+                    type="button"
+                    disabled={isTaken}
+                    onClick={() => handleSelectSlot(slotKey)}
+                    className={`flex flex-col items-start gap-1 rounded-xl border p-2.5 text-left transition-all ${
+                      isTaken
+                        ? 'cursor-not-allowed border-slate-800 bg-slate-950/50 opacity-50'
+                        : isSelected
+                          ? 'cursor-pointer border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400'
+                          : 'cursor-pointer border-slate-700 bg-slate-950/80 hover:border-slate-500'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between">
+                      <span className="font-display text-sm font-bold text-white">
+                        Player {slotKey.slice(1)}
+                      </span>
+                      {isTaken ? (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-red-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-red-300">
+                          <Lock className="h-2.5 w-2.5" />
+                          TAKEN
+                        </span>
+                      ) : isSelected ? (
+                        <Check className="h-4 w-4 text-emerald-400" />
+                      ) : null}
+                    </div>
+                    <span className="font-mono text-[10px] uppercase text-slate-400">
+                      {isTaken && info?.playerName ? info.playerName : teamTag}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3. Customize Body & Arm Colors on Phone */}
+          <div className="flex flex-col gap-2">
+            <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <Palette className="h-3.5 w-3.5 text-[#F05A1A]" />
+              Customize Your Robot Colors
+            </span>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
+                className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
+                  activeWheel === 'body'
+                    ? 'border-white bg-slate-800 text-white'
+                    : 'border-slate-700 bg-slate-950 text-slate-200'
+                }`}
+              >
+                <span>Body</span>
+                <span
+                  className="h-5 w-5 rounded-full border-2 border-white/70"
+                  style={{ backgroundColor: bodyHex }}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
+                className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
+                  activeWheel === 'arm'
+                    ? 'border-white bg-slate-800 text-white'
+                    : 'border-slate-700 bg-slate-950 text-slate-200'
+                }`}
+              >
+                <span>Arm</span>
+                <span
+                  className="h-5 w-5 rounded-full border-2 border-white/70"
+                  style={{ backgroundColor: armHex }}
+                />
+              </button>
+            </div>
+
+            {activeWheel && (
+              <div className="flex flex-col items-center rounded-2xl border border-slate-700 bg-slate-950 p-3">
+                <div className="mb-2 flex w-full items-center justify-between font-mono text-[10px] font-bold uppercase text-slate-300">
+                  <span>Pick {activeWheel} Color</span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveWheel(null)}
+                    className="rounded bg-slate-800 px-2 py-0.5 text-slate-200"
+                  >
+                    Done
+                  </button>
+                </div>
+                <ColorWheelPicker
+                  value={activeWheel === 'body' ? bodyHex : armHex}
+                  onChange={(hex) => {
+                    if (activeWheel === 'body') setBodyColor(hex);
+                    else setArmColor(hex);
+                  }}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* 4. Join & Enter Fullscreen Landscape Controller */}
+          <button
+            type="button"
+            disabled={connState !== 'lobby' || Boolean(lobby?.slots[selectedSlot]?.connected)}
+            onClick={handleJoinMatch}
+            className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3.5 font-display text-sm font-extrabold text-slate-950 shadow-xl transition-transform hover:bg-emerald-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Play className="h-4 w-4 fill-current" />
+            Join as {displayPlayerName} · Fullscreen Landscape
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // STEP 2: ACTIVE E-ROBOT DUAL-PAD LANDSCAPE CONTROLLER
   return (
     <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] select-none flex-col overflow-hidden bg-[#060d19] text-slate-100 touch-none">
-      {/* 1-Tap Fullscreen + Auto-Landscape Launch Gate on Phones */}
-      {!launchedFullscreen && connState !== 'rejected' && (
-        <div
-          onClick={() => {
-            void requestLandscapeFullscreen();
-            if (connState === 'idle' || connState === 'disconnected') {
-              handleConnect();
-            }
-          }}
-          className="absolute inset-0 z-40 flex cursor-pointer flex-col items-center justify-center gap-4 bg-slate-950/92 p-6 text-center backdrop-blur-md"
-        >
-          <div
-            className="flex h-16 w-16 items-center justify-center rounded-2xl border-2 shadow-xl"
-            style={{ borderColor: bodyHex, backgroundColor: `${bodyHex}22` }}
-          >
-            <Smartphone className="h-8 w-8 rotate-90 text-white" />
-          </div>
-          <h2 className="font-display text-2xl font-extrabold text-white">
-            Tap to Launch {playerLabel}
-          </h2>
-          <p className="max-w-xs font-mono text-xs text-slate-300">
-            Enters <strong className="text-white">Fullscreen Landscape</strong> with E-Robot dual controls (FWD/BWD left · LEFT/RIGHT right).
-          </p>
-          <button
-            type="button"
-            style={{ backgroundColor: bodyHex }}
-            className="inline-flex items-center gap-2 rounded-2xl px-6 py-3 font-display text-sm font-extrabold text-white shadow-xl"
-          >
-            <Maximize2 className="h-4 w-4" />
-            Enter Fullscreen Landscape
-          </button>
-        </div>
-      )}
-
-      {/* Clear Disconnected Overlay — Reconnect Without Reloading Page */}
-      {connState === 'disconnected' && (
-        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3.5 bg-slate-950/92 p-6 text-center backdrop-blur-md">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-400/50 bg-amber-500/15 text-amber-300">
-            <WifiOff className="h-7 w-7" />
-          </div>
-          <h2 className="font-display text-xl font-extrabold text-white sm:text-2xl">
-            You Are Disconnected
-          </h2>
-          <p className="max-w-sm font-mono text-xs text-amber-200">
-            You are not connected to the game anymore. Tap below to connect again — no need to reload the page!
-          </p>
-          <p className="max-w-sm font-mono text-[10px] text-slate-400">{statusMsg}</p>
-          <button
-            type="button"
-            onClick={() => {
-              void requestLandscapeFullscreen();
-              handleConnect();
-            }}
-            className="mt-1 inline-flex cursor-pointer items-center gap-2 rounded-2xl bg-emerald-500 px-6 py-3 font-display text-sm font-extrabold text-slate-950 shadow-xl hover:bg-emerald-400 active:scale-95"
-          >
-            <RefreshCw className="h-4 w-4" />
-            Connect Again
-          </button>
-        </div>
-      )}
-
-      {/* Strict 1-Device-Per-Slot Rejection Overlay */}
-      {connState === 'rejected' && (
-        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-slate-950/95 p-6 text-center">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-red-500/50 bg-red-500/15 text-red-400">
-            <Lock className="h-7 w-7" />
-          </div>
-          <h2 className="font-display text-xl font-extrabold text-white">
-            {playerLabel} ALREADY CONNECTED
-          </h2>
-          <p className="max-w-sm font-mono text-xs text-red-300">{statusMsg}</p>
-          <p className="max-w-sm text-xs text-slate-400">
-            Only 1 phone is allowed per player slot. Ask the arena host to disconnect the current device or scan another player&apos;s QR code.
-          </p>
-        </div>
-      )}
-
       {/* Portrait Hint Strip */}
       {isPortrait && (
         <div className="flex items-center justify-between gap-2 border-b border-amber-400/30 bg-amber-500/15 px-3 py-1.5 text-[11px] text-amber-200">
@@ -496,7 +715,6 @@ export function PhoneControllerPage() {
             <span>FWD</span>
           </div>
 
-          {/* Vertical track guide + draggable circular knob */}
           <div className="pointer-events-none relative flex flex-1 items-center justify-center">
             <div className="h-28 w-1.5 rounded-full bg-slate-800/90" />
             <div
@@ -519,7 +737,6 @@ export function PhoneControllerPage() {
 
         {/* CENTER COLUMN: All Controls, Speed & Action Buttons in the Middle */}
         <div className="col-span-4 flex flex-col justify-between gap-2 rounded-2xl border border-slate-700/80 bg-[#040914] p-2.5 shadow-xl sm:p-3.5">
-          {/* Header Row */}
           <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1.5">
             <div className="flex min-w-0 items-center gap-1.5">
               <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: bodyHex }} />
@@ -527,26 +744,14 @@ export function PhoneControllerPage() {
                 className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/60"
                 style={{ backgroundColor: armHex }}
               />
-              <span className="truncate font-mono text-[10px] font-bold tracking-wider text-white">
-                {playerLabel}
+              <span className="truncate font-mono text-[10px] font-bold uppercase tracking-wider text-white">
+                {displayPlayerName}
               </span>
             </div>
             <div className="flex items-center gap-1">
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold ${
-                  connState === 'connected'
-                    ? 'bg-emerald-500/20 text-emerald-300'
-                    : connState === 'connecting'
-                      ? 'bg-amber-500/20 text-amber-300'
-                      : 'bg-slate-800 text-slate-400'
-                }`}
-              >
-                {connState === 'connected' ? (
-                  <Wifi className="h-2.5 w-2.5" />
-                ) : (
-                  <WifiOff className="h-2.5 w-2.5" />
-                )}
-                {connState === 'connected' ? 'LIVE' : connState === 'connecting' ? 'WAIT' : 'OFF'}
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-300">
+                <Wifi className="h-2.5 w-2.5" />
+                LIVE
               </span>
               <button
                 type="button"
@@ -559,27 +764,10 @@ export function PhoneControllerPage() {
             </div>
           </div>
 
-          {/* Compact Room Code Row */}
-          <div className="flex items-center gap-1.5">
-            <input
-              type="text"
-              value={roomInput}
-              onChange={(e) => setRoomInput(sanitizeRoomCode(e.target.value))}
-              placeholder="ROOM"
-              maxLength={6}
-              className="w-full min-w-0 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-center font-mono text-[11px] font-bold uppercase tracking-widest text-white outline-none focus:border-sky-400"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                void requestLandscapeFullscreen();
-                handleConnect();
-              }}
-              style={{ backgroundColor: bodyHex }}
-              className="shrink-0 rounded-lg px-2.5 py-1 font-mono text-[10px] font-bold text-white"
-            >
-              {connState === 'connected' ? 'OK' : 'GO'}
-            </button>
+          {/* Team & Slot Badge */}
+          <div className="flex items-center justify-between rounded-lg bg-slate-900/90 px-2.5 py-1 font-mono text-[9px] uppercase text-slate-300">
+            <span>{isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel}</span>
+            <span className="font-bold text-sky-300">{selectedSlot.toUpperCase()}</span>
           </div>
 
           {/* 3-Way Speed Selector */}
@@ -608,7 +796,7 @@ export function PhoneControllerPage() {
             </div>
           </div>
 
-          {/* Middle Action Buttons: BOOST + PLAY/PAUSE + KICKOFF */}
+          {/* Middle Action Buttons: BOOST + PAUSE + KICKOFF */}
           <div className="flex flex-col gap-1.5">
             <button
               type="button"
@@ -662,7 +850,6 @@ export function PhoneControllerPage() {
             <span>LEFT</span>
           </div>
 
-          {/* Horizontal track guide + draggable circular knob */}
           <div className="pointer-events-none relative flex flex-1 items-center justify-center">
             <div className="h-1.5 w-28 rounded-full bg-slate-800/90" />
             <div

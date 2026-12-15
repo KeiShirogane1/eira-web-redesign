@@ -56,6 +56,8 @@ export interface RobotState {
   color: RobotColor;
   /** Front C-arm / scoop hand color */
   armColor: RobotColor;
+  /** Optional custom player name shown below robot and in live lobby roster */
+  playerName?: string;
   controller: RobotController;
   role: RobotRole;
   homeX: number;

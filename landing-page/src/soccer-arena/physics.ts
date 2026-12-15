@@ -283,17 +283,22 @@ export function setTargetScore(state: MatchState, target: number | null): void {
   state.targetScore = target;
 }
 
-/** Customize a robot's body and arm colors live by player slot */
+/** Customize a robot's body/arm colors and optional player name live by player slot */
 export function setRobotColors(
   state: MatchState,
   slot: PlayerSlot,
   bodyColor: RobotColor,
   armColor: RobotColor,
+  playerName?: string,
 ): void {
   const robot = state.robots.find((r) => r.slot === slot);
   if (!robot) return;
   robot.color = bodyColor;
   robot.armColor = armColor;
+  if (playerName !== undefined) {
+    const trimmed = playerName.trim().slice(0, 12);
+    robot.playerName = trimmed.length > 0 ? trimmed : undefined;
+  }
 }
 
 /**

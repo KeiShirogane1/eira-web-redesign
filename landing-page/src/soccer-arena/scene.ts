@@ -631,6 +631,9 @@ function createRobotLabelSprite(
 }
 
 function getRobotLabel(robot: RobotState, mode: GameMode): string {
+  if (robot.playerName && robot.playerName.trim().length > 0) {
+    return robot.playerName.trim().toUpperCase().slice(0, 10);
+  }
   if (mode === '1v1-cpu') {
     return robot.slot === 'p1' ? 'P1 · YOU' : 'CPU';
   }

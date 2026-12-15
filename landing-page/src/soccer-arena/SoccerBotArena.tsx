@@ -10,7 +10,6 @@ import {
   Minimize2,
   Pause,
   Play,
-  QrCode,
   RotateCcw,
   RefreshCw,
   Smartphone,
@@ -23,7 +22,7 @@ import QRCode from 'qrcode';
 import { ColorWheelPicker } from './ColorWheelPicker';
 import { MobileJoystick, type JoystickOutput } from './MobileJoystick';
 import {
-  buildControllerUrl,
+  buildRoomJoinUrl,
   createArenaWirelessHost,
   type ArenaWirelessHost,
   type WirelessHostStatus,
@@ -77,6 +76,12 @@ function formatMatchClock(seconds: number): string {
   const mins = Math.floor(s / 60);
   const secs = s % 60;
   return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+function defaultTeamNamesForMode(mode: GameMode): { home: string; away: string } {
+  if (mode === '3v3-cpu') return { home: 'BLUE', away: 'ORANGE' };
+  if (mode === '2p-1v1') return { home: 'P1', away: 'P2' };
+  return { home: 'YOU', away: 'CPU' };
 }
 
 function getSlotsForMode(mode: GameMode): SlotDescriptor[] {
@@ -150,11 +155,13 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const [glbReady, setGlbReady] = useState<boolean | null>(null);
   const [phoneModalOpen, setPhoneModalOpen] = useState(false);
   const [phoneHostStatus, setPhoneHostStatus] = useState<WirelessHostStatus | null>(null);
-  const [activeQrSlot, setActiveQrSlot] = useState<SlotDescriptor | null>(null);
-  const [activeQrDataUrl, setActiveQrDataUrl] = useState<string>('');
-  const [copiedSlot, setCopiedSlot] = useState<PlayerSlot | null>(null);
+  const [roomQrDataUrl, setRoomQrDataUrl] = useState<string>('');
+  const [copiedJoinLink, setCopiedJoinLink] = useState(false);
+  const [teamNames, setTeamNames] = useState<{ home: string; away: string }>(() =>
+    defaultTeamNamesForMode('1v1-cpu'),
+  );
   const [customColors, setCustomColors] = useState<
-    Partial<Record<PlayerSlot, { body: RobotColor; arm: RobotColor }>>
+    Partial<Record<PlayerSlot, { body: RobotColor; arm: RobotColor; name?: string }>>
   >({});
   const [activeColorWheel, setActiveColorWheel] = useState<{
     slot: PlayerSlot;
@@ -486,9 +493,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
 
   const handleSelectMode = useCallback(
     (mode: GameMode) => {
+      const nextTeams = defaultTeamNamesForMode(mode);
+      setTeamNames(nextTeams);
       setCustomColors({});
       setActiveColorWheel(null);
-      setActiveQrSlot(null);
       setPhoneModalOpen(false);
       setModePicked(true);
       const s = matchRef.current;
@@ -501,6 +509,15 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       setArenaFocused(true);
       syncHudFromState();
       sceneRef.current?.syncState(s, 0.016);
+      phoneHostRef.current?.updateLobbyMeta(mode, nextTeams);
+      if (phoneHostRef.current) {
+        const url = buildRoomJoinUrl(phoneHostRef.current.roomCode, mode);
+        void QRCode.toDataURL(url, {
+          width: 240,
+          margin: 1,
+          color: { dark: '#0f172a', light: '#ffffff' },
+        }).then(setRoomQrDataUrl);
+      }
     },
     [syncHudFromState],
   );
@@ -674,7 +691,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const ensureWirelessHost = useCallback((): ArenaWirelessHost => {
     if (phoneHostRef.current) return phoneHostRef.current;
 
+    const currentMode = matchRef.current.mode;
     const host = createArenaWirelessHost({
+      initialMode: currentMode,
+      initialTeamNames: teamNames,
       onStatus: (status) => {
         setPhoneHostStatus(status);
         (['p1', 'p2', 'p3', 'p4', 'p5', 'p6'] as PlayerSlot[]).forEach((s) => {
@@ -685,8 +705,23 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             remoteSlotsRef.current[s].active = false;
           }
         });
-        // Auto-close single-player QR popup as soon as that player's 1 device connects!
-        setActiveQrSlot((cur) => (cur && status.connectedSlots[cur.slot] ? null : cur));
+      },
+      onProfileChange: (profile) => {
+        setCustomColors((prev) => ({
+          ...prev,
+          [profile.slot]: {
+            body: profile.bodyColor,
+            arm: profile.armColor,
+            name: profile.playerName,
+          },
+        }));
+        setRobotColors(
+          matchRef.current,
+          profile.slot,
+          profile.bodyColor,
+          profile.armColor,
+          profile.playerName,
+        );
       },
       onDrive: (pkt) => {
         remoteSlotsRef.current[pkt.slot] = {
@@ -710,26 +745,53 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       },
     });
     phoneHostRef.current = host;
+
+    const url = buildRoomJoinUrl(host.roomCode, currentMode);
+    void QRCode.toDataURL(url, {
+      width: 240,
+      margin: 1,
+      color: { dark: '#0f172a', light: '#ffffff' },
+    }).then(setRoomQrDataUrl);
+
     return host;
-  }, [handleKickoff, handleTogglePlay]);
+  }, [handleKickoff, handleTogglePlay, teamNames]);
 
   const getEffectiveSlot = useCallback(
-    (desc: SlotDescriptor): SlotDescriptor => {
+    (desc: SlotDescriptor): SlotDescriptor & { playerName?: string } => {
       const ov = customColors[desc.slot];
       if (!ov) return desc;
-      return { ...desc, body: ov.body, arm: ov.arm };
+      return { ...desc, body: ov.body, arm: ov.arm, playerName: ov.name };
     },
     [customColors],
   );
 
   const handleCustomizeColor = useCallback(
     (desc: SlotDescriptor, part: 'body' | 'arm', nextColor: RobotColor) => {
-      const current = customColors[desc.slot] ?? { body: desc.body, arm: desc.arm };
-      const updated = part === 'body' ? { ...current, body: nextColor } : { ...current, arm: nextColor };
+      const current = customColors[desc.slot] ?? { body: desc.body, arm: desc.arm, name: '' };
+      const updated =
+        part === 'body' ? { ...current, body: nextColor } : { ...current, arm: nextColor };
       setCustomColors((prev) => ({ ...prev, [desc.slot]: updated }));
-      setRobotColors(matchRef.current, desc.slot, updated.body, updated.arm);
+      setRobotColors(matchRef.current, desc.slot, updated.body, updated.arm, updated.name);
+      phoneHostRef.current?.updateHostProfile({
+        slot: desc.slot,
+        playerName: updated.name ?? '',
+        bodyColor: updated.body,
+        armColor: updated.arm,
+      });
     },
     [customColors],
+  );
+
+  const handleUpdateTeamName = useCallback(
+    (side: 'home' | 'away', raw: string) => {
+      const cleaned = raw.slice(0, 14);
+      setTeamNames((prev) => {
+        const next = { ...prev, [side]: cleaned };
+        phoneHostRef.current?.updateLobbyMeta(matchRef.current.mode, next);
+        return next;
+      });
+    },
+    [],
   );
 
   const handleChangeTargetScore = useCallback((nextTarget: number | null) => {
@@ -738,7 +800,6 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   }, []);
 
   const handleStartGameFromHub = useCallback(() => {
-    setActiveQrSlot(null);
     setActiveColorWheel(null);
     setPhoneModalOpen(false);
     setTargetScore(matchRef.current, targetScoreState);
@@ -760,39 +821,29 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
 
   useEffect(() => {
     if (phoneModalOpen) {
-      ensureWirelessHost();
-    }
-  }, [phoneModalOpen, ensureWirelessHost]);
-
-  const handleOpenPhoneHub = useCallback(() => {
-    setActiveColorWheel(null);
-    setActiveQrSlot(null);
-    setPhoneModalOpen(true);
-  }, []);
-
-  const handleShowSlotQr = useCallback(
-    (desc: SlotDescriptor) => {
       const host = ensureWirelessHost();
-      if (phoneHostStatus?.connectedSlots[desc.slot]) return;
-      setActiveQrSlot(desc);
-      setActiveQrDataUrl('');
-      const url = buildControllerUrl(host.roomCode, desc.slot, desc.body, desc.arm);
+      host.updateLobbyMeta(matchRef.current.mode, teamNames);
+      const url = buildRoomJoinUrl(host.roomCode, matchRef.current.mode);
       void QRCode.toDataURL(url, {
         width: 240,
         margin: 1,
         color: { dark: '#0f172a', light: '#ffffff' },
-      }).then(setActiveQrDataUrl);
-    },
-    [ensureWirelessHost, phoneHostStatus],
-  );
+      }).then(setRoomQrDataUrl);
+    }
+  }, [phoneModalOpen, ensureWirelessHost, teamNames]);
 
-  const handleCopyPhoneUrl = useCallback((desc: SlotDescriptor) => {
+  const handleOpenPhoneHub = useCallback(() => {
+    setActiveColorWheel(null);
+    setPhoneModalOpen(true);
+  }, []);
+
+  const handleCopyJoinUrl = useCallback(() => {
     const code = phoneHostRef.current?.roomCode;
     if (!code) return;
-    const url = buildControllerUrl(code, desc.slot, desc.body, desc.arm);
+    const url = buildRoomJoinUrl(code, matchRef.current.mode);
     void navigator.clipboard?.writeText(url);
-    setCopiedSlot(desc.slot);
-    window.setTimeout(() => setCopiedSlot((c) => (c === desc.slot ? null : c)), 1600);
+    setCopiedJoinLink(true);
+    window.setTimeout(() => setCopiedJoinLink(false), 1600);
   }, []);
 
   // Main simulation & render loop (only runs while visible)
@@ -1268,7 +1319,8 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 }`}
               />
               <span>
-                {hud.mode === '3v3-cpu' ? 'BLUE' : hud.mode === '2p-1v1' ? 'P1' : 'YOU'}
+                {teamNames.home.trim() ||
+                  (hud.mode === '3v3-cpu' ? 'BLUE' : hud.mode === '2p-1v1' ? 'P1' : 'YOU')}
               </span>
               <span className="ml-0.5 text-base sm:text-xl">{hud.scoreHome}</span>
             </div>
@@ -1296,7 +1348,8 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             >
               <span className="mr-0.5 text-base sm:text-xl">{hud.scoreAway}</span>
               <span>
-                {hud.mode === '3v3-cpu' ? 'ORANGE' : hud.mode === '2p-1v1' ? 'P2' : 'CPU'}
+                {teamNames.away.trim() ||
+                  (hud.mode === '3v3-cpu' ? 'ORANGE' : hud.mode === '2p-1v1' ? 'P2' : 'CPU')}
               </span>
               <span
                 className={`h-2.5 w-2.5 rounded-full sm:h-3 sm:w-3 ${
@@ -1578,17 +1631,9 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 }`}
               >
                 GOAL! ·{' '}
-                {hud.mode === '3v3-cpu'
-                  ? hud.lastScorer === 'home'
-                    ? 'BLUE TEAM SCORES!'
-                    : 'ORANGE TEAM SCORES!'
-                  : hud.mode === '2p-1v1'
-                    ? hud.lastScorer === 'home'
-                      ? 'P1 ORANGE SCORES!'
-                      : 'P2 BLUE SCORES!'
-                    : hud.lastScorer === 'home'
-                      ? 'YOU SCORED!'
-                      : 'CPU SCORES!'}
+                {hud.lastScorer === 'home'
+                  ? `${teamNames.home.trim() || (hud.mode === '3v3-cpu' ? 'BLUE TEAM' : hud.mode === '2p-1v1' ? 'P1 ORANGE' : 'YOU')} SCORES!`
+                  : `${teamNames.away.trim() || (hud.mode === '3v3-cpu' ? 'ORANGE TEAM' : hud.mode === '2p-1v1' ? 'P2 BLUE' : 'CPU')} SCORES!`}
               </div>
             </div>
           )}
@@ -1606,27 +1651,21 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 <h3 className="font-display text-2xl font-extrabold tracking-tight sm:text-3xl">
                   {hud.scoreHome === hud.scoreAway
                     ? "IT'S A DRAW!"
-                    : hud.mode === '3v3-cpu'
-                      ? hud.scoreHome > hud.scoreAway
-                        ? 'BLUE TEAM WINS!'
-                        : 'ORANGE TEAM WINS!'
-                      : hud.mode === '2p-1v1'
-                        ? hud.scoreHome > hud.scoreAway
-                          ? 'PLAYER 1 ORANGE WINS!'
-                          : 'PLAYER 2 BLUE WINS!'
-                        : hud.scoreHome > hud.scoreAway
-                          ? 'YOU WIN!'
-                          : 'CPU WINS!'}
+                    : hud.scoreHome > hud.scoreAway
+                      ? `${teamNames.home.trim() || (hud.mode === '3v3-cpu' ? 'BLUE TEAM' : hud.mode === '2p-1v1' ? 'PLAYER 1 ORANGE' : 'YOU')} WINS!`
+                      : `${teamNames.away.trim() || (hud.mode === '3v3-cpu' ? 'ORANGE TEAM' : hud.mode === '2p-1v1' ? 'PLAYER 2 BLUE' : 'CPU')} WINS!`}
                 </h3>
                 <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/5 px-5 py-2.5 font-mono text-lg font-extrabold">
                   <span className={hud.mode === '3v3-cpu' ? 'text-sky-400' : 'text-[#F05A1A]'}>
-                    {hud.mode === '3v3-cpu' ? 'BLUE' : hud.mode === '2p-1v1' ? 'P1' : 'YOU'}{' '}
+                    {teamNames.home.trim() ||
+                      (hud.mode === '3v3-cpu' ? 'BLUE' : hud.mode === '2p-1v1' ? 'P1' : 'YOU')}{' '}
                     {hud.scoreHome}
                   </span>
                   <span className="opacity-40">:</span>
                   <span className={hud.mode === '3v3-cpu' ? 'text-[#F05A1A]' : 'text-sky-400'}>
                     {hud.scoreAway}{' '}
-                    {hud.mode === '3v3-cpu' ? 'ORANGE' : hud.mode === '2p-1v1' ? 'P2' : 'CPU'}
+                    {teamNames.away.trim() ||
+                      (hud.mode === '3v3-cpu' ? 'ORANGE' : hud.mode === '2p-1v1' ? 'P2' : 'CPU')}
                   </span>
                 </div>
                 <p className="text-xs text-slate-400">
@@ -1671,22 +1710,21 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             </div>
           )}
 
-          {/* Connect Controller Modal (Per-Player QR Popup + Strict 1-Device-Per-Slot Lock) */}
+          {/* ONE BIG QR + Editable Team Names + Live Connected Players Lobby Modal */}
           {phoneModalOpen && (
             <div
               onClick={(e) => e.stopPropagation()}
               className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md"
             >
-              <div className="relative max-h-full w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5">
+              <div className="relative max-h-full w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5">
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveQrSlot(null);
                     setActiveColorWheel(null);
                     setPhoneModalOpen(false);
                   }}
                   aria-label="Close Connect Controller Hub"
-                  className="absolute right-3 top-3 rounded-lg border border-slate-700 p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  className="absolute right-3 top-3 cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -1694,11 +1732,11 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 <div className="flex flex-wrap items-center gap-2 pr-8">
                   <Smartphone className="h-5 w-5 text-[#F05A1A]" />
                   <h3 className="font-display text-base font-bold sm:text-lg">
-                    Connect Phone Controllers ({hud.mode === '3v3-cpu' ? '3v3 Arena' : hud.mode === '2p-1v1' ? '2P 1v1' : '1v1 CPU'})
+                    Scan QR to Join ({hud.mode === '3v3-cpu' ? '3v3 Arena' : hud.mode === '2p-1v1' ? '2P 1v1' : '1v1 CPU'})
                   </h3>
                   {phoneHostStatus && (
                     <span
-                      className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
+                      className={`rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold ${
                         phoneHostStatus.hostReady
                           ? 'bg-emerald-500/20 text-emerald-300'
                           : 'bg-amber-500/20 text-amber-300'
@@ -1711,8 +1749,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 </div>
 
                 <p className="mt-1 text-xs text-slate-400">
-                  Click <strong className="text-white">Connect Player</strong> to pop up that robot&apos;s QR code.{' '}
-                  <span className="text-amber-300">Strictly 1 device per player</span> — extra devices are automatically blocked.
+                  Everyone scans this <strong className="text-white">one QR code</strong>, then picks their player slot, name, and robot colors on their phone (<span className="text-amber-300">1 device per slot</span>).
                 </p>
 
                 {phoneHostStatus?.error && (
@@ -1721,171 +1758,168 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                   </p>
                 )}
 
-                {/* Focused Single-Player QR Popup View */}
-                {activeQrSlot ? (
-                  <div className="mt-4 flex flex-col items-center rounded-2xl border border-slate-700 bg-slate-950/80 p-4 text-center">
-                    <div className="flex items-center gap-2 font-mono text-xs font-bold">
-                      <span className="text-white">{activeQrSlot.label}</span>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] uppercase text-slate-200">
-                        <span
-                          className="h-2 w-2 rounded-full"
-                          style={{ backgroundColor: resolveRobotHex(activeQrSlot.body) }}
-                        />
-                        body
-                      </span>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] uppercase text-slate-200">
-                        <span
-                          className="h-2 w-2 rounded-full"
-                          style={{ backgroundColor: resolveRobotHex(activeQrSlot.arm) }}
-                        />
-                        arm
-                      </span>
-                    </div>
-
-                    {activeQrDataUrl ? (
+                <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-12">
+                  {/* LEFT COLUMN: ONE BIG QR CODE + EDITABLE TEAM NAMES */}
+                  <div className="flex flex-col items-center gap-3 rounded-2xl border border-slate-700/80 bg-slate-950/80 p-4 md:col-span-5">
+                    {roomQrDataUrl ? (
                       <img
-                        src={activeQrDataUrl}
-                        alt={`QR Code for ${activeQrSlot.label}`}
-                        className="my-3 h-44 w-44 rounded-xl bg-white p-2 shadow-xl"
+                        src={roomQrDataUrl}
+                        alt="Scan to join Erovoutika Soccer Arena"
+                        className="h-48 w-48 rounded-2xl bg-white p-2.5 shadow-xl"
                       />
                     ) : (
-                      <div className="my-3 h-44 w-44 animate-pulse rounded-xl bg-slate-800" />
+                      <div className="h-48 w-48 animate-pulse rounded-2xl bg-slate-800" />
                     )}
 
-                    <p className="font-mono text-[11px] text-amber-300">
-                      Scan with 1 phone to open Landscape Controller (auto-locks on connect)
-                    </p>
+                    <button
+                      type="button"
+                      onClick={handleCopyJoinUrl}
+                      className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/15 py-2 font-mono text-xs font-semibold text-sky-300 hover:bg-sky-500/25"
+                    >
+                      {copiedJoinLink ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      {copiedJoinLink ? 'Copied Join Link!' : 'Copy Join Link'}
+                    </button>
 
-                    <div className="mt-3 flex flex-wrap justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleCopyPhoneUrl(activeQrSlot)}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 font-mono text-xs font-semibold text-sky-300 hover:bg-sky-500/25"
-                      >
-                        {copiedSlot === activeQrSlot.slot ? (
-                          <Check className="h-3.5 w-3.5" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        {copiedSlot === activeQrSlot.slot ? 'Copied Link!' : 'Copy Phone Link'}
-                      </button>
+                    {/* Editable Team Names */}
+                    <div className="grid w-full grid-cols-2 gap-2 border-t border-slate-800 pt-3">
+                      <div className="flex flex-col gap-1">
+                        <label className="font-mono text-[9px] font-bold uppercase text-sky-400">
+                          Left Team Name
+                        </label>
+                        <input
+                          type="text"
+                          value={teamNames.home}
+                          onChange={(e) => handleUpdateTeamName('home', e.target.value)}
+                          placeholder="BLUE"
+                          maxLength={14}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-xs font-bold uppercase text-white outline-none focus:border-sky-400"
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <label className="font-mono text-[9px] font-bold uppercase text-[#F05A1A]">
+                          Right Team Name
+                        </label>
+                        <input
+                          type="text"
+                          value={teamNames.away}
+                          onChange={(e) => handleUpdateTeamName('away', e.target.value)}
+                          placeholder="ORANGE"
+                          maxLength={14}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-xs font-bold uppercase text-white outline-none focus:border-[#F05A1A]"
+                        />
+                      </div>
                     </div>
                   </div>
-                ) : (
-                  /* Per-Player Slot Cards for Current Mode with Body & Arm Color Pickers */
-                  <div
-                    className={`mt-4 grid items-start gap-2.5 ${
-                      hud.mode === '1v1-cpu'
-                        ? 'grid-cols-1'
-                        : 'grid-cols-1 sm:grid-cols-2'
-                    }`}
-                  >
-                    {getSlotsForMode(hud.mode).map((rawDesc) => {
-                      const desc = getEffectiveSlot(rawDesc);
-                      const isConnected = Boolean(phoneHostStatus?.connectedSlots[desc.slot]);
-                      return (
-                        <div
-                          key={desc.slot}
-                          className={`flex flex-col gap-2.5 rounded-xl border p-3 ${
-                            isConnected
-                              ? 'border-emerald-500/50 bg-emerald-500/10'
-                              : 'border-slate-700/80 bg-slate-950/70'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                <span className="font-display text-sm font-bold text-white">
-                                  {desc.label}
+
+                  {/* RIGHT COLUMN: LIVE ROSTER OF PLAYERS (UPDATES IN REAL TIME AS PHONES JOIN & EDIT) */}
+                  <div className="flex flex-col gap-2 md:col-span-7">
+                    <div className="flex items-center justify-between font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      <span>Live Player Roster</span>
+                      <span className="text-emerald-300">
+                        {
+                          getSlotsForMode(hud.mode).filter(
+                            (d) => phoneHostStatus?.connectedSlots[d.slot],
+                          ).length
+                        }{' '}
+                        / {getSlotsForMode(hud.mode).length} Connected
+                      </span>
+                    </div>
+
+                    <div className="grid items-start gap-2">
+                      {getSlotsForMode(hud.mode).map((rawDesc) => {
+                        const desc = getEffectiveSlot(rawDesc);
+                        const isConnected = Boolean(phoneHostStatus?.connectedSlots[desc.slot]);
+                        const isHome =
+                          hud.mode === '3v3-cpu'
+                            ? desc.slot === 'p1' || desc.slot === 'p2' || desc.slot === 'p3'
+                            : desc.slot === 'p1';
+                        const liveTeam = isHome
+                          ? teamNames.home.trim() || desc.teamLabel
+                          : teamNames.away.trim() || desc.teamLabel;
+
+                        return (
+                          <div
+                            key={desc.slot}
+                            className={`flex flex-col gap-2 rounded-xl border p-2.5 ${
+                              isConnected
+                                ? 'border-emerald-500/50 bg-emerald-500/10'
+                                : 'border-slate-700/80 bg-slate-950/70'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-300">
+                                  {desc.slot.toUpperCase()}
                                 </span>
-                                <span className="font-mono text-[10px] text-slate-400">
-                                  {desc.teamLabel}
+                                <span className="truncate font-display text-sm font-bold text-white">
+                                  {desc.playerName ? desc.playerName : desc.label}
+                                </span>
+                                <span className="truncate font-mono text-[10px] uppercase text-slate-400">
+                                  · {liveTeam}
                                 </span>
                               </div>
-                            </div>
 
-                            {isConnected ? (
                               <div className="flex shrink-0 items-center gap-1.5">
-                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
-                                  <Lock className="h-2.5 w-2.5" />
-                                  1/1
-                                </span>
+                                {/* Quick Body / Arm Color Dots (clickable on host too) */}
                                 <button
                                   type="button"
-                                  onClick={() => phoneHostRef.current?.disconnectSlot(desc.slot)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-red-400/40 bg-red-500/15 px-2 py-1 font-mono text-[10px] font-semibold text-red-300 hover:bg-red-500/25"
-                                >
-                                  <Unplug className="h-3 w-3" />
-                                  Kick
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleShowSlotQr(desc)}
-                                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#F05A1A] px-3 py-1.5 font-mono text-[11px] font-bold text-white shadow hover:bg-[#ff6a2b]"
-                              >
-                                <QrCode className="h-3.5 w-3.5" />
-                                Connect {desc.label}
-                              </button>
-                            )}
-                          </div>
-
-                          {/* Circular Color Wheel Pickers for Body & Arm */}
-                          <div className="flex flex-col gap-2 border-t border-slate-800/90 pt-2 font-mono text-[10px] uppercase text-slate-300">
-                            <div className="grid grid-cols-2 gap-2">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setActiveColorWheel((cur) =>
-                                    cur && cur.slot === desc.slot && cur.part === 'body'
-                                      ? null
-                                      : { slot: desc.slot, part: 'body' },
-                                  )
-                                }
-                                className={`flex cursor-pointer items-center justify-between rounded-lg border px-2 py-1.5 transition-colors ${
-                                  activeColorWheel?.slot === desc.slot &&
-                                  activeColorWheel.part === 'body'
-                                    ? 'border-white/70 bg-slate-800'
-                                    : 'border-slate-700/80 bg-slate-900/70 hover:border-slate-500'
-                                }`}
-                              >
-                                <span>Body</span>
-                                <span
-                                  className="h-4 w-4 rounded-full border border-white/70 shadow-sm"
+                                  title="Edit Body Color"
+                                  onClick={() =>
+                                    setActiveColorWheel((cur) =>
+                                      cur && cur.slot === desc.slot && cur.part === 'body'
+                                        ? null
+                                        : { slot: desc.slot, part: 'body' },
+                                    )
+                                  }
+                                  className="h-4 w-4 cursor-pointer rounded-full border border-white/70"
                                   style={{ backgroundColor: resolveRobotHex(desc.body) }}
                                 />
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setActiveColorWheel((cur) =>
-                                    cur && cur.slot === desc.slot && cur.part === 'arm'
-                                      ? null
-                                      : { slot: desc.slot, part: 'arm' },
-                                  )
-                                }
-                                className={`flex cursor-pointer items-center justify-between rounded-lg border px-2 py-1.5 transition-colors ${
-                                  activeColorWheel?.slot === desc.slot &&
-                                  activeColorWheel.part === 'arm'
-                                    ? 'border-white/70 bg-slate-800'
-                                    : 'border-slate-700/80 bg-slate-900/70 hover:border-slate-500'
-                                }`}
-                              >
-                                <span>Arm</span>
-                                <span
-                                  className="h-4 w-4 rounded-full border border-white/70 shadow-sm"
+                                <button
+                                  type="button"
+                                  title="Edit Arm Color"
+                                  onClick={() =>
+                                    setActiveColorWheel((cur) =>
+                                      cur && cur.slot === desc.slot && cur.part === 'arm'
+                                        ? null
+                                        : { slot: desc.slot, part: 'arm' },
+                                    )
+                                  }
+                                  className="h-4 w-4 cursor-pointer rounded-full border-2 border-dashed border-white/70"
                                   style={{ backgroundColor: resolveRobotHex(desc.arm) }}
                                 />
-                              </button>
+
+                                {isConnected ? (
+                                  <>
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                                      <Lock className="h-2.5 w-2.5" />
+                                      LIVE
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => phoneHostRef.current?.disconnectSlot(desc.slot)}
+                                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-red-400/40 bg-red-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-red-300 hover:bg-red-500/25"
+                                    >
+                                      <Unplug className="h-3 w-3" />
+                                      Kick
+                                    </button>
+                                  </>
+                                ) : (
+                                  <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                                    CPU / Open
+                                  </span>
+                                )}
+                              </div>
                             </div>
 
                             {activeColorWheel?.slot === desc.slot && (
                               <div className="flex flex-col items-center rounded-xl border border-slate-700 bg-slate-900/95 p-3">
-                                <div className="mb-2 flex w-full items-center justify-between text-[10px] font-bold text-slate-200">
+                                <div className="mb-2 flex w-full items-center justify-between font-mono text-[10px] font-bold uppercase text-slate-200">
                                   <span>
-                                    Pick {desc.label}{' '}
+                                    Pick {desc.playerName || desc.label}{' '}
                                     {activeColorWheel.part === 'body' ? 'Body' : 'Arm'} Color
                                   </span>
                                   <button
@@ -1907,23 +1941,31 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                               </div>
                             )}
                           </div>
-                        </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {WIN_RULE_OPTIONS.map((opt) => {
+                      const active = targetScoreState === opt.target;
+                      return (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onClick={() => handleChangeTargetScore(opt.target)}
+                          className={`cursor-pointer rounded-lg border px-2.5 py-1 font-mono text-[10px] font-bold transition-colors ${
+                            active
+                              ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                              : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
                       );
                     })}
-                  </div>
-                )}
-
-                <div className="mt-4 flex items-center justify-between gap-2">
-                  <div>
-                    {activeQrSlot && (
-                      <button
-                        type="button"
-                        onClick={() => setActiveQrSlot(null)}
-                        className="cursor-pointer rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 font-mono text-xs font-semibold text-slate-200 hover:bg-slate-700"
-                      >
-                        ← Back to Players
-                      </button>
-                    )}
                   </div>
                   <button
                     type="button"
