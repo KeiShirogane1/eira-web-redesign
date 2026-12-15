@@ -185,14 +185,24 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const joystickRef = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
   const joystickP2Ref = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
   const remoteSlotsRef = useRef<
-    Record<PlayerSlot, { throttle: number; turn: number; speedLevel: number; active: boolean; connected: boolean }>
+    Record<
+      PlayerSlot,
+      {
+        throttle: number;
+        turn: number;
+        speedLevel: number;
+        active: boolean;
+        connected: boolean;
+        controlMode: 'arcade' | 'car';
+      }
+    >
   >({
-    p1: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false },
-    p2: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false },
-    p3: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false },
-    p4: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false },
-    p5: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false },
-    p6: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false },
+    p1: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
+    p2: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
+    p3: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
+    p4: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
+    p5: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
+    p6: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
   });
   const phoneHostRef = useRef<ArenaWirelessHost | null>(null);
   const smoothInputRef = useRef<{ throttle: number; turn: number }>({ throttle: 0, turn: 0 });
@@ -738,6 +748,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           speedLevel: pkt.speedLevel,
           active: pkt.active,
           connected: true,
+          controlMode: pkt.controlMode === 'arcade' ? 'arcade' : 'car',
         };
         if (pkt.slot === 'p1' && pkt.speedLevel <= 9) {
           setSpeedLevel(pkt.speedLevel);
@@ -1005,12 +1016,17 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             : remoteSlotsRef.current.p2.connected
               ? remoteSlotsRef.current.p2.speedLevel
               : speedLevelRef.current,
-          controlMode: (remoteSlotsRef.current.p2.active ? 'car' : resolvedKbMode) as 'arcade' | 'car',
+          controlMode: (remoteSlotsRef.current.p2.active
+            ? cameraModeRef.current === 'chase'
+              ? 'car'
+              : remoteSlotsRef.current.p2.controlMode
+            : resolvedKbMode) as 'arcade' | 'car',
         };
       }
 
       // Build remote phone inputs map for all connected 3v3 / 1v1 slots (p1..p6)
-      // E-Robot Split Phone Controller / Joystick always steers in intuitive car/tank mode
+      // Phone Joystick uses 360-degree screen-aligned 'arcade' in Overhead view (works identically for Left & Right teams!),
+      // while E-Robot dual-pad / Keyboard / Chase camera use 'car' steering.
       const remoteInputs: Partial<Record<PlayerSlot, DriveInput>> = {};
       (['p1', 'p2', 'p3', 'p4', 'p5', 'p6'] as PlayerSlot[]).forEach((slotKey) => {
         const rs = remoteSlotsRef.current[slotKey];
@@ -1021,7 +1037,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             throttle: rs.throttle,
             turn: rs.turn,
             speedLevel: rs.speedLevel,
-            controlMode: 'car',
+            controlMode: cameraModeRef.current === 'chase' ? 'car' : rs.controlMode,
           };
         }
       });
@@ -1066,7 +1082,11 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             : p1Boost
               ? BOOST_SPEED_LEVEL
               : speedLevelRef.current,
-          controlMode: remoteSlotsRef.current.p1.active ? 'car' : resolvedKbMode,
+          controlMode: remoteSlotsRef.current.p1.active
+            ? cameraModeRef.current === 'chase'
+              ? 'car'
+              : remoteSlotsRef.current.p1.controlMode
+            : resolvedKbMode,
         },
         p2Input,
         dt,

@@ -1,5 +1,5 @@
 import Peer, { type DataConnection } from 'peerjs';
-import type { GameMode, MatchPhase, PlayerSlot, RobotColor } from './types';
+import type { ControlMode, GameMode, MatchPhase, PlayerSlot, RobotColor } from './types';
 
 export type { PlayerSlot };
 export type ControllerAction = 'pause' | 'camera' | 'start';
@@ -50,6 +50,7 @@ export interface ControllerDrivePacket {
   turn: number;
   speedLevel: number;
   active: boolean;
+  controlMode?: ControlMode;
 }
 
 export interface ControllerActionPacket {
@@ -112,7 +113,13 @@ export interface PhoneControllerClient {
   joinSlot(profile: PlayerProfile): void;
   updateProfile(profile: PlayerProfile): void;
   setReady(ready: boolean): void;
-  sendDrive(throttle: number, turn: number, speedLevel: number, active: boolean): void;
+  sendDrive(
+    throttle: number,
+    turn: number,
+    speedLevel: number,
+    active: boolean,
+    controlMode?: ControlMode,
+  ): void;
   sendAction(action: ControllerAction): void;
   disconnect(): void;
 }
@@ -704,7 +711,7 @@ export function connectPhoneController(options: {
         } satisfies ControllerReadyPacket);
       }
     },
-    sendDrive(throttle, turn, speedLevel, active) {
+    sendDrive(throttle, turn, speedLevel, active, controlMode) {
       if (conn && conn.open && joinedSlot) {
         conn.send({
           kind: 'drive',
@@ -713,6 +720,7 @@ export function connectPhoneController(options: {
           turn,
           speedLevel,
           active,
+          controlMode,
         } satisfies ControllerDrivePacket);
       }
     },

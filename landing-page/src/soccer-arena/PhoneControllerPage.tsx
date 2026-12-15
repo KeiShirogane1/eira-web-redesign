@@ -135,6 +135,9 @@ export function PhoneControllerPage() {
   invertSteerRef.current = invertSteer;
   const hapticsRef = useRef(hapticsEnabled);
   hapticsRef.current = hapticsEnabled;
+  const controlStyleRef = useRef<ControlStyle>(controlStyle);
+  controlStyleRef.current = controlStyle;
+  const activeModeRef = useRef<GameMode>(initial.current.mode);
 
   const profileRef = useRef({
     slot: selectedSlot,
@@ -175,6 +178,7 @@ export function PhoneControllerPage() {
   effectiveSpeedRef.current = effectiveSpeedLevel;
 
   const activeMode: GameMode = lobby?.mode ?? initial.current.mode;
+  activeModeRef.current = activeMode;
   const matchPhase = lobby?.matchPhase ?? 'READY';
   const homeTeamLabel =
     lobby?.teamNames.home || (activeMode === '3v3-cpu' ? 'BLUE TEAM' : 'ORANGE');
@@ -284,25 +288,43 @@ export function PhoneControllerPage() {
       lastSendAtRef.current = now;
       const d = driveRef.current;
       const boosting = boostHeldRef.current;
-      // While HOLD BOOST is pressed, keep boosting continuously (drives forward at turbo speed even if throttle pad isn't touched!)
-      const outThrottle =
-        boosting && Math.abs(d.throttle) < 0.05 && !d.leftHeld && !d.joyHeld ? 1 : d.throttle;
+      const isJoystick = controlStyleRef.current === 'joystick';
+      const driveControlMode = isJoystick ? 'arcade' : 'car';
+
+      let outThrottle = d.throttle;
+      let outTurn = d.turn;
+
+      // While HOLD BOOST is pressed without touching the stick, boost forward toward opponent goal!
+      if (boosting && Math.abs(d.throttle) < 0.05 && Math.abs(d.turn) < 0.05 && !d.leftHeld && !d.joyHeld) {
+        if (isJoystick) {
+          // Arcade mode: Left-side team attacks right (+X => turn = -1), Right-side team attacks left (-X => turn = +1)
+          const homeSide = isHomeSlot(profileRef.current.slot, activeModeRef.current);
+          outThrottle = 0;
+          outTurn = homeSide ? -1 : 1;
+        } else {
+          outThrottle = 1;
+        }
+      }
+
       const active =
         boosting ||
         d.leftHeld ||
         d.rightHeld ||
         d.joyHeld ||
         Math.abs(outThrottle) > 0 ||
-        Math.abs(d.turn) > 0;
-      const scaledTurn = Math.max(
-        -1,
-        Math.min(1, d.turn * steerSensitivityRef.current * (invertSteerRef.current ? -1 : 1)),
-      );
+        Math.abs(outTurn) > 0;
+      const scaledTurn = isJoystick
+        ? Math.max(-1, Math.min(1, outTurn))
+        : Math.max(
+            -1,
+            Math.min(1, outTurn * steerSensitivityRef.current * (invertSteerRef.current ? -1 : 1)),
+          );
       clientRef.current?.sendDrive(
         outThrottle,
         Number(scaledTurn.toFixed(3)),
         effectiveSpeedRef.current,
         active,
+        driveControlMode,
       );
     }
   }, []);
@@ -1446,10 +1468,10 @@ export function PhoneControllerPage() {
           >
             {/* Outer Joystick Ring */}
             <div className="pointer-events-none relative flex h-44 w-44 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60 sm:h-52 sm:w-52">
-              <span className="absolute top-2 font-mono text-[9px] font-bold text-slate-500">FWD</span>
-              <span className="absolute bottom-2 font-mono text-[9px] font-bold text-slate-500">BWD</span>
-              <span className="absolute left-2.5 font-mono text-[9px] font-bold text-slate-500">L</span>
-              <span className="absolute right-2.5 font-mono text-[9px] font-bold text-slate-500">R</span>
+              <span className="absolute top-2 font-mono text-[10px] font-bold text-slate-400">▲</span>
+              <span className="absolute bottom-2 font-mono text-[10px] font-bold text-slate-400">▼</span>
+              <span className="absolute left-2.5 font-mono text-[10px] font-bold text-slate-400">◀</span>
+              <span className="absolute right-2.5 font-mono text-[10px] font-bold text-slate-400">▶</span>
 
               {/* Movable Thumb Knob */}
               <div
