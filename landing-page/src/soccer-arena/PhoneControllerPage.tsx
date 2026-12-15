@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ChevronUp,
   Gamepad2,
+  Keyboard,
   Lock,
   Maximize2,
   Minimize2,
@@ -37,7 +38,7 @@ import {
 
 type ConnState = 'idle' | 'connecting' | 'lobby' | 'connected' | 'disconnected';
 type SetupStep = 'profile' | 'controller';
-type ControlStyle = 'erovoutika' | 'joystick';
+type ControlStyle = 'erovoutika' | 'joystick' | 'keyboard';
 type SpeedPreset = 'low' | 'med' | 'high';
 
 const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
@@ -90,8 +91,15 @@ export function PhoneControllerPage() {
   const [armColor, setArmColor] = useState<RobotColor>('#F05A1A');
   const [activeWheel, setActiveWheel] = useState<'body' | 'arm' | null>(null);
 
-  // Controller choice & settings
-  const [controlStyle, setControlStyle] = useState<ControlStyle>('erovoutika');
+  // Controller choice & settings (auto-default to keyboard on desktop non-touch screens)
+  const [controlStyle, setControlStyle] = useState<ControlStyle>(() => {
+    if (typeof window !== 'undefined' && !window.matchMedia('(pointer: coarse)').matches && window.innerWidth >= 900) {
+      return 'keyboard';
+    }
+    return 'erovoutika';
+  });
+  const [pressedKeys, setPressedKeys] = useState<Record<string, boolean>>({});
+  const pressedKeysRef = useRef<Set<string>>(new Set());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [steerSensitivity, setSteerSensitivity] = useState<number>(1.0);
   const [invertSteer, setInvertSteer] = useState<boolean>(false);
@@ -443,19 +451,126 @@ export function PhoneControllerPage() {
     });
   };
 
-  const handleToggleReady = () => {
-    if (connState !== 'connected') return;
-    const next = !isReady;
-    setIsReady(next);
-    pulseVibrate(next ? 35 : 15);
-    clientRef.current?.setReady(next);
-  };
+  const handleToggleReady = useCallback(() => {
+    if (connStateRef.current !== 'connected') return;
+    setIsReady((prev) => {
+      const next = !prev;
+      pulseVibrate(next ? 35 : 15);
+      clientRef.current?.setReady(next);
+      return next;
+    });
+  }, [pulseVibrate]);
 
-  const sendAction = (action: ControllerAction) => {
+  const sendAction = useCallback(
+    (action: ControllerAction) => {
+      if (connStateRef.current !== 'connected') return;
+      pulseVibrate(20);
+      clientRef.current?.sendAction(action);
+    },
+    [pulseVibrate],
+  );
+
+  // PC / Laptop Keyboard controls when connected in 'keyboard' mode (also works anytime while not typing in an input!)
+  useEffect(() => {
     if (connState !== 'connected') return;
-    pulseVibrate(20);
-    clientRef.current?.sendAction(action);
-  };
+
+    const DRIVE_KEYS = new Set([
+      'KeyW',
+      'KeyA',
+      'KeyS',
+      'KeyD',
+      'ArrowUp',
+      'ArrowDown',
+      'ArrowLeft',
+      'ArrowRight',
+      'ShiftLeft',
+      'ShiftRight',
+    ]);
+
+    const syncKeyboardDrive = (force = false) => {
+      const k = pressedKeysRef.current;
+      let throttle = 0;
+      let turn = 0;
+      if (k.has('KeyW') || k.has('ArrowUp')) throttle += 1;
+      if (k.has('KeyS') || k.has('ArrowDown')) throttle -= 1;
+      if (k.has('KeyA') || k.has('ArrowLeft')) turn += 1;
+      if (k.has('KeyD') || k.has('ArrowRight')) turn -= 1;
+
+      const shiftBoost = k.has('ShiftLeft') || k.has('ShiftRight');
+      setBoostHeld(shiftBoost);
+
+      const kbActive = throttle !== 0 || turn !== 0;
+      driveRef.current.throttle = throttle;
+      driveRef.current.turn = turn;
+      driveRef.current.joyHeld = kbActive;
+      emitDrive(force);
+    };
+
+    const isInputTarget = (t: EventTarget | null) => {
+      if (!(t instanceof HTMLElement)) return false;
+      const tag = t.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isInputTarget(e.target) || settingsOpen) return;
+      if (e.code === 'Digit1') {
+        setSpeedPreset('low');
+        return;
+      }
+      if (e.code === 'Digit2') {
+        setSpeedPreset('med');
+        return;
+      }
+      if (e.code === 'Digit3') {
+        setSpeedPreset('high');
+        return;
+      }
+      if (e.code === 'KeyR' && matchPhase === 'READY') {
+        e.preventDefault();
+        handleToggleReady();
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        sendAction('pause');
+        return;
+      }
+      if (DRIVE_KEYS.has(e.code)) {
+        e.preventDefault();
+        if (!pressedKeysRef.current.has(e.code)) {
+          pressedKeysRef.current.add(e.code);
+          setPressedKeys((prev) => ({ ...prev, [e.code]: true }));
+          syncKeyboardDrive(true);
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (DRIVE_KEYS.has(e.code)) {
+        pressedKeysRef.current.delete(e.code);
+        setPressedKeys((prev) => ({ ...prev, [e.code]: false }));
+        syncKeyboardDrive(true);
+      }
+    };
+
+    const onBlur = () => {
+      if (pressedKeysRef.current.size > 0) {
+        pressedKeysRef.current.clear();
+        setPressedKeys({});
+        syncKeyboardDrive(true);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [connState, emitDrive, handleToggleReady, matchPhase, sendAction, settingsOpen]);
 
   // --- EROVOUTIKA DUAL-PAD HANDLERS ---
   const updateLeftThrottle = (clientY: number, force = false) => {
@@ -970,6 +1085,33 @@ export function PhoneControllerPage() {
                     </p>
                   </div>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setControlStyle('keyboard')}
+                  className={`flex cursor-pointer items-center gap-3 rounded-2xl border-2 p-3.5 text-left transition-all ${
+                    controlStyle === 'keyboard'
+                      ? 'border-emerald-400 bg-emerald-500/15 shadow-lg'
+                      : 'border-slate-700 bg-slate-950/80 hover:border-slate-500'
+                  }`}
+                >
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-emerald-400">
+                    <Keyboard className="h-6 w-6" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-display text-sm font-extrabold text-white">
+                        Keyboard (PC / Laptop)
+                      </span>
+                      {controlStyle === 'keyboard' && (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      Drive with WASD or Arrow Keys · Shift Boost · 1/2/3 Speed · R Ready · Space Pause
+                    </p>
+                  </div>
+                </button>
               </div>
 
               <p className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-center font-mono text-[10px] text-sky-200">
@@ -1222,7 +1364,7 @@ export function PhoneControllerPage() {
             </div>
           </div>
         </div>
-      ) : (
+      ) : controlStyle === 'joystick' ? (
         /* 360° JOYSTICK CONTROLLER: Large Analog Stick Left + Controls Right */
         <div className="grid min-h-0 flex-1 grid-cols-12 gap-3 p-3 sm:gap-4 sm:p-4">
           {/* LEFT 6 COLS: 360° Analog Joystick */}
@@ -1252,6 +1394,97 @@ export function PhoneControllerPage() {
               >
                 <Gamepad2 className="h-7 w-7 opacity-90" />
               </div>
+            </div>
+          </div>
+
+          {renderMiddleControls(true)}
+        </div>
+      ) : (
+        /* PC / LAPTOP KEYBOARD CONTROLLER: Live Keycap Telemetry + Center Controls */
+        <div className="grid min-h-0 flex-1 grid-cols-12 gap-3 p-3 sm:gap-4 sm:p-4">
+          <div className="col-span-6 flex flex-col items-center justify-center gap-4 rounded-[2rem] border-2 border-slate-700/80 bg-slate-900/80 p-4 shadow-inner">
+            <div className="flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-wider text-emerald-300">
+              <Keyboard className="h-4 w-4" />
+              PC / Laptop Keyboard Active
+            </div>
+
+            {/* Live WASD / Arrows Keycap Grid */}
+            <div className="flex flex-col items-center gap-2">
+              <div
+                className={`flex h-14 w-14 flex-col items-center justify-center rounded-xl border-2 font-mono text-sm font-extrabold transition-all ${
+                  pressedKeys.KeyW || pressedKeys.ArrowUp
+                    ? 'scale-95 border-white text-white shadow-lg'
+                    : 'border-slate-700 bg-slate-950 text-slate-300'
+                }`}
+                style={
+                  pressedKeys.KeyW || pressedKeys.ArrowUp ? { backgroundColor: bodyHex } : undefined
+                }
+              >
+                <span>W</span>
+                <span className="text-[9px] opacity-70">↑ FWD</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <div
+                  className={`flex h-14 w-14 flex-col items-center justify-center rounded-xl border-2 font-mono text-sm font-extrabold transition-all ${
+                    pressedKeys.KeyA || pressedKeys.ArrowLeft
+                      ? 'scale-95 border-white text-white shadow-lg'
+                      : 'border-slate-700 bg-slate-950 text-slate-300'
+                  }`}
+                  style={
+                    pressedKeys.KeyA || pressedKeys.ArrowLeft
+                      ? { backgroundColor: armHex }
+                      : undefined
+                  }
+                >
+                  <span>A</span>
+                  <span className="text-[9px] opacity-70">← LEFT</span>
+                </div>
+                <div
+                  className={`flex h-14 w-14 flex-col items-center justify-center rounded-xl border-2 font-mono text-sm font-extrabold transition-all ${
+                    pressedKeys.KeyS || pressedKeys.ArrowDown
+                      ? 'scale-95 border-white text-white shadow-lg'
+                      : 'border-slate-700 bg-slate-950 text-slate-300'
+                  }`}
+                  style={
+                    pressedKeys.KeyS || pressedKeys.ArrowDown
+                      ? { backgroundColor: bodyHex }
+                      : undefined
+                  }
+                >
+                  <span>S</span>
+                  <span className="text-[9px] opacity-70">↓ BWD</span>
+                </div>
+                <div
+                  className={`flex h-14 w-14 flex-col items-center justify-center rounded-xl border-2 font-mono text-sm font-extrabold transition-all ${
+                    pressedKeys.KeyD || pressedKeys.ArrowRight
+                      ? 'scale-95 border-white text-white shadow-lg'
+                      : 'border-slate-700 bg-slate-950 text-slate-300'
+                  }`}
+                  style={
+                    pressedKeys.KeyD || pressedKeys.ArrowRight
+                      ? { backgroundColor: armHex }
+                      : undefined
+                  }
+                >
+                  <span>D</span>
+                  <span className="text-[9px] opacity-70">→ RIGHT</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-[10px] text-slate-400">
+              <span className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1">
+                <strong className="text-amber-300">Shift</strong> Boost
+              </span>
+              <span className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1">
+                <strong className="text-sky-300">1 / 2 / 3</strong> Speed
+              </span>
+              <span className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1">
+                <strong className="text-emerald-300">R</strong> Ready
+              </span>
+              <span className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1">
+                <strong className="text-white">Space</strong> Pause
+              </span>
             </div>
           </div>
 
@@ -1287,14 +1520,14 @@ export function PhoneControllerPage() {
               <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Control Type
               </span>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
                     resetAllPads();
                     setControlStyle('erovoutika');
                   }}
-                  className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border py-2.5 font-mono text-xs font-bold ${
+                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2.5 font-mono text-[10px] font-bold ${
                     controlStyle === 'erovoutika'
                       ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
                       : 'border-slate-700 bg-slate-950 text-slate-300'
@@ -1309,7 +1542,7 @@ export function PhoneControllerPage() {
                     resetAllPads();
                     setControlStyle('joystick');
                   }}
-                  className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border py-2.5 font-mono text-xs font-bold ${
+                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2.5 font-mono text-[10px] font-bold ${
                     controlStyle === 'joystick'
                       ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
                       : 'border-slate-700 bg-slate-950 text-slate-300'
@@ -1317,6 +1550,21 @@ export function PhoneControllerPage() {
                 >
                   <Gamepad2 className="h-3.5 w-3.5" />
                   Joystick
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetAllPads();
+                    setControlStyle('keyboard');
+                  }}
+                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2.5 font-mono text-[10px] font-bold ${
+                    controlStyle === 'keyboard'
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                      : 'border-slate-700 bg-slate-950 text-slate-300'
+                  }`}
+                >
+                  <Keyboard className="h-3.5 w-3.5" />
+                  Keyboard
                 </button>
               </div>
             </div>

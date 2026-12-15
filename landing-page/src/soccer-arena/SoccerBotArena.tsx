@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Gamepad2,
+  Keyboard,
   Lock,
   Maximize2,
   Minimize2,
@@ -154,6 +155,13 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const [targetScoreState, setTargetScoreState] = useState<number | null>(DEFAULT_TARGET_SCORE);
   const [glbReady, setGlbReady] = useState<boolean | null>(null);
   const [phoneModalOpen, setPhoneModalOpen] = useState(false);
+  const [kbControlsOpen, setKbControlsOpen] = useState(false);
+  const [kbDriveStyle, setKbDriveStyle] = useState<'auto' | 'car' | 'arcade'>('auto');
+  const [kbInvertSteer, setKbInvertSteer] = useState(false);
+  const kbDriveStyleRef = useRef<'auto' | 'car' | 'arcade'>(kbDriveStyle);
+  kbDriveStyleRef.current = kbDriveStyle;
+  const kbInvertSteerRef = useRef<boolean>(kbInvertSteer);
+  kbInvertSteerRef.current = kbInvertSteer;
   const [phoneHostStatus, setPhoneHostStatus] = useState<WirelessHostStatus | null>(null);
   const [roomQrDataUrl, setRoomQrDataUrl] = useState<string>('');
   const [copiedJoinLink, setCopiedJoinLink] = useState(false);
@@ -603,6 +611,8 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       'ArrowRight',
       'KeyQ',
       'KeyE',
+      'ShiftLeft',
+      'ShiftRight',
     ]);
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -612,6 +622,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
 
       if (e.code === 'Escape' && isActive) {
         keysRef.current.clear();
+        setKbControlsOpen(false);
         setArenaFocused(false);
         if (fullscreen) void exitFullscreen();
         return;
@@ -639,9 +650,9 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       if (DRIVE_CODES.has(e.code)) {
         e.preventDefault();
         keysRef.current.add(e.code);
-        if (e.code !== 'KeyQ' && e.code !== 'KeyE') {
+        if (e.code !== 'KeyQ' && e.code !== 'KeyE' && e.code !== 'ShiftLeft' && e.code !== 'ShiftRight') {
           const s = matchRef.current;
-          if (s.phase === 'READY' || s.phase === 'PAUSED') {
+          if (s.phase === 'PAUSED') {
             s.phase = 'PLAYING';
             syncHudFromState();
           }
@@ -912,6 +923,20 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         p1Turn = remoteSlotsRef.current.p1.turn;
       }
 
+      const p1Boost = keys.has('ShiftLeft') || (!isTwoPlayer && keys.has('ShiftRight'));
+      const p2Boost = isTwoPlayer && keys.has('ShiftRight');
+      const resolvedKbMode: 'arcade' | 'car' =
+        kbDriveStyleRef.current === 'auto'
+          ? cameraModeRef.current === 'overhead'
+            ? 'arcade'
+            : 'car'
+          : kbDriveStyleRef.current;
+      const steerSign = resolvedKbMode === 'car' && kbInvertSteerRef.current ? -1 : 1;
+
+      if (p1Turn !== 0 && !joystickRef.current.active && !remoteSlotsRef.current.p1.active) {
+        p1Turn *= steerSign;
+      }
+
       // Exponential low-pass filter on drive inputs so thumb/key transitions feel silky smooth
       const inputAlpha = 1 - Math.exp(-15 * dt);
       smoothInputRef.current.throttle += (p1Throttle - smoothInputRef.current.throttle) * inputAlpha;
@@ -919,7 +944,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       if (Math.abs(smoothInputRef.current.throttle) < 0.005) smoothInputRef.current.throttle = 0;
       if (Math.abs(smoothInputRef.current.turn) < 0.005) smoothInputRef.current.turn = 0;
 
-      let p2Input = null;
+      let p2Input: DriveInput | null = null;
       if (isTwoPlayer) {
         let p2Throttle = 0;
         let p2Turn = 0;
@@ -927,6 +952,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         if (keys.has('ArrowDown')) p2Throttle -= 1;
         if (keys.has('ArrowLeft')) p2Turn += 1;
         if (keys.has('ArrowRight')) p2Turn -= 1;
+        if (p2Turn !== 0) p2Turn *= steerSign;
 
         if (joystickP2Ref.current.active) {
           p2Throttle = joystickP2Ref.current.throttle;
@@ -949,21 +975,18 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         p2Input = {
           throttle: smoothP2InputRef.current.throttle,
           turn: smoothP2InputRef.current.turn,
-          speedLevel: remoteSlotsRef.current.p2.connected
-            ? remoteSlotsRef.current.p2.speedLevel
-            : speedLevelRef.current,
-          controlMode: (remoteSlotsRef.current.p2.active || cameraModeRef.current === 'chase'
-            ? 'car'
-            : 'arcade') as 'arcade' | 'car',
+          speedLevel: p2Boost
+            ? 9
+            : remoteSlotsRef.current.p2.connected
+              ? remoteSlotsRef.current.p2.speedLevel
+              : speedLevelRef.current,
+          controlMode: (remoteSlotsRef.current.p2.active ? 'car' : resolvedKbMode) as 'arcade' | 'car',
         };
       }
 
       // Build remote phone inputs map for all connected 3v3 / 1v1 slots (p1..p6)
       // E-Robot Split Phone Controller / Joystick always steers in intuitive car/tank mode
       const remoteInputs: Partial<Record<PlayerSlot, DriveInput>> = {};
-      const ctrlMode = (cameraModeRef.current === 'overhead' ? 'arcade' : 'car') as
-        | 'arcade'
-        | 'car';
       (['p1', 'p2', 'p3', 'p4', 'p5', 'p6'] as PlayerSlot[]).forEach((slotKey) => {
         const rs = remoteSlotsRef.current[slotKey];
         if (!rs.connected) return;
@@ -977,6 +1000,26 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           };
         }
       });
+
+      // Also allow PC / Laptop keyboard players (WASD / Arrows) to drive & position their cars during READY warmup!
+      if (matchRef.current.phase === 'READY') {
+        if (!remoteInputs.p1 && (Math.abs(smoothInputRef.current.throttle) > 0 || Math.abs(smoothInputRef.current.turn) > 0)) {
+          remoteInputs.p1 = {
+            throttle: smoothInputRef.current.throttle,
+            turn: smoothInputRef.current.turn,
+            speedLevel: p1Boost ? 9 : speedLevelRef.current,
+            controlMode: resolvedKbMode,
+          };
+        }
+        if (
+          isTwoPlayer &&
+          p2Input &&
+          !remoteInputs.p2 &&
+          (Math.abs(p2Input.throttle) > 0 || Math.abs(p2Input.turn) > 0)
+        ) {
+          remoteInputs.p2 = p2Input;
+        }
+      }
 
       // Keyboard Q/E third-person POV orbit
       if (cameraModeRef.current === 'chase') {
@@ -993,8 +1036,8 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         {
           throttle: smoothInputRef.current.throttle,
           turn: smoothInputRef.current.turn,
-          speedLevel: speedLevelRef.current,
-          controlMode: remoteSlotsRef.current.p1.active ? 'car' : ctrlMode,
+          speedLevel: p1Boost ? 9 : speedLevelRef.current,
+          controlMode: remoteSlotsRef.current.p1.active ? 'car' : resolvedKbMode,
         },
         p2Input,
         dt,
@@ -1245,6 +1288,23 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                   ? `Controllers (${Object.values(phoneHostStatus.connectedSlots).filter(Boolean).length})`
                   : 'Connect Controller'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setKbControlsOpen(true);
+              }}
+              title="PC / Laptop Keyboard Controls & Settings"
+              className={`hidden cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors sm:inline-flex sm:px-2.5 sm:py-1.5 sm:text-xs ${
+                kbControlsOpen
+                  ? 'border-sky-400/60 bg-sky-500/20 text-sky-300'
+                  : 'border-current/15 opacity-85 hover:bg-current/10 hover:opacity-100'
+              }`}
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Controls</span>
             </button>
 
             <button
@@ -2022,6 +2082,152 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                       : 'Start Deathmatch (3:00)'}
                   </button>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* PC / Laptop Keyboard Controls & Settings Modal */}
+          {kbControlsOpen && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-md sm:p-5"
+            >
+              <div className="relative flex max-h-[90%] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-2xl border border-sky-400/40 bg-slate-900/95 p-5 text-slate-100 shadow-2xl">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                  <div className="flex items-center gap-2">
+                    <Keyboard className="h-5 w-5 text-sky-400" />
+                    <h3 className="font-display text-base font-extrabold text-white">
+                      PC / Laptop Keyboard Controls
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setKbControlsOpen(false)}
+                    className="cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {/* Keyboard Drive Style */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Keyboard Steering Style
+                  </span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'auto', label: 'Auto', desc: 'Overhead / Chase' },
+                        { id: 'car', label: 'Car / Tank', desc: 'Erovoutika Style' },
+                        { id: 'arcade', label: 'Arcade', desc: 'Screen Directions' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setKbDriveStyle(opt.id)}
+                        className={`flex cursor-pointer flex-col items-center rounded-xl border p-2.5 text-center transition-colors ${
+                          kbDriveStyle === opt.id
+                            ? 'border-emerald-400 bg-emerald-500/15 text-emerald-300'
+                            : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        <span className="font-mono text-xs font-bold">{opt.label}</span>
+                        <span className="mt-0.5 text-[10px] opacity-75">{opt.desc}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Speed & Invert Steering */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+                    <div className="flex items-center justify-between font-mono text-[10px] font-bold uppercase text-slate-400">
+                      <span>Motor Speed</span>
+                      <span className="text-[#F05A1A]">
+                        Lv {speedLevel} · {hud.speedPwm} PWM
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={9}
+                      step={1}
+                      value={speedLevel}
+                      onChange={(e) => setSpeedLevel(Number(e.target.value))}
+                      className="h-2 w-full cursor-pointer accent-[#F05A1A]"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setKbInvertSteer((v) => !v)}
+                    className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border p-3 font-mono text-xs font-bold ${
+                      kbInvertSteer
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                        : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <span>Invert Car Steering</span>
+                    <span className="mt-0.5 text-[10px] opacity-80">
+                      {kbInvertSteer ? 'ENABLED' : 'OFF (Default)'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Key Bindings Map */}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3">
+                    <p className="font-mono text-[10px] font-bold uppercase text-[#F05A1A]">
+                      Player 1 (Left / Orange)
+                    </p>
+                    <ul className="mt-1.5 space-y-1 font-mono text-[11px] text-slate-300">
+                      <li>
+                        <strong className="text-white">W / A / S / D</strong> — Drive &amp; Position
+                      </li>
+                      <li>
+                        <strong className="text-amber-300">Left Shift</strong> — Hold Boost (255 PWM)
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3">
+                    <p className="font-mono text-[10px] font-bold uppercase text-sky-400">
+                      Player 2 (2P 1v1)
+                    </p>
+                    <ul className="mt-1.5 space-y-1 font-mono text-[11px] text-slate-300">
+                      <li>
+                        <strong className="text-white">↑ / ↓ / ← / →</strong> — Drive &amp; Position
+                      </li>
+                      <li>
+                        <strong className="text-amber-300">Right Shift</strong> — Hold Boost (255 PWM)
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2 font-mono text-[10px] text-slate-300">
+                  <span>
+                    <strong className="text-white">1–9</strong> Speed
+                  </span>
+                  <span>
+                    <strong className="text-white">Space</strong> Pause
+                  </span>
+                  <span>
+                    <strong className="text-white">Q / E</strong> Chase Orbit
+                  </span>
+                  <span>
+                    <strong className="text-white">Esc</strong> Release Keys
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setKbControlsOpen(false)}
+                  className="w-full cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
+                >
+                  Done
+                </button>
               </div>
             </div>
           )}
