@@ -26,7 +26,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { ColorWheelPicker } from './ColorWheelPicker';
-import { SPEED_PWM_TABLE } from './physics';
+import { BOOST_SPEED_LEVEL, SPEED_PWM_TABLE } from './physics';
 import { resolveRobotHex, type GameMode, type PlayerSlot, type RobotColor } from './types';
 import {
   connectPhoneController,
@@ -151,6 +151,9 @@ export function PhoneControllerPage() {
   const leftPointerRef = useRef<number | null>(null);
   const rightPointerRef = useRef<number | null>(null);
   const joyPointerRef = useRef<number | null>(null);
+  const boostPointerRef = useRef<number | null>(null);
+  const boostHeldRef = useRef<boolean>(false);
+  boostHeldRef.current = boostHeld;
 
   const driveRef = useRef<{
     throttle: number;
@@ -167,7 +170,7 @@ export function PhoneControllerPage() {
   });
   const lastSendAtRef = useRef<number>(0);
 
-  const effectiveSpeedLevel = boostHeld ? 9 : SPEED_PRESET_LEVEL[speedPreset];
+  const effectiveSpeedLevel = boostHeld ? BOOST_SPEED_LEVEL : SPEED_PRESET_LEVEL[speedPreset];
   const effectiveSpeedRef = useRef(effectiveSpeedLevel);
   effectiveSpeedRef.current = effectiveSpeedLevel;
 
@@ -256,6 +259,8 @@ export function PhoneControllerPage() {
     leftPointerRef.current = null;
     rightPointerRef.current = null;
     joyPointerRef.current = null;
+    boostPointerRef.current = null;
+    boostHeldRef.current = false;
     setLeftActive(false);
     setRightActive(false);
     setJoyActive(false);
@@ -272,18 +277,23 @@ export function PhoneControllerPage() {
     if (force || now - lastSendAtRef.current >= 30) {
       lastSendAtRef.current = now;
       const d = driveRef.current;
+      const boosting = boostHeldRef.current;
+      // While HOLD BOOST is pressed, keep boosting continuously (drives forward at turbo speed even if throttle pad isn't touched!)
+      const outThrottle =
+        boosting && Math.abs(d.throttle) < 0.05 && !d.leftHeld && !d.joyHeld ? 1 : d.throttle;
       const active =
+        boosting ||
         d.leftHeld ||
         d.rightHeld ||
         d.joyHeld ||
-        Math.abs(d.throttle) > 0 ||
+        Math.abs(outThrottle) > 0 ||
         Math.abs(d.turn) > 0;
       const scaledTurn = Math.max(
         -1,
         Math.min(1, d.turn * steerSensitivityRef.current * (invertSteerRef.current ? -1 : 1)),
       );
       clientRef.current?.sendDrive(
-        d.throttle,
+        outThrottle,
         Number(scaledTurn.toFixed(3)),
         effectiveSpeedRef.current,
         active,
@@ -399,10 +409,15 @@ export function PhoneControllerPage() {
   }, []);
 
   useEffect(() => {
-    if (connState === 'connected') {
+    if (connState !== 'connected') return;
+    emitDrive(true);
+    if (!boostHeld) return;
+    // Stream continuous boost packets while HOLD BOOST is pressed so it never drops until released
+    const id = window.setInterval(() => {
       emitDrive(true);
-    }
-  }, [connState, effectiveSpeedLevel, emitDrive]);
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [connState, boostHeld, effectiveSpeedLevel, emitDrive]);
 
   const handleSelectSlot = (slot: PlayerSlot) => {
     if (lobby?.slots[slot]?.connected) return;
@@ -1241,18 +1256,42 @@ export function PhoneControllerPage() {
       <div className="flex flex-col gap-1.5">
         <button
           type="button"
-          onPointerDown={() => setBoostHeld(true)}
-          onPointerUp={() => setBoostHeld(false)}
-          onPointerLeave={() => setBoostHeld(false)}
-          onPointerCancel={() => setBoostHeld(false)}
-          className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-transform active:scale-95 ${
+          onPointerDown={(e) => {
+            if (connState !== 'connected') return;
+            e.preventDefault();
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+            boostPointerRef.current = e.pointerId;
+            boostHeldRef.current = true;
+            setBoostHeld(true);
+            emitDrive(true);
+          }}
+          onPointerUp={(e) => {
+            if (boostPointerRef.current !== e.pointerId) return;
+            boostPointerRef.current = null;
+            boostHeldRef.current = false;
+            setBoostHeld(false);
+            emitDrive(true);
+          }}
+          onPointerCancel={(e) => {
+            if (boostPointerRef.current !== e.pointerId) return;
+            boostPointerRef.current = null;
+            boostHeldRef.current = false;
+            setBoostHeld(false);
+            emitDrive(true);
+          }}
+          style={{ touchAction: 'none' }}
+          className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-colors ${
             boostHeld
               ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/40'
               : 'border-amber-400/50 bg-amber-500/15 text-amber-300'
           }`}
         >
           <Zap className="h-3.5 w-3.5" />
-          HOLD BOOST
+          {boostHeld ? 'BOOSTING!' : 'HOLD BOOST'}
         </button>
 
         <button

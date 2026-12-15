@@ -28,6 +28,7 @@ import {
   type WirelessHostStatus,
 } from './wirelessLink';
 import {
+  BOOST_SPEED_LEVEL,
   createInitialMatchState,
   DEFAULT_SPEED_LEVEL,
   DEFAULT_TARGET_SCORE,
@@ -738,7 +739,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           active: pkt.active,
           connected: true,
         };
-        if (pkt.slot === 'p1') {
+        if (pkt.slot === 'p1' && pkt.speedLevel <= 9) {
           setSpeedLevel(pkt.speedLevel);
         }
       },
@@ -946,6 +947,9 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
 
       const p1Boost = keys.has('ShiftLeft') || (!isTwoPlayer && keys.has('ShiftRight'));
       const p2Boost = isTwoPlayer && keys.has('ShiftRight');
+      if (p1Boost && p1Throttle === 0 && !joystickRef.current.active && !remoteSlotsRef.current.p1.active) {
+        p1Throttle = 1;
+      }
       const resolvedKbMode: 'arcade' | 'car' =
         kbDriveStyleRef.current === 'auto'
           ? cameraModeRef.current === 'overhead'
@@ -997,7 +1001,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           throttle: smoothP2InputRef.current.throttle,
           turn: smoothP2InputRef.current.turn,
           speedLevel: p2Boost
-            ? 9
+            ? BOOST_SPEED_LEVEL
             : remoteSlotsRef.current.p2.connected
               ? remoteSlotsRef.current.p2.speedLevel
               : speedLevelRef.current,
@@ -1057,7 +1061,11 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         {
           throttle: smoothInputRef.current.throttle,
           turn: smoothInputRef.current.turn,
-          speedLevel: p1Boost ? 9 : speedLevelRef.current,
+          speedLevel: remoteSlotsRef.current.p1.connected
+            ? remoteSlotsRef.current.p1.speedLevel
+            : p1Boost
+              ? BOOST_SPEED_LEVEL
+              : speedLevelRef.current,
           controlMode: remoteSlotsRef.current.p1.active ? 'car' : resolvedKbMode,
         },
         p2Input,

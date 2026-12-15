@@ -27,9 +27,10 @@ export const ARENA_DIM: ArenaDimensions = {
   ballRadius: 0.135,
 };
 
-/** Speed level (0-9) -> Arduino PWM (0-255), matching Erobot V1.5 firmware presets */
-export const SPEED_PWM_TABLE = [0, 75, 98, 120, 142, 163, 186, 209, 232, 255] as const;
+/** Speed level (0-9) -> Arduino PWM (0-255), plus level 10 = Turbo Boost (340 PWM) */
+export const SPEED_PWM_TABLE = [0, 75, 98, 120, 142, 163, 186, 209, 232, 255, 340] as const;
 export const DEFAULT_SPEED_LEVEL = 6;
+export const BOOST_SPEED_LEVEL = 10;
 export const MATCH_DURATION_SECONDS = 180; // 3-minute match timer
 export const DEFAULT_TARGET_SCORE: number | null = 5; // default: first to 5 points wins
 
@@ -91,7 +92,7 @@ function normalizeAngle(rad: number): number {
 }
 
 export function speedLevelToPwm(level: number): number {
-  const idx = clamp(Math.round(level), 0, 9);
+  const idx = clamp(Math.round(level), 0, BOOST_SPEED_LEVEL);
   return SPEED_PWM_TABLE[idx];
 }
 
