@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
+  Bluetooth,
   Bot,
   Camera,
   Gamepad2,
@@ -28,6 +29,20 @@ import type { CameraMode, GameMode, MatchPhase, TeamSide } from './types';
 export interface SoccerBotArenaProps {
   darkMode: boolean;
 }
+
+interface WebSerialPort {
+  open(options: { baudRate: number }): Promise<void>;
+  close(): Promise<void>;
+  readable: ReadableStream<Uint8Array> | null;
+}
+
+interface NavigatorWithSerial extends Navigator {
+  serial?: {
+    requestPort(): Promise<WebSerialPort>;
+  };
+}
+
+type BtControllerStatus = 'disconnected' | 'listening' | 'connected';
 
 interface HudSnapshot {
   mode: GameMode;
@@ -74,6 +89,8 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     return window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
   });
   const [glbReady, setGlbReady] = useState<boolean | null>(null);
+  const [btStatus, setBtStatus] = useState<BtControllerStatus>('disconnected');
+  const [btHint, setBtHint] = useState<string | null>(null);
 
   const matchRef = useRef(createInitialMatchState('1v1-cpu', DEFAULT_SPEED_LEVEL));
   const sceneRef = useRef<SoccerArenaSceneController | null>(null);
@@ -81,6 +98,14 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const nativeFsEnteredRef = useRef(false);
   const joystickRef = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
   const joystickP2Ref = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
+  const btInputRef = useRef<{ throttle: number; turn: number; active: boolean; lastByteAt: number }>({
+    throttle: 0,
+    turn: 0,
+    active: false,
+    lastByteAt: 0,
+  });
+  const btPortRef = useRef<WebSerialPort | null>(null);
+  const btReaderRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
   const smoothInputRef = useRef<{ throttle: number; turn: number }>({ throttle: 0, turn: 0 });
   const smoothP2InputRef = useRef<{ throttle: number; turn: number }>({ throttle: 0, turn: 0 });
   const povDragRef = useRef<{ pointerId: number | null; lastX: number; lastY: number }>({
@@ -565,6 +590,105 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     };
   }, [arenaFocused, fullscreen, exitFullscreen, handleTogglePlay, syncHudFromState]);
 
+  const handleDisconnectBt = useCallback(async () => {
+    try {
+      if (btReaderRef.current) {
+        await btReaderRef.current.cancel();
+        btReaderRef.current.releaseLock();
+        btReaderRef.current = null;
+      }
+      if (btPortRef.current) {
+        await btPortRef.current.close();
+        btPortRef.current = null;
+      }
+    } catch {
+      // Ignore close errors if port already dropped
+    }
+    btInputRef.current = { throttle: 0, turn: 0, active: false, lastByteAt: 0 };
+    setBtStatus('disconnected');
+    setBtHint(null);
+  }, []);
+
+  const handleToggleBtController = useCallback(async () => {
+    if (btStatus !== 'disconnected') {
+      await handleDisconnectBt();
+      return;
+    }
+
+    const nav = navigator as NavigatorWithSerial;
+    if (!nav.serial) {
+      setBtHint('Use Chrome, Edge, or Brave on desktop for Bluetooth COM serial.');
+      return;
+    }
+
+    try {
+      const port = await nav.serial.requestPort();
+      await port.open({ baudRate: 115200 });
+      btPortRef.current = port;
+      setBtStatus('listening');
+      setBtHint('Port open! Now press "1. Connect" on your Erovoutika Controller.');
+
+      if (!port.readable) return;
+      const reader = port.readable.getReader();
+      btReaderRef.current = reader;
+
+      let markedConnected = false;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value || value.length === 0) continue;
+
+        if (!markedConnected) {
+          markedConnected = true;
+          setBtStatus('connected');
+          setBtHint(null);
+        }
+
+        const nowMs = performance.now();
+        for (let i = 0; i < value.length; i++) {
+          const ch = String.fromCharCode(value[i]);
+          if (ch >= '0' && ch <= '9') {
+            setSpeedLevel(Number(ch));
+          } else if (ch === 'q' || ch === 'Q') {
+            setSpeedLevel(9);
+          } else if (ch === 'F' || ch === 'f') {
+            btInputRef.current = { throttle: 1, turn: 0, active: true, lastByteAt: nowMs };
+          } else if (ch === 'B' || ch === 'b') {
+            btInputRef.current = { throttle: -1, turn: 0, active: true, lastByteAt: nowMs };
+          } else if (ch === 'L' || ch === 'l') {
+            btInputRef.current = { throttle: 0, turn: 1, active: true, lastByteAt: nowMs };
+          } else if (ch === 'R' || ch === 'r') {
+            btInputRef.current = { throttle: 0, turn: -1, active: true, lastByteAt: nowMs };
+          } else if (ch === 'G' || ch === 'g') {
+            btInputRef.current = { throttle: 1, turn: 0.85, active: true, lastByteAt: nowMs };
+          } else if (ch === 'I' || ch === 'i') {
+            btInputRef.current = { throttle: 1, turn: -0.85, active: true, lastByteAt: nowMs };
+          } else if (ch === 'H' || ch === 'h') {
+            btInputRef.current = { throttle: -1, turn: 0.85, active: true, lastByteAt: nowMs };
+          } else if (ch === 'J' || ch === 'j') {
+            btInputRef.current = { throttle: -1, turn: -0.85, active: true, lastByteAt: nowMs };
+          } else if (ch === 'S' || ch === 's') {
+            btInputRef.current = { throttle: 0, turn: 0, active: false, lastByteAt: nowMs };
+          }
+        }
+      }
+    } catch (err) {
+      // User cancelled picker or port dropped
+      if (err instanceof Error && err.name !== 'NotFoundError') {
+        setBtHint('Could not open COM port. Make sure no other app is using it.');
+      }
+    } finally {
+      await handleDisconnectBt();
+    }
+  }, [btStatus, handleDisconnectBt]);
+
+  // Clean up Web Serial port on unmount
+  useEffect(() => {
+    return () => {
+      void handleDisconnectBt();
+    };
+  }, [handleDisconnectBt]);
+
   // Main simulation & render loop (only runs while visible)
   useEffect(() => {
     if (!nearViewport || (!inView && !fullscreen)) return;
@@ -597,6 +721,19 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       if (joystickRef.current.active) {
         p1Throttle = joystickRef.current.throttle;
         p1Turn = joystickRef.current.turn;
+      }
+
+      // Erovoutika Bluetooth SPP Controller override (real F/B/L/R/S + 0-9 serial protocol)
+      let usingBtController = false;
+      if (btInputRef.current.lastByteAt > 0 && now - btInputRef.current.lastByteAt > 1200) {
+        btInputRef.current.throttle = 0;
+        btInputRef.current.turn = 0;
+        btInputRef.current.active = false;
+      }
+      if (btInputRef.current.active) {
+        p1Throttle = btInputRef.current.throttle;
+        p1Turn = btInputRef.current.turn;
+        usingBtController = true;
       }
 
       // Exponential low-pass filter on drive inputs so thumb/key transitions feel silky smooth
@@ -656,8 +793,9 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           throttle: smoothInputRef.current.throttle,
           turn: smoothInputRef.current.turn,
           speedLevel: speedLevelRef.current,
-          // Overhead = screen-relative (D=right/forward, A=left, W=up, S=down); Chase = behind-the-car (W=forward)
-          controlMode: cameraModeRef.current === 'overhead' ? 'arcade' : 'car',
+          // Physical BT controller always drives in tank/car mode (F=forward, L=left, R=right)
+          controlMode:
+            usingBtController || cameraModeRef.current === 'chase' ? 'car' : 'arcade',
         },
         p2Input,
         dt,
@@ -927,6 +1065,33 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                void handleToggleBtController();
+              }}
+              title={
+                btStatus === 'connected'
+                  ? 'Erovoutika Bluetooth Controller connected (click to disconnect)'
+                  : btStatus === 'listening'
+                    ? 'COM port open — press 1. Connect on your Erovoutika Controller'
+                    : 'Connect Erovoutika Bluetooth Controller (select Incoming COM6)'
+              }
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors sm:px-2.5 sm:py-1.5 sm:text-xs ${
+                btStatus === 'connected'
+                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
+                  : btStatus === 'listening'
+                    ? 'animate-pulse border-amber-400/60 bg-amber-500/20 text-amber-300'
+                    : 'border-current/15 opacity-80 hover:opacity-100'
+              }`}
+            >
+              <Bluetooth className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">
+                {btStatus === 'connected' ? 'BT Live' : btStatus === 'listening' ? 'BT Wait…' : 'BT Ctrl'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
                 setShowJoystick((v) => !v);
               }}
               title="Toggle touch joystick overlay"
@@ -1181,6 +1346,15 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#F05A1A] font-display text-sm font-extrabold text-white">
                   {hud.deadlockCount}
                 </span>
+              </div>
+            </div>
+          )}
+
+          {/* Bluetooth Controller Connection Helper Toast */}
+          {btHint && (
+            <div className="pointer-events-none absolute inset-x-0 top-14 z-20 flex justify-center px-4">
+              <div className="rounded-full border border-sky-400/50 bg-slate-950/90 px-4 py-1.5 font-mono text-xs font-medium text-sky-200 shadow-lg backdrop-blur-md">
+                {btHint}
               </div>
             </div>
           )}
