@@ -803,6 +803,63 @@ function popBallToCenterLine(state: MatchState): void {
   state.idleCountdown = null;
 }
 
+/**
+ * On goal: respawn the ball right at the exact center (0, 0) whenever clear;
+ * if a robot is occupying the center, place it just to the side of that robot along x = 0.
+ */
+function respawnBallAfterGoal(state: MatchState): void {
+  const { ball, robots } = state;
+  const safeClearance = ARENA_DIM.robotRadius + ball.radius + 0.14;
+  const maxZ = ARENA_DIM.pitchHalfZ - 0.32;
+
+  const minRobotDistAt = (z: number): number => {
+    let minD = Infinity;
+    for (const r of robots) {
+      const d = Math.hypot(0 - r.x, z - r.z);
+      if (d < minD) minD = d;
+    }
+    return minD;
+  };
+
+  // 1. Prefer exact center (0, 0) if clear
+  let chosenZ = 0;
+  if (minRobotDistAt(0) < safeClearance) {
+    // 2. Robot is in the middle — try closest side offsets along the center line (x = 0)
+    const offsets = [0.55, -0.55, 0.85, -0.85, 1.15, -1.15, 1.45, -1.45];
+    let foundClear = false;
+    let bestZ = 0;
+    let bestDist = -1;
+
+    for (const rawZ of offsets) {
+      const z = clamp(rawZ, -maxZ, maxZ);
+      const d = minRobotDistAt(z);
+      if (d >= safeClearance) {
+        chosenZ = z;
+        foundClear = true;
+        break;
+      }
+      if (d > bestDist) {
+        bestDist = d;
+        bestZ = z;
+      }
+    }
+    if (!foundClear) {
+      chosenZ = bestZ;
+    }
+  }
+
+  ball.x = 0;
+  ball.z = chosenZ;
+  ball.vx = 0;
+  ball.vz = 0;
+  state.dualTouchElapsed = 0;
+  state.deadlockCount = null;
+  state.deadlockAnchorX = 0;
+  state.deadlockAnchorZ = chosenZ;
+  state.idleElapsed = 0;
+  state.idleCountdown = null;
+}
+
 function stepBallPhysics(
   ball: BallState,
   dt: number,
@@ -1097,8 +1154,8 @@ export function stepMatchPhysics(
     }
     state.lastScorer = scorer;
     state.goalBannerTimer = GOAL_CELEBRATION_SECONDS;
-    // Continuous play: no 3-2-1 pause — immediately pop ball randomly onto center halfway line (x = 0)
-    popBallToCenterLine(state);
+    // Continuous play: place ball at exact center (0, 0) if clear, else just to the side along x = 0
+    respawnBallAfterGoal(state);
   } else {
     const ballSpeed = Math.hypot(state.ball.vx, state.ball.vz);
     const distFromCenter = Math.hypot(state.ball.x, state.ball.z);
