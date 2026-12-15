@@ -24,7 +24,9 @@ export interface SoccerArenaSceneController {
 interface RobotVisual {
   color: RobotColor;
   armColor: RobotColor;
+  labelText: string;
   root: THREE.Group;
+  labelSprite: THREE.Sprite;
   modelSlot: THREE.Group;
   proceduralLeftWheel: THREE.Object3D | null;
   proceduralRightWheel: THREE.Object3D | null;
@@ -587,7 +589,76 @@ const ROBOT_COLOR_HEX: Record<RobotColor, number> = {
   purple: 0xa855f7,
 };
 
-function buildProceduralRobot(color: RobotColor, armColor: RobotColor): RobotVisual {
+const ROBOT_COLOR_CSS: Record<RobotColor, string> = {
+  orange: '#f05a1a',
+  blue: '#38bdf8',
+  red: '#ef4444',
+  green: '#22c55e',
+  yellow: '#eab308',
+  purple: '#a855f7',
+};
+
+function createRobotLabelSprite(
+  label: string,
+  bodyColor: RobotColor,
+  armColor: RobotColor,
+): THREE.Sprite {
+  const w = 256;
+  const h = 72;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Dark rounded pill background
+    ctx.fillStyle = 'rgba(7, 13, 25, 0.86)';
+    ctx.strokeStyle = ROBOT_COLOR_CSS[bodyColor] ?? '#f05a1a';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(12, 10, w - 24, h - 20, 24);
+    ctx.fill();
+    ctx.stroke();
+
+    // Small arm-color indicator dot on left
+    ctx.fillStyle = ROBOT_COLOR_CSS[armColor] ?? '#f05a1a';
+    ctx.beginPath();
+    ctx.arc(46, h / 2, 10, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Crisp bold player label
+    ctx.font = '800 32px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(label, w / 2 + 12, h / 2 + 1);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(0.56, 0.16, 1);
+  sprite.renderOrder = 20;
+  return sprite;
+}
+
+function getRobotLabel(robot: RobotState, mode: GameMode): string {
+  if (mode === '1v1-cpu') {
+    return robot.slot === 'p1' ? 'P1 · YOU' : 'CPU';
+  }
+  return robot.slot.toUpperCase();
+}
+
+function buildProceduralRobot(
+  color: RobotColor,
+  armColor: RobotColor,
+  labelText: string,
+): RobotVisual {
   const root = new THREE.Group();
   const modelSlot = new THREE.Group();
   root.add(modelSlot);
@@ -688,10 +759,14 @@ function buildProceduralRobot(color: RobotColor, armColor: RobotColor): RobotVis
   const rightWheel = makeWheel(0.165);
   modelSlot.add(leftWheel, rightWheel);
 
+  const labelSprite = createRobotLabelSprite(labelText, color, armColor);
+
   return {
     color,
     armColor,
+    labelText,
     root,
+    labelSprite,
     modelSlot,
     proceduralLeftWheel: leftWheel,
     proceduralRightWheel: rightWheel,
@@ -949,21 +1024,31 @@ export function createSoccerArenaScene(
     visual.hasGlb = true;
   };
 
-  const getOrCreateRobotVisual = (robot: RobotState): RobotVisual => {
+  const getOrCreateRobotVisual = (robot: RobotState, mode: GameMode): RobotVisual => {
+    const labelText = getRobotLabel(robot, mode);
     const existing = robotVisuals.get(robot.id);
-    if (existing && existing.color === robot.color && existing.armColor === robot.armColor) {
+    if (
+      existing &&
+      existing.color === robot.color &&
+      existing.armColor === robot.armColor &&
+      existing.labelText === labelText
+    ) {
       return existing;
     }
     if (existing) {
       scene.remove(existing.root);
+      scene.remove(existing.labelSprite);
+      existing.labelSprite.material.map?.dispose();
+      existing.labelSprite.material.dispose();
       disposeObject3D(existing.root);
       robotVisuals.delete(robot.id);
     }
-    const created = buildProceduralRobot(robot.color, robot.armColor);
+    const created = buildProceduralRobot(robot.color, robot.armColor, labelText);
     if (loadedGlbSource) {
       upgradeVisualWithGlb(created);
     }
     scene.add(created.root);
+    scene.add(created.labelSprite);
     robotVisuals.set(robot.id, created);
     return created;
   };
@@ -1000,6 +1085,14 @@ export function createSoccerArenaScene(
   const applyRobotVisual = (visual: RobotVisual, robot: RobotState) => {
     visual.root.position.set(robot.x, 0, robot.z);
     visual.root.rotation.y = robot.heading;
+    // Place crisp name badge right below the robot in Overhead view (and cleanly above in Chase view)
+    if (cameraMode === 'overhead') {
+      visual.labelSprite.position.set(robot.x, 0.06, robot.z + 0.38);
+      visual.labelSprite.scale.set(0.56, 0.16, 1);
+    } else {
+      visual.labelSprite.position.set(robot.x, 0.42, robot.z);
+      visual.labelSprite.scale.set(0.46, 0.13, 1);
+    }
     if (visual.proceduralLeftWheel) {
       visual.proceduralLeftWheel.rotation.z = -robot.wheelAngleLeft;
     }
@@ -1131,13 +1224,15 @@ export function createSoccerArenaScene(
       const activeIds = new Set<string>();
       for (const robot of state.robots) {
         activeIds.add(robot.id);
-        const visual = getOrCreateRobotVisual(robot);
+        const visual = getOrCreateRobotVisual(robot, state.mode);
         visual.root.visible = true;
+        visual.labelSprite.visible = true;
         applyRobotVisual(visual, robot);
       }
       for (const [id, visual] of robotVisuals.entries()) {
         if (!activeIds.has(id)) {
           visual.root.visible = false;
+          visual.labelSprite.visible = false;
         }
       }
 

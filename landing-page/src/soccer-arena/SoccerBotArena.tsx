@@ -1036,47 +1036,11 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
               : 'border-slate-900/10 bg-white/90 text-slate-900'
           } backdrop-blur-md`}
         >
-          {/* Scoreboard + (non-fullscreen portrait mobile) top-right Fullscreen button */}
+          {/* Arena Title + (non-fullscreen portrait mobile) top-right Fullscreen button */}
           <div className="flex shrink-0 items-center justify-between gap-2">
-            <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-[11px] sm:gap-2 sm:text-xs">
-              {hud.mode === '3v3-cpu' ? (
-                <>
-                  <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-sky-500/15 px-2 py-1 font-bold text-sky-400">
-                    <span className="h-2 w-2 rounded-full bg-sky-400" />
-                    BLUE {hud.scoreHome}
-                  </span>
-                  <span className="font-bold opacity-50">:</span>
-                  <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#F05A1A]/15 px-2 py-1 font-bold text-[#F05A1A]">
-                    {hud.scoreAway} ORANGE
-                    <span className="h-2 w-2 rounded-full bg-[#F05A1A]" />
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#F05A1A]/15 px-2 py-1 font-bold text-[#F05A1A]">
-                    <span className="h-2 w-2 rounded-full bg-[#F05A1A]" />
-                    {hud.mode === '2p-1v1' ? 'P1' : 'YOU'} {hud.scoreHome}
-                  </span>
-                  <span className="font-bold opacity-50">:</span>
-                  <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-sky-500/15 px-2 py-1 font-bold text-sky-400">
-                    {hud.scoreAway} {hud.mode === '2p-1v1' ? 'P2' : 'CPU'}
-                    <span className="h-2 w-2 rounded-full bg-sky-400" />
-                  </span>
-                </>
-              )}
-
-              {/* 3-Minute Match Clock */}
-              <span
-                className={`ml-1 inline-flex shrink-0 items-center rounded-lg border px-2 py-1 font-mono text-[11px] font-extrabold tracking-wider sm:text-xs ${
-                  hud.matchTimeRemaining <= 10 && hud.phase === 'PLAYING'
-                    ? 'animate-pulse border-red-500/60 bg-red-500/20 text-red-300'
-                    : hud.matchTimeRemaining <= 30 && hud.phase === 'PLAYING'
-                      ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
-                      : 'border-white/15 bg-slate-900/70 text-white'
-                }`}
-              >
-                {formatMatchClock(hud.matchTimeRemaining)}
-              </span>
+            <div className="flex shrink-0 items-center gap-2 whitespace-nowrap font-mono text-[11px] font-bold tracking-wider sm:text-xs">
+              <span className="h-2 w-2 rounded-full bg-[#F05A1A]" />
+              <span className="opacity-85">EROVOUTIKA ARENA</span>
             </div>
 
             {!fullscreen && (
@@ -1259,6 +1223,60 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           )}
 
           {/* Chase POV Rotation Hint */}
+          {/* Floating Broadcast Scoreboard & Center Match Clock (Left: Home · Center: Timer · Right: Away) */}
+          <div className="pointer-events-none absolute inset-x-3 top-2.5 z-20 flex items-center justify-between gap-2 sm:inset-x-6 sm:top-4">
+            {/* Left: Home Score */}
+            <div
+              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-sm font-extrabold tracking-wider shadow-lg backdrop-blur-md sm:px-4 sm:py-2 sm:text-lg ${
+                hud.mode === '3v3-cpu'
+                  ? 'border-sky-400/40 bg-sky-950/75 text-sky-300'
+                  : 'border-[#F05A1A]/40 bg-[#26120b]/85 text-[#F05A1A]'
+              }`}
+            >
+              <span
+                className={`h-2.5 w-2.5 rounded-full sm:h-3 sm:w-3 ${
+                  hud.mode === '3v3-cpu' ? 'bg-sky-400' : 'bg-[#F05A1A]'
+                }`}
+              />
+              <span>
+                {hud.mode === '3v3-cpu' ? 'BLUE' : hud.mode === '2p-1v1' ? 'P1' : 'YOU'}
+              </span>
+              <span className="ml-0.5 text-base sm:text-xl">{hud.scoreHome}</span>
+            </div>
+
+            {/* Center: 3:00 Match Clock */}
+            <div
+              className={`inline-flex items-center justify-center rounded-2xl border px-4 py-1.5 font-mono text-lg font-extrabold tracking-[0.16em] shadow-xl backdrop-blur-md sm:px-6 sm:py-2 sm:text-2xl ${
+                hud.matchTimeRemaining <= 10 && hud.phase === 'PLAYING'
+                  ? 'animate-pulse border-red-500/70 bg-red-950/85 text-red-200'
+                  : hud.matchTimeRemaining <= 30 && hud.phase === 'PLAYING'
+                    ? 'border-amber-400/70 bg-amber-950/80 text-amber-200'
+                    : 'border-slate-600/70 bg-slate-950/85 text-white'
+              }`}
+            >
+              {formatMatchClock(hud.matchTimeRemaining)}
+            </div>
+
+            {/* Right: Away Score */}
+            <div
+              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-sm font-extrabold tracking-wider shadow-lg backdrop-blur-md sm:px-4 sm:py-2 sm:text-lg ${
+                hud.mode === '3v3-cpu'
+                  ? 'border-[#F05A1A]/40 bg-[#26120b]/85 text-[#F05A1A]'
+                  : 'border-sky-400/40 bg-sky-950/75 text-sky-300'
+              }`}
+            >
+              <span className="mr-0.5 text-base sm:text-xl">{hud.scoreAway}</span>
+              <span>
+                {hud.mode === '3v3-cpu' ? 'ORANGE' : hud.mode === '2p-1v1' ? 'P2' : 'CPU'}
+              </span>
+              <span
+                className={`h-2.5 w-2.5 rounded-full sm:h-3 sm:w-3 ${
+                  hud.mode === '3v3-cpu' ? 'bg-[#F05A1A]' : 'bg-sky-400'
+                }`}
+              />
+            </div>
+          </div>
+
           {/* 3v3 6-Screen Chase Split-Screen Grid (3 Columns x 2 Rows) */}
           {cameraMode === 'chase' &&
             hud.mode === '3v3-cpu' &&
