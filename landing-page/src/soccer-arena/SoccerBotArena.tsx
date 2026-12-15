@@ -1703,7 +1703,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                       <button
                         type="button"
                         onClick={() => handleCopyPhoneUrl(activeQrSlot)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 font-mono text-xs font-semibold text-sky-300 hover:bg-sky-500/25"
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 font-mono text-xs font-semibold text-sky-300 hover:bg-sky-500/25"
                       >
                         {copiedSlot === activeQrSlot.slot ? (
                           <Check className="h-3.5 w-3.5" />
@@ -1711,13 +1711,6 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                           <Copy className="h-3.5 w-3.5" />
                         )}
                         {copiedSlot === activeQrSlot.slot ? 'Copied Link!' : 'Copy Phone Link'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActiveQrSlot(null)}
-                        className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-mono text-xs font-semibold text-slate-200 hover:bg-slate-700"
-                      >
-                        Back to Players
                       </button>
                     </div>
                   </div>
@@ -1863,7 +1856,18 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                   </div>
                 )}
 
-                <div className="mt-4 flex justify-end">
+                <div className="mt-4 flex items-center justify-between gap-2">
+                  <div>
+                    {activeQrSlot && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveQrSlot(null)}
+                        className="cursor-pointer rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 font-mono text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                      >
+                        ← Back to Players
+                      </button>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={handleStartGameFromHub}
