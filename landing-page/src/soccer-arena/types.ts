@@ -20,6 +20,8 @@ export type PlayerSlot = 'p1' | 'p2' | 'p3' | 'p4' | 'p5' | 'p6';
 
 export type GameMode = '1v1-cpu' | '2p-1v1' | '3v3-cpu';
 
+export type CpuDifficulty = 'easy' | 'medium' | 'hard';
+
 export type RobotController = 'player1' | 'player2' | 'cpu';
 
 export type RobotRole = 'striker' | 'wing' | 'defender';
@@ -127,6 +129,8 @@ export interface MatchState {
   goalRespawnTimer: number;
   /** Target score to win (e.g. 3, 5, 10), or null for 3:00 Deathmatch (highest score at timeout wins) */
   targetScore: number | null;
+  /** AI difficulty level when playing against CPU opponents ('easy' | 'medium' | 'hard') */
+  cpuDifficulty?: CpuDifficulty;
   elapsedTime: number;
   robots: RobotState[];
   ball: BallState;

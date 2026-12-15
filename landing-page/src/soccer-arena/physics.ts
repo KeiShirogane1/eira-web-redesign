@@ -1,6 +1,7 @@
 import type {
   ArenaDimensions,
   BallState,
+  CpuDifficulty,
   DriveInput,
   GameMode,
   MatchState,
@@ -33,6 +34,7 @@ export const DEFAULT_SPEED_LEVEL = 6;
 export const BOOST_SPEED_LEVEL = 10;
 export const MATCH_DURATION_SECONDS = 180; // 3-minute match timer
 export const DEFAULT_TARGET_SCORE: number | null = 5; // default: first to 5 points wins
+export const DEFAULT_CPU_DIFFICULTY: CpuDifficulty = 'medium';
 
 const PHYSICS_SUBSTEPS = 4;
 
@@ -197,6 +199,7 @@ export function createInitialMatchState(
     overtime: false,
     goalRespawnTimer: 0,
     targetScore: DEFAULT_TARGET_SCORE,
+    cpuDifficulty: DEFAULT_CPU_DIFFICULTY,
     elapsedTime: 0,
     robots: createRobotsForMode(mode),
     ball: createBall(),
@@ -319,6 +322,11 @@ export function resetFullMatch(state: MatchState): void {
 /** Set win condition: first to N points (3/5/10) or null for 3:00 Deathmatch */
 export function setTargetScore(state: MatchState, target: number | null): void {
   state.targetScore = target;
+}
+
+/** Update CPU opponent difficulty ('easy' | 'medium' | 'hard') */
+export function setCpuDifficulty(state: MatchState, difficulty: CpuDifficulty): void {
+  state.cpuDifficulty = difficulty;
 }
 
 /** Customize a robot's body/arm colors and optional player name live by player slot */
@@ -529,68 +537,164 @@ function stepRobotKinematics(
   clampCircleToOvalArena(robot, ARENA_DIM.robotRadius, 0.05, false);
 }
 
+interface CpuTuning {
+  speedLevel: number;
+  boostSpeedLevel: number;
+  maxThrottle: number;
+  minThrottle: number;
+  turnDivisor: number;
+  aimJitter: number;
+  leadSec: number;
+  flankDist: number;
+  wingEngageDist: number;
+  defendTrackScale: number;
+}
+
+function getCpuTuning(difficulty: CpuDifficulty, isHomeTeammate: boolean): CpuTuning {
+  if (difficulty === 'easy') {
+    return {
+      speedLevel: 2,
+      boostSpeedLevel: 2,
+      maxThrottle: 0.68,
+      minThrottle: 0.1,
+      turnDivisor: 1.48,
+      aimJitter: 0.3,
+      leadSec: 0,
+      flankDist: 0.78,
+      wingEngageDist: 1.15,
+      defendTrackScale: 0.45,
+    };
+  }
+  if (difficulty === 'hard') {
+    // In 3v3 Solo Hard, keep your Home CPU teammates solid (Lv 5) while Away opponents play full Championship pace (Lv 7-8)
+    if (isHomeTeammate) {
+      return {
+        speedLevel: 5,
+        boostSpeedLevel: 6,
+        maxThrottle: 0.9,
+        minThrottle: 0.14,
+        turnDivisor: 1.05,
+        aimJitter: 0.1,
+        leadSec: 0.2,
+        flankDist: 0.62,
+        wingEngageDist: 1.4,
+        defendTrackScale: 0.62,
+      };
+    }
+    return {
+      speedLevel: 7,
+      boostSpeedLevel: 8,
+      maxThrottle: 0.98,
+      minThrottle: 0.18,
+      turnDivisor: 0.84,
+      aimJitter: 0.04,
+      leadSec: 0.32,
+      flankDist: 0.56,
+      wingEngageDist: 1.65,
+      defendTrackScale: 0.76,
+    };
+  }
+  return {
+    speedLevel: 4,
+    boostSpeedLevel: 4,
+    maxThrottle: 0.86,
+    minThrottle: 0.12,
+    turnDivisor: 1.15,
+    aimJitter: 0.13,
+    leadSec: 0.16,
+    flankDist: 0.65,
+    wingEngageDist: 1.35,
+    defendTrackScale: 0.58,
+  };
+}
+
 /**
- * Balanced mid-level role-based CPU AI supporting both Home (Blue teammates) and Away (Red/Blue opponents).
+ * Role-based CPU AI supporting Easy, Medium, and Hard difficulties for both Home teammates and Away opponents.
  */
 function computeCpuInput(robot: RobotState, state: MatchState, index: number): DriveInput {
   const ball = state.ball;
+  const difficulty: CpuDifficulty = state.cpuDifficulty ?? DEFAULT_CPU_DIFFICULTY;
+  const tuning = getCpuTuning(difficulty, robot.team === 'home' && state.mode === '3v3-cpu');
+
   const attackDir = robot.team === 'home' ? 1 : -1; // home attacks +X, away attacks -X
   const attackGoalX = attackDir * ARENA_DIM.pitchHalfX;
   const defendGoalX = -attackDir * ARENA_DIM.pitchHalfX;
 
-  let targetX = ball.x;
-  let targetZ = ball.z;
+  // Predict ball position slightly ahead on Medium / Hard so AI intercepts moving shots cleanly
+  const predBallX = clamp(
+    ball.x + ball.vx * tuning.leadSec,
+    -ARENA_DIM.pitchHalfX + 0.2,
+    ARENA_DIM.pitchHalfX - 0.2,
+  );
+  const predBallZ = clamp(
+    ball.z + ball.vz * tuning.leadSec,
+    -ARENA_DIM.pitchHalfZ + 0.2,
+    ARENA_DIM.pitchHalfZ - 0.2,
+  );
 
-  const ballInDefHalf = attackDir === 1 ? ball.x < -0.5 : ball.x > 0.5;
+  let targetX = predBallX;
+  let targetZ = predBallZ;
+
+  const ballInDefHalf = attackDir === 1 ? predBallX < -0.45 : predBallX > 0.45;
   const distToBall = Math.hypot(ball.x - robot.x, ball.z - robot.z);
+  let alignedForShot = false;
 
   if (robot.role === 'defender' && !ballInDefHalf) {
     // Guard goal crease and track ball Z smoothly
     targetX = defendGoalX + attackDir * 0.85;
-    targetZ = clamp(ball.z * 0.55, -0.78, 0.78);
-  } else if (robot.role === 'wing' && distToBall > 1.35) {
+    targetZ = clamp(predBallZ * tuning.defendTrackScale, -0.82, 0.82);
+  } else if (robot.role === 'wing' && distToBall > tuning.wingEngageDist) {
     // Hold wide support lane until ball comes near
     const laneZ = robot.homeZ >= 0 ? 0.9 : -0.9;
-    targetX = clamp(ball.x - attackDir * 0.45, -ARENA_DIM.pitchHalfX + 0.6, ARENA_DIM.pitchHalfX - 0.6);
+    targetX = clamp(
+      predBallX - attackDir * 0.45,
+      -ARENA_DIM.pitchHalfX + 0.6,
+      ARENA_DIM.pitchHalfX - 0.6,
+    );
     targetZ = laneZ;
   } else {
     // Striker or active challenger: align behind ball toward target goal
-    const gx = ball.x - attackGoalX;
-    const gz = ball.z;
+    const gx = predBallX - attackGoalX;
+    const gz = predBallZ;
     const gLen = Math.hypot(gx, gz) || 1;
     const dirX = gx / gLen;
     const dirZ = gz / gLen;
 
     const isWrongSide =
-      attackDir === 1 ? robot.x > ball.x + 0.14 : robot.x < ball.x - 0.14;
+      attackDir === 1 ? robot.x > predBallX + 0.14 : robot.x < predBallX - 0.14;
 
     if (isWrongSide) {
-      const flankZ = ball.z >= 0 ? -0.68 : 0.68;
+      const flankZ = predBallZ >= 0 ? -tuning.flankDist : tuning.flankDist;
       targetX = clamp(
-        ball.x - attackDir * 0.55,
+        predBallX - attackDir * 0.55,
         -ARENA_DIM.pitchHalfX + 0.5,
         ARENA_DIM.pitchHalfX - 0.5,
       );
-      targetZ = clamp(ball.z + flankZ, -ARENA_DIM.pitchHalfZ + 0.5, ARENA_DIM.pitchHalfZ - 0.5);
+      targetZ = clamp(
+        predBallZ + flankZ,
+        -ARENA_DIM.pitchHalfZ + 0.5,
+        ARENA_DIM.pitchHalfZ - 0.5,
+      );
     } else if (distToBall > 0.6) {
       targetX = clamp(
-        ball.x + dirX * 0.5,
+        predBallX + dirX * 0.48,
         -ARENA_DIM.pitchHalfX + 0.48,
         ARENA_DIM.pitchHalfX - 0.48,
       );
       targetZ = clamp(
-        ball.z + dirZ * 0.5,
+        predBallZ + dirZ * 0.48,
         -ARENA_DIM.pitchHalfZ + 0.48,
         ARENA_DIM.pitchHalfZ - 0.48,
       );
     } else {
-      targetX = ball.x - dirX * 0.18;
-      targetZ = ball.z - dirZ * 0.18;
+      targetX = predBallX - dirX * 0.18;
+      targetZ = predBallZ - dirZ * 0.18;
+      alignedForShot = true;
     }
   }
 
-  // Slight per-bot phase-shifted aim variance for fair mid-level play
-  targetZ += Math.sin(state.elapsedTime * 1.45 + index * 1.7) * 0.14;
+  // Per-bot phase-shifted aim variance scaled by difficulty
+  targetZ += Math.sin(state.elapsedTime * 1.45 + index * 1.7) * tuning.aimJitter;
 
   const dx = targetX - robot.x;
   const dz = targetZ - robot.z;
@@ -602,22 +706,24 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
     const faceErr = normalizeAngle(faceBallHeading - robot.heading);
     return {
       throttle: 0,
-      turn: clamp(faceErr / 1.1, -0.5, 0.5),
-      speedLevel: 3,
+      turn: clamp(faceErr / tuning.turnDivisor, -0.6, 0.6),
+      speedLevel: tuning.speedLevel,
     };
   }
 
   const desiredHeading = Math.atan2(-dz, dx);
   const angleErr = normalizeAngle(desiredHeading - robot.heading);
 
-  const turn = clamp(angleErr / 1.18, -1, 1);
+  const turn = clamp(angleErr / tuning.turnDivisor, -1, 1);
   const alignment = Math.cos(clamp(angleErr, -Math.PI, Math.PI));
-  const throttle = alignment > 0.25 ? clamp(alignment, 0.3, 0.84) : 0.12;
+  const throttle =
+    alignment > 0.25 ? clamp(alignment, 0.3, tuning.maxThrottle) : tuning.minThrottle;
+  const useBurst = alignedForShot && alignment > 0.85 && Math.abs(angleErr) < 0.4;
 
   return {
     throttle,
     turn,
-    speedLevel: 3, // Balanced mid-level pace (~120 PWM)
+    speedLevel: useBurst ? tuning.boostSpeedLevel : tuning.speedLevel,
   };
 }
 

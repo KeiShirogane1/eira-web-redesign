@@ -32,10 +32,12 @@ import {
 import {
   BOOST_SPEED_LEVEL,
   createInitialMatchState,
+  DEFAULT_CPU_DIFFICULTY,
   DEFAULT_SPEED_LEVEL,
   DEFAULT_TARGET_SCORE,
   MATCH_DURATION_SECONDS,
   resetFullMatch,
+  setCpuDifficulty,
   setMatchMode,
   setRobotColors,
   setTargetScore,
@@ -58,6 +60,7 @@ import {
 import {
   resolveRobotHex,
   type CameraMode,
+  type CpuDifficulty,
   type DriveInput,
   type GameMode,
   type MatchPhase,
@@ -161,6 +164,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     return window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
   });
   const [modePicked, setModePicked] = useState(false);
+  const [cpuDifficulty, setCpuDifficultyState] = useState<CpuDifficulty>(DEFAULT_CPU_DIFFICULTY);
   const [targetScoreState, setTargetScoreState] = useState<number | null>(DEFAULT_TARGET_SCORE);
   const [customScoreInput, setCustomScoreInput] = useState<string>(
     DEFAULT_TARGET_SCORE !== null ? String(DEFAULT_TARGET_SCORE) : '5',
@@ -898,11 +902,17 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     setTargetScore(matchRef.current, nextTarget);
   }, []);
 
+  const handleChangeCpuDifficulty = useCallback((nextDiff: CpuDifficulty) => {
+    setCpuDifficultyState(nextDiff);
+    setCpuDifficulty(matchRef.current, nextDiff);
+  }, []);
+
   const handleStartGameFromHub = useCallback(() => {
     setActiveColorWheel(null);
     setPhoneModalOpen(false);
     setBoardMinimized(false);
     setTargetScore(matchRef.current, targetScoreState);
+    setCpuDifficulty(matchRef.current, cpuDifficulty);
     const hasConnectedPhones = Boolean(
       phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean),
     );
@@ -929,7 +939,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         void enterFullscreen();
       }
     }
-  }, [fullscreen, enterFullscreen, phoneHostStatus, syncHudFromState, targetScoreState]);
+  }, [cpuDifficulty, fullscreen, enterFullscreen, phoneHostStatus, syncHudFromState, targetScoreState]);
 
   // Keep connected phones synced with live matchPhase, mode, and teamNames
   useEffect(() => {
@@ -955,6 +965,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       setPhoneModalOpen(false);
       setBoardMinimized(false);
       setTargetScore(matchRef.current, targetScoreState);
+    setCpuDifficulty(matchRef.current, cpuDifficulty);
       for (const r of matchRef.current.robots) {
         r.isReady = false;
       }
@@ -1500,6 +1511,29 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               </span>
             </button>
 
+            {(hud.mode === '1v1-cpu' || hud.mode === '3v3-cpu') && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const order: CpuDifficulty[] = ['easy', 'medium', 'hard'];
+                  const next = order[(order.indexOf(cpuDifficulty) + 1) % order.length];
+                  handleChangeCpuDifficulty(next);
+                }}
+                title="Click to cycle CPU Difficulty (Easy / Medium / Hard)"
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] font-bold uppercase transition-colors sm:px-2.5 sm:py-1.5 sm:text-xs ${
+                  cpuDifficulty === 'easy'
+                    ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                    : cpuDifficulty === 'hard'
+                      ? 'border-rose-400/55 bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'
+                      : 'border-amber-400/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                }`}
+              >
+                <Bot className="h-3.5 w-3.5" />
+                <span>{cpuDifficulty === 'medium' ? 'Med' : cpuDifficulty}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={(e) => {
@@ -1759,6 +1793,59 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                           ? '3v3 ARENA · READY'
                           : '1v1 VS CPU · READY'}
                   </p>
+
+                  {/* CPU Difficulty Selector (shown whenever playing against CPU opponents: 1vCPU & 3v3) */}
+                  {(hud.mode === '1v1-cpu' || hud.mode === '3v3-cpu') && (
+                    <div className="flex flex-col items-center gap-1.5">
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                        CPU Difficulty
+                      </span>
+                      <div className="flex flex-wrap items-center justify-center gap-1.5">
+                        {(
+                          [
+                            {
+                              id: 'easy',
+                              label: 'Easy',
+                              active: 'border-emerald-400 bg-emerald-500/25 text-emerald-300',
+                            },
+                            {
+                              id: 'medium',
+                              label: 'Medium',
+                              active: 'border-amber-400 bg-amber-500/25 text-amber-300',
+                            },
+                            {
+                              id: 'hard',
+                              label: 'Hard',
+                              active: 'border-rose-400 bg-rose-500/25 text-rose-300',
+                            },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleChangeCpuDifficulty(opt.id);
+                            }}
+                            className={`cursor-pointer rounded-lg border px-3.5 py-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider transition-colors ${
+                              cpuDifficulty === opt.id
+                                ? opt.active
+                                : 'border-white/15 bg-white/5 text-slate-300 hover:border-white/35 hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="font-mono text-[10px] text-slate-400">
+                        {cpuDifficulty === 'easy'
+                          ? 'Relaxed speed & gentle aim — great for beginners'
+                          : cpuDifficulty === 'hard'
+                            ? 'Fast championship pace, shot burst & pass interception'
+                            : 'Balanced speed & smart role positioning'}
+                      </span>
+                    </div>
+                  )}
 
                   {/* Win Condition Selector: Custom Target Score Input or 3:00 Deathmatch */}
                   <div className="flex flex-col items-center gap-1.5">
