@@ -39,10 +39,10 @@ const WHEEL_RADIUS = 0.065;
 const ROBOT_LINEAR_DAMPING = 9.5;
 const ROBOT_ANGULAR_DAMPING = 12.0;
 
-const BALL_FRICTION = 1.45;
-const BALL_MAX_SPEED = 4.2;
+const BALL_FRICTION = 0.72; // smooth natural roll-out when car stops
+const BALL_MAX_SPEED = 4.5;
 const BALL_WALL_RESTITUTION = 0.72;
-const BALL_ROBOT_RESTITUTION = 0.06; // smooth solid pushing instead of bouncy/kicking rebounds
+const BALL_ROBOT_RESTITUTION = 0.02; // smooth solid contact with zero micro-bounce jitter
 
 const GOAL_CELEBRATION_SECONDS = 2.2;
 const COUNTDOWN_SECONDS = 3.0; // 3, 2, 1 before kickoff
@@ -59,11 +59,12 @@ const IDLE_CENTER_EPSILON = 0.32;
 
 // Front C-shaped scoop geometry in robot local space (+X = forward)
 // Body ball collider is recessed slightly backward so the ball cradles INSIDE the U-arm
+// Wide inner prong clearance (0.338m vs 0.27m ball) prevents side-to-side rattle/glitching
 const BODY_BALL_OFFSET_X = -0.08;
 const BODY_BALL_RADIUS = 0.165;
-const SCOOP_PRONG_X = 0.30;
-const SCOOP_PRONG_Z = 0.19;
-const SCOOP_PRONG_RADIUS = 0.038;
+const SCOOP_PRONG_X = 0.31;
+const SCOOP_PRONG_Z = 0.205;
+const SCOOP_PRONG_RADIUS = 0.036;
 
 interface ContactNormal {
   nx: number;
@@ -624,13 +625,9 @@ function resolveRobotVsBall(
   const rx = -fz;
   const rz = fx;
 
-  const pushBack = (px: number, pz: number) => {
-    robot.x += px;
-    robot.z += pz;
-  };
-
   const forwardSpeed = robot.vx * fx + robot.vz * fz;
-  // Recessed inner chassis circle lets the ball nestle deeply INSIDE the C-shaped pusher arm
+  // Recessed inner chassis circle lets the ball nestle deeply INSIDE the C-shaped pusher arm.
+  // Heavy robot does not jitter backward from ball contact.
   const bodyCx = robot.x + fx * BODY_BALL_OFFSET_X;
   const bodyCz = robot.z + fz * BODY_BALL_OFFSET_X;
   const bodyHit = resolveCircleBallCollision(
@@ -641,7 +638,6 @@ function resolveRobotVsBall(
     robot.vz,
     ball,
     BALL_ROBOT_RESTITUTION,
-    pushBack,
   );
   if (bodyHit.hit) {
     contacts.push({ nx: bodyHit.nx, nz: bodyHit.nz, source: robot.id, team: robot.team });
@@ -659,7 +655,7 @@ function resolveRobotVsBall(
     robot.vx,
     robot.vz,
     ball,
-    0.04,
+    0.02,
   );
   const rightHit = resolveCircleBallCollision(
     rightProngX,
@@ -668,7 +664,7 @@ function resolveRobotVsBall(
     robot.vx,
     robot.vz,
     ball,
-    0.04,
+    0.02,
   );
   if ((leftHit.hit || rightHit.hit) && !bodyHit.hit) {
     const h = leftHit.hit ? leftHit : rightHit;
@@ -680,18 +676,32 @@ function resolveRobotVsBall(
   const localX = relX * fx + relZ * fz;
   const localZ = relX * rx + relZ * rz;
 
-  // Gently cradle the ball inside the C-arm pocket when dribbling forward/turning
-  if (localX > 0.1 && localX < 0.36 && Math.abs(localZ) < 0.16 && forwardSpeed > -0.15) {
-    const lateralPull = -localZ * 4.2 * dt;
-    ball.vx += rx * lateralPull;
-    ball.vz += rz * lateralPull;
+  // Smooth C-arm pocket carry & momentum transfer:
+  // While car moves forward, impart proportional forward momentum and damp lateral rattle;
+  // when the car brakes/stops, the open front arm lets the ball keep rolling smoothly!
+  if (localX > 0.08 && localX < 0.36 && Math.abs(localZ) < 0.18 && forwardSpeed > 0.08) {
+    const ballFwd = ball.vx * fx + ball.vz * fz;
+    const ballLat = ball.vx * rx + ball.vz * rz;
+
+    const targetFwd = Math.max(ballFwd, forwardSpeed * 1.15);
+    const fwdAlpha = 1 - Math.exp(-18 * dt);
+    const newFwd = ballFwd + (targetFwd - ballFwd) * fwdAlpha;
+
+    // Gently center ball in pocket and damp lateral vibration
+    const desiredLat = -localZ * 3.2;
+    const latAlpha = 1 - Math.exp(-12 * dt);
+    const newLat = ballLat + (desiredLat - ballLat) * latAlpha;
+
+    ball.vx = fx * newFwd + rx * newLat;
+    ball.vz = fz * newFwd + rz * newLat;
   }
 }
 
 function resolveWallPinch(
   ball: BallState,
-  robots: RobotState[],
+  _robots: RobotState[],
   contacts: ContactNormal[],
+  dt: number,
 ): void {
   if (contacts.length < 2) return;
 
@@ -705,7 +715,7 @@ function resolveWallPinch(
       if (!isWallPinch) continue;
 
       const dot = a.nx * b.nx + a.nz * b.nz;
-      if (dot < -0.45) {
+      if (dot < -0.5) {
         const px1 = -a.nz;
         const pz1 = a.nx;
         const px2 = a.nz;
@@ -717,20 +727,9 @@ function resolveWallPinch(
         const ex = useFirst ? px1 : px2;
         const ez = useFirst ? pz1 : pz2;
 
-        ball.x += ex * 0.22;
-        ball.z += ez * 0.22;
-        ball.vx = ex * 1.9;
-        ball.vz = ez * 1.9;
-
-        const botContact = a.team === 'wall' ? b : a;
-        const bot = robots.find((r) => r.id === botContact.source);
-        if (bot) {
-          bot.x -= botContact.nx * 0.08;
-          bot.z -= botContact.nz * 0.08;
-          clampCircleToOvalArena(bot, ARENA_DIM.robotRadius, 0.05, false);
-        }
-
-        clampCircleToOvalArena(ball, ball.radius, BALL_WALL_RESTITUTION, true);
+        // Smooth tangent slide instead of jarring teleport snap
+        ball.vx += ex * 3.2 * dt;
+        ball.vz += ez * 3.2 * dt;
         return;
       }
     }
@@ -963,15 +962,16 @@ export function stepMatchPhysics(
         }
       }
       if (count > 0) {
-        state.ball.vx = state.ball.vx * 0.35 + (sumVx / count) * 0.65;
-        state.ball.vz = state.ball.vz * 0.35 + (sumVz / count) * 0.65;
+        const blend = 1 - Math.exp(-16 * subDt);
+        state.ball.vx += (sumVx / count - state.ball.vx) * blend;
+        state.ball.vz += (sumVz / count - state.ball.vz) * blend;
       }
     }
 
     scorer = stepBallPhysics(state.ball, subDt, contacts);
     if (scorer) break;
 
-    resolveWallPinch(state.ball, state.robots, contacts);
+    resolveWallPinch(state.ball, state.robots, contacts, subDt);
   }
 
   // 1-2-3 Deadlock countdown -> random pop onto center halfway line (x = 0):
