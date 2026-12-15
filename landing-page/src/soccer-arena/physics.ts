@@ -58,11 +58,14 @@ const IDLE_SPEED_EPSILON = 0.07;
 const IDLE_CENTER_EPSILON = 0.32;
 
 // Front C-shaped scoop geometry in robot local space (+X = forward)
-// Body ball collider is recessed slightly backward so the ball cradles INSIDE the U-arm
-// Wide inner prong clearance (0.338m vs 0.27m ball) prevents side-to-side rattle/glitching
+// Body ball collider is recessed slightly backward so the ball cradles INSIDE the U-arm.
+// Mid-arm circles close the side gap between body and prong tips so the ball can never wedge on the outside of the arm.
 const BODY_BALL_OFFSET_X = -0.08;
 const BODY_BALL_RADIUS = 0.165;
-const SCOOP_PRONG_X = 0.31;
+const SCOOP_MID_X = 0.15;
+const SCOOP_MID_Z = 0.20;
+const SCOOP_MID_RADIUS = 0.045;
+const SCOOP_PRONG_X = 0.30;
 const SCOOP_PRONG_Z = 0.205;
 const SCOOP_PRONG_RADIUS = 0.036;
 
@@ -643,32 +646,23 @@ function resolveRobotVsBall(
     contacts.push({ nx: bodyHit.nx, nz: bodyHit.nz, source: robot.id, team: robot.team });
   }
 
-  const leftProngX = robot.x + fx * SCOOP_PRONG_X - rx * SCOOP_PRONG_Z;
-  const leftProngZ = robot.z + fz * SCOOP_PRONG_X - rz * SCOOP_PRONG_Z;
-  const rightProngX = robot.x + fx * SCOOP_PRONG_X + rx * SCOOP_PRONG_Z;
-  const rightProngZ = robot.z + fz * SCOOP_PRONG_X + rz * SCOOP_PRONG_Z;
+  // Continuous left & right arm walls (mid-arm + prong tips) prevent outside side-notches
+  const armCircles: ReadonlyArray<[number, number, number]> = [
+    [robot.x + fx * SCOOP_MID_X - rx * SCOOP_MID_Z, robot.z + fz * SCOOP_MID_X - rz * SCOOP_MID_Z, SCOOP_MID_RADIUS],
+    [robot.x + fx * SCOOP_MID_X + rx * SCOOP_MID_Z, robot.z + fz * SCOOP_MID_X + rz * SCOOP_MID_Z, SCOOP_MID_RADIUS],
+    [robot.x + fx * SCOOP_PRONG_X - rx * SCOOP_PRONG_Z, robot.z + fz * SCOOP_PRONG_X - rz * SCOOP_PRONG_Z, SCOOP_PRONG_RADIUS],
+    [robot.x + fx * SCOOP_PRONG_X + rx * SCOOP_PRONG_Z, robot.z + fz * SCOOP_PRONG_X + rz * SCOOP_PRONG_Z, SCOOP_PRONG_RADIUS],
+  ];
 
-  const leftHit = resolveCircleBallCollision(
-    leftProngX,
-    leftProngZ,
-    SCOOP_PRONG_RADIUS,
-    robot.vx,
-    robot.vz,
-    ball,
-    0.02,
-  );
-  const rightHit = resolveCircleBallCollision(
-    rightProngX,
-    rightProngZ,
-    SCOOP_PRONG_RADIUS,
-    robot.vx,
-    robot.vz,
-    ball,
-    0.02,
-  );
-  if ((leftHit.hit || rightHit.hit) && !bodyHit.hit) {
-    const h = leftHit.hit ? leftHit : rightHit;
-    contacts.push({ nx: h.nx, nz: h.nz, source: robot.id, team: robot.team });
+  let armHitNormal: { nx: number; nz: number } | null = null;
+  for (const [ax, az, ar] of armCircles) {
+    const hit = resolveCircleBallCollision(ax, az, ar, robot.vx, robot.vz, ball, 0.02);
+    if (hit.hit && !armHitNormal) {
+      armHitNormal = { nx: hit.nx, nz: hit.nz };
+    }
+  }
+  if (armHitNormal && !bodyHit.hit) {
+    contacts.push({ nx: armHitNormal.nx, nz: armHitNormal.nz, source: robot.id, team: robot.team });
   }
 
   const relX = ball.x - robot.x;
@@ -676,21 +670,19 @@ function resolveRobotVsBall(
   const localX = relX * fx + relZ * fz;
   const localZ = relX * rx + relZ * rz;
 
-  // Smooth C-arm pocket carry & momentum transfer:
-  // While car moves forward, impart proportional forward momentum and damp lateral rattle;
-  // when the car brakes/stops, the open front arm lets the ball keep rolling smoothly!
-  if (localX > 0.08 && localX < 0.36 && Math.abs(localZ) < 0.18 && forwardSpeed > 0.08) {
+  // Forward momentum transfer ONLY when the ball is cleanly centered INSIDE the open arm mouth
+  // (never pulls from the outside/side of the arm, so the ball can never stick to the arm)
+  if (localX > 0.16 && localX < 0.34 && Math.abs(localZ) < 0.11 && forwardSpeed > 0.1) {
     const ballFwd = ball.vx * fx + ball.vz * fz;
     const ballLat = ball.vx * rx + ball.vz * rz;
 
     const targetFwd = Math.max(ballFwd, forwardSpeed * 1.15);
-    const fwdAlpha = 1 - Math.exp(-18 * dt);
+    const fwdAlpha = 1 - Math.exp(-16 * dt);
     const newFwd = ballFwd + (targetFwd - ballFwd) * fwdAlpha;
 
-    // Gently center ball in pocket and damp lateral vibration
-    const desiredLat = -localZ * 3.2;
-    const latAlpha = 1 - Math.exp(-12 * dt);
-    const newLat = ballLat + (desiredLat - ballLat) * latAlpha;
+    // Only damp excess lateral jitter; do NOT magnet-pull the ball sideways
+    const latDamp = Math.exp(-6 * dt);
+    const newLat = ballLat * latDamp;
 
     ball.vx = fx * newFwd + rx * newLat;
     ball.vz = fz * newFwd + rz * newLat;
