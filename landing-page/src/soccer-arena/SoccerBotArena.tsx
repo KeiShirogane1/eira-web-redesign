@@ -1120,6 +1120,8 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           goalBannerTimer: s.goalBannerTimer,
           countdownTimer: s.countdownTimer,
           startFlashTimer: s.startFlashTimer,
+          deadlockCount: s.deadlockCount,
+          idleCountdown: s.idleCountdown !== null ? Number(s.idleCountdown.toFixed(1)) : null,
           ball: {
             x: Number(s.ball.x.toFixed(3)),
             z: Number(s.ball.z.toFixed(3)),

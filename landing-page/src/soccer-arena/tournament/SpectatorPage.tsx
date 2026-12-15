@@ -355,17 +355,24 @@ export function SpectatorPage() {
       >
         <div ref={canvasHostRef} className="h-full w-full" />
 
-        {/* Broadcast Scoreboard */}
+        {/* Broadcast Scoreboard (Home Score · Center Timer & Win Rule · Away Score) */}
         {frameHud && (
-          <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex items-center justify-between px-4 sm:px-6">
+          <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex items-start justify-between px-4 sm:px-6">
             <div className="inline-flex items-center gap-2 rounded-xl border border-sky-400/40 bg-sky-950/85 px-3.5 py-1.5 font-mono text-sm font-extrabold text-sky-300 shadow-lg backdrop-blur-md sm:text-lg">
               <span className="h-2.5 w-2.5 rounded-full bg-sky-400" />
               <span>{frameHud.teamNames.home || 'LEFT'}</span>
               <span className="text-white">{frameHud.scoreHome}</span>
             </div>
 
-            <div className="rounded-xl border border-white/15 bg-slate-950/90 px-4 py-1.5 font-mono text-base font-extrabold tracking-widest text-white shadow-lg backdrop-blur-md sm:text-xl">
-              {formatClock(frameHud.matchTimeRemaining)}
+            <div className="flex flex-col items-center gap-1">
+              <div className="rounded-xl border border-white/15 bg-slate-950/90 px-4 py-1.5 font-mono text-base font-extrabold tracking-widest text-white shadow-lg backdrop-blur-md sm:text-xl">
+                {formatClock(frameHud.matchTimeRemaining)}
+              </div>
+              <span className="rounded-full border border-white/10 bg-slate-950/80 px-2.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-amber-300">
+                {frameHud.targetScore !== null
+                  ? `First to ${frameHud.targetScore}`
+                  : 'Deathmatch · 3:00'}
+              </span>
             </div>
 
             <div className="inline-flex items-center gap-2 rounded-xl border border-[#F05A1A]/45 bg-[#26120b]/85 px-3.5 py-1.5 font-mono text-sm font-extrabold text-[#F05A1A] shadow-lg backdrop-blur-md sm:text-lg">
@@ -376,10 +383,16 @@ export function SpectatorPage() {
           </div>
         )}
 
-        {/* Countdown Banner */}
+        {/* Countdown Banner (3 - 2 - 1 - START!) */}
         {countdownLabel && (
           <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
-            <div className="rounded-2xl border border-[#F05A1A]/70 bg-slate-950/90 px-8 py-4 font-display text-5xl font-extrabold text-white shadow-2xl">
+            <div
+              className={`rounded-2xl border px-8 py-4 font-display font-extrabold text-white shadow-2xl ${
+                countdownLabel === 'START!'
+                  ? 'border-emerald-400/70 bg-emerald-500/90 text-4xl sm:text-5xl'
+                  : 'border-[#F05A1A]/70 bg-slate-950/90 text-5xl sm:text-6xl'
+              }`}
+            >
               {countdownLabel}
             </div>
           </div>
@@ -387,13 +400,62 @@ export function SpectatorPage() {
 
         {/* Goal Banner */}
         {frameHud && frameHud.goalBannerTimer > 0 && frameHud.lastScorer && frameHud.phase === 'PLAYING' && (
-          <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4">
+          <div className="pointer-events-none absolute inset-x-0 top-20 z-20 flex justify-center px-4">
             <div className="rounded-2xl border border-white/25 bg-[#F05A1A]/90 px-6 py-2.5 font-display text-xl font-extrabold text-white shadow-2xl">
               GOAL! ·{' '}
               {frameHud.lastScorer === 'home'
                 ? frameHud.teamNames.home || 'LEFT TEAM'
                 : frameHud.teamNames.away || 'RIGHT TEAM'}{' '}
               SCORES!
+            </div>
+          </div>
+        )}
+
+        {/* Stuck-Ball 1 - 2 - 3 Reset Countdown */}
+        {frameHud && frameHud.phase === 'PLAYING' && frameHud.deadlockCount !== null && (
+          <div className="pointer-events-none absolute inset-x-0 top-20 z-20 flex justify-center px-4">
+            <div className="flex items-center gap-2.5 rounded-full border border-[#F05A1A]/70 bg-slate-950/90 px-4 py-1.5 font-mono text-xs font-bold tracking-wider text-white shadow-xl backdrop-blur-md">
+              <span className="text-amber-300">BALL LOCKED · RESET</span>
+              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#F05A1A] font-display text-sm font-extrabold text-white">
+                {frameHud.deadlockCount}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Idle-Ball Auto-Reset Countdown (Seconds until ball resets to center!) */}
+        {frameHud &&
+          frameHud.phase === 'PLAYING' &&
+          frameHud.deadlockCount === null &&
+          frameHud.idleCountdown !== null && (
+            <div className="pointer-events-none absolute inset-x-0 top-20 z-20 flex justify-center px-4">
+              <div className="rounded-full border border-amber-400/60 bg-slate-950/90 px-4 py-1.5 font-mono text-xs font-bold text-amber-300 shadow-lg backdrop-blur-md">
+                BALL IDLE — CENTER IN {frameHud.idleCountdown.toFixed(1)}s
+              </div>
+            </div>
+          )}
+
+        {/* Full-Time / Target Score Winner Announcement */}
+        {frameHud && frameHud.phase === 'GAME_OVER' && (
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-slate-950/60 p-4">
+            <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-emerald-400/60 bg-slate-950/95 px-8 py-6 text-center shadow-2xl">
+              <p className="font-mono text-xs font-bold uppercase tracking-[0.22em] text-amber-300">
+                {frameHud.targetScore !== null &&
+                (frameHud.scoreHome >= frameHud.targetScore ||
+                  frameHud.scoreAway >= frameHud.targetScore)
+                  ? `FIRST TO ${frameHud.targetScore} · MATCH COMPLETE`
+                  : 'FULL TIME · 3:00 COMPLETE'}
+              </p>
+              <h2 className="font-display text-3xl font-extrabold text-emerald-300 sm:text-4xl">
+                {frameHud.scoreHome > frameHud.scoreAway
+                  ? `${frameHud.teamNames.home || 'LEFT'} WINS!`
+                  : frameHud.scoreAway > frameHud.scoreHome
+                    ? `${frameHud.teamNames.away || 'RIGHT'} WINS!`
+                    : 'DRAW MATCH!'}
+              </h2>
+              <p className="font-mono text-lg font-extrabold text-white">
+                {frameHud.scoreHome} — {frameHud.scoreAway}
+              </p>
             </div>
           </div>
         )}

@@ -114,6 +114,8 @@ export interface SpectatorStateSnapshot {
   goalBannerTimer: number;
   countdownTimer: number;
   startFlashTimer: number;
+  deadlockCount: 1 | 2 | 3 | null;
+  idleCountdown: number | null;
   ball: { x: number; z: number; vx: number; vz: number; radius: number };
   robots: Array<{
     id: string;

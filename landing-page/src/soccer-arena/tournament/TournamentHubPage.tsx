@@ -172,6 +172,8 @@ function buildSnapshot(
     goalBannerTimer: s.goalBannerTimer,
     countdownTimer: s.countdownTimer,
     startFlashTimer: s.startFlashTimer,
+    deadlockCount: s.deadlockCount,
+    idleCountdown: s.idleCountdown !== null ? Number(s.idleCountdown.toFixed(1)) : null,
     ball: {
       x: Number(s.ball.x.toFixed(3)),
       z: Number(s.ball.z.toFixed(3)),
@@ -1332,6 +1334,79 @@ export function TournamentHubPage() {
                   <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#F05A1A]/45 bg-[#26120b]/85 px-2.5 py-1 font-mono text-xs font-extrabold text-[#F05A1A] backdrop-blur-sm">
                     <span className="text-white">{spotSummary.scoreAway}</span>
                     <span>{spotSummary.teamAway}</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Built-in Spectator Ball Reset / Lock Countdowns, Goal Flash & Winner Banner */}
+              {spotMatchState && spotMatchState.phase === 'COUNTDOWN' && (
+                <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
+                  <div className="rounded-2xl border border-[#F05A1A]/70 bg-slate-950/90 px-7 py-3 font-display text-4xl font-extrabold text-white shadow-2xl">
+                    {Math.ceil(spotMatchState.countdownTimer) >= 3
+                      ? '3'
+                      : Math.ceil(spotMatchState.countdownTimer) === 2
+                        ? '2'
+                        : '1'}
+                  </div>
+                </div>
+              )}
+              {spotMatchState && spotMatchState.phase === 'PLAYING' && spotMatchState.startFlashTimer > 0 && (
+                <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
+                  <div className="rounded-2xl border border-emerald-400/70 bg-emerald-500/90 px-7 py-3 font-display text-3xl font-extrabold text-white shadow-2xl">
+                    START!
+                  </div>
+                </div>
+              )}
+              {spotMatchState &&
+                spotMatchState.phase === 'PLAYING' &&
+                spotMatchState.goalBannerTimer > 0 &&
+                spotMatchState.lastScorer &&
+                spotSummary && (
+                  <div className="pointer-events-none absolute inset-x-0 top-12 z-20 flex justify-center px-3">
+                    <div className="rounded-xl border border-white/25 bg-[#F05A1A]/90 px-4 py-1.5 font-display text-sm font-extrabold text-white shadow-xl">
+                      GOAL! ·{' '}
+                      {spotMatchState.lastScorer === 'home'
+                        ? spotSummary.teamHome
+                        : spotSummary.teamAway}{' '}
+                      SCORES!
+                    </div>
+                  </div>
+                )}
+              {spotMatchState &&
+                spotMatchState.phase === 'PLAYING' &&
+                spotMatchState.deadlockCount !== null && (
+                  <div className="pointer-events-none absolute inset-x-0 top-12 z-20 flex justify-center px-3">
+                    <div className="flex items-center gap-2 rounded-full border border-[#F05A1A]/70 bg-slate-950/90 px-3.5 py-1 font-mono text-[11px] font-bold text-white shadow-lg">
+                      <span className="text-amber-300">BALL LOCKED · RESET</span>
+                      <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#F05A1A] text-xs font-extrabold">
+                        {spotMatchState.deadlockCount}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              {spotMatchState &&
+                spotMatchState.phase === 'PLAYING' &&
+                spotMatchState.deadlockCount === null &&
+                spotMatchState.idleCountdown !== null && (
+                  <div className="pointer-events-none absolute inset-x-0 top-12 z-20 flex justify-center px-3">
+                    <div className="rounded-full border border-amber-400/60 bg-slate-950/90 px-3.5 py-1 font-mono text-[11px] font-bold text-amber-300 shadow-lg">
+                      BALL IDLE — CENTER IN {spotMatchState.idleCountdown.toFixed(1)}s
+                    </div>
+                  </div>
+                )}
+              {spotMatchState && spotMatchState.phase === 'GAME_OVER' && spotSummary && (
+                <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-slate-950/55">
+                  <div className="rounded-2xl border border-emerald-400/60 bg-slate-950/95 px-6 py-4 text-center shadow-2xl">
+                    <p className="font-mono text-[10px] font-bold uppercase tracking-widest text-amber-300">
+                      MATCH COMPLETE
+                    </p>
+                    <p className="mt-1 font-display text-xl font-extrabold text-emerald-300">
+                      {spotSummary.scoreHome > spotSummary.scoreAway
+                        ? `${spotSummary.teamHome} WINS!`
+                        : spotSummary.scoreAway > spotSummary.scoreHome
+                          ? `${spotSummary.teamAway} WINS!`
+                          : 'DRAW MATCH!'}
+                    </p>
                   </div>
                 </div>
               )}
