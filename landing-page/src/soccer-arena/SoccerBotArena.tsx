@@ -74,10 +74,19 @@ function getSlotsForMode(mode: GameMode): SlotDescriptor[] {
   if (mode === '1v1-cpu') {
     return [{ slot: 'p1', label: 'Player 1', teamLabel: 'Orange', body: 'orange', arm: 'orange' }];
   }
-  // 2P 1v1 (up to 2 phone controllers; 3v3 is web-only)
+  if (mode === '2p-1v1') {
+    return [
+      { slot: 'p1', label: 'Player 1', teamLabel: 'Orange', body: 'orange', arm: 'orange' },
+      { slot: 'p2', label: 'Player 2', teamLabel: 'Blue', body: 'blue', arm: 'blue' },
+    ];
+  }
   return [
-    { slot: 'p1', label: 'Player 1', teamLabel: 'Orange', body: 'orange', arm: 'orange' },
-    { slot: 'p2', label: 'Player 2', teamLabel: 'Blue', body: 'blue', arm: 'blue' },
+    { slot: 'p1', label: 'Player 1', teamLabel: 'Blue Team', body: 'blue', arm: 'orange' },
+    { slot: 'p2', label: 'Player 2', teamLabel: 'Blue Team', body: 'blue', arm: 'red' },
+    { slot: 'p3', label: 'Player 3', teamLabel: 'Blue Team', body: 'blue', arm: 'blue' },
+    { slot: 'p4', label: 'Player 4', teamLabel: 'Orange Team', body: 'orange', arm: 'orange' },
+    { slot: 'p5', label: 'Player 5', teamLabel: 'Orange Team', body: 'orange', arm: 'red' },
+    { slot: 'p6', label: 'Player 6', teamLabel: 'Orange Team', body: 'orange', arm: 'blue' },
   ];
 }
 
@@ -1126,29 +1135,27 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
               {cameraMode === 'overhead' ? 'Overhead' : 'Chase'}
             </button>
 
-            {/* Connect Phone Controller (Web 1v1 only — hidden in 3v3 and on phones) */}
-            {hud.mode !== '3v3-cpu' && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleOpenPhoneHub();
-                }}
-                title="Connect Phone Controllers via QR Code (1 device per player)"
-                className={`hidden cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors sm:px-2.5 sm:py-1.5 sm:text-xs lg:inline-flex ${
-                  phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean)
-                    ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
-                    : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
-                }`}
-              >
-                <Smartphone className="h-3.5 w-3.5" />
-                <span>
-                  {phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean)
-                    ? `Controllers (${Object.values(phoneHostStatus.connectedSlots).filter(Boolean).length})`
-                    : 'Connect Controller'}
-                </span>
-              </button>
-            )}
+            {/* Connect Phone Controller (Desktop Web: works for 1v1 & 3v3; hidden on phones) */}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleOpenPhoneHub();
+              }}
+              title="Connect Phone Controllers via QR Code (1 device per player)"
+              className={`hidden cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors sm:px-2.5 sm:py-1.5 sm:text-xs lg:inline-flex ${
+                phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean)
+                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
+                  : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
+              }`}
+            >
+              <Smartphone className="h-3.5 w-3.5" />
+              <span>
+                {phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean)
+                  ? `Controllers (${Object.values(phoneHostStatus.connectedSlots).filter(Boolean).length})`
+                  : 'Connect Controller'}
+              </span>
+            </button>
 
             <button
               type="button"
@@ -1338,19 +1345,17 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                       <Play className="h-4 w-4 fill-current" />
                       Start Game (3:00)
                     </button>
-                    {hud.mode !== '3v3-cpu' && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleOpenPhoneHub();
-                        }}
-                        className="hidden cursor-pointer items-center gap-2 rounded-full border border-[#F05A1A]/60 bg-[#F05A1A]/15 px-5 py-3 font-mono text-xs font-bold text-[#F05A1A] shadow-lg hover:bg-[#F05A1A]/25 lg:inline-flex"
-                      >
-                        <Smartphone className="h-4 w-4" />
-                        Connect Controller
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenPhoneHub();
+                      }}
+                      className="hidden cursor-pointer items-center gap-2 rounded-full border border-[#F05A1A]/60 bg-[#F05A1A]/15 px-5 py-3 font-mono text-xs font-bold text-[#F05A1A] shadow-lg hover:bg-[#F05A1A]/25 lg:inline-flex"
+                    >
+                      <Smartphone className="h-4 w-4" />
+                      Connect Controller
+                    </button>
                   </div>
                   <button
                     type="button"
