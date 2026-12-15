@@ -126,6 +126,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     if (typeof window === 'undefined') return false;
     return window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
   });
+  const [modePicked, setModePicked] = useState(false);
   const [glbReady, setGlbReady] = useState<boolean | null>(null);
   const [phoneModalOpen, setPhoneModalOpen] = useState(false);
   const [phoneHostStatus, setPhoneHostStatus] = useState<WirelessHostStatus | null>(null);
@@ -465,31 +466,19 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       setActiveColorWheel(null);
       setActiveQrSlot(null);
       setPhoneModalOpen(false);
+      setModePicked(true);
       const s = matchRef.current;
       setMatchMode(s, mode);
-      startKickoffCountdown(s);
+      // Do NOT auto-start yet — pause in READY so players can connect controllers / customize colors first!
+      s.phase = 'READY';
       keysRef.current.clear();
       smoothInputRef.current = { throttle: 0, turn: 0 };
       smoothP2InputRef.current = { throttle: 0, turn: 0 };
       setArenaFocused(true);
       syncHudFromState();
-
-      const isTouchOrNarrow =
-        window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
-      if (isTouchOrNarrow) {
-        // Force clean Top View + dual/single on-screen joystick on phone when starting
-        setShowJoystick(true);
-        setCameraMode('overhead');
-        sceneRef.current?.setCameraMode('overhead');
-        if (!fullscreen) {
-          void enterFullscreen();
-        }
-      }
-
-      // Immediately sync scene so new robots appear right away
       sceneRef.current?.syncState(s, 0.016);
     },
-    [fullscreen, enterFullscreen, syncHudFromState],
+    [syncHudFromState],
   );
 
   const handleTogglePlay = useCallback(() => {
@@ -726,7 +715,18 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     resetFullMatch(matchRef.current);
     startKickoffCountdown(matchRef.current);
     syncHudFromState();
-  }, [syncHudFromState]);
+
+    const isTouchOrNarrow =
+      window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
+    if (isTouchOrNarrow) {
+      setShowJoystick(true);
+      setCameraMode('overhead');
+      sceneRef.current?.setCameraMode('overhead');
+      if (!fullscreen) {
+        void enterFullscreen();
+      }
+    }
+  }, [fullscreen, enterFullscreen, syncHudFromState]);
 
   useEffect(() => {
     if (phoneModalOpen) {
@@ -1314,26 +1314,76 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             </div>
           )}
 
-          {/* Start / Click-to-Drive Overlay */}
+          {/* Start / Pre-Match Ready Overlay */}
           {hud.phase === 'READY' && !phoneModalOpen && (
-            <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-slate-950/30 p-4 text-center backdrop-blur-[1px]">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleOpenModeSelect();
-                }}
-                className="pointer-events-auto inline-flex cursor-pointer items-center gap-2.5 rounded-full bg-[#F05A1A] px-6 py-3 font-display text-sm font-semibold text-white shadow-xl shadow-[#F05A1A]/30 transition-transform hover:scale-105 active:scale-95 sm:text-base"
-              >
-                <Play className="h-4 w-4 fill-current" />
-                Start Match
-              </button>
-              <p className="hidden rounded-full bg-slate-950/75 px-3.5 py-1 font-mono text-[11px] text-slate-200 lg:block">
-                1v1 vs CPU · 2 Player (1v1) · 3v3 Arena (Web)
-              </p>
-              <p className="rounded-full bg-slate-950/75 px-3 py-1 font-mono text-[10px] text-slate-200 lg:hidden">
-                1v1 vs CPU · 2 Player (1v1 Dual Joystick)
-              </p>
+            <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-slate-950/35 p-4 text-center backdrop-blur-[1px]">
+              {modePicked ? (
+                <div className="pointer-events-auto flex flex-col items-center gap-3 rounded-2xl border border-white/15 bg-slate-950/90 px-6 py-5 shadow-2xl backdrop-blur-md">
+                  <p className="font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-amber-400">
+                    {hud.mode === '2p-1v1'
+                      ? '2 PLAYER (1v1) · READY'
+                      : hud.mode === '3v3-cpu'
+                        ? '3v3 ARENA · READY'
+                        : '1v1 VS CPU · READY'}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleStartGameFromHub();
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-emerald-500 px-6 py-3 font-display text-sm font-extrabold text-slate-950 shadow-xl transition-transform hover:scale-105 active:scale-95 sm:text-base"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      Start Game (3:00)
+                    </button>
+                    {hud.mode !== '3v3-cpu' && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenPhoneHub();
+                        }}
+                        className="hidden cursor-pointer items-center gap-2 rounded-full border border-[#F05A1A]/60 bg-[#F05A1A]/15 px-5 py-3 font-mono text-xs font-bold text-[#F05A1A] shadow-lg hover:bg-[#F05A1A]/25 lg:inline-flex"
+                      >
+                        <Smartphone className="h-4 w-4" />
+                        Connect Controller
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenModeSelect();
+                    }}
+                    className="cursor-pointer font-mono text-[11px] text-slate-400 underline-offset-4 hover:text-white hover:underline"
+                  >
+                    Change Mode
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenModeSelect();
+                    }}
+                    className="pointer-events-auto inline-flex cursor-pointer items-center gap-2.5 rounded-full bg-[#F05A1A] px-6 py-3 font-display text-sm font-semibold text-white shadow-xl shadow-[#F05A1A]/30 transition-transform hover:scale-105 active:scale-95 sm:text-base"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    Start Match
+                  </button>
+                  <p className="hidden rounded-full bg-slate-950/75 px-3.5 py-1 font-mono text-[11px] text-slate-200 lg:block">
+                    1v1 vs CPU · 2 Player (1v1) · 3v3 Arena (Web)
+                  </p>
+                  <p className="rounded-full bg-slate-950/75 px-3 py-1 font-mono text-[10px] text-slate-200 lg:hidden">
+                    1v1 vs CPU · 2 Player (1v1 Dual Joystick)
+                  </p>
+                </>
+              )}
             </div>
           )}
 
