@@ -155,6 +155,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const [targetScoreState, setTargetScoreState] = useState<number | null>(DEFAULT_TARGET_SCORE);
   const [glbReady, setGlbReady] = useState<boolean | null>(null);
   const [phoneModalOpen, setPhoneModalOpen] = useState(false);
+  const [boardMinimized, setBoardMinimized] = useState(false);
   const [kbControlsOpen, setKbControlsOpen] = useState(false);
   const [kbDriveStyle, setKbDriveStyle] = useState<'auto' | 'car' | 'arcade'>('auto');
   const [kbInvertSteer, setKbInvertSteer] = useState(false);
@@ -506,6 +507,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       setCustomColors({});
       setActiveColorWheel(null);
       setPhoneModalOpen(false);
+      setBoardMinimized(false);
       setModePicked(true);
       const s = matchRef.current;
       setMatchMode(s, mode);
@@ -705,6 +707,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             remoteSlotsRef.current[s].turn = 0;
             remoteSlotsRef.current[s].active = false;
           }
+          const robot = matchRef.current.robots.find((r) => r.slot === s);
+          if (robot) {
+            robot.isReady = Boolean(status.readySlots[s]);
+          }
         });
       },
       onProfileChange: (profile) => {
@@ -801,10 +807,14 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const handleStartGameFromHub = useCallback(() => {
     setActiveColorWheel(null);
     setPhoneModalOpen(false);
+    setBoardMinimized(false);
     setTargetScore(matchRef.current, targetScoreState);
     const hasConnectedPhones = Boolean(
       phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean),
     );
+    for (const r of matchRef.current.robots) {
+      r.isReady = false;
+    }
     if (hasConnectedPhones) {
       // Preserve player-chosen robot positions from pre-match positioning warmup
       startCountdownInPlace(matchRef.current);
@@ -849,7 +859,11 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       if (matchRef.current.phase !== 'READY') return;
       setActiveColorWheel(null);
       setPhoneModalOpen(false);
+      setBoardMinimized(false);
       setTargetScore(matchRef.current, targetScoreState);
+      for (const r of matchRef.current.robots) {
+        r.isReady = false;
+      }
       startCountdownInPlace(matchRef.current);
       phoneHostRef.current?.resetReadyStates();
       syncHudFromState();
@@ -873,7 +887,14 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
 
   const handleOpenPhoneHub = useCallback(() => {
     setActiveColorWheel(null);
+    setBoardMinimized(false);
     setPhoneModalOpen(true);
+  }, []);
+
+  const handleMinimizePhoneHub = useCallback(() => {
+    setActiveColorWheel(null);
+    setPhoneModalOpen(false);
+    setBoardMinimized(true);
   }, []);
 
   const handleCopyJoinUrl = useCallback(() => {
@@ -1473,8 +1494,8 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             </div>
           )}
 
-          {/* Start / Pre-Match Ready Overlay */}
-          {hud.phase === 'READY' && !phoneModalOpen && (
+          {/* Start / Pre-Match Ready Overlay (hidden when Player Board is minimized for car positioning!) */}
+          {hud.phase === 'READY' && !phoneModalOpen && !boardMinimized && (
             <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-slate-950/35 p-4 text-center backdrop-blur-[1px]">
               {modePicked ? (
                 <div className="pointer-events-auto flex flex-col items-center gap-3 rounded-2xl border border-white/15 bg-slate-950/90 px-6 py-5 shadow-2xl backdrop-blur-md">
@@ -1593,6 +1614,51 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                   </p>
                 </>
               )}
+            </div>
+          )}
+
+          {/* Minimized Player Board Bar — Unobstructed Pitch for Pre-Match Car Positioning! */}
+          {hud.phase === 'READY' && !phoneModalOpen && boardMinimized && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center px-3">
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-emerald-400/45 bg-slate-950/90 px-3.5 py-2 text-white shadow-2xl backdrop-blur-md">
+                <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                  Position Your Cars ·{' '}
+                  {
+                    getSlotsForMode(hud.mode).filter(
+                      (d) => phoneHostStatus?.readySlots[d.slot],
+                    ).length
+                  }
+                  /
+                  {
+                    getSlotsForMode(hud.mode).filter(
+                      (d) => phoneHostStatus?.connectedSlots[d.slot],
+                    ).length
+                  }{' '}
+                  Ready (Auto-Starts When All Ready)
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleOpenPhoneHub();
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/20 px-3 py-1.5 font-mono text-[11px] font-bold text-sky-200 hover:bg-sky-500/30"
+                >
+                  <Smartphone className="h-3.5 w-3.5" />
+                  Player Board / QR
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleStartGameFromHub();
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-1.5 font-mono text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  Start Now
+                </button>
+              </div>
             </div>
           )}
 
@@ -1814,19 +1880,30 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
               className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md"
             >
               <div className="relative max-h-full w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveColorWheel(null);
-                    setPhoneModalOpen(false);
-                  }}
-                  aria-label="Close Connect Controller Hub"
-                  className="absolute right-3 top-3 cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+                <div className="absolute right-3 top-3 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleMinimizePhoneHub}
+                    title="Minimize Player Board so players can position their cars on the pitch"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-sky-400/45 bg-sky-500/15 px-2.5 py-1.5 font-mono text-[11px] font-bold text-sky-300 hover:bg-sky-500/25"
+                  >
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    Minimize
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveColorWheel(null);
+                      setPhoneModalOpen(false);
+                    }}
+                    aria-label="Close Connect Controller Hub"
+                    className="cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
 
-                <div className="flex flex-wrap items-center gap-2 pr-8">
+                <div className="flex flex-wrap items-center gap-2 pr-32">
                   <Smartphone className="h-5 w-5 text-[#F05A1A]" />
                   <h3 className="font-display text-base font-bold sm:text-lg">
                     Scan QR to Join ({hud.mode === '3v3-cpu' ? '3v3 Arena' : hud.mode === '2p-1v1' ? '2P 1v1' : '1v1 CPU'})

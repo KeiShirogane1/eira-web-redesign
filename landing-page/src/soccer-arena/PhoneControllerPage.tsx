@@ -1187,11 +1187,11 @@ export function PhoneControllerPage() {
         <span className="font-bold text-sky-300">{selectedSlot.toUpperCase()}</span>
       </div>
 
-      {/* PRE-MATCH POSITIONING READY BUTTON (Auto-starts match when everyone is Ready!) */}
+      {/* PRE-MATCH POSITIONING READY / CANCEL READY BUTTON (Auto-starts match when everyone is Ready!) */}
       {matchPhase === 'READY' && (
         <div className="flex flex-col gap-1">
           <div className="flex items-center justify-between font-mono text-[9px] uppercase text-sky-300">
-            <span>Position Car, Then Ready</span>
+            <span>{isReady ? 'Ready! Waiting for others' : 'Position Car, Then Ready'}</span>
             <span className="font-bold text-emerald-300">
               {readyCount}/{Math.max(connectedCount, 1)} Ready
             </span>
@@ -1201,12 +1201,12 @@ export function PhoneControllerPage() {
             onClick={handleToggleReady}
             className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-all active:scale-95 ${
               isReady
-                ? 'border-emerald-300 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35'
-                : 'animate-pulse border-emerald-400/70 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                ? 'border-red-400/80 bg-red-500/20 text-red-200 hover:bg-red-500/30'
+                : 'animate-pulse border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35 hover:bg-emerald-400'
             }`}
           >
-            <CheckCircle2 className="h-4 w-4" />
-            {isReady ? 'READY ✓ (WAITING…)' : "I'M READY"}
+            {isReady ? <X className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+            {isReady ? 'CANCEL READY' : 'READY'}
           </button>
         </div>
       )}

@@ -28,6 +28,7 @@ interface RobotVisual {
   labelText: string;
   root: THREE.Group;
   labelSprite: THREE.Sprite;
+  readySprite: THREE.Sprite;
   modelSlot: THREE.Group;
   proceduralLeftWheel: THREE.Object3D | null;
   proceduralRightWheel: THREE.Object3D | null;
@@ -630,6 +631,44 @@ function createRobotLabelSprite(
   return sprite;
 }
 
+function createReadyBadgeSprite(): THREE.Sprite {
+  const w = 220;
+  const h = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#10b981';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(10, 8, w - 20, h - 16, 22);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '900 30px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#052e16';
+    ctx.fillText('✓ READY', w / 2, h / 2 + 1);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(0.54, 0.16, 1);
+  sprite.renderOrder = 25;
+  sprite.visible = false;
+  return sprite;
+}
+
 function getRobotLabel(robot: RobotState, mode: GameMode): string {
   if (robot.playerName && robot.playerName.trim().length > 0) {
     return robot.playerName.trim().toUpperCase().slice(0, 10);
@@ -746,6 +785,7 @@ function buildProceduralRobot(
   modelSlot.add(leftWheel, rightWheel);
 
   const labelSprite = createRobotLabelSprite(labelText, color, armColor);
+  const readySprite = createReadyBadgeSprite();
 
   return {
     color,
@@ -753,6 +793,7 @@ function buildProceduralRobot(
     labelText,
     root,
     labelSprite,
+    readySprite,
     modelSlot,
     proceduralLeftWheel: leftWheel,
     proceduralRightWheel: rightWheel,
@@ -1025,8 +1066,11 @@ export function createSoccerArenaScene(
     if (existing) {
       scene.remove(existing.root);
       scene.remove(existing.labelSprite);
+      scene.remove(existing.readySprite);
       existing.labelSprite.material.map?.dispose();
       existing.labelSprite.material.dispose();
+      existing.readySprite.material.map?.dispose();
+      existing.readySprite.material.dispose();
       disposeObject3D(existing.root);
       robotVisuals.delete(robot.id);
     }
@@ -1036,6 +1080,7 @@ export function createSoccerArenaScene(
     }
     scene.add(created.root);
     scene.add(created.labelSprite);
+    scene.add(created.readySprite);
     robotVisuals.set(robot.id, created);
     return created;
   };
@@ -1069,16 +1114,28 @@ export function createSoccerArenaScene(
   const rollAxis = new THREE.Vector3();
   const rollQuat = new THREE.Quaternion();
 
-  const applyRobotVisual = (visual: RobotVisual, robot: RobotState) => {
+  const applyRobotVisual = (visual: RobotVisual, robot: RobotState, phase: MatchState['phase']) => {
     visual.root.position.set(robot.x, 0, robot.z);
     visual.root.rotation.y = robot.heading;
+    const showReady = phase === 'READY' && Boolean(robot.isReady);
+    visual.readySprite.visible = showReady;
+
     // Place crisp name badge right below the robot in Overhead view (and cleanly above in Chase view)
     if (cameraMode === 'overhead') {
       visual.labelSprite.position.set(robot.x, 0.06, robot.z + 0.38);
       visual.labelSprite.scale.set(0.56, 0.16, 1);
+      if (showReady) {
+        // Floating READY badge right on top of the robot (disappears when match starts!)
+        visual.readySprite.position.set(robot.x, 0.28, robot.z - 0.34);
+        visual.readySprite.scale.set(0.54, 0.16, 1);
+      }
     } else {
       visual.labelSprite.position.set(robot.x, 0.42, robot.z);
       visual.labelSprite.scale.set(0.46, 0.13, 1);
+      if (showReady) {
+        visual.readySprite.position.set(robot.x, 0.62, robot.z);
+        visual.readySprite.scale.set(0.48, 0.14, 1);
+      }
     }
     if (visual.proceduralLeftWheel) {
       visual.proceduralLeftWheel.rotation.z = -robot.wheelAngleLeft;
@@ -1214,12 +1271,13 @@ export function createSoccerArenaScene(
         const visual = getOrCreateRobotVisual(robot, state.mode);
         visual.root.visible = true;
         visual.labelSprite.visible = true;
-        applyRobotVisual(visual, robot);
+        applyRobotVisual(visual, robot, state.phase);
       }
       for (const [id, visual] of robotVisuals.entries()) {
         if (!activeIds.has(id)) {
           visual.root.visible = false;
           visual.labelSprite.visible = false;
+          visual.readySprite.visible = false;
         }
       }
 

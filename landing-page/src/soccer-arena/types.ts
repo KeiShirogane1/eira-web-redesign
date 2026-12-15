@@ -58,6 +58,8 @@ export interface RobotState {
   armColor: RobotColor;
   /** Optional custom player name shown below robot and in live lobby roster */
   playerName?: string;
+  /** True when player tapped READY during pre-match positioning (shows READY badge above robot) */
+  isReady?: boolean;
   controller: RobotController;
   role: RobotRole;
   homeX: number;
