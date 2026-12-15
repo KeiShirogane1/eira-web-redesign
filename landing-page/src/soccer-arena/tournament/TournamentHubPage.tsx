@@ -57,12 +57,48 @@ import {
 } from './tournamentTypes';
 
 const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+const TOURNAMENT_STORAGE_KEY = 'erovoutika-tournament-state-v2';
 
 const DEFAULT_SEED_ROOMS: SeedRoomConfig[] = [
   { roomId: 1, mode: '3v3-cpu', homeTeam: 'TEAM 1', awayTeam: 'TEAM 2' },
   { roomId: 2, mode: '3v3-cpu', homeTeam: 'TEAM 3', awayTeam: 'TEAM 4' },
   { roomId: 3, mode: '3v3-cpu', homeTeam: 'TEAM 5', awayTeam: 'TEAM 6' },
 ];
+
+function loadSavedTournamentState(): {
+  seedRooms: SeedRoomConfig[];
+  bracket: BracketMatch[];
+  targetScore: number | null;
+} {
+  try {
+    const raw = localStorage.getItem(TOURNAMENT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        seedRooms?: SeedRoomConfig[];
+        bracket?: BracketMatch[];
+        targetScore?: number | null;
+      };
+      if (Array.isArray(parsed.seedRooms) && parsed.seedRooms.length >= 1) {
+        const bracket =
+          Array.isArray(parsed.bracket) && parsed.bracket.length >= 1
+            ? parsed.bracket
+            : buildDynamicBracket(parsed.seedRooms);
+        return {
+          seedRooms: parsed.seedRooms,
+          bracket,
+          targetScore: parsed.targetScore !== undefined ? parsed.targetScore : DEFAULT_TARGET_SCORE,
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    seedRooms: DEFAULT_SEED_ROOMS,
+    bracket: buildDynamicBracket(DEFAULT_SEED_ROOMS),
+    targetScore: DEFAULT_TARGET_SCORE,
+  };
+}
 
 interface RoomRuntime {
   roomId: number;
@@ -155,11 +191,24 @@ function buildSnapshot(rt: RoomRuntime): SpectatorStateSnapshot {
 }
 
 export function TournamentHubPage() {
-  const [seedRooms, setSeedRooms] = useState<SeedRoomConfig[]>(DEFAULT_SEED_ROOMS);
-  const [bracket, setBracket] = useState<BracketMatch[]>(() =>
-    buildDynamicBracket(DEFAULT_SEED_ROOMS),
+  const initialSaved = useRef(loadSavedTournamentState());
+  const [seedRooms, setSeedRooms] = useState<SeedRoomConfig[]>(initialSaved.current.seedRooms);
+  const [bracket, setBracket] = useState<BracketMatch[]>(initialSaved.current.bracket);
+  const [targetScoreState, setTargetScoreState] = useState<number | null>(
+    initialSaved.current.targetScore,
   );
-  const [targetScoreState, setTargetScoreState] = useState<number | null>(DEFAULT_TARGET_SCORE);
+
+  // Auto-save rooms, bracket, and win condition so refreshing/restarting keeps exact changes!
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        TOURNAMENT_STORAGE_KEY,
+        JSON.stringify({ seedRooms, bracket, targetScore: targetScoreState }),
+      );
+    } catch {
+      // ignore
+    }
+  }, [seedRooms, bracket, targetScoreState]);
 
   // Add New Room Modal state
   const [addRoomModalOpen, setAddRoomModalOpen] = useState(false);
