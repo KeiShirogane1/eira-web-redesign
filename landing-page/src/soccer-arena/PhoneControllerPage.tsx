@@ -81,6 +81,8 @@ export function PhoneControllerPage() {
   const [setupStep, setSetupStep] = useState<SetupStep>('profile');
   const [statusMsg, setStatusMsg] = useState<string>('Connecting to arena room…');
   const [slotError, setSlotError] = useState<string | null>(null);
+  const [transferBanner, setTransferBanner] = useState<string | null>(null);
+  const [eliminatedMsg, setEliminatedMsg] = useState<string | null>(null);
   const [lobby, setLobby] = useState<LobbySnapshot | null>(null);
 
   // Player selection & customization on the phone
@@ -339,9 +341,30 @@ export function PhoneControllerPage() {
 
       resetAllPads();
       setSlotError(null);
+      setEliminatedMsg(null);
       clientRef.current?.disconnect();
       clientRef.current = connectPhoneController({
         roomCode: code,
+        onTransfer: (pkt) => {
+          // Winner automatically moves to the next Waiting Room — zero QR re-scan!
+          setTransferBanner(pkt.bannerText);
+          setRoomInput(pkt.targetRoomCode);
+          roomInputRef.current = pkt.targetRoomCode;
+          setSelectedSlot(pkt.targetSlot);
+          profileRef.current = { ...profileRef.current, slot: pkt.targetSlot };
+          joinedOnceRef.current = true;
+          pulseVibrate(60);
+          window.setTimeout(() => {
+            handleConnectRoom(pkt.targetRoomCode, true);
+          }, 250);
+          window.setTimeout(() => {
+            setTransferBanner((cur) => (cur === pkt.bannerText ? null : cur));
+          }, 5000);
+        },
+        onEliminated: (msg) => {
+          setEliminatedMsg(msg);
+          resetAllPads();
+        },
         onLobbyUpdate: (snap) => {
           setLobby(snap);
           // Sync local ready indicator with host truth
@@ -1226,31 +1249,54 @@ export function PhoneControllerPage() {
 
       {/* Team & Slot Badge */}
       <div className="flex items-center justify-between rounded-lg bg-slate-900/90 px-2.5 py-1 font-mono text-[9px] uppercase text-slate-300">
-        <span>{isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel}</span>
-        <span className="font-bold text-sky-300">{selectedSlot.toUpperCase()}</span>
+        <span className="truncate">
+          {lobby?.roomLabel ? `${lobby.roomLabel} · ` : ''}
+          {isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel}
+        </span>
+        <span className="shrink-0 font-bold text-sky-300">{selectedSlot.toUpperCase()}</span>
       </div>
+
+      {/* Auto-Transfer Victory Banner */}
+      {transferBanner && (
+        <div className="rounded-xl border border-amber-400/60 bg-amber-500/20 px-2.5 py-1.5 text-center font-mono text-[10px] font-extrabold text-amber-200">
+          {transferBanner}
+        </div>
+      )}
 
       {/* PRE-MATCH POSITIONING READY / CANCEL READY BUTTON (Auto-starts match when everyone is Ready!) */}
       {matchPhase === 'READY' && (
         <div className="flex flex-col gap-1">
-          <div className="flex items-center justify-between font-mono text-[9px] uppercase text-sky-300">
-            <span>{isReady ? 'Ready! Waiting for others' : 'Position Car, Then Ready'}</span>
-            <span className="font-bold text-emerald-300">
-              {readyCount}/{Math.max(connectedCount, 1)} Ready
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={handleToggleReady}
-            className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-all active:scale-95 ${
-              isReady
-                ? 'border-red-400/80 bg-red-500/20 text-red-200 hover:bg-red-500/30'
-                : 'animate-pulse border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35 hover:bg-emerald-400'
-            }`}
-          >
-            {isReady ? <X className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
-            {isReady ? 'CANCEL READY' : 'READY'}
-          </button>
+          {lobby?.waitingForOpponent ? (
+            <div className="rounded-xl border border-sky-400/50 bg-sky-500/15 px-2.5 py-2 text-center">
+              <p className="font-display text-[11px] font-extrabold uppercase tracking-wider text-sky-300">
+                Waiting for Opponent…
+              </p>
+              <p className="mt-0.5 font-mono text-[9px] text-slate-300">
+                Drive your robot freely while waiting!
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center justify-between font-mono text-[9px] uppercase text-sky-300">
+                <span>{isReady ? 'Ready! Waiting for others' : 'Position Car, Then Ready'}</span>
+                <span className="font-bold text-emerald-300">
+                  {readyCount}/{Math.max(connectedCount, 1)} Ready
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleToggleReady}
+                className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-all active:scale-95 ${
+                  isReady
+                    ? 'border-red-400/80 bg-red-500/20 text-red-200 hover:bg-red-500/30'
+                    : 'animate-pulse border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35 hover:bg-emerald-400'
+                }`}
+              >
+                {isReady ? <X className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+                {isReady ? 'CANCEL READY' : 'READY'}
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -1578,6 +1624,35 @@ export function PhoneControllerPage() {
           </div>
 
           {renderMiddleControls(true)}
+        </div>
+      )}
+
+      {/* Eliminated / Match Complete Overlay */}
+      {eliminatedMsg && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
+          <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border border-slate-700 bg-slate-900 p-6 text-center shadow-2xl">
+            <h2 className="font-display text-xl font-extrabold text-white">Match Finished</h2>
+            <p className="font-mono text-xs text-slate-300">{eliminatedMsg}</p>
+            <div className="flex w-full gap-2">
+              <a
+                href={`${import.meta.env.BASE_URL}?view=spectator&room=${roomInput}`}
+                className="inline-flex flex-1 items-center justify-center rounded-xl bg-sky-500 py-2.5 font-mono text-xs font-extrabold text-slate-950 hover:bg-sky-400"
+              >
+                Watch Finals
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  setEliminatedMsg(null);
+                  clientRef.current?.disconnect();
+                  setConnState('idle');
+                }}
+                className="flex-1 cursor-pointer rounded-xl border border-slate-700 bg-slate-800 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
+              >
+                Join New Room
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

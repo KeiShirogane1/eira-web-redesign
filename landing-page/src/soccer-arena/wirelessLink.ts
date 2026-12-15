@@ -24,6 +24,8 @@ export interface LobbySnapshot {
   mode: GameMode;
   matchPhase: MatchPhase;
   teamNames: { home: string; away: string };
+  waitingForOpponent?: boolean;
+  roomLabel?: string;
   slots: Record<PlayerSlot, LobbySlotInfo>;
 }
 
@@ -124,13 +126,31 @@ export interface HostSpectatorFramePacket {
   frame: SpectatorStateSnapshot;
 }
 
+export interface HostTransferPacket {
+  kind: 'transfer';
+  targetRoomCode: string;
+  targetSlot: PlayerSlot;
+  targetMode: GameMode;
+  bannerText: string;
+}
+
+export interface HostEliminatedPacket {
+  kind: 'eliminated';
+  message: string;
+}
+
 export interface HostReplyPacket {
   kind: 'accepted' | 'rejected' | 'pong';
   slot?: PlayerSlot;
   reason?: 'SLOT_TAKEN' | 'HOST_DISCONNECTED';
 }
 
-export type HostPacket = HostLobbyStatePacket | HostSpectatorFramePacket | HostReplyPacket;
+export type HostPacket =
+  | HostLobbyStatePacket
+  | HostSpectatorFramePacket
+  | HostTransferPacket
+  | HostEliminatedPacket
+  | HostReplyPacket;
 
 export interface WirelessHostStatus {
   roomCode: string;
@@ -143,10 +163,23 @@ export interface WirelessHostStatus {
 
 export interface ArenaWirelessHost {
   roomCode: string;
-  updateLobbyMeta(mode: GameMode, teamNames: { home: string; away: string }, matchPhase?: MatchPhase): void;
+  updateLobbyMeta(
+    mode: GameMode,
+    teamNames: { home: string; away: string },
+    matchPhase?: MatchPhase,
+    options?: { waitingForOpponent?: boolean; roomLabel?: string },
+  ): void;
   updateHostProfile(profile: PlayerProfile): void;
   broadcastSpectatorFrame(frame: SpectatorStateSnapshot): void;
   getSpectatorCount(): number;
+  transferSlot(
+    slot: PlayerSlot,
+    targetRoomCode: string,
+    targetSlot: PlayerSlot,
+    targetMode: GameMode,
+    bannerText: string,
+  ): void;
+  notifyEliminated(slot: PlayerSlot, message: string): void;
   resetReadyStates(): void;
   disconnectSlot(slot: PlayerSlot): void;
   destroy(): void;
@@ -253,6 +286,8 @@ function isHostPacket(data: unknown): data is HostPacket {
   return (
     obj.kind === 'lobby_state' ||
     obj.kind === 'spectator_frame' ||
+    obj.kind === 'transfer' ||
+    obj.kind === 'eliminated' ||
     obj.kind === 'accepted' ||
     obj.kind === 'rejected' ||
     obj.kind === 'pong'
@@ -274,6 +309,8 @@ export function createArenaWirelessHost(callbacks: {
 
   let currentMode: GameMode = callbacks.initialMode;
   let currentMatchPhase: MatchPhase = callbacks.initialMatchPhase ?? 'READY';
+  let waitingForOpponent = false;
+  let roomLabel: string | undefined;
   let teamNames = { ...callbacks.initialTeamNames };
   let profiles: Record<PlayerSlot, PlayerProfile> = defaultProfilesForMode(currentMode);
 
@@ -326,6 +363,8 @@ export function createArenaWirelessHost(callbacks: {
       mode: currentMode,
       matchPhase: currentMatchPhase,
       teamNames: { ...teamNames },
+      waitingForOpponent,
+      roomLabel,
       slots,
     };
   };
@@ -582,12 +621,18 @@ export function createArenaWirelessHost(callbacks: {
 
   return {
     roomCode,
-    updateLobbyMeta(mode, nextTeamNames, matchPhase) {
+    updateLobbyMeta(mode, nextTeamNames, matchPhase, opts) {
       const modeChanged = mode !== currentMode;
       currentMode = mode;
       teamNames = { ...nextTeamNames };
       if (matchPhase !== undefined) {
         currentMatchPhase = matchPhase;
+      }
+      if (opts?.waitingForOpponent !== undefined) {
+        waitingForOpponent = opts.waitingForOpponent;
+      }
+      if (opts?.roomLabel !== undefined) {
+        roomLabel = opts.roomLabel;
       }
       if (modeChanged) {
         profiles = defaultProfilesForMode(mode);
@@ -615,6 +660,43 @@ export function createArenaWirelessHost(callbacks: {
     },
     getSpectatorCount() {
       return spectatorConns.size;
+    },
+    transferSlot(slot, targetRoomCode, targetSlot, targetMode, bannerText) {
+      const existing = slotConns[slot];
+      if (!existing || !existing.open) return;
+      try {
+        existing.send({
+          kind: 'transfer',
+          targetRoomCode: sanitizeRoomCode(targetRoomCode),
+          targetSlot,
+          targetMode,
+          bannerText,
+        } satisfies HostTransferPacket);
+      } catch {
+        // ignore
+      }
+      window.setTimeout(() => {
+        if (slotConns[slot] === existing) {
+          try {
+            existing.close();
+          } catch {
+            // ignore
+          }
+          clearSlot(slot);
+        }
+      }, 450);
+    },
+    notifyEliminated(slot, message) {
+      const existing = slotConns[slot];
+      if (!existing || !existing.open) return;
+      try {
+        existing.send({
+          kind: 'eliminated',
+          message,
+        } satisfies HostEliminatedPacket);
+      } catch {
+        // ignore
+      }
     },
     resetReadyStates() {
       for (const s of ALL_SLOTS) slotReady[s] = false;
@@ -664,6 +746,8 @@ export function createArenaWirelessHost(callbacks: {
 export function connectPhoneController(options: {
   roomCode: string;
   onLobbyUpdate: (lobby: LobbySnapshot) => void;
+  onTransfer?: (packet: HostTransferPacket) => void;
+  onEliminated?: (message: string) => void;
   onStateChange: (
     state: 'connecting' | 'lobby' | 'connected' | 'slot_taken' | 'disconnected',
     message?: string,
@@ -730,6 +814,16 @@ export function connectPhoneController(options: {
       if (raw.kind === 'lobby_state') {
         lastPongAt = Date.now();
         options.onLobbyUpdate(raw.lobby);
+        return;
+      }
+      if (raw.kind === 'transfer') {
+        lastPongAt = Date.now();
+        options.onTransfer?.(raw);
+        return;
+      }
+      if (raw.kind === 'eliminated') {
+        lastPongAt = Date.now();
+        options.onEliminated?.(raw.message);
         return;
       }
       if (raw.kind === 'accepted' && raw.slot) {
