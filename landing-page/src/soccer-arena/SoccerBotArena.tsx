@@ -36,6 +36,7 @@ interface HudSnapshot {
   scoreAway: number;
   lastScorer: TeamSide | null;
   countdownLabel: '3' | '2' | '1' | 'START!' | null;
+  deadlockCount: 1 | 2 | 3 | null;
   idleCountdown: number | null;
   pwmLeft: number;
   pwmRight: number;
@@ -99,6 +100,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     scoreAway: 0,
     lastScorer: null,
     countdownLabel: null,
+    deadlockCount: null,
     idleCountdown: null,
     pwmLeft: 0,
     pwmRight: 0,
@@ -124,6 +126,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         prev.scoreAway === s.scoreAway &&
         prev.lastScorer === s.lastScorer &&
         prev.countdownLabel === nextCountdown &&
+        prev.deadlockCount === s.deadlockCount &&
         prev.idleCountdown === nextIdle &&
         prev.pwmLeft === s.telemetry.pwmLeft &&
         prev.pwmRight === s.telemetry.pwmRight &&
@@ -138,6 +141,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         scoreAway: s.scoreAway,
         lastScorer: s.lastScorer,
         countdownLabel: nextCountdown,
+        deadlockCount: s.deadlockCount,
         idleCountdown: nextIdle,
         pwmLeft: s.telemetry.pwmLeft,
         pwmRight: s.telemetry.pwmRight,
@@ -1169,8 +1173,20 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             </div>
           )}
 
+          {/* 1 - 2 - 3 Stuck-Ball Countdown (Between Cars or Corner -> Pops to Center Line) */}
+          {hud.deadlockCount !== null && hud.phase === 'PLAYING' && (
+            <div className="pointer-events-none absolute inset-x-0 top-4 z-20 flex justify-center px-4">
+              <div className="flex items-center gap-2.5 rounded-full border border-[#F05A1A]/70 bg-slate-950/90 px-4 py-1.5 font-mono text-xs font-bold tracking-wider text-white shadow-xl backdrop-blur-md">
+                <span className="text-amber-300">BALL LOCKED</span>
+                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#F05A1A] font-display text-sm font-extrabold text-white">
+                  {hud.deadlockCount}
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Idle-Ball Auto-Reset Countdown */}
-          {hud.idleCountdown !== null && hud.phase === 'PLAYING' && (
+          {hud.deadlockCount === null && hud.idleCountdown !== null && hud.phase === 'PLAYING' && (
             <div className="pointer-events-none absolute inset-x-0 top-4 z-20 flex justify-center px-4">
               <div className="rounded-full border border-amber-400/50 bg-slate-950/85 px-4 py-1.5 font-mono text-xs font-semibold text-amber-300 shadow-lg backdrop-blur-md">
                 BALL IDLE — CENTER IN {hud.idleCountdown.toFixed(1)}s

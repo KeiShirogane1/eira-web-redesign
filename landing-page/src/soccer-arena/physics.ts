@@ -47,16 +47,23 @@ const BALL_ROBOT_RESTITUTION = 0.06; // smooth solid pushing instead of bouncy/k
 const GOAL_CELEBRATION_SECONDS = 2.2;
 const COUNTDOWN_SECONDS = 3.0; // 3, 2, 1 before kickoff
 const START_FLASH_SECONDS = 0.65; // brief "START!" banner after 3-2-1
-const DUAL_TOUCH_BOUNCE_SECONDS = 3.0; // silent 3s timer before opposing-robot ball battle pops out
+const DUAL_TOUCH_BOUNCE_SECONDS = 3.0; // 1 -> 2 -> 3 timer before stalled ball pops to center line
+const BETWEEN_CARS_MAX_SPEED = 0.24; // if moving faster than this between cars, keep ball there (no pop)
+const BETWEEN_CARS_MAX_DISP = 0.18;
+const CORNER_STUCK_MAX_SPEED = 0.45; // in corner, even a little wiggle still counts toward pop
+const CORNER_STUCK_MAX_DISP = 0.26;
 const IDLE_TRIGGER_DELAY = 2.0;
 const IDLE_COUNTDOWN_SECONDS = 6.0;
 const IDLE_SPEED_EPSILON = 0.07;
 const IDLE_CENTER_EPSILON = 0.32;
 
 // Front C-shaped scoop geometry in robot local space (+X = forward)
-const SCOOP_PRONG_X = 0.29;
-const SCOOP_PRONG_Z = 0.165;
-const SCOOP_PRONG_RADIUS = 0.05;
+// Body ball collider is recessed slightly backward so the ball cradles INSIDE the U-arm
+const BODY_BALL_OFFSET_X = -0.08;
+const BODY_BALL_RADIUS = 0.165;
+const SCOOP_PRONG_X = 0.30;
+const SCOOP_PRONG_Z = 0.19;
+const SCOOP_PRONG_RADIUS = 0.038;
 
 interface ContactNormal {
   nx: number;
@@ -168,6 +175,9 @@ export function createInitialMatchState(
     idleCountdown: null,
     idleElapsed: 0,
     dualTouchElapsed: 0,
+    deadlockCount: null,
+    deadlockAnchorX: 0,
+    deadlockAnchorZ: 0,
     elapsedTime: 0,
     robots: createRobotsForMode(mode),
     ball: createBall(),
@@ -203,6 +213,9 @@ export function setMatchMode(state: MatchState, mode: GameMode): void {
   state.idleElapsed = 0;
   state.idleCountdown = null;
   state.dualTouchElapsed = 0;
+  state.deadlockCount = null;
+  state.deadlockAnchorX = 0;
+  state.deadlockAnchorZ = 0;
   state.robots = createRobotsForMode(mode);
   state.ball.x = 0;
   state.ball.z = 0;
@@ -231,6 +244,9 @@ export function resetPositionsForKickoff(state: MatchState): void {
   state.idleElapsed = 0;
   state.idleCountdown = null;
   state.dualTouchElapsed = 0;
+  state.deadlockCount = null;
+  state.deadlockAnchorX = 0;
+  state.deadlockAnchorZ = 0;
 }
 
 /** Full match restart: 0:0 score and kickoff positions in the current mode */
@@ -614,10 +630,13 @@ function resolveRobotVsBall(
   };
 
   const forwardSpeed = robot.vx * fx + robot.vz * fz;
+  // Recessed inner chassis circle lets the ball nestle deeply INSIDE the C-shaped pusher arm
+  const bodyCx = robot.x + fx * BODY_BALL_OFFSET_X;
+  const bodyCz = robot.z + fz * BODY_BALL_OFFSET_X;
   const bodyHit = resolveCircleBallCollision(
-    robot.x,
-    robot.z,
-    ARENA_DIM.robotRadius,
+    bodyCx,
+    bodyCz,
+    BODY_BALL_RADIUS,
     robot.vx,
     robot.vz,
     ball,
@@ -661,8 +680,9 @@ function resolveRobotVsBall(
   const localX = relX * fx + relZ * fz;
   const localZ = relX * rx + relZ * rz;
 
-  if (localX > 0.15 && localX < 0.45 && Math.abs(localZ) < 0.16 && forwardSpeed > -0.15) {
-    const lateralPull = -localZ * 3.4 * dt;
+  // Gently cradle the ball inside the C-arm pocket when dribbling forward/turning
+  if (localX > 0.1 && localX < 0.36 && Math.abs(localZ) < 0.16 && forwardSpeed > -0.15) {
+    const lateralPull = -localZ * 4.2 * dt;
     ball.vx += rx * lateralPull;
     ball.vz += rz * lateralPull;
   }
@@ -717,51 +737,55 @@ function resolveWallPinch(
   }
 }
 
-function bounceOutFromDualTouch(state: MatchState): void {
+function isBallInCornerZone(ball: BallState): boolean {
+  const ix = ARENA_DIM.pitchHalfX - ARENA_DIM.cornerRadius;
+  const iz = ARENA_DIM.pitchHalfZ - ARENA_DIM.cornerRadius;
+  const ax = Math.abs(ball.x);
+  const az = Math.abs(ball.z);
+  if (ax < ix - 0.1 || az < iz - 0.1) return false;
+  const dx = Math.max(0, ax - ix);
+  const dz = Math.max(0, az - iz);
+  const radialFromCornerCenter = Math.hypot(dx, dz);
+  return radialFromCornerCenter >= ARENA_DIM.cornerRadius - 0.52;
+}
+
+/**
+ * Randomly pop the ball anywhere along the vertical white center halfway line (x = 0),
+ * picking a spot clear of nearby robots so it never spawns inside a car.
+ */
+function popBallToCenterLine(state: MatchState): void {
   const { ball, robots } = state;
-  const nearRobots = robots.filter(
-    (r) => Math.hypot(ball.x - r.x, ball.z - r.z) <= ARENA_DIM.robotRadius + ball.radius + 0.22,
-  );
-  if (nearRobots.length < 2) return;
+  const maxZ = ARENA_DIM.pitchHalfZ - 0.34;
+  let bestZ = 0;
+  let bestMinClearance = -1;
 
-  const r1 = nearRobots[0];
-  const r2 = nearRobots[1];
-  const dx = r2.x - r1.x;
-  const dz = r2.z - r1.z;
-  const dist = Math.hypot(dx, dz) || 1;
-  const ax = dx / dist;
-  const az = dz / dist;
-
-  const px1 = -az;
-  const pz1 = ax;
-  const px2 = az;
-  const pz2 = -ax;
-
-  const toCenterX = -ball.x;
-  const toCenterZ = -ball.z;
-  const centerDist = Math.hypot(toCenterX, toCenterZ);
-  const useFirst =
-    centerDist < 0.08
-      ? ball.z >= 0
-      : px1 * toCenterX + pz1 * toCenterZ >= px2 * toCenterX + pz2 * toCenterZ;
-  const ex = useFirst ? px1 : px2;
-  const ez = useFirst ? pz1 : pz2;
-
-  ball.x += ex * 0.34;
-  ball.z += ez * 0.34;
-  ball.vx = ex * 1.65;
-  ball.vz = ez * 1.65;
-
-  for (const r of nearRobots) {
-    const rx = r.x - ball.x;
-    const rz = r.z - ball.z;
-    const rLen = Math.hypot(rx, rz) || 1;
-    r.x += (rx / rLen) * 0.08;
-    r.z += (rz / rLen) * 0.08;
-    clampCircleToOvalArena(r, ARENA_DIM.robotRadius, 0.05, false);
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const candidateZ = (Math.random() * 2 - 1) * maxZ;
+    let minDist = Infinity;
+    for (const r of robots) {
+      const d = Math.hypot(0 - r.x, candidateZ - r.z);
+      if (d < minDist) minDist = d;
+    }
+    if (minDist >= 0.6) {
+      bestZ = candidateZ;
+      break;
+    }
+    if (minDist > bestMinClearance) {
+      bestMinClearance = minDist;
+      bestZ = candidateZ;
+    }
   }
 
-  clampCircleToOvalArena(ball, ball.radius, BALL_WALL_RESTITUTION, true);
+  ball.x = 0;
+  ball.z = bestZ;
+  ball.vx = 0;
+  ball.vz = 0;
+  state.dualTouchElapsed = 0;
+  state.deadlockCount = null;
+  state.deadlockAnchorX = 0;
+  state.deadlockAnchorZ = bestZ;
+  state.idleElapsed = 0;
+  state.idleCountdown = null;
 }
 
 function stepBallPhysics(
@@ -950,30 +974,62 @@ export function stepMatchPhysics(
     resolveWallPinch(state.ball, state.robots, contacts);
   }
 
-  // Silent 3-second dual-touch bounce-out when opposing cars stay locked on the ball
+  // 1-2-3 Deadlock countdown -> random pop onto center halfway line (x = 0):
+  // - Between cars: counts 1-2-3 ONLY if ball is stalled (if still moving, keep ball there!)
+  // - In corner: counts 1-2-3 even with small wiggle/little movement, then pops to center line
   if (!scorer) {
-    const battleRange = ARENA_DIM.robotRadius + state.ball.radius + 0.14;
+    const battleRange = ARENA_DIM.robotRadius + state.ball.radius + 0.16;
     let homeNear = false;
     let awayNear = false;
+    let nearCount = 0;
     for (const r of state.robots) {
       if (Math.hypot(state.ball.x - r.x, state.ball.z - r.z) <= battleRange) {
+        nearCount += 1;
         if (r.team === 'home') homeNear = true;
         else awayNear = true;
       }
     }
-    const bothEngaged = (homeTouchedBall && awayTouchedBall) || (homeNear && awayNear);
+    const betweenCars =
+      (homeTouchedBall && awayTouchedBall) || (homeNear && awayNear) || nearCount >= 2;
+    const inCorner = isBallInCornerZone(state.ball);
+    const ballSpeed = Math.hypot(state.ball.vx, state.ball.vz);
 
-    if (bothEngaged) {
-      state.dualTouchElapsed += dt;
-      if (state.dualTouchElapsed >= DUAL_TOUCH_BOUNCE_SECONDS) {
-        bounceOutFromDualTouch(state);
+    if (betweenCars || inCorner) {
+      if (state.dualTouchElapsed === 0) {
+        state.deadlockAnchorX = state.ball.x;
+        state.deadlockAnchorZ = state.ball.z;
+      }
+      const disp = Math.hypot(
+        state.ball.x - state.deadlockAnchorX,
+        state.ball.z - state.deadlockAnchorZ,
+      );
+
+      const isStalled = inCorner
+        ? ballSpeed < CORNER_STUCK_MAX_SPEED && disp < CORNER_STUCK_MAX_DISP
+        : ballSpeed < BETWEEN_CARS_MAX_SPEED && disp < BETWEEN_CARS_MAX_DISP;
+
+      if (isStalled) {
+        state.dualTouchElapsed += dt;
+        if (state.dualTouchElapsed >= DUAL_TOUCH_BOUNCE_SECONDS) {
+          popBallToCenterLine(state);
+        } else {
+          const stepNum = Math.floor(state.dualTouchElapsed) + 1;
+          state.deadlockCount = stepNum >= 3 ? 3 : stepNum === 2 ? 2 : 1;
+        }
+      } else {
+        // Ball is still actively moving — keep it there and reset deadlock anchor
         state.dualTouchElapsed = 0;
+        state.deadlockCount = null;
+        state.deadlockAnchorX = state.ball.x;
+        state.deadlockAnchorZ = state.ball.z;
       }
     } else {
       state.dualTouchElapsed = 0;
+      state.deadlockCount = null;
     }
   } else {
     state.dualTouchElapsed = 0;
+    state.deadlockCount = null;
   }
 
   if (scorer) {

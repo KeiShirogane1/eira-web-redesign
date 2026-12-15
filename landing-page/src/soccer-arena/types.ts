@@ -85,8 +85,13 @@ export interface MatchState {
   /** Seconds remaining before an idle/wedged ball resets to center, or null if active */
   idleCountdown: number | null;
   idleElapsed: number;
-  /** Silent timer tracking how long opposing robots have been battling over the ball */
+  /** Timer tracking how long the ball is stalled between cars or in a corner (0..3s) */
   dualTouchElapsed: number;
+  /** Visible 1 -> 2 -> 3 count when ball is deadlocked between cars or stuck in a corner */
+  deadlockCount: 1 | 2 | 3 | null;
+  /** Anchor position where current deadlock check started (to distinguish moving vs stalled ball) */
+  deadlockAnchorX: number;
+  deadlockAnchorZ: number;
   elapsedTime: number;
   robots: RobotState[];
   ball: BallState;
