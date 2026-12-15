@@ -937,12 +937,14 @@ export function TournamentHubPage() {
           </span>
         </div>
 
-        {/* Home Team Row */}
+        {/* Home Team Row (Green = Winner, Red = Loser) */}
         <div
           className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${
-            m.winner === 'home'
-              ? 'border-emerald-400/60 bg-emerald-500/15'
-              : 'border-slate-800 bg-slate-950/80'
+            m.status === 'FINISHED' && m.winner === 'home'
+              ? 'border-emerald-400 bg-emerald-500/25'
+              : m.status === 'FINISHED' && m.winner === 'away'
+                ? 'border-red-500/80 bg-red-500/20'
+                : 'border-slate-800 bg-slate-950/80'
           }`}
         >
           <input
@@ -951,19 +953,51 @@ export function TournamentHubPage() {
             onClick={(e) => e.stopPropagation()}
             onChange={(e) => handleEditTeamName(m.id, 'home', e.target.value)}
             maxLength={14}
-            className="min-w-0 flex-1 bg-transparent font-mono text-[11px] font-bold uppercase text-white outline-none"
+            className={`min-w-0 flex-1 bg-transparent font-mono text-[11px] font-bold uppercase outline-none ${
+              m.status === 'FINISHED' && m.winner === 'home'
+                ? 'text-emerald-200'
+                : m.status === 'FINISHED' && m.winner === 'away'
+                  ? 'text-red-200 line-through decoration-red-400/70'
+                  : 'text-white'
+            }`}
           />
-          {!m.isBye && <span className="font-mono text-xs font-extrabold text-sky-300">{scoreH}</span>}
+          <div className="flex shrink-0 items-center gap-1">
+            {m.status === 'FINISHED' && m.winner === 'home' && (
+              <span className="rounded bg-emerald-500 px-1 py-0.5 font-mono text-[8px] font-extrabold text-slate-950">
+                WIN
+              </span>
+            )}
+            {m.status === 'FINISHED' && m.winner === 'away' && (
+              <span className="rounded bg-red-500/85 px-1 py-0.5 font-mono text-[8px] font-extrabold text-white">
+                LOSE
+              </span>
+            )}
+            {!m.isBye && (
+              <span
+                className={`font-mono text-xs font-extrabold ${
+                  m.status === 'FINISHED' && m.winner === 'home'
+                    ? 'text-emerald-300'
+                    : m.status === 'FINISHED' && m.winner === 'away'
+                      ? 'text-red-300'
+                      : 'text-sky-300'
+                }`}
+              >
+                {scoreH}
+              </span>
+            )}
+          </div>
         </div>
 
-        {/* Away Team Row (or BYE badge) */}
+        {/* Away Team Row (Green = Winner, Red = Loser, or BYE badge) */}
         <div
           className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${
             m.isBye
               ? 'border-dashed border-amber-500/40 bg-amber-500/10'
-              : m.winner === 'away'
-                ? 'border-emerald-400/60 bg-emerald-500/15'
-                : 'border-slate-800 bg-slate-950/80'
+              : m.status === 'FINISHED' && m.winner === 'away'
+                ? 'border-emerald-400 bg-emerald-500/25'
+                : m.status === 'FINISHED' && m.winner === 'home'
+                  ? 'border-red-500/80 bg-red-500/20'
+                  : 'border-slate-800 bg-slate-950/80'
           }`}
         >
           {m.isBye ? (
@@ -978,9 +1012,37 @@ export function TournamentHubPage() {
                 onClick={(e) => e.stopPropagation()}
                 onChange={(e) => handleEditTeamName(m.id, 'away', e.target.value)}
                 maxLength={14}
-                className="min-w-0 flex-1 bg-transparent font-mono text-[11px] font-bold uppercase text-white outline-none"
+                className={`min-w-0 flex-1 bg-transparent font-mono text-[11px] font-bold uppercase outline-none ${
+                  m.status === 'FINISHED' && m.winner === 'away'
+                    ? 'text-emerald-200'
+                    : m.status === 'FINISHED' && m.winner === 'home'
+                      ? 'text-red-200 line-through decoration-red-400/70'
+                      : 'text-white'
+                }`}
               />
-              <span className="font-mono text-xs font-extrabold text-[#F05A1A]">{scoreA}</span>
+              <div className="flex shrink-0 items-center gap-1">
+                {m.status === 'FINISHED' && m.winner === 'away' && (
+                  <span className="rounded bg-emerald-500 px-1 py-0.5 font-mono text-[8px] font-extrabold text-slate-950">
+                    WIN
+                  </span>
+                )}
+                {m.status === 'FINISHED' && m.winner === 'home' && (
+                  <span className="rounded bg-red-500/85 px-1 py-0.5 font-mono text-[8px] font-extrabold text-white">
+                    LOSE
+                  </span>
+                )}
+                <span
+                  className={`font-mono text-xs font-extrabold ${
+                    m.status === 'FINISHED' && m.winner === 'away'
+                      ? 'text-emerald-300'
+                      : m.status === 'FINISHED' && m.winner === 'home'
+                        ? 'text-red-300'
+                        : 'text-[#F05A1A]'
+                  }`}
+                >
+                  {scoreA}
+                </span>
+              </div>
             </>
           )}
         </div>
