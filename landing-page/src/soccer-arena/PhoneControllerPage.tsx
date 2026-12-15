@@ -18,7 +18,6 @@ import {
   RefreshCw,
   Settings,
   SlidersHorizontal,
-  Smartphone,
   User,
   Wifi,
   WifiOff,
@@ -109,6 +108,7 @@ export function PhoneControllerPage() {
   const [speedPreset, setSpeedPreset] = useState<SpeedPreset>('med');
   const [boostHeld, setBoostHeld] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fsPromptDismissed, setFsPromptDismissed] = useState(false);
   const [isPortrait, setIsPortrait] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
   );
@@ -198,7 +198,13 @@ export function PhoneControllerPage() {
 
   useEffect(() => {
     const onResize = () => setIsPortrait(window.innerHeight > window.innerWidth);
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => {
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      if (!active) {
+        setFsPromptDismissed(false);
+      }
+    };
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
     document.addEventListener('fullscreenchange', onFsChange);
@@ -1311,20 +1317,42 @@ export function PhoneControllerPage() {
   // ============================================================================
   return (
     <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] select-none flex-col overflow-hidden bg-[#060d19] text-slate-100 touch-none">
-      {/* Portrait Hint Strip */}
-      {isPortrait && (
-        <div className="flex items-center justify-between gap-2 border-b border-amber-400/30 bg-amber-500/15 px-3 py-1.5 text-[11px] text-amber-200">
-          <span className="flex items-center gap-1.5 font-medium">
-            <Smartphone className="h-3.5 w-3.5 rotate-90 shrink-0" />
-            Rotate phone to landscape for best control
-          </span>
-          <button
-            type="button"
-            onClick={() => void requestLandscapeFullscreen()}
-            className="shrink-0 rounded-md bg-amber-400 px-2.5 py-1 font-mono text-[10px] font-bold text-slate-950"
-          >
-            Enter Fullscreen
-          </button>
+      {/* Centered Enter Fullscreen Popup in the Middle of the Screen */}
+      {!isFullscreen && !fsPromptDismissed && !settingsOpen && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+          <div className="flex w-full max-w-xs flex-col items-center gap-3 rounded-3xl border border-emerald-400/45 bg-slate-900/95 p-5 text-center shadow-2xl">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
+              <Maximize2 className="h-6 w-6" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-extrabold text-white">
+                Enter Fullscreen
+              </h2>
+              <p className="mt-1 font-mono text-[11px] text-slate-300">
+                {isPortrait
+                  ? 'Tap below to enter landscape fullscreen for full controller grip.'
+                  : 'Tap below to lock fullscreen so controls stay smooth.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setFsPromptDismissed(true);
+                void requestLandscapeFullscreen();
+              }}
+              className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 font-display text-sm font-extrabold text-slate-950 shadow-lg hover:bg-emerald-400 active:scale-95"
+            >
+              <Maximize2 className="h-4 w-4" />
+              Enter Fullscreen
+            </button>
+            <button
+              type="button"
+              onClick={() => setFsPromptDismissed(true)}
+              className="cursor-pointer font-mono text-[10px] text-slate-400 underline-offset-4 hover:text-slate-200 hover:underline"
+            >
+              Continue without fullscreen
+            </button>
+          </div>
         </div>
       )}
 
