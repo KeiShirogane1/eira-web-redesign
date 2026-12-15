@@ -208,7 +208,7 @@ export function buildSpectatorUrl(roomCode: string): string {
 
 export function buildSoccerManagementUrl(): string {
   if (typeof window === 'undefined') return '';
-  return `${window.location.origin}${import.meta.env.BASE_URL}soccer.html`;
+  return `${window.location.origin}${import.meta.env.BASE_URL}?view=management`;
 }
 
 function defaultProfilesForMode(mode: GameMode): Record<PlayerSlot, PlayerProfile> {

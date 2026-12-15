@@ -52,7 +52,7 @@ const LANDING_SECTIONS = [
   { id: 'contact', label: 'Contact' },
 ] as const;
 
-type AppStage = 'story' | 'landing' | 'controller' | 'soccer' | 'spectator';
+type AppStage = 'story' | 'landing' | 'controller' | 'soccer' | 'management' | 'spectator';
 
 function getInitialStage(): AppStage {
   if (typeof window === 'undefined') return 'story';
@@ -64,12 +64,10 @@ function getInitialStage(): AppStage {
   if (view === 'spectator') {
     return 'spectator';
   }
-  if (
-    view === 'soccer' ||
-    view === 'tournament' ||
-    view === 'management' ||
-    window.location.pathname.endsWith('/soccer.html')
-  ) {
+  if (view === 'management' || view === 'tournament') {
+    return 'management';
+  }
+  if (view === 'soccer' || window.location.pathname.endsWith('/soccer.html')) {
     return 'soccer';
   }
   if (params.get('entered') === '1' || view === 'landing') {
@@ -398,9 +396,13 @@ export default function App() {
           <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
             <SpectatorPage />
           </Suspense>
+        ) : stage === 'management' ? (
+          <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
+            <ERobotSoccerPage access="management" />
+          </Suspense>
         ) : stage === 'soccer' ? (
           <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
-            <ERobotSoccerPage />
+            <ERobotSoccerPage access="public" />
           </Suspense>
         ) : stage === 'story' ? (
           <Suspense fallback={<div className="min-h-screen bg-[#06080d]" />}>

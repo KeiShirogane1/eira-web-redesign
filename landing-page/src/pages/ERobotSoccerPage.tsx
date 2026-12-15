@@ -1,42 +1,37 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { ArrowLeft, Check, Copy, Eye, Gamepad2, QrCode, Trophy, X } from 'lucide-react';
 import QRCode from 'qrcode';
+import { buildSoccerManagementUrl } from '../soccer-arena/wirelessLink';
 import { TournamentHubPage } from '../soccer-arena/tournament/TournamentHubPage';
 
+const PhoneControllerPage = lazy(() =>
+  import('../soccer-arena/PhoneControllerPage').then((m) => ({ default: m.PhoneControllerPage })),
+);
+const SpectatorPage = lazy(() =>
+  import('../soccer-arena/tournament/SpectatorPage').then((m) => ({ default: m.SpectatorPage })),
+);
 const SoccerBotArena = lazy(() =>
   import('../soccer-arena/SoccerBotArena').then((m) => ({ default: m.SoccerBotArena })),
 );
 
-type SoccerTab = 'tournament' | 'quick';
-
-function isManagementRoute(): boolean {
-  if (typeof window === 'undefined') return false;
-  const params = new URLSearchParams(window.location.search);
-  const view = params.get('view');
-  return view === 'management' || view === 'tournament';
+export interface ERobotSoccerPageProps {
+  /** 'public' = Spectator or Player chooser only; 'management' = Organizer Tournament & Room Management (?view=management) */
+  access?: 'public' | 'management';
 }
 
-function getInitialTab(): SoccerTab {
-  if (typeof window === 'undefined') return 'tournament';
-  const params = new URLSearchParams(window.location.search);
-  return params.get('tab') === 'quick' ? 'quick' : 'tournament';
-}
+type PublicChoice = 'choose' | 'spectator' | 'player' | 'quick';
+type ManagerTab = 'tournament' | 'quick';
 
-function getManagementDirectUrl(): string {
-  if (typeof window === 'undefined') return '';
-  return `${window.location.origin}${import.meta.env.BASE_URL}soccer.html?view=management`;
-}
-
-export function ERobotSoccerPage() {
-  const isManager = isManagementRoute();
-  const [activeTab, setActiveTab] = useState<SoccerTab>(getInitialTab);
+export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
+  const [publicChoice, setPublicChoice] = useState<PublicChoice>('choose');
+  const [managerTab, setManagerTab] = useState<ManagerTab>('tournament');
   const [mgmtQrOpen, setMgmtQrOpen] = useState(false);
   const [mgmtQrDataUrl, setMgmtQrDataUrl] = useState('');
   const [copiedMgmt, setCopiedMgmt] = useState(false);
 
   useEffect(() => {
     if (!mgmtQrOpen) return;
-    const url = getManagementDirectUrl();
+    const url = buildSoccerManagementUrl();
     void QRCode.toDataURL(url, {
       width: 240,
       margin: 1,
@@ -44,87 +39,141 @@ export function ERobotSoccerPage() {
     }).then(setMgmtQrDataUrl);
   }, [mgmtQrOpen]);
 
-  // PUBLIC PORTAL (when clicking "E-Robot Soccer" from the website):
-  // Shows ONLY Player or Spectator — Room Management is hidden on its own organizer URL (?view=management).
-  if (!isManager) {
+  // ============================================================================
+  // PUBLIC WEB ENTRY (Clicking "E-Robot Soccer" in Navbar -> Choose Spectator or Player ONLY!)
+  // ============================================================================
+  if (access === 'public') {
+    if (publicChoice === 'spectator') {
+      return (
+        <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
+          <SpectatorPage />
+        </Suspense>
+      );
+    }
+
+    if (publicChoice === 'player') {
+      return (
+        <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
+          <PhoneControllerPage />
+        </Suspense>
+      );
+    }
+
+    if (publicChoice === 'quick') {
+      return (
+        <div className="flex min-h-screen flex-col bg-[#060d19] text-slate-100">
+          <header className="sticky top-0 z-30 flex items-center justify-between border-b border-white/10 bg-slate-950/90 px-4 py-2.5 backdrop-blur-md">
+            <button
+              type="button"
+              onClick={() => setPublicChoice('choose')}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back
+            </button>
+            <span className="font-display text-sm font-extrabold text-white">
+              EROVOUTIKA · E-ROBOT SOCCER
+            </span>
+            <div className="w-16" />
+          </header>
+          <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
+            <Suspense fallback={<div className="h-[540px] w-full animate-pulse rounded-2xl bg-slate-900" />}>
+              <SoccerBotArena darkMode />
+            </Suspense>
+          </main>
+        </div>
+      );
+    }
+
     return (
-      <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] flex-col overflow-y-auto bg-[#060d19] p-4 text-slate-100">
-        <div className="mx-auto flex w-full max-w-2xl items-center justify-between py-2">
+      <div className="flex min-h-[100dvh] flex-col bg-[#060d19] text-slate-100">
+        <header className="flex items-center justify-between border-b border-white/10 bg-slate-950/90 px-4 py-3 backdrop-blur-md">
           <a
             href={`${import.meta.env.BASE_URL}?view=landing`}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs font-bold text-slate-300 hover:bg-slate-800 hover:text-white"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold text-slate-300 hover:bg-slate-800 hover:text-white"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             Back to EIRA
           </a>
-          <span className="inline-flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-widest text-[#F05A1A]">
-            <span className="h-2 w-2 rounded-full bg-[#F05A1A]" />
-            E-Robot Soccer
-          </span>
-        </div>
+          <div className="flex items-center gap-2">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#F05A1A]" />
+            <span className="font-display text-sm font-extrabold tracking-tight text-white">
+              EROVOUTIKA · E-ROBOT SOCCER
+            </span>
+          </div>
+          <div className="w-24" />
+        </header>
 
-        <div className="mx-auto my-auto flex w-full max-w-2xl flex-col items-center gap-6 py-8 text-center">
+        <main className="mx-auto my-auto flex w-full max-w-2xl flex-col items-center gap-6 px-4 py-10 text-center">
           <div>
             <p className="font-mono text-xs font-bold uppercase tracking-[0.22em] text-[#F05A1A]">
-              Erovoutika International Academy
+              E-Robot Soccer Arena
             </p>
             <h1 className="mt-2 font-display text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
               Choose Your Role
             </h1>
             <p className="mt-2 text-sm text-slate-400">
-              Join a live E-Robot Soccer room as a <strong className="text-emerald-300">Player</strong> to
-              drive your robot, or enter as a <strong className="text-sky-300">Spectator</strong> to watch
+              Join a live room as a <strong className="text-white">Player</strong> to control your
+              robot, or enter as a <strong className="text-white">Spectator</strong> to watch live
               in 3D.
             </p>
           </div>
 
           <div className="grid w-full grid-cols-1 gap-4 sm:grid-cols-2">
             {/* PLAYER CARD */}
-            <a
-              href={`${import.meta.env.BASE_URL}?view=controller`}
-              className="group flex flex-col items-center gap-4 rounded-3xl border-2 border-emerald-500/40 bg-slate-900/90 p-7 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-emerald-400 hover:bg-emerald-500/10"
+            <button
+              type="button"
+              onClick={() => setPublicChoice('player')}
+              className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-[#F05A1A]/50 bg-slate-900/90 p-7 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-[#F05A1A] hover:bg-[#F05A1A]/10 active:scale-[0.98]"
             >
-              <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400 transition-transform group-hover:scale-110">
+              <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#F05A1A]/20 text-[#F05A1A] transition-transform group-hover:scale-110">
                 <Gamepad2 className="h-8 w-8" />
               </div>
-              <div>
-                <h2 className="font-display text-xl font-extrabold text-white">Player</h2>
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
-                  Enter Room Code, pick your team &amp; robot colors, choose Erovoutika Controller /
-                  Joystick / Keyboard, position your car, and tap READY.
-                </p>
-              </div>
-              <span className="mt-auto inline-flex w-full items-center justify-center rounded-2xl bg-emerald-500 py-3 font-display text-sm font-extrabold text-slate-950 shadow-lg group-hover:bg-emerald-400">
+              <h2 className="font-display text-2xl font-extrabold text-white">Player</h2>
+              <p className="text-xs leading-relaxed text-slate-300">
+                Enter Room Code, pick your Team, Robot Colors &amp; Controller (Erovoutika,
+                Joystick, or Keyboard), position your car, and tap READY.
+              </p>
+              <span className="mt-2 inline-flex items-center rounded-full bg-[#F05A1A] px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-white">
                 Join as Player
               </span>
-            </a>
+            </button>
 
             {/* SPECTATOR CARD */}
-            <a
-              href={`${import.meta.env.BASE_URL}?view=spectator`}
-              className="group flex flex-col items-center gap-4 rounded-3xl border-2 border-sky-500/40 bg-slate-900/90 p-7 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-sky-400 hover:bg-sky-500/10"
+            <button
+              type="button"
+              onClick={() => setPublicChoice('spectator')}
+              className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-sky-400/50 bg-slate-900/90 p-7 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-sky-400 hover:bg-sky-500/10 active:scale-[0.98]"
             >
-              <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-400 transition-transform group-hover:scale-110">
+              <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-sky-500/20 text-sky-400 transition-transform group-hover:scale-110">
                 <Eye className="h-8 w-8" />
               </div>
-              <div>
-                <h2 className="font-display text-xl font-extrabold text-white">Spectator</h2>
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
-                  Watch any live match in 3D (watch-only). Switch freely between Overhead &amp;
-                  Chase POV and follow any player (P1–P6).
-                </p>
-              </div>
-              <span className="mt-auto inline-flex w-full items-center justify-center rounded-2xl bg-sky-500 py-3 font-display text-sm font-extrabold text-slate-950 shadow-lg group-hover:bg-sky-400">
+              <h2 className="font-display text-2xl font-extrabold text-white">Spectator</h2>
+              <p className="text-xs leading-relaxed text-slate-300">
+                Watch live 3D matches only. Switch freely between Overhead &amp; Chase POV and
+                follow any player (P1–P6) in fullscreen.
+              </p>
+              <span className="mt-2 inline-flex items-center rounded-full bg-sky-500 px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-slate-950">
                 Watch as Spectator
               </span>
-            </a>
+            </button>
           </div>
-        </div>
+
+          <button
+            type="button"
+            onClick={() => setPublicChoice('quick')}
+            className="cursor-pointer font-mono text-xs text-slate-400 underline-offset-4 hover:text-white hover:underline"
+          >
+            Or play Local Quick Practice Match (1v1 / 2P / 3v3)
+          </button>
+        </main>
       </div>
     );
   }
 
-  // ORGANIZER / ROOM MANAGER DASHBOARD (separate private URL: soccer.html?view=management)
+  // ============================================================================
+  // PRIVATE ORGANIZER / ROOM MANAGEMENT PAGE (?view=management)
+  // ============================================================================
   return (
     <div className="flex min-h-screen flex-col bg-[#060d19] text-slate-100">
       <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/90 px-4 py-2.5 backdrop-blur-md">
@@ -148,9 +197,9 @@ export function ERobotSoccerPage() {
           <div className="flex rounded-xl border border-slate-700 bg-slate-900 p-0.5 font-mono text-xs">
             <button
               type="button"
-              onClick={() => setActiveTab('tournament')}
+              onClick={() => setManagerTab('tournament')}
               className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition-colors ${
-                activeTab === 'tournament'
+                managerTab === 'tournament'
                   ? 'bg-[#F05A1A] text-white shadow'
                   : 'text-slate-300 hover:text-white'
               }`}
@@ -160,9 +209,9 @@ export function ERobotSoccerPage() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('quick')}
+              onClick={() => setManagerTab('quick')}
               className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition-colors ${
-                activeTab === 'quick'
+                managerTab === 'quick'
                   ? 'bg-[#F05A1A] text-white shadow'
                   : 'text-slate-300 hover:text-white'
               }`}
@@ -183,7 +232,7 @@ export function ERobotSoccerPage() {
         </div>
       </header>
 
-      {activeTab === 'tournament' ? (
+      {managerTab === 'tournament' ? (
         <TournamentHubPage />
       ) : (
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
@@ -214,10 +263,11 @@ export function ERobotSoccerPage() {
               Organizer Link Only
             </span>
             <h2 className="font-display text-lg font-extrabold text-white">
-              Room Management QR
+              Room Management Page QR
             </h2>
             <p className="font-mono text-[11px] text-slate-400">
-              Scan to open the private Room Management &amp; Bracket dashboard.
+              Scan on an organizer laptop/tablet to open the private Tournament &amp; Room Management
+              dashboard.
             </p>
             {mgmtQrDataUrl ? (
               <img
@@ -231,7 +281,7 @@ export function ERobotSoccerPage() {
             <button
               type="button"
               onClick={() => {
-                void navigator.clipboard?.writeText(getManagementDirectUrl());
+                void navigator.clipboard?.writeText(buildSoccerManagementUrl());
                 setCopiedMgmt(true);
                 window.setTimeout(() => setCopiedMgmt(false), 1500);
               }}
