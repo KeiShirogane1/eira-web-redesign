@@ -1,0 +1,113 @@
+import { useEffect, useRef } from 'react';
+import { ARENA_DIM } from '../physics';
+import { resolveRobotHex, type MatchState } from '../types';
+
+interface MiniPitchPreviewProps {
+  getState: () => MatchState | undefined;
+  active: boolean;
+}
+
+/**
+ * Ultra-lightweight 2D Canvas mini-pitch for the 6 Management room cards (~15fps, zero WebGL overhead).
+ */
+export function MiniPitchPreview({ getState, active }: MiniPitchPreviewProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    const padX = 12;
+    const padY = 8;
+    const pitchW = w - padX * 2;
+    const pitchH = h - padY * 2;
+
+    const mapX = (x: number) => padX + ((x + ARENA_DIM.pitchHalfX) / ARENA_DIM.pitchLength) * pitchW;
+    const mapZ = (z: number) => padY + ((z + ARENA_DIM.pitchHalfZ) / ARENA_DIM.pitchWidth) * pitchH;
+
+    const draw = () => {
+      const state = getState();
+      ctx.clearRect(0, 0, w, h);
+
+      // Stadium dark blue floor
+      ctx.fillStyle = '#0c1c36';
+      ctx.beginPath();
+      ctx.roundRect(padX, padY, pitchW, pitchH, 16);
+      ctx.fill();
+
+      ctx.strokeStyle = active ? 'rgba(56, 189, 248, 0.7)' : 'rgba(148, 163, 184, 0.35)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Center line & circle
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.28)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(w / 2, padY);
+      ctx.lineTo(w / 2, h - padY);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, 13, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Left & Right goals
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.fillRect(padX - 5, h / 2 - 14, 5, 28);
+      ctx.fillStyle = 'rgba(240, 90, 26, 0.55)';
+      ctx.fillRect(w - padX, h / 2 - 14, 5, 28);
+
+      if (!state) return;
+
+      // Robots
+      for (const r of state.robots) {
+        const rx = mapX(r.x);
+        const rz = mapZ(r.z);
+        ctx.fillStyle = resolveRobotHex(r.color);
+        ctx.beginPath();
+        ctx.arc(rx, rz, 5.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Heading tick
+        ctx.strokeStyle = resolveRobotHex(r.armColor);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(rx, rz);
+        ctx.lineTo(rx + Math.cos(r.heading) * 6.5, rz - Math.sin(r.heading) * 6.5);
+        ctx.stroke();
+
+        // Emerald ready ring
+        if (state.phase === 'READY' && r.isReady) {
+          ctx.strokeStyle = '#34d399';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(rx, rz, 7.5, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
+      // Ball
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(mapX(state.ball.x), mapZ(state.ball.z), 3.3, 0, Math.PI * 2);
+      ctx.fill();
+    };
+
+    draw();
+    const timer = window.setInterval(draw, 65); // ~15fps ultra-low CPU
+    return () => window.clearInterval(timer);
+  }, [active, getState]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={180}
+      height={96}
+      className="h-20 w-full rounded-lg bg-slate-950/80 object-contain"
+    />
+  );
+}

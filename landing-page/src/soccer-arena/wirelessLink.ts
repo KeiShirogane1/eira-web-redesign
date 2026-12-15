@@ -1,5 +1,5 @@
 import Peer, { type DataConnection } from 'peerjs';
-import type { ControlMode, GameMode, MatchPhase, PlayerSlot, RobotColor } from './types';
+import type { ControlMode, GameMode, MatchPhase, PlayerSlot, RobotColor, TeamSide } from './types';
 
 export type { PlayerSlot };
 export type ControllerAction = 'pause' | 'camera' | 'start';
@@ -70,17 +70,58 @@ export interface ControllerPingPacket {
   slot: PlayerSlot | null;
 }
 
+export interface SpectatorSubscribePacket {
+  kind: 'spectate';
+}
+
 export type PhonePacket =
   | ControllerJoinPacket
   | ControllerProfilePacket
   | ControllerDrivePacket
   | ControllerActionPacket
   | ControllerReadyPacket
-  | ControllerPingPacket;
+  | ControllerPingPacket
+  | SpectatorSubscribePacket;
+
+export interface SpectatorStateSnapshot {
+  roomCode: string;
+  roomLabel?: string;
+  mode: GameMode;
+  phase: MatchPhase;
+  scoreHome: number;
+  scoreAway: number;
+  matchTimeRemaining: number;
+  targetScore: number | null;
+  teamNames: { home: string; away: string };
+  lastScorer: TeamSide | null;
+  goalBannerTimer: number;
+  countdownTimer: number;
+  startFlashTimer: number;
+  ball: { x: number; z: number; vx: number; vz: number; radius: number };
+  robots: Array<{
+    id: string;
+    slot: PlayerSlot;
+    team: TeamSide;
+    color: RobotColor;
+    armColor: RobotColor;
+    playerName?: string;
+    isReady?: boolean;
+    x: number;
+    z: number;
+    heading: number;
+    wheelAngleLeft: number;
+    wheelAngleRight: number;
+  }>;
+}
 
 export interface HostLobbyStatePacket {
   kind: 'lobby_state';
   lobby: LobbySnapshot;
+}
+
+export interface HostSpectatorFramePacket {
+  kind: 'spectator_frame';
+  frame: SpectatorStateSnapshot;
 }
 
 export interface HostReplyPacket {
@@ -89,7 +130,7 @@ export interface HostReplyPacket {
   reason?: 'SLOT_TAKEN' | 'HOST_DISCONNECTED';
 }
 
-export type HostPacket = HostLobbyStatePacket | HostReplyPacket;
+export type HostPacket = HostLobbyStatePacket | HostSpectatorFramePacket | HostReplyPacket;
 
 export interface WirelessHostStatus {
   roomCode: string;
@@ -104,6 +145,8 @@ export interface ArenaWirelessHost {
   roomCode: string;
   updateLobbyMeta(mode: GameMode, teamNames: { home: string; away: string }, matchPhase?: MatchPhase): void;
   updateHostProfile(profile: PlayerProfile): void;
+  broadcastSpectatorFrame(frame: SpectatorStateSnapshot): void;
+  getSpectatorCount(): number;
   resetReadyStates(): void;
   disconnectSlot(slot: PlayerSlot): void;
   destroy(): void;
@@ -154,6 +197,20 @@ export function buildRoomJoinUrl(roomCode: string, mode: GameMode): string {
   return url.toString();
 }
 
+export function buildSpectatorUrl(roomCode: string): string {
+  if (typeof window === 'undefined') return '';
+  const base = `${window.location.origin}${import.meta.env.BASE_URL}`;
+  const url = new URL(base);
+  url.searchParams.set('view', 'spectator');
+  url.searchParams.set('room', sanitizeRoomCode(roomCode));
+  return url.toString();
+}
+
+export function buildSoccerManagementUrl(): string {
+  if (typeof window === 'undefined') return '';
+  return `${window.location.origin}${import.meta.env.BASE_URL}soccer.html`;
+}
+
 function defaultProfilesForMode(mode: GameMode): Record<PlayerSlot, PlayerProfile> {
   if (mode === '3v3-cpu') {
     return {
@@ -178,6 +235,7 @@ function defaultProfilesForMode(mode: GameMode): Record<PlayerSlot, PlayerProfil
 function isPhonePacket(data: unknown): data is PhonePacket {
   if (!data || typeof data !== 'object') return false;
   const obj = data as Record<string, unknown>;
+  if (obj.kind === 'spectate') return true;
   if (obj.kind === 'ping') return obj.slot === null || isPlayerSlot(obj.slot);
   if (!isPlayerSlot(obj.slot)) return false;
   return (
@@ -194,6 +252,7 @@ function isHostPacket(data: unknown): data is HostPacket {
   const obj = data as Record<string, unknown>;
   return (
     obj.kind === 'lobby_state' ||
+    obj.kind === 'spectator_frame' ||
     obj.kind === 'accepted' ||
     obj.kind === 'rejected' ||
     obj.kind === 'pong'
@@ -219,6 +278,8 @@ export function createArenaWirelessHost(callbacks: {
   let profiles: Record<PlayerSlot, PlayerProfile> = defaultProfilesForMode(currentMode);
 
   const allConns = new Set<DataConnection>();
+  const spectatorConns = new Set<DataConnection>();
+  let latestSpectatorFrame: SpectatorStateSnapshot | null = null;
   const slotConns: Record<PlayerSlot, DataConnection | null> = {
     p1: null,
     p2: null,
@@ -442,6 +503,21 @@ export function createArenaWirelessHost(callbacks: {
     conn.on('data', (raw) => {
       if (!isPhonePacket(raw)) return;
 
+      if (raw.kind === 'spectate') {
+        spectatorConns.add(conn);
+        if (latestSpectatorFrame && conn.open) {
+          try {
+            conn.send({
+              kind: 'spectator_frame',
+              frame: latestSpectatorFrame,
+            } satisfies HostSpectatorFramePacket);
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
       if (raw.kind === 'ping') {
         if (lockedSlot) {
           slotLastSeen[lockedSlot] = Date.now();
@@ -492,6 +568,7 @@ export function createArenaWirelessHost(callbacks: {
 
     const onDrop = () => {
       allConns.delete(conn);
+      spectatorConns.delete(conn);
       if (lockedSlot && slotConns[lockedSlot] === conn) {
         clearSlot(lockedSlot);
       }
@@ -521,6 +598,23 @@ export function createArenaWirelessHost(callbacks: {
     updateHostProfile(profile) {
       profiles[profile.slot] = { ...profile };
       emitStatus();
+    },
+    broadcastSpectatorFrame(frame) {
+      latestSpectatorFrame = frame;
+      if (destroyed || spectatorConns.size === 0) return;
+      const pkt: HostSpectatorFramePacket = { kind: 'spectator_frame', frame };
+      for (const sc of spectatorConns) {
+        if (sc.open) {
+          try {
+            sc.send(pkt);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    },
+    getSpectatorCount() {
+      return spectatorConns.size;
     },
     resetReadyStates() {
       for (const s of ALL_SLOTS) slotReady[s] = false;
@@ -557,6 +651,7 @@ export function createArenaWirelessHost(callbacks: {
         }
       }
       allConns.clear();
+      spectatorConns.clear();
       try {
         peer.destroy();
       } catch {
@@ -748,6 +843,111 @@ export function connectPhoneController(options: {
             active: false,
           } satisfies ControllerDrivePacket);
         }
+        conn?.close();
+        peer.destroy();
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
+
+export interface SpectatorClient {
+  disconnect(): void;
+}
+
+/** Read-only Spectator WebRTC client: subscribes to a Room Host's live 3D state stream without any game control. */
+export function connectSpectatorClient(options: {
+  roomCode: string;
+  onFrame: (frame: SpectatorStateSnapshot) => void;
+  onStateChange: (
+    state: 'connecting' | 'connected' | 'disconnected',
+    message?: string,
+  ) => void;
+}): SpectatorClient {
+  const cleanCode = sanitizeRoomCode(options.roomCode);
+  let conn: DataConnection | null = null;
+  let closed = false;
+  let lastDataAt = 0;
+
+  options.onStateChange('connecting', `Connecting to Room ${cleanCode}…`);
+  const peer = new Peer({ debug: 0 });
+
+  const heartbeatTimer = window.setInterval(() => {
+    if (closed) return;
+    if (conn && conn.open) {
+      if (lastDataAt > 0 && Date.now() - lastDataAt > 6500) {
+        options.onStateChange('disconnected', 'Spectator stream timed out — tap Reconnect.');
+        try {
+          conn.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      try {
+        conn.send({ kind: 'ping', slot: null } satisfies ControllerPingPacket);
+      } catch {
+        options.onStateChange('disconnected', 'Spectator connection lost.');
+      }
+    }
+  }, 2000);
+
+  const connectTimeout = window.setTimeout(() => {
+    if (!closed && (!conn || !conn.open)) {
+      options.onStateChange('disconnected', `Could not reach Room ${cleanCode}.`);
+    }
+  }, 9000);
+
+  peer.on('open', () => {
+    if (closed) return;
+    conn = peer.connect(`${PEER_PREFIX}${cleanCode}`, { reliable: true });
+
+    conn.on('open', () => {
+      if (closed) return;
+      lastDataAt = Date.now();
+      window.clearTimeout(connectTimeout);
+      try {
+        conn?.send({ kind: 'spectate' } satisfies SpectatorSubscribePacket);
+      } catch {
+        // ignore
+      }
+      options.onStateChange('connected', `Spectating Room ${cleanCode}`);
+    });
+
+    conn.on('data', (raw) => {
+      if (closed || !isHostPacket(raw)) return;
+      lastDataAt = Date.now();
+      if (raw.kind === 'spectator_frame') {
+        options.onFrame(raw.frame);
+      }
+    });
+
+    conn.on('close', () => {
+      if (!closed) {
+        options.onStateChange('disconnected', 'Room host closed the spectator stream.');
+      }
+    });
+
+    conn.on('error', (err) => {
+      if (!closed) {
+        options.onStateChange('disconnected', err?.message || 'Spectator stream error');
+      }
+    });
+  });
+
+  peer.on('error', (err) => {
+    if (!closed) {
+      options.onStateChange('disconnected', err?.message || 'Could not reach room');
+    }
+  });
+
+  return {
+    disconnect() {
+      closed = true;
+      window.clearInterval(heartbeatTimer);
+      window.clearTimeout(connectTimeout);
+      try {
         conn?.close();
         peer.destroy();
       } catch {

@@ -17,6 +17,12 @@ const YansheeStoryTest = lazy(() =>
 const PhoneControllerPage = lazy(() =>
   import('./soccer-arena/PhoneControllerPage').then((m) => ({ default: m.PhoneControllerPage })),
 );
+const ERobotSoccerPage = lazy(() =>
+  import('./pages/ERobotSoccerPage').then((m) => ({ default: m.ERobotSoccerPage })),
+);
+const SpectatorPage = lazy(() =>
+  import('./soccer-arena/tournament/SpectatorPage').then((m) => ({ default: m.SpectatorPage })),
+);
 const StraightScrollLanding = lazy(() =>
   import('./components/StraightScrollLanding').then((m) => ({ default: m.StraightScrollLanding })),
 );
@@ -36,7 +42,6 @@ const LANDING_SECTIONS = [
   { id: 'pillars', label: 'Pillars' },
   { id: 'fleet', label: '3D Fleet' },
   { id: 'lab', label: 'Robotics Lab' },
-  { id: 'soccer-arena', label: 'Soccer Arena' },
   { id: 'how-it-works', label: 'How It Works' },
   { id: 'arenas', label: 'Arenas' },
   { id: 'credentials', label: 'Accreditations' },
@@ -47,13 +52,26 @@ const LANDING_SECTIONS = [
   { id: 'contact', label: 'Contact' },
 ] as const;
 
-function getInitialStage(): 'story' | 'landing' | 'controller' {
+type AppStage = 'story' | 'landing' | 'controller' | 'soccer' | 'spectator';
+
+function getInitialStage(): AppStage {
   if (typeof window === 'undefined') return 'story';
   const params = new URLSearchParams(window.location.search);
-  if (params.get('view') === 'controller') {
+  const view = params.get('view');
+  if (view === 'controller') {
     return 'controller';
   }
-  if (params.get('entered') === '1' || params.get('view') === 'landing') {
+  if (view === 'spectator') {
+    return 'spectator';
+  }
+  if (
+    view === 'soccer' ||
+    view === 'tournament' ||
+    window.location.pathname.endsWith('/soccer.html')
+  ) {
+    return 'soccer';
+  }
+  if (params.get('entered') === '1' || view === 'landing') {
     return 'landing';
   }
   if (window.location.hash.length > 1 && !window.location.pathname.endsWith('/story-test.html')) {
@@ -71,7 +89,7 @@ export default function App() {
     typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('entered') === '1',
   );
-  const [stage, setStage] = useState<'story' | 'landing' | 'controller'>(() => getInitialStage());
+  const [stage, setStage] = useState<AppStage>(() => getInitialStage());
   const [flashVisible, setFlashVisible] = useState<boolean>(() => enteredFromStoryRef.current);
 
   const [darkMode, setDarkMode] = useState<boolean>(true);
@@ -374,6 +392,14 @@ export default function App() {
         {stage === 'controller' ? (
           <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
             <PhoneControllerPage />
+          </Suspense>
+        ) : stage === 'spectator' ? (
+          <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
+            <SpectatorPage />
+          </Suspense>
+        ) : stage === 'soccer' ? (
+          <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
+            <ERobotSoccerPage />
           </Suspense>
         ) : stage === 'story' ? (
           <Suspense fallback={<div className="min-h-screen bg-[#06080d]" />}>

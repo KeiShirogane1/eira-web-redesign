@@ -4,7 +4,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ARENA_DIM } from './physics';
 import { resolveRobotHex } from './types';
-import type { CameraMode, GameMode, MatchState, RobotColor, RobotState } from './types';
+import type { CameraMode, GameMode, MatchState, PlayerSlot, RobotColor, RobotState } from './types';
 
 export interface SoccerArenaSceneOptions {
   darkMode: boolean;
@@ -15,6 +15,7 @@ export interface SoccerArenaSceneOptions {
 export interface SoccerArenaSceneController {
   syncState(state: MatchState, dt: number): void;
   setCameraMode(mode: CameraMode): void;
+  setSpectateTarget(target: PlayerSlot | 'all'): void;
   rotateChasePov(deltaYaw: number, deltaPitch: number): void;
   resetChasePov(): void;
   setTheme(darkMode: boolean): void;
@@ -901,6 +902,7 @@ export function createSoccerArenaScene(
 ): SoccerArenaSceneController {
   let disposed = false;
   let cameraMode: CameraMode = options.cameraMode ?? 'overhead';
+  let spectateTarget: PlayerSlot | 'all' = 'all';
 
   // Smooth third-person rotating POV state
   let smoothChaseYaw = 0;
@@ -1173,7 +1175,10 @@ export function createSoccerArenaScene(
       camPos.lerp(desiredCamPos, alpha);
       camTarget.lerp(desiredCamTarget, alpha);
     } else {
-      const p = state.robots[0];
+      const p =
+        spectateTarget !== 'all'
+          ? (state.robots.find((r) => r.slot === spectateTarget) ?? state.robots[0])
+          : state.robots[0];
       if (!p) return;
       const yawErr = normalizeAngle(p.heading - smoothChaseYaw);
       const yawAlpha = 1 - Math.exp(-9.5 * clampedDt);
@@ -1299,12 +1304,14 @@ export function createSoccerArenaScene(
       const fullH = Math.max(container.clientHeight, 220);
       const isSixScreenChase =
         cameraMode === 'chase' &&
+        spectateTarget === 'all' &&
         state.mode === '3v3-cpu' &&
         state.phase !== 'READY' &&
         state.phase !== 'MODE_SELECT' &&
         state.robots.length >= 6;
       const isSplitScreen =
         cameraMode === 'chase' &&
+        spectateTarget === 'all' &&
         state.mode === '2p-1v1' &&
         state.phase !== 'READY' &&
         state.phase !== 'MODE_SELECT' &&
@@ -1391,6 +1398,11 @@ export function createSoccerArenaScene(
         chaseYawOffset = 0;
         chasePitchAngle = 0.56;
       }
+    },
+
+    setSpectateTarget(target: PlayerSlot | 'all') {
+      spectateTarget = target;
+      chaseYawOffset = 0;
     },
 
     rotateChasePov(deltaYaw: number, deltaPitch: number) {

@@ -51,6 +51,7 @@ export default defineConfig(({ mode }) => {
         input: {
           main: fileURLToPath(new URL('./index.html', import.meta.url)),
           storyTest: fileURLToPath(new URL('./story-test.html', import.meta.url)),
+          soccer: fileURLToPath(new URL('./soccer.html', import.meta.url)),
         },
         output: {
           manualChunks: {

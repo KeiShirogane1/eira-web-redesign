@@ -1,0 +1,446 @@
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  Camera,
+  Eye,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import { createInitialMatchState } from '../physics';
+import { createSoccerArenaScene, type SoccerArenaSceneController } from '../scene';
+import {
+  resolveRobotHex,
+  type CameraMode,
+  type MatchState,
+  type PlayerSlot,
+} from '../types';
+import {
+  connectSpectatorClient,
+  sanitizeRoomCode,
+  type SpectatorClient,
+  type SpectatorStateSnapshot,
+} from '../wirelessLink';
+
+function getInitialRoomCode(): string {
+  if (typeof window === 'undefined') return '';
+  const params = new URLSearchParams(window.location.search);
+  return sanitizeRoomCode(params.get('room') || '');
+}
+
+function formatClock(sec: number): string {
+  const s = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${r.toString().padStart(2, '0')}`;
+}
+
+export function SpectatorPage() {
+  const [roomInput, setRoomInput] = useState<string>(getInitialRoomCode);
+  const [connState, setConnState] = useState<'idle' | 'connecting' | 'connected' | 'disconnected'>(
+    () => (getInitialRoomCode().length >= 4 ? 'connecting' : 'idle'),
+  );
+  const [statusMsg, setStatusMsg] = useState<string>('Enter a 4-letter Room Code to spectate');
+  const [cameraMode, setCameraMode] = useState<CameraMode>('overhead');
+  const [followTarget, setFollowTarget] = useState<PlayerSlot | 'all'>('all');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [frameHud, setFrameHud] = useState<SpectatorStateSnapshot | null>(null);
+
+  const canvasHostRef = useRef<HTMLDivElement>(null);
+  const sceneRef = useRef<SoccerArenaSceneController | null>(null);
+  const clientRef = useRef<SpectatorClient | null>(null);
+  const matchRef = useRef<MatchState>(createInitialMatchState('3v3-cpu'));
+  const latestFrameRef = useRef<SpectatorStateSnapshot | null>(null);
+  const povDragRef = useRef<{ pointerId: number | null; lastX: number; lastY: number }>({
+    pointerId: null,
+    lastX: 0,
+    lastY: 0,
+  });
+
+  // Sync camera mode & followed player target into 3D scene
+  useEffect(() => {
+    sceneRef.current?.setCameraMode(cameraMode);
+  }, [cameraMode]);
+
+  useEffect(() => {
+    sceneRef.current?.setSpectateTarget(followTarget);
+  }, [followTarget]);
+
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  // Mount Three.js 3D Spectator Scene + smooth 60fps render loop
+  useEffect(() => {
+    const container = canvasHostRef.current;
+    if (!container) return;
+
+    const scene = createSoccerArenaScene(container, {
+      darkMode: true,
+      cameraMode: 'overhead',
+    });
+    sceneRef.current = scene;
+
+    const ro = new ResizeObserver(() => scene.resize());
+    ro.observe(container);
+
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    const tick = (now: number) => {
+      rafId = window.requestAnimationFrame(tick);
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+
+      const f = latestFrameRef.current;
+      if (f) {
+        const s = matchRef.current;
+        s.mode = f.mode;
+        s.phase = f.phase;
+        s.scoreHome = f.scoreHome;
+        s.scoreAway = f.scoreAway;
+        s.matchTimeRemaining = f.matchTimeRemaining;
+        s.targetScore = f.targetScore;
+        s.lastScorer = f.lastScorer;
+        s.goalBannerTimer = f.goalBannerTimer;
+        s.countdownTimer = f.countdownTimer;
+        s.startFlashTimer = f.startFlashTimer;
+
+        // Smooth interpolation toward latest WebRTC snapshot
+        const alpha = 1 - Math.exp(-22 * dt);
+        s.ball.x += (f.ball.x - s.ball.x) * alpha;
+        s.ball.z += (f.ball.z - s.ball.z) * alpha;
+        s.ball.vx = f.ball.vx;
+        s.ball.vz = f.ball.vz;
+        s.ball.radius = f.ball.radius;
+
+        if (s.robots.length !== f.robots.length) {
+          s.robots = f.robots.map((r) => ({
+            id: r.id,
+            slot: r.slot,
+            team: r.team,
+            color: r.color,
+            armColor: r.armColor,
+            playerName: r.playerName,
+            isReady: r.isReady,
+            controller: 'cpu',
+            role: 'striker',
+            homeX: r.x,
+            homeZ: r.z,
+            homeHeading: r.heading,
+            x: r.x,
+            z: r.z,
+            heading: r.heading,
+            vx: 0,
+            vz: 0,
+            omega: 0,
+            pwmLeft: 0,
+            pwmRight: 0,
+            wheelAngleLeft: r.wheelAngleLeft,
+            wheelAngleRight: r.wheelAngleRight,
+          }));
+        } else {
+          for (let i = 0; i < f.robots.length; i++) {
+            const src = f.robots[i];
+            const dst = s.robots[i];
+            dst.id = src.id;
+            dst.slot = src.slot;
+            dst.team = src.team;
+            dst.color = src.color;
+            dst.armColor = src.armColor;
+            dst.playerName = src.playerName;
+            dst.isReady = src.isReady;
+            dst.x += (src.x - dst.x) * alpha;
+            dst.z += (src.z - dst.z) * alpha;
+            let dh = src.heading - dst.heading;
+            while (dh > Math.PI) dh -= Math.PI * 2;
+            while (dh < -Math.PI) dh += Math.PI * 2;
+            dst.heading += dh * alpha;
+            dst.wheelAngleLeft = src.wheelAngleLeft;
+            dst.wheelAngleRight = src.wheelAngleRight;
+          }
+        }
+      }
+
+      scene.syncState(matchRef.current, dt);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro.disconnect();
+      scene.dispose();
+      sceneRef.current = null;
+    };
+  }, []);
+
+  const handleConnect = useCallback((codeOverride?: string) => {
+    const code = sanitizeRoomCode(codeOverride ?? roomInput);
+    if (code.length < 4) {
+      setStatusMsg('Enter a 4-letter Room Code');
+      return;
+    }
+    clientRef.current?.disconnect();
+    clientRef.current = connectSpectatorClient({
+      roomCode: code,
+      onFrame: (frame) => {
+        latestFrameRef.current = frame;
+        setFrameHud(frame);
+      },
+      onStateChange: (state, msg) => {
+        setConnState(state);
+        if (msg) setStatusMsg(msg);
+      },
+    });
+  }, [roomInput]);
+
+  useEffect(() => {
+    const initial = getInitialRoomCode();
+    if (initial.length >= 4) {
+      handleConnect(initial);
+    }
+    return () => {
+      clientRef.current?.disconnect();
+      clientRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const toggleFullscreen = async () => {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => {});
+    } else {
+      await document.documentElement.requestFullscreen?.().catch(() => {});
+    }
+  };
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (cameraMode !== 'chase' || povDragRef.current.pointerId !== null) return;
+    povDragRef.current = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (povDragRef.current.pointerId !== e.pointerId) return;
+    const dx = e.clientX - povDragRef.current.lastX;
+    const dy = e.clientY - povDragRef.current.lastY;
+    povDragRef.current.lastX = e.clientX;
+    povDragRef.current.lastY = e.clientY;
+    sceneRef.current?.rotateChasePov(-dx * 0.007, dy * 0.005);
+  };
+  const handlePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (povDragRef.current.pointerId !== e.pointerId) return;
+    povDragRef.current.pointerId = null;
+  };
+
+  const countdownLabel =
+    frameHud?.phase === 'COUNTDOWN'
+      ? Math.ceil(frameHud.countdownTimer) >= 3
+        ? '3'
+        : Math.ceil(frameHud.countdownTimer) === 2
+          ? '2'
+          : '1'
+      : frameHud?.phase === 'PLAYING' && frameHud.startFlashTimer > 0
+        ? 'START!'
+        : null;
+
+  return (
+    <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] flex-col bg-[#060d19] text-slate-100">
+      {/* Watch-Only Spectator Top Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/90 px-3 py-2 backdrop-blur-md">
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/20 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-sky-300">
+            <Eye className="h-3.5 w-3.5" />
+            SPECTATOR · WATCH ONLY
+          </span>
+          {frameHud?.roomLabel && (
+            <span className="font-display text-sm font-bold text-white">{frameHud.roomLabel}</span>
+          )}
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
+              connState === 'connected'
+                ? 'bg-emerald-500/20 text-emerald-300'
+                : 'bg-amber-500/20 text-amber-300'
+            }`}
+          >
+            {connState === 'connected' ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+            {connState === 'connected' ? `LIVE · ${roomInput}` : connState.toUpperCase()}
+          </span>
+        </div>
+
+        {/* Camera Mode & Fullscreen Controls (Spectator ONLY) */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center rounded-xl border border-slate-700 bg-slate-900 p-0.5 font-mono text-[11px]">
+            <button
+              type="button"
+              onClick={() => setCameraMode('overhead')}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 font-bold transition-colors ${
+                cameraMode === 'overhead'
+                  ? 'bg-[#F05A1A] text-white'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Camera className="h-3.5 w-3.5" />
+              Overhead
+            </button>
+            <button
+              type="button"
+              onClick={() => setCameraMode('chase')}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 font-bold transition-colors ${
+                cameraMode === 'chase'
+                  ? 'bg-[#F05A1A] text-white'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Camera className="h-3.5 w-3.5" />
+              Chase POV
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800"
+            title="Fullscreen Spectator Display"
+          >
+            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            <span className="hidden sm:inline">{isFullscreen ? 'Exit FS' : 'Fullscreen'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Live 3D Spectator Viewport */}
+      <div
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onDoubleClick={() => sceneRef.current?.resetChasePov()}
+        className="relative min-h-0 flex-1 overflow-hidden"
+      >
+        <div ref={canvasHostRef} className="h-full w-full" />
+
+        {/* Broadcast Scoreboard */}
+        {frameHud && (
+          <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex items-center justify-between px-4 sm:px-6">
+            <div className="inline-flex items-center gap-2 rounded-xl border border-sky-400/40 bg-sky-950/85 px-3.5 py-1.5 font-mono text-sm font-extrabold text-sky-300 shadow-lg backdrop-blur-md sm:text-lg">
+              <span className="h-2.5 w-2.5 rounded-full bg-sky-400" />
+              <span>{frameHud.teamNames.home || 'LEFT'}</span>
+              <span className="text-white">{frameHud.scoreHome}</span>
+            </div>
+
+            <div className="rounded-xl border border-white/15 bg-slate-950/90 px-4 py-1.5 font-mono text-base font-extrabold tracking-widest text-white shadow-lg backdrop-blur-md sm:text-xl">
+              {formatClock(frameHud.matchTimeRemaining)}
+            </div>
+
+            <div className="inline-flex items-center gap-2 rounded-xl border border-[#F05A1A]/45 bg-[#26120b]/85 px-3.5 py-1.5 font-mono text-sm font-extrabold text-[#F05A1A] shadow-lg backdrop-blur-md sm:text-lg">
+              <span className="text-white">{frameHud.scoreAway}</span>
+              <span>{frameHud.teamNames.away || 'RIGHT'}</span>
+              <span className="h-2.5 w-2.5 rounded-full bg-[#F05A1A]" />
+            </div>
+          </div>
+        )}
+
+        {/* Countdown Banner */}
+        {countdownLabel && (
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
+            <div className="rounded-2xl border border-[#F05A1A]/70 bg-slate-950/90 px-8 py-4 font-display text-5xl font-extrabold text-white shadow-2xl">
+              {countdownLabel}
+            </div>
+          </div>
+        )}
+
+        {/* Goal Banner */}
+        {frameHud && frameHud.goalBannerTimer > 0 && frameHud.lastScorer && frameHud.phase === 'PLAYING' && (
+          <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4">
+            <div className="rounded-2xl border border-white/25 bg-[#F05A1A]/90 px-6 py-2.5 font-display text-xl font-extrabold text-white shadow-2xl">
+              GOAL! ·{' '}
+              {frameHud.lastScorer === 'home'
+                ? frameHud.teamNames.home || 'LEFT TEAM'
+                : frameHud.teamNames.away || 'RIGHT TEAM'}{' '}
+              SCORES!
+            </div>
+          </div>
+        )}
+
+        {/* Chase POV Player Switcher Bar (Switch which player to watch: All Split or P1–P6!) */}
+        {cameraMode === 'chase' && frameHud && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center px-3">
+            <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-slate-950/90 p-2 shadow-2xl backdrop-blur-md">
+              <span className="px-1.5 font-mono text-[10px] font-bold uppercase text-slate-400">
+                Follow POV:
+              </span>
+              <button
+                type="button"
+                onClick={() => setFollowTarget('all')}
+                className={`cursor-pointer rounded-xl px-2.5 py-1.5 font-mono text-[11px] font-bold transition-colors ${
+                  followTarget === 'all'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                All Split
+              </button>
+              {frameHud.robots.map((r) => {
+                const active = followTarget === r.slot;
+                return (
+                  <button
+                    key={r.slot}
+                    type="button"
+                    onClick={() => setFollowTarget(r.slot)}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1.5 font-mono text-[11px] font-bold transition-colors ${
+                      active
+                        ? 'border-white bg-[#F05A1A] text-white shadow'
+                        : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500'
+                    }`}
+                  >
+                    <span
+                      className="h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: resolveRobotHex(r.color) }}
+                    />
+                    <span>{r.playerName ? r.playerName : r.slot.toUpperCase()}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Room Code Join / Reconnect Overlay when not connected */}
+        {connState !== 'connected' && (
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm">
+            <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border border-slate-700 bg-slate-900 p-6 text-center shadow-2xl">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-400">
+                <Eye className="h-6 w-6" />
+              </div>
+              <h1 className="font-display text-lg font-extrabold text-white">
+                Spectate Live Match
+              </h1>
+              <p className="font-mono text-xs text-slate-400">{statusMsg}</p>
+              <div className="flex w-full items-center gap-2">
+                <input
+                  type="text"
+                  value={roomInput}
+                  onChange={(e) => setRoomInput(sanitizeRoomCode(e.target.value))}
+                  placeholder="ROOM CODE"
+                  maxLength={6}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-center font-mono text-sm font-bold uppercase tracking-widest text-white outline-none focus:border-sky-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleConnect(roomInput)}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 font-mono text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Watch
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

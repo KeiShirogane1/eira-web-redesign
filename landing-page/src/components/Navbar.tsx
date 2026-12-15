@@ -150,6 +150,13 @@ export function Navbar({
             Contact
           </button>
           <a
+            href={`${import.meta.env.BASE_URL}soccer.html`}
+            className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#F05A1A]/40 bg-[#F05A1A]/10 px-3 text-sm font-medium whitespace-nowrap text-[#F05A1A] transition-colors duration-150 hover:bg-[#F05A1A]/20"
+          >
+            E-Robot Soccer
+            <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+          </a>
+          <a
             href="https://robocrabs.com/"
             target="_blank"
             rel="noopener noreferrer"
@@ -276,6 +283,14 @@ export function Navbar({
             >
               Contact
             </button>
+            <a
+              href={`${import.meta.env.BASE_URL}soccer.html`}
+              onClick={() => setMobileOpen(false)}
+              className="flex min-h-[44px] items-center justify-between rounded-lg border border-[#F05A1A]/35 bg-[#F05A1A]/10 px-3 text-sm font-medium text-[#F05A1A] hover:bg-[#F05A1A]/20"
+            >
+              <span>E-Robot Soccer</span>
+              <ArrowUpRight className="h-4 w-4" strokeWidth={1.5} />
+            </a>
             <a
               href="https://robocrabs.com/"
               target="_blank"
