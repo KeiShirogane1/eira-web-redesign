@@ -169,7 +169,22 @@ export interface HostSpectatorFramePacket {
   frame: SpectatorStateSnapshot;
 }
 
-export interface HostTransferPacket {
+export interface TransferSlotMeta {
+  sourceMatchId?: string;
+  destMatchId?: string;
+  winnerSide?: 'home' | 'away';
+  winnerName?: string;
+  loserName?: string;
+  scoreHome?: number;
+  scoreAway?: number;
+  opponentAlreadyHere?: boolean;
+  opponentName?: string;
+  passedByeIds?: string[];
+  bracket?: SpectatorBracketItem[];
+  availableRooms?: SpectatorRoomDirectoryItem[];
+}
+
+export interface HostTransferPacket extends TransferSlotMeta {
   kind: 'transfer';
   targetRoomCode: string;
   targetSlot: PlayerSlot;
@@ -177,7 +192,18 @@ export interface HostTransferPacket {
   bannerText: string;
 }
 
-export interface HostEliminatedPacket {
+export interface EliminatedSlotMeta {
+  sourceMatchId?: string;
+  loserSide?: 'home' | 'away';
+  winnerName?: string;
+  loserName?: string;
+  scoreHome?: number;
+  scoreAway?: number;
+  bracket?: SpectatorBracketItem[];
+  availableRooms?: SpectatorRoomDirectoryItem[];
+}
+
+export interface HostEliminatedPacket extends EliminatedSlotMeta {
   kind: 'eliminated';
   message: string;
   spectatorRoomCode?: string;
@@ -251,9 +277,15 @@ export interface ArenaWirelessHost {
     targetSlot: PlayerSlot,
     targetMode: GameMode,
     bannerText: string,
+    meta?: TransferSlotMeta,
   ): void;
   transferSpectators(targetRoomCode: string, roomLabel: string): void;
-  notifyEliminated(slot: PlayerSlot, message: string, spectatorRoomCode?: string): void;
+  notifyEliminated(
+    slot: PlayerSlot,
+    message: string,
+    spectatorRoomCode?: string,
+    meta?: EliminatedSlotMeta,
+  ): void;
   notifyChampion(
     slot: PlayerSlot,
     championName: string,
@@ -586,6 +618,13 @@ export function createArenaWirelessHost(callbacks: {
           kind: 'lobby_state',
           lobby: buildLobbySnapshot(),
         } satisfies HostLobbyStatePacket);
+        if (latestTournamentMeta) {
+          conn.send({
+            kind: 'tournament_meta',
+            availableRooms: latestTournamentMeta.availableRooms,
+            bracket: latestTournamentMeta.bracket,
+          } satisfies HostTournamentMetaPacket);
+        }
       } catch {
         // ignore
       }
@@ -803,16 +842,16 @@ export function createArenaWirelessHost(callbacks: {
     },
     broadcastTournamentMeta(availableRooms, bracket) {
       latestTournamentMeta = { availableRooms, bracket };
-      if (destroyed || spectatorConns.size === 0) return;
+      if (destroyed || allConns.size === 0) return;
       const pkt: HostTournamentMetaPacket = {
         kind: 'tournament_meta',
         availableRooms,
         bracket,
       };
-      for (const sc of spectatorConns) {
-        if (sc.open && !isBackpressured(sc)) {
+      for (const c of allConns) {
+        if (c.open && !isBackpressured(c)) {
           try {
-            sc.send(pkt);
+            c.send(pkt);
           } catch {
             // ignore
           }
@@ -870,11 +909,12 @@ export function createArenaWirelessHost(callbacks: {
     getTotalConnectionCount() {
       return allConns.size;
     },
-    transferSlot(slot, targetRoomCode, targetSlot, targetMode, bannerText) {
+    transferSlot(slot, targetRoomCode, targetSlot, targetMode, bannerText, meta) {
       const existing = slotConns[slot];
       if (!existing || !existing.open) return;
       try {
         existing.send({
+          ...(meta ?? {}),
           kind: 'transfer',
           targetRoomCode: sanitizeRoomCode(targetRoomCode),
           targetSlot,
@@ -903,11 +943,12 @@ export function createArenaWirelessHost(callbacks: {
         }
       }
     },
-    notifyEliminated(slot, message, spectatorRoomCode) {
+    notifyEliminated(slot, message, spectatorRoomCode, meta) {
       const existing = slotConns[slot];
       if (!existing || !existing.open) return;
       try {
         existing.send({
+          ...(meta ?? {}),
           kind: 'eliminated',
           message,
           spectatorRoomCode: spectatorRoomCode ? sanitizeRoomCode(spectatorRoomCode) : undefined,
@@ -983,8 +1024,16 @@ export function connectPhoneController(options: {
   roomCode: string;
   onLobbyUpdate: (lobby: LobbySnapshot) => void;
   onFrame?: (frame: SpectatorStateSnapshot) => void;
+  onTournamentMeta?: (meta: {
+    availableRooms: SpectatorRoomDirectoryItem[];
+    bracket: SpectatorBracketItem[];
+  }) => void;
   onTransfer?: (packet: HostTransferPacket) => void;
-  onEliminated?: (message: string, spectatorRoomCode?: string) => void;
+  onEliminated?: (
+    message: string,
+    spectatorRoomCode?: string,
+    packet?: HostEliminatedPacket,
+  ) => void;
   onChampion?: (packet: HostChampionPacket) => void;
   onStateChange: (
     state: 'connecting' | 'lobby' | 'connected' | 'slot_taken' | 'disconnected',
@@ -1059,6 +1108,14 @@ export function connectPhoneController(options: {
         options.onFrame?.(raw.frame);
         return;
       }
+      if (raw.kind === 'tournament_meta') {
+        lastPongAt = Date.now();
+        options.onTournamentMeta?.({
+          availableRooms: raw.availableRooms,
+          bracket: raw.bracket,
+        });
+        return;
+      }
       if (raw.kind === 'transfer') {
         lastPongAt = Date.now();
         options.onTransfer?.(raw);
@@ -1066,7 +1123,7 @@ export function connectPhoneController(options: {
       }
       if (raw.kind === 'eliminated') {
         lastPongAt = Date.now();
-        options.onEliminated?.(raw.message, raw.spectatorRoomCode);
+        options.onEliminated?.(raw.message, raw.spectatorRoomCode, raw);
         return;
       }
       if (raw.kind === 'champion') {

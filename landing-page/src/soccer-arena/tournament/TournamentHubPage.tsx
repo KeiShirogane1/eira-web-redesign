@@ -61,9 +61,11 @@ import {
   buildSpectatorUrl,
   createArenaWirelessHost,
   type ArenaWirelessHost,
+  type EliminatedSlotMeta,
   type SpectatorBracketItem,
   type SpectatorRoomDirectoryItem,
   type SpectatorStateSnapshot,
+  type TransferSlotMeta,
   type WirelessHostStatus,
 } from '../wirelessLink';
 import { MiniPitchPreview } from './MiniPitchPreview';
@@ -206,6 +208,63 @@ function shouldHostRoom(
 
 function modeShortLabel(mode: GameMode): string {
   return mode === '3v3-cpu' ? '3v3' : '1v1';
+}
+
+function buildRoomDirectory(
+  bracket: BracketMatch[],
+  rooms: Map<number, RoomRuntime>,
+): SpectatorRoomDirectoryItem[] {
+  const list: SpectatorRoomDirectoryItem[] = [];
+  for (const m of bracket) {
+    if (m.roomId === null) continue;
+    const rt = rooms.get(m.roomId);
+    if (!rt) continue;
+    // Include Round-1 rooms + any active Waiting Stage room that has at least 1 advancing team
+    if (rt.isWaitingStage && rt.teamNames.home === 'TBD' && rt.teamNames.away === 'TBD') {
+      continue;
+    }
+    list.push({
+      roomId: rt.roomId,
+      label: rt.label,
+      roomCode: rt.host.roomCode,
+      teamHome: rt.teamNames.home,
+      teamAway: rt.teamNames.away,
+      scoreHome: rt.match.scoreHome,
+      scoreAway: rt.match.scoreAway,
+      phase: rt.match.phase,
+    });
+  }
+  return list;
+}
+
+function buildBracketDirectory(
+  bracket: BracketMatch[],
+  rooms: Map<number, RoomRuntime>,
+): SpectatorBracketItem[] {
+  return bracket.map((m) => {
+    const rt = m.roomId !== null ? rooms.get(m.roomId) : undefined;
+    return {
+      id: m.id,
+      roundIndex: m.roundIndex,
+      roundTitle: m.roundTitle,
+      label: m.label,
+      roomCode: rt ? rt.host.roomCode : null,
+      mode: m.mode,
+      targetScore: m.targetScore,
+      homeTeam: m.homeTeam,
+      awayTeam: m.awayTeam,
+      scoreHome: m.status === 'FINISHED' ? m.scoreHome : (rt?.match.scoreHome ?? m.scoreHome),
+      scoreAway: m.status === 'FINISHED' ? m.scoreAway : (rt?.match.scoreAway ?? m.scoreAway),
+      isBye: m.isBye,
+      status:
+        m.status === 'FINISHED'
+          ? 'FINISHED'
+          : rt?.match.phase === 'PLAYING' || rt?.match.phase === 'COUNTDOWN'
+            ? 'LIVE'
+            : 'WAITING',
+      winner: m.winner,
+    };
+  });
 }
 
 function buildSnapshot(
@@ -814,6 +873,27 @@ export function TournamentHubPage() {
         destRt = ensureRoomRuntime(updatedDest);
       }
 
+      const loserName = winner === 'home' ? finishedMatch.awayTeam : finishedMatch.homeTeam;
+      const freshDirectory = buildRoomDirectory(nextBracket, roomsRef.current);
+      const freshBracket = buildBracketDirectory(nextBracket, roomsRef.current);
+      const nowMetaAt = performance.now();
+
+      // Immediately push updated bracket + live room directory to destRt (cached even if 0 peers yet!)
+      // and to every other active room with connected players/spectators so waiting Bracket Hub players see results live!
+      if (destRt) {
+        destRt.lastMetaBroadcastAt = nowMetaAt;
+        destRt.lastMetaVersion = metaVersionRef.current;
+        destRt.host.broadcastTournamentMeta(freshDirectory, freshBracket);
+      }
+      for (const rt of roomsRef.current.values()) {
+        if (rt === destRt) continue;
+        if (rt.host.getTotalConnectionCount() > 0) {
+          rt.lastMetaBroadcastAt = nowMetaAt;
+          rt.lastMetaVersion = metaVersionRef.current;
+          rt.host.broadcastTournamentMeta(freshDirectory, freshBracket);
+        }
+      }
+
       // Route eliminated players' "Watch Next Match" button to the live next room (or another active room if Grand Final)
       let nextSpectatorCode: string | undefined = destRt?.host.roomCode;
       if (!nextSpectatorCode) {
@@ -832,13 +912,24 @@ export function TournamentHubPage() {
             : undefined) ?? sourceRt.host.roomCode;
       }
 
-      // Notify losing players cleanly
+      // Notify losing players cleanly with full Bracket POV metadata
+      const elimMeta: EliminatedSlotMeta = {
+        sourceMatchId: finishedMatch.id,
+        loserSide: loser,
+        winnerName,
+        loserName,
+        scoreHome,
+        scoreAway,
+        bracket: freshBracket,
+        availableRooms: freshDirectory,
+      };
       const loserSlots = teamSlotsForSide(sourceRt.match.mode, loser);
       for (const ls of loserSlots) {
         sourceRt.host.notifyEliminated(
           ls,
           `${winnerName} won ${finishedMatch.label} (${scoreHome} - ${scoreAway}). Thanks for playing!`,
           nextSpectatorCode,
+          elimMeta,
         );
       }
 
@@ -846,14 +937,29 @@ export function TournamentHubPage() {
 
       // If there is a next Waiting Room (including after passing a BYE!), auto-transfer ALL winning players!
       if (updatedDest && destSide && destRt) {
-        const opponentAlreadyHere =
-          (destSide === 'home' ? updatedDest.awayTeam : updatedDest.homeTeam) !== 'TBD';
+        const opponentNameRaw = destSide === 'home' ? updatedDest.awayTeam : updatedDest.homeTeam;
+        const opponentAlreadyHere = opponentNameRaw !== 'TBD';
         const banner =
           passedByeIds.length > 0
             ? `🏆 BYE ADVANCE! Joined ${updatedDest.label} — drive while waiting!`
             : opponentAlreadyHere
               ? `🏆 YOU WON! Joined ${updatedDest.label} — opponent is ready!`
               : `🏆 YOU WON! Moved to ${updatedDest.label} — drive while waiting!`;
+
+        const transferMeta: TransferSlotMeta = {
+          sourceMatchId: finishedMatch.id,
+          destMatchId: updatedDest.id,
+          winnerSide: winner,
+          winnerName,
+          loserName,
+          scoreHome,
+          scoreAway,
+          opponentAlreadyHere,
+          opponentName: opponentAlreadyHere ? opponentNameRaw : undefined,
+          passedByeIds,
+          bracket: freshBracket,
+          availableRooms: freshDirectory,
+        };
 
         const winDstSlots = teamSlotsForSide(destRt.match.mode, destSide);
 
@@ -876,6 +982,7 @@ export function TournamentHubPage() {
             dstSlot,
             destRt.match.mode,
             banner,
+            transferMeta,
           );
         });
 
@@ -977,56 +1084,6 @@ export function TournamentHubPage() {
     let lastTime = performance.now();
     let hudTimer = 0;
 
-    const buildRoomDirectory = (): SpectatorRoomDirectoryItem[] => {
-      const list: SpectatorRoomDirectoryItem[] = [];
-      for (const m of bracketRef.current) {
-        if (m.roomId === null) continue;
-        const rt = roomsRef.current.get(m.roomId);
-        if (!rt) continue;
-        // Include Round-1 rooms + any active Waiting Stage room that has at least 1 advancing team
-        if (rt.isWaitingStage && rt.teamNames.home === 'TBD' && rt.teamNames.away === 'TBD') {
-          continue;
-        }
-        list.push({
-          roomId: rt.roomId,
-          label: rt.label,
-          roomCode: rt.host.roomCode,
-          teamHome: rt.teamNames.home,
-          teamAway: rt.teamNames.away,
-          scoreHome: rt.match.scoreHome,
-          scoreAway: rt.match.scoreAway,
-          phase: rt.match.phase,
-        });
-      }
-      return list;
-    };
-
-    const buildBracketDirectory = (): SpectatorBracketItem[] =>
-      bracketRef.current.map((m) => {
-        const rt = m.roomId !== null ? roomsRef.current.get(m.roomId) : undefined;
-        return {
-          id: m.id,
-          roundIndex: m.roundIndex,
-          roundTitle: m.roundTitle,
-          label: m.label,
-          roomCode: rt ? rt.host.roomCode : null,
-          mode: m.mode,
-          targetScore: m.targetScore,
-          homeTeam: m.homeTeam,
-          awayTeam: m.awayTeam,
-          scoreHome: m.status === 'FINISHED' ? m.scoreHome : (rt?.match.scoreHome ?? m.scoreHome),
-          scoreAway: m.status === 'FINISHED' ? m.scoreAway : (rt?.match.scoreAway ?? m.scoreAway),
-          isBye: m.isBye,
-          status:
-            m.status === 'FINISHED'
-              ? 'FINISHED'
-              : rt?.match.phase === 'PLAYING'
-                ? 'LIVE'
-                : 'WAITING',
-          winner: m.winner,
-        };
-      });
-
     const stepAllRooms = (now: number, render3D: boolean) => {
       const dt = Math.min(Math.max((now - lastTime) / 1000, 0.001), 0.05);
       lastTime = now;
@@ -1099,15 +1156,15 @@ export function TournamentHubPage() {
           rt.host.broadcastSpectatorFrame(buildSnapshot(rt, matchNode));
         }
 
-        // Send tournament directory + bracket metadata at <=1Hz (or immediately on change) to SPECTATORS ONLY
+        // Send tournament directory + bracket metadata at <=1Hz (or immediately on change) to ALL connected players & spectators
         if (
-          rt.host.getSpectatorCount() > 0 &&
+          rt.host.getTotalConnectionCount() > 0 &&
           (rt.lastMetaVersion !== metaVersionRef.current || now - rt.lastMetaBroadcastAt >= 900)
         ) {
           rt.lastMetaBroadcastAt = now;
           rt.lastMetaVersion = metaVersionRef.current;
-          if (!directoryCache) directoryCache = buildRoomDirectory();
-          if (!bracketCache) bracketCache = buildBracketDirectory();
+          if (!directoryCache) directoryCache = buildRoomDirectory(bracketRef.current, roomsRef.current);
+          if (!bracketCache) bracketCache = buildBracketDirectory(bracketRef.current, roomsRef.current);
           rt.host.broadcastTournamentMeta(directoryCache, bracketCache);
         }
       }

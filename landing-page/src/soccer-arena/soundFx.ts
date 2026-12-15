@@ -8,7 +8,9 @@ export type HapticPattern =
   | 'goal'
   | 'overtime'
   | 'opponent'
-  | 'champion';
+  | 'champion'
+  | 'elim_stamp'
+  | 'your_turn';
 
 let audioCtx: AudioContext | null = null;
 let cachedMuted: boolean | null = null;
@@ -345,6 +347,74 @@ export function playReadyClick(ready: boolean): void {
   }
 }
 
+export function playEliminationStamp(): void {
+  try {
+    const ctx = getReadyContext();
+    if (!ctx) return;
+    // Punchy low-mid impact stamp thud + dramatic cross transient
+    scheduleTone(ctx, {
+      type: 'triangle',
+      freq: 185,
+      endFreq: 56,
+      startOffset: 0,
+      duration: 0.22,
+      gain: 0.22,
+    });
+    scheduleTone(ctx, {
+      type: 'sawtooth',
+      freq: 290,
+      endFreq: 95,
+      startOffset: 0,
+      duration: 0.16,
+      gain: 0.11,
+      filterFreq: 680,
+    });
+    scheduleTone(ctx, {
+      type: 'square',
+      freq: 480,
+      endFreq: 210,
+      startOffset: 0.015,
+      duration: 0.1,
+      gain: 0.06,
+      filterFreq: 950,
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export function playYourTurnAlert(): void {
+  try {
+    const ctx = getReadyContext();
+    if (!ctx) return;
+    // Energetic rising 3-note alert chime (E5 -> G#5 -> B5) + bright E6 sparkle
+    const notes: ReadonlyArray<{ freq: number; offset: number; dur: number; gain: number }> = [
+      { freq: 659.25, offset: 0.0, dur: 0.14, gain: 0.14 },
+      { freq: 830.61, offset: 0.1, dur: 0.14, gain: 0.15 },
+      { freq: 987.77, offset: 0.2, dur: 0.24, gain: 0.17 },
+      { freq: 1318.51, offset: 0.22, dur: 0.26, gain: 0.09 },
+    ];
+    for (const n of notes) {
+      scheduleTone(ctx, {
+        type: 'triangle',
+        freq: n.freq,
+        startOffset: n.offset,
+        duration: n.dur,
+        gain: n.gain,
+      });
+      scheduleTone(ctx, {
+        type: 'sine',
+        freq: n.freq * 2,
+        startOffset: n.offset,
+        duration: n.dur * 0.7,
+        gain: n.gain * 0.28,
+      });
+    }
+  } catch {
+    // ignore
+  }
+}
+
 const HAPTIC_PATTERNS: Record<HapticPattern, number | number[]> = {
   tap: 14,
   ready: [18, 35, 28],
@@ -354,6 +424,8 @@ const HAPTIC_PATTERNS: Record<HapticPattern, number | number[]> = {
   overtime: [80, 50, 80, 50, 140],
   opponent: [25, 45, 50],
   champion: [50, 35, 50, 35, 70, 45, 160],
+  elim_stamp: [45, 30, 85],
+  your_turn: [30, 35, 30, 35, 95],
 };
 
 export function triggerHaptic(pattern: HapticPattern): void {

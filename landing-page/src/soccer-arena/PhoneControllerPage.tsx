@@ -51,11 +51,17 @@ import {
   playOvertimeSiren,
   playReadyClick,
   playWhistleStart,
+  playYourTurnAlert,
   setSoundMuted,
   triggerHaptic,
   unlockAudio,
   type HapticPattern,
 } from './soundFx';
+import {
+  PlayerBracketHub,
+  type PlayerBracketHubContext,
+  type YourTurnNotice,
+} from './tournament/PlayerBracketHub';
 import {
   resolveRobotHex,
   type ControlMode,
@@ -73,6 +79,8 @@ import {
   type HostTransferPacket,
   type LobbySnapshot,
   type PhoneControllerClient,
+  type SpectatorBracketItem,
+  type SpectatorRoomDirectoryItem,
   type SpectatorStateSnapshot,
 } from './wirelessLink';
 
@@ -522,7 +530,32 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
   const [showLivePitch, setShowLivePitch] = useState<boolean>(true);
   const [frameHud, setFrameHud] = useState<ControllerFrameHud | null>(null);
   const [lobby, setLobby] = useState<LobbySnapshot | null>(null);
+  const lobbyRef = useRef<LobbySnapshot | null>(null);
+  lobbyRef.current = lobby;
   const liveFrameRef = useRef<SpectatorStateSnapshot | null>(null);
+
+  // Live Tournament Bracket POV, Waiting-on-Bracket & "It's Your Turn" state
+  const [bracketItems, setBracketItems] = useState<SpectatorBracketItem[]>([]);
+  const [availableRooms, setAvailableRooms] = useState<SpectatorRoomDirectoryItem[]>([]);
+  const [bracketHubContext, setBracketHubContext] = useState<PlayerBracketHubContext | null>(null);
+  const [showBracketHub, setShowBracketHub] = useState<boolean>(false);
+  const [yourTurnNotice, setYourTurnNotice] = useState<YourTurnNotice | null>(null);
+  const [fixSetupOpen, setFixSetupOpen] = useState<boolean>(false);
+  const [justEnteredTurnRoom, setJustEnteredTurnRoom] = useState<boolean>(false);
+
+  const bracketItemsRef = useRef<SpectatorBracketItem[]>(bracketItems);
+  bracketItemsRef.current = bracketItems;
+  const bracketHubContextRef = useRef<PlayerBracketHubContext | null>(bracketHubContext);
+  bracketHubContextRef.current = bracketHubContext;
+  const showBracketHubRef = useRef<boolean>(showBracketHub);
+  showBracketHubRef.current = showBracketHub;
+  const yourTurnNoticeRef = useRef<YourTurnNotice | null>(yourTurnNotice);
+  yourTurnNoticeRef.current = yourTurnNotice;
+  const silentBracketBgRef = useRef<boolean>(false);
+  const yourTurnTriggeredRef = useRef<boolean>(false);
+  const bracketRevealUntilRef = useRef<number>(0);
+  const silentBracketTransferTimerRef = useRef<number | null>(null);
+  const opponentAlreadyHereTimerRef = useRef<number | null>(null);
 
   // Player selection & customization persisted via localStorage
   const [selectedSlot, setSelectedSlot] = useState<PlayerSlot>('p1');
@@ -787,6 +820,17 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
     }
   }, []);
 
+  const clearBracketTimers = useCallback(() => {
+    if (silentBracketTransferTimerRef.current !== null) {
+      window.clearTimeout(silentBracketTransferTimerRef.current);
+      silentBracketTransferTimerRef.current = null;
+    }
+    if (opponentAlreadyHereTimerRef.current !== null) {
+      window.clearTimeout(opponentAlreadyHereTimerRef.current);
+      opponentAlreadyHereTimerRef.current = null;
+    }
+  }, []);
+
   const resetEventTrackers = useCallback(() => {
     prevEventsRef.current = {
       initialized: false,
@@ -955,7 +999,12 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
     (
       codeOverride?: string,
       autoRejoin = false,
-      opts?: { isTransfer?: boolean; targetMode?: GameMode; preserveOverlay?: boolean },
+      opts?: {
+        isTransfer?: boolean;
+        targetMode?: GameMode;
+        preserveOverlay?: boolean;
+        silentBracketBg?: boolean;
+      },
     ) => {
       const code = sanitizeRoomCode(codeOverride ?? roomInputRef.current);
       if (code.length < 4) {
@@ -975,11 +1024,26 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
       setPendingTransfer(null);
       setTransferCountdown(null);
 
-      if (!opts?.preserveOverlay && !opts?.isTransfer) {
-        setTransferringInfo(null);
-        transferInFlightRef.current = false;
-        setIsReconnecting(false);
-        setReconnectExhausted(false);
+      if (opts?.silentBracketBg) {
+        silentBracketBgRef.current = true;
+      } else {
+        silentBracketBgRef.current = false;
+        if (!opts?.preserveOverlay && !opts?.isTransfer) {
+          clearBracketTimers();
+          setTransferringInfo(null);
+          transferInFlightRef.current = false;
+          setIsReconnecting(false);
+          setReconnectExhausted(false);
+          bracketHubContextRef.current = null;
+          setBracketHubContext(null);
+          showBracketHubRef.current = false;
+          setShowBracketHub(false);
+          yourTurnNoticeRef.current = null;
+          setYourTurnNotice(null);
+          yourTurnTriggeredRef.current = false;
+          setJustEnteredTurnRoom(false);
+          setFixSetupOpen(false);
+        }
       }
 
       if (opts?.targetMode) {
@@ -996,6 +1060,11 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
       clientRef.current?.disconnect();
       clientRef.current = connectPhoneController({
         roomCode: code,
+        onTournamentMeta: (meta) => {
+          if (sessionId !== connectSessionIdRef.current) return;
+          setBracketItems(meta.bracket);
+          setAvailableRooms(meta.availableRooms);
+        },
         onFrame: (frame) => {
           if (sessionId !== connectSessionIdRef.current) return;
           liveFrameRef.current = frame;
@@ -1111,34 +1180,203 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
         },
         onTransfer: (pkt) => {
           if (sessionId !== connectSessionIdRef.current) return;
+          // Invalidate old finished-room session immediately so stale close/frame events cannot fire during the 350ms switch
+          connectSessionIdRef.current += 1;
+          clientRef.current?.disconnect();
+          clientRef.current = null;
+          connStateRef.current = 'connecting';
+          setConnState('connecting');
+          setConnectedRoomCode('');
+          setLobby(null);
+          clearPendingTimers();
+          clearBracketTimers();
           resetAllPads();
-          pendingTransferRef.current = pkt;
+
+          if (pkt.bracket && pkt.bracket.length > 0) {
+            setBracketItems(pkt.bracket);
+          }
+          if (pkt.availableRooms && pkt.availableRooms.length > 0) {
+            setAvailableRooms(pkt.availableRooms);
+          }
+
+          const destMatchFromBracket = pkt.destMatchId
+            ? (pkt.bracket ?? bracketItemsRef.current).find((b) => b.id === pkt.destMatchId)
+            : undefined;
+          const destRoomLabel = destMatchFromBracket?.label || pkt.bannerText;
+
+          const nextCtx: PlayerBracketHubContext = {
+            mode: 'winner_waiting',
+            sourceMatchId: pkt.sourceMatchId,
+            destMatchId: pkt.destMatchId,
+            destRoomCode: pkt.targetRoomCode,
+            destRoomLabel,
+            winnerSide: pkt.winnerSide,
+            loserSide: pkt.winnerSide ? (pkt.winnerSide === 'home' ? 'away' : 'home') : undefined,
+            winnerName: pkt.winnerName,
+            loserName: pkt.loserName,
+            scoreHome: pkt.scoreHome,
+            scoreAway: pkt.scoreAway,
+            passedByeIds: pkt.passedByeIds,
+            myTeamName: pkt.winnerName,
+            bannerMessage: pkt.bannerText,
+            opponentAlreadyHere: Boolean(pkt.opponentAlreadyHere),
+          };
+
+          // Enter animated Bracket POV immediately (no static victory popup!)
+          yourTurnTriggeredRef.current = false;
+          bracketRevealUntilRef.current = Date.now() + 2700;
+          bracketHubContextRef.current = nextCtx;
+          setBracketHubContext(nextCtx);
+          showBracketHubRef.current = true;
+          setShowBracketHub(true);
+          yourTurnNoticeRef.current = null;
+          setYourTurnNotice(null);
+          pendingTransferRef.current = null;
+          setPendingTransfer(null);
+          setTransferCountdown(null);
           transferInFlightRef.current = false;
-          setPendingTransfer(pkt);
-          setTransferCountdown(3);
-          playReadyClick(true);
+          setTransferringInfo(null);
+          setIsReconnecting(false);
+          setReconnectExhausted(false);
+          setSettingsOpen(false);
+          setFixSetupOpen(false);
+          setJustEnteredTurnRoom(false);
+          setIsReady(false);
+
+          // Update target room/slot/mode while preserving custom name, team & robot colors
+          setRoomInput(pkt.targetRoomCode);
+          roomInputRef.current = pkt.targetRoomCode;
+          setSelectedSlot(pkt.targetSlot);
+          activeModeRef.current = pkt.targetMode;
+          profileRef.current = {
+            ...profileRef.current,
+            slot: pkt.targetSlot,
+          };
+          joinedOnceRef.current = true;
+          reconnectAttemptRef.current = 0;
+
+          // Silently connect to the destination Waiting Room in the background so slot is claimed while watching the bracket
+          silentBracketBgRef.current = true;
+          silentBracketTransferTimerRef.current = window.setTimeout(() => {
+            silentBracketTransferTimerRef.current = null;
+            handleConnectRoom(pkt.targetRoomCode, true, {
+              isTransfer: true,
+              targetMode: pkt.targetMode,
+              preserveOverlay: true,
+              silentBracketBg: showBracketHubRef.current,
+            });
+          }, 350);
+
+          // If the opponent is ALREADY waiting in the destination room, let the winner enjoy the Red X + advance animation (~2.8s), then fire "IT'S YOUR TURN!"
+          if (pkt.opponentAlreadyHere) {
+            opponentAlreadyHereTimerRef.current = window.setTimeout(() => {
+              opponentAlreadyHereTimerRef.current = null;
+              const curCtx = bracketHubContextRef.current;
+              if (!curCtx || curCtx.mode !== 'winner_waiting' || yourTurnTriggeredRef.current) {
+                return;
+              }
+              yourTurnTriggeredRef.current = true;
+              const latestDest = curCtx.destMatchId
+                ? bracketItemsRef.current.find((b) => b.id === curCtx.destMatchId)
+                : undefined;
+              const liveHome =
+                lobbyRef.current?.teamNames.home && !isTeamTbd(lobbyRef.current.teamNames.home)
+                  ? lobbyRef.current.teamNames.home
+                  : undefined;
+              const liveAway =
+                lobbyRef.current?.teamNames.away && !isTeamTbd(lobbyRef.current.teamNames.away)
+                  ? lobbyRef.current.teamNames.away
+                  : undefined;
+              const homeTeam =
+                liveHome ||
+                (latestDest && !isTeamTbd(latestDest.homeTeam) ? latestDest.homeTeam : undefined) ||
+                pkt.winnerName ||
+                'HOME';
+              const awayTeam =
+                liveAway ||
+                (latestDest && !isTeamTbd(latestDest.awayTeam) ? latestDest.awayTeam : undefined) ||
+                pkt.opponentName ||
+                'AWAY';
+              const notice: YourTurnNotice = {
+                roomLabel:
+                  lobbyRef.current?.roomLabel || curCtx.destRoomLabel || 'Next Match',
+                homeTeam,
+                awayTeam,
+                myTeamName: curCtx.myTeamName,
+              };
+              yourTurnNoticeRef.current = notice;
+              setYourTurnNotice(notice);
+            }, 2800);
+          }
+
           fireHaptic('goal');
         },
-        onEliminated: (msg, spectatorRoomCode) => {
+        onEliminated: (msg, spectatorRoomCode, pkt) => {
           if (sessionId !== connectSessionIdRef.current) return;
           clearPendingTimers();
+          clearBracketTimers();
           joinedOnceRef.current = false;
           manualDisconnectRef.current = true;
           isAutoRejoinRef.current = false;
+          silentBracketBgRef.current = false;
           setIsReconnecting(false);
           setReconnectExhausted(false);
+          setSettingsOpen(false);
+          setFixSetupOpen(false);
           resetAllPads();
-          setEliminatedInfo({ message: msg, spectatorRoomCode });
-          fireHaptic('tap');
+
+          const elimBracket =
+            pkt?.bracket && pkt.bracket.length > 0 ? pkt.bracket : bracketItemsRef.current;
+          if (pkt?.bracket && pkt.bracket.length > 0) {
+            setBracketItems(pkt.bracket);
+          }
+          if (pkt?.availableRooms && pkt.availableRooms.length > 0) {
+            setAvailableRooms(pkt.availableRooms);
+          }
+
+          if (elimBracket.length > 0) {
+            const elimCtx: PlayerBracketHubContext = {
+              mode: 'eliminated',
+              sourceMatchId: pkt?.sourceMatchId,
+              loserSide: pkt?.loserSide,
+              winnerSide: pkt?.loserSide ? (pkt.loserSide === 'home' ? 'away' : 'home') : undefined,
+              winnerName: pkt?.winnerName,
+              loserName: pkt?.loserName,
+              scoreHome: pkt?.scoreHome,
+              scoreAway: pkt?.scoreAway,
+              myTeamName: pkt?.loserName,
+              bannerMessage: msg,
+            };
+            bracketHubContextRef.current = elimCtx;
+            setBracketHubContext(elimCtx);
+            showBracketHubRef.current = true;
+            setShowBracketHub(true);
+            yourTurnNoticeRef.current = null;
+            setYourTurnNotice(null);
+            setEliminatedInfo(null);
+          } else {
+            setEliminatedInfo({ message: msg, spectatorRoomCode });
+            fireHaptic('tap');
+          }
         },
         onChampion: (pkt) => {
           if (sessionId !== connectSessionIdRef.current) return;
           clearPendingTimers();
+          clearBracketTimers();
           joinedOnceRef.current = false;
           manualDisconnectRef.current = true;
           isAutoRejoinRef.current = false;
+          silentBracketBgRef.current = false;
+          showBracketHubRef.current = false;
+          setShowBracketHub(false);
+          bracketHubContextRef.current = null;
+          setBracketHubContext(null);
+          yourTurnNoticeRef.current = null;
+          setYourTurnNotice(null);
           setIsReconnecting(false);
           setReconnectExhausted(false);
+          setSettingsOpen(false);
+          setFixSetupOpen(false);
           resetAllPads();
           setChampionPacket(pkt);
           playChampionFanfare();
@@ -1149,13 +1387,81 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
           setLobby(snap);
           activeModeRef.current = snap.mode;
 
-          // Detect opponent arriving in Waiting Room (waitingForOpponent: true -> false)
+          const bothTeamsReadyInRoom =
+            !snap.waitingForOpponent &&
+            !isTeamTbd(snap.teamNames.home) &&
+            !isTeamTbd(snap.teamNames.away);
+
+          // Check if our opponent has arrived while in winner_waiting Bracket POV flow!
+          const curHubCtx = bracketHubContextRef.current;
+          let handledAsYourTurn = false;
           if (
+            curHubCtx?.mode === 'winner_waiting' &&
+            bothTeamsReadyInRoom &&
+            !yourTurnTriggeredRef.current
+          ) {
+            handledAsYourTurn = true;
+            const triggerYourTurn = () => {
+              const latestCtx = bracketHubContextRef.current;
+              if (
+                !latestCtx ||
+                latestCtx.mode !== 'winner_waiting' ||
+                yourTurnTriggeredRef.current
+              ) {
+                return;
+              }
+              yourTurnTriggeredRef.current = true;
+              if (showBracketHubRef.current) {
+                const notice: YourTurnNotice = {
+                  roomLabel: snap.roomLabel || latestCtx.destRoomLabel || 'Next Match',
+                  homeTeam: snap.teamNames.home,
+                  awayTeam: snap.teamNames.away,
+                  myTeamName: latestCtx.myTeamName,
+                };
+                yourTurnNoticeRef.current = notice;
+                setYourTurnNotice(notice);
+              } else {
+                // Player tapped "Warm Up Car" — keep them in their room & fire bright IT'S YOUR TURN toast!
+                bracketHubContextRef.current = null;
+                setBracketHubContext(null);
+                setJustEnteredTurnRoom(true);
+                setOpponentArrivedToast(true);
+                playYourTurnAlert();
+                fireHaptic('your_turn');
+                if (opponentToastTimerRef.current !== null) {
+                  window.clearTimeout(opponentToastTimerRef.current);
+                }
+                opponentToastTimerRef.current = window.setTimeout(() => {
+                  setOpponentArrivedToast(false);
+                }, 6000);
+              }
+            };
+
+            const remainingRevealMs = showBracketHubRef.current
+              ? Math.max(0, bracketRevealUntilRef.current - Date.now())
+              : 0;
+            if (remainingRevealMs > 50) {
+              if (opponentAlreadyHereTimerRef.current !== null) {
+                window.clearTimeout(opponentAlreadyHereTimerRef.current);
+              }
+              opponentAlreadyHereTimerRef.current = window.setTimeout(() => {
+                opponentAlreadyHereTimerRef.current = null;
+                triggerYourTurn();
+              }, remainingRevealMs);
+            } else {
+              triggerYourTurn();
+            }
+          }
+
+          // Standard Waiting Room opponent arrival detection (when NOT already handled by Bracket POV flow)
+          if (
+            !handledAsYourTurn &&
             prevWaitingForOpponentRef.current &&
             !snap.waitingForOpponent &&
             connStateRef.current === 'connected'
           ) {
             setOpponentArrivedToast(true);
+            setJustEnteredTurnRoom(true);
             playOpponentArrived();
             fireHaptic('opponent');
             if (opponentToastTimerRef.current !== null) {
@@ -1176,8 +1482,14 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
             return;
           }
 
-          // While transferring or auto-rejoining, preserve the player's target slot and custom colors
-          if (transferringRef.current || isReconnectingRef.current || isAutoRejoinRef.current) {
+          // While transferring, viewing bracket hub, or auto-rejoining, preserve target slot & custom colors
+          if (
+            transferringRef.current ||
+            isReconnectingRef.current ||
+            isAutoRejoinRef.current ||
+            silentBracketBgRef.current ||
+            showBracketHubRef.current
+          ) {
             return;
           }
 
@@ -1254,12 +1566,16 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
             transferInFlightRef.current = false;
             reconnectAttemptRef.current = 0;
             slotTakenRetryCountRef.current = 0;
+            const wasSilentBg = silentBracketBgRef.current;
+            silentBracketBgRef.current = false;
             setTransferringInfo(null);
             setIsReconnecting(false);
             setReconnectExhausted(false);
             setSlotError(null);
             setIsReady(false);
-            fireHaptic('ready');
+            if (!wasSilentBg && !showBracketHubRef.current) {
+              fireHaptic('ready');
+            }
             return;
           }
 
@@ -1282,33 +1598,44 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
               joinedOnceRef.current = false;
               isAutoRejoinRef.current = false;
               transferInFlightRef.current = false;
+              silentBracketBgRef.current = false;
               setTransferringInfo(null);
               setIsReconnecting(false);
               setReconnectExhausted(false);
               return;
             }
 
-            // If player had already joined (or is mid-transfer), stay in-place with Reconnecting overlay & retry
-            if (joinedOnceRef.current || transferringRef.current) {
-              // Disconnect dead client immediately so duplicate timeout/error events cannot double-fire
+            // If player had already joined (or is silently linking behind PlayerBracketHub), retry smoothly without dropping to Setup!
+            if (
+              joinedOnceRef.current ||
+              transferringRef.current ||
+              silentBracketBgRef.current ||
+              showBracketHubRef.current
+            ) {
               clientRef.current?.disconnect();
               clientRef.current = null;
               if (reconnectTimerRef.current !== null) return;
-              setIsReconnecting(true);
+
+              const silentMode = silentBracketBgRef.current || showBracketHubRef.current;
+              const maxAttempts = silentMode ? 5 : MAX_AUTO_RECONNECT_ATTEMPTS;
+              if (!silentMode) {
+                setIsReconnecting(true);
+              }
               const attempt = reconnectAttemptRef.current + 1;
-              if (attempt <= MAX_AUTO_RECONNECT_ATTEMPTS) {
+              if (attempt <= maxAttempts) {
                 reconnectAttemptRef.current = attempt;
-                const delayMs = attempt === 1 ? 1200 : attempt === 2 ? 2400 : 4000;
+                const delayMs = attempt === 1 ? 1000 : attempt === 2 ? 2000 : 3200;
                 setReconnectExhausted(false);
                 setReconnectStatus(
-                  `Connection interrupted — reconnecting (${attempt}/${MAX_AUTO_RECONNECT_ATTEMPTS})…`,
+                  `Connection interrupted — reconnecting (${attempt}/${maxAttempts})…`,
                 );
                 reconnectTimerRef.current = window.setTimeout(() => {
                   reconnectTimerRef.current = null;
                   if (manualDisconnectRef.current || !joinedOnceRef.current) return;
                   handleConnectRoom(code, true, {
-                    isTransfer: transferringRef.current,
+                    isTransfer: transferringRef.current || silentMode,
                     preserveOverlay: true,
+                    silentBracketBg: showBracketHubRef.current,
                   });
                 }, delayMs);
               } else {
@@ -1320,7 +1647,7 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
         },
       });
     },
-    [clearPendingTimers, fireHaptic, resetAllPads, resetEventTrackers],
+    [clearBracketTimers, clearPendingTimers, fireHaptic, resetAllPads, resetEventTrackers],
   );
 
   // Auto-connect to room lobby on load + automatic wake-from-sleep recovery
@@ -1369,6 +1696,7 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
       window.removeEventListener('online', handleWakeOrOnline);
       window.removeEventListener('blur', handleBlurOrHide);
       clearPendingTimers();
+      clearBracketTimers();
       if (opponentToastTimerRef.current !== null) {
         window.clearTimeout(opponentToastTimerRef.current);
       }
@@ -1393,6 +1721,14 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
     return () => window.clearInterval(id);
   }, [connState, boostHeld, effectiveSpeedLevel, emitDrive]);
 
+  // Automatically clear pre-match "IT'S YOUR TURN" strip & Fix Setup drawer when countdown/match starts
+  useEffect(() => {
+    if (effectiveMatchPhase !== 'READY') {
+      setJustEnteredTurnRoom(false);
+      setFixSetupOpen(false);
+    }
+  }, [effectiveMatchPhase]);
+
   // Show Standalone Quick Match Summary shortly after GAME_OVER if no tournament packet (transfer/eliminated/champion) arrived
   useEffect(() => {
     if (effectiveMatchPhase !== 'GAME_OVER') {
@@ -1400,7 +1736,14 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
       setGameOverDismissed(false);
       return;
     }
-    if (pendingTransfer || transferringInfo || eliminatedInfo || championPacket || gameOverDismissed) {
+    if (
+      pendingTransfer ||
+      transferringInfo ||
+      eliminatedInfo ||
+      championPacket ||
+      showBracketHub ||
+      gameOverDismissed
+    ) {
       setShowStandaloneSummary(false);
       return;
     }
@@ -1414,6 +1757,7 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
     transferringInfo,
     eliminatedInfo,
     championPacket,
+    showBracketHub,
     gameOverDismissed,
   ]);
 
@@ -1557,13 +1901,68 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
     [fireHaptic, unlockAudioOnce],
   );
 
+  const handleEnterOwnRoom = useCallback(() => {
+    clearBracketTimers();
+    silentBracketBgRef.current = false;
+    showBracketHubRef.current = false;
+    setShowBracketHub(false);
+    yourTurnNoticeRef.current = null;
+    setYourTurnNotice(null);
+    bracketHubContextRef.current = null;
+    setBracketHubContext(null);
+    setJustEnteredTurnRoom(true);
+    setIsReady(false);
+    clientRef.current?.setReady(false);
+
+    // Safety net: if background link is still connecting, show smooth transferring spinner until connected
+    if (connStateRef.current !== 'connected') {
+      const code = sanitizeRoomCode(roomInputRef.current);
+      if (code.length >= 4) {
+        setTransferringInfo({
+          targetRoomCode: code,
+          bannerText: 'Entering your match room…',
+        });
+        if (connStateRef.current === 'disconnected' || connStateRef.current === 'idle') {
+          reconnectAttemptRef.current = 0;
+          handleConnectRoom(code, true, { isTransfer: true, preserveOverlay: true });
+        }
+      }
+    }
+  }, [clearBracketTimers, handleConnectRoom]);
+
+  const handleOpenBracketFromWaiting = useCallback(() => {
+    unlockAudioOnce();
+    if (!bracketHubContextRef.current) {
+      const mySideHome = isHomeSlot(selectedSlot, activeModeRef.current);
+      const myName = mySideHome ? lobbyRef.current?.teamNames.home : lobbyRef.current?.teamNames.away;
+      const fallbackCtx: PlayerBracketHubContext = {
+        mode: 'winner_waiting',
+        destRoomCode: connectedRoomCode || sanitizeRoomCode(roomInputRef.current),
+        destRoomLabel: lobbyRef.current?.roomLabel || 'Waiting Room',
+        myTeamName: myName && !isTeamTbd(myName) ? myName : undefined,
+        winnerName: myName && !isTeamTbd(myName) ? myName : undefined,
+        opponentAlreadyHere: false,
+      };
+      bracketHubContextRef.current = fallbackCtx;
+      setBracketHubContext(fallbackCtx);
+    }
+    showBracketHubRef.current = true;
+    setShowBracketHub(true);
+  }, [connectedRoomCode, selectedSlot, unlockAudioOnce]);
+
   const handleLeaveToSetup = useCallback(() => {
     clearPendingTimers();
+    clearBracketTimers();
     manualDisconnectRef.current = true;
     joinedOnceRef.current = false;
     isAutoRejoinRef.current = false;
     transferInFlightRef.current = false;
+    silentBracketBgRef.current = false;
+    yourTurnTriggeredRef.current = false;
     pendingTransferRef.current = null;
+    bracketHubContextRef.current = null;
+    showBracketHubRef.current = false;
+    yourTurnNoticeRef.current = null;
     resetAllPads();
     clientRef.current?.disconnect();
     clientRef.current = null;
@@ -1573,6 +1972,11 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
     setReconnectExhausted(false);
     setEliminatedInfo(null);
     setChampionPacket(null);
+    setBracketHubContext(null);
+    setShowBracketHub(false);
+    setYourTurnNotice(null);
+    setFixSetupOpen(false);
+    setJustEnteredTurnRoom(false);
     setShowStandaloneSummary(false);
     setSettingsOpen(false);
     setLobby(null);
@@ -1580,7 +1984,7 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
     resetEventTrackers();
     setConnState('idle');
     setStatusMsg('Disconnected — enter a room code to join.');
-  }, [clearPendingTimers, resetAllPads, resetEventTrackers]);
+  }, [clearBracketTimers, clearPendingTimers, resetAllPads, resetEventTrackers]);
 
   // PC / Laptop Keyboard controls when connected (also works anytime while not typing in an input)
   useEffect(() => {
@@ -1630,7 +2034,7 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isInputTarget(e.target) || settingsOpen) return;
+      if (isInputTarget(e.target) || settingsOpen || fixSetupOpen || showBracketHub) return;
       unlockAudioOnce();
       if (e.code === 'Digit1') {
         setSpeedPreset('low');
@@ -1702,7 +2106,16 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [connState, emitDrive, handleToggleReady, sendAction, settingsOpen, unlockAudioOnce]);
+  }, [
+    connState,
+    emitDrive,
+    fixSetupOpen,
+    handleToggleReady,
+    sendAction,
+    settingsOpen,
+    showBracketHub,
+    unlockAudioOnce,
+  ]);
 
   // --- EROVOUTIKA DUAL-PAD HANDLERS (Clamped Relative Touch Origin + PreventDefault + LostCapture Safety) ---
   const updateLeftThrottle = (clientY: number, force = false) => {
@@ -2025,7 +2438,8 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
     Boolean(transferringInfo) ||
     isReconnecting ||
     Boolean(championPacket) ||
-    Boolean(eliminatedInfo);
+    Boolean(eliminatedInfo) ||
+    showBracketHub;
 
   // ============================================================================
   // STREAMLINED 1-SCREEN SETUP FLOW (Room -> Name/Slot/Colors/Controller -> Join & Drive)
@@ -2562,12 +2976,22 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
           </div>
         )}
 
-        {/* Opponent Arrived Toast (waitingForOpponent flipped true -> false!) */}
+        {/* Opponent Arrived / It's Your Turn Toast */}
         {opponentArrivedToast && (
           <div className="animate-pulse rounded-xl border border-emerald-400/80 bg-emerald-500/25 px-2.5 py-1.5 text-center font-mono text-[10px] font-extrabold text-emerald-200 shadow-lg shadow-emerald-500/20">
-            OPPONENT ARRIVED! Positions reset — Tap READY!
+            IT&apos;S YOUR TURN! Opponent arrived — Fix your setup &amp; tap READY!
           </div>
         )}
+
+        {/* Just Entered Turn Room Banner (during READY warmup) */}
+        {justEnteredTurnRoom &&
+          effectiveMatchPhase === 'READY' &&
+          !lobby?.waitingForOpponent &&
+          !opponentArrivedToast && (
+            <div className="rounded-xl border border-amber-400/70 bg-amber-500/15 px-2.5 py-1.5 text-center font-mono text-[9px] font-extrabold text-amber-200">
+              ⚡ IT&apos;S YOUR TURN — Fix your setup/colors &amp; position first, then tap READY!
+            </div>
+          )}
 
         {/* Live 3:2 Interpolated On-Screen Arena View */}
         {showLivePitch && (
@@ -2586,40 +3010,67 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
           />
         )}
 
-        {/* PRE-MATCH POSITIONING READY / CANCEL READY BUTTON */}
+        {/* PRE-MATCH POSITIONING READY / FIX SETUP / BRACKET WATCH BUTTONS */}
         {effectiveMatchPhase === 'READY' && (
           <div className="flex flex-col gap-1">
             {lobby?.waitingForOpponent ? (
-              <div className="rounded-xl border border-sky-400/60 bg-sky-500/15 px-2.5 py-1.5 text-center">
-                <p className="font-display text-[11px] font-extrabold uppercase tracking-wider text-sky-300">
-                  Waiting for Opponent · Standby
-                </p>
-                <p className="mt-0.5 font-mono text-[9px] text-slate-200">
-                  Warm up and drive on screen while waiting!
-                </p>
+              <div className="flex flex-col gap-1.5 rounded-xl border border-sky-400/60 bg-sky-500/15 px-2.5 py-1.5 text-center">
+                <div>
+                  <p className="font-display text-[11px] font-extrabold uppercase tracking-wider text-sky-300">
+                    Waiting for Opponent · Standby
+                  </p>
+                  <p className="mt-0.5 font-mono text-[9px] text-slate-200">
+                    Warm up and drive on screen while waiting!
+                  </p>
+                </div>
+                {(bracketHubContext !== null || bracketItems.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={handleOpenBracketFromWaiting}
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-sky-400 px-2.5 py-1.5 font-mono text-[10px] font-extrabold text-slate-950 shadow transition-colors hover:bg-sky-300 active:scale-95"
+                  >
+                    <Trophy className="h-3.5 w-3.5" />
+                    Bracket &amp; Watch Others
+                  </button>
+                )}
               </div>
             ) : (
               <>
                 <div className="flex items-center justify-between font-mono text-[9px] uppercase text-sky-300">
                   <span className="truncate">
-                    {isReady ? 'Ready! Waiting for others' : 'Position Car, Then Ready'}
+                    {isReady ? 'Ready! Waiting for others' : 'Fix Setup & Position, Then Ready'}
                   </span>
                   <span className="shrink-0 font-bold text-emerald-300">
                     {readyCount}/{Math.max(connectedCount, 1)} Ready
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleToggleReady}
-                  className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-all active:scale-95 ${
-                    isReady
-                      ? 'border-red-400/80 bg-red-500/20 text-red-200 hover:bg-red-500/30'
-                      : 'animate-pulse border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35 hover:bg-emerald-400'
-                  }`}
-                >
-                  {isReady ? <X className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
-                  {isReady ? 'CANCEL READY' : 'READY'}
-                </button>
+                <div className="flex items-stretch gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockAudioOnce();
+                      setActiveWheel(null);
+                      setFixSetupOpen(true);
+                    }}
+                    className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-xl border border-sky-400/60 bg-sky-500/15 px-2.5 py-2 font-mono text-[10px] font-extrabold text-sky-200 transition-colors hover:bg-sky-500/25 active:scale-95"
+                    title="Customize name, team, colors & controller before kickoff"
+                  >
+                    <Palette className="h-3.5 w-3.5" />
+                    <span>Fix Setup</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleReady}
+                    className={`flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-all active:scale-95 ${
+                      isReady
+                        ? 'border-red-400/80 bg-red-500/20 text-red-200 hover:bg-red-500/30'
+                        : 'animate-pulse border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35 hover:bg-emerald-400'
+                    }`}
+                  >
+                    {isReady ? <X className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+                    {isReady ? 'CANCEL READY' : justEnteredTurnRoom ? 'TAP WHEN READY' : 'READY'}
+                  </button>
+                </div>
               </>
             )}
           </div>
@@ -2705,6 +3156,49 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
       : standaloneMyScore < standaloneOppScore
         ? 'MATCH COMPLETE'
         : 'FULL TIME · DRAW';
+
+  // ============================================================================
+  // POST-WIN / ELIMINATED BRACKET POV HUB (Live Bracket + Inline 3D Spectator + "IT'S YOUR TURN!")
+  // Keeps PhoneControllerPage mounted so background Waiting Room link & live tournament_meta stay active!
+  // ============================================================================
+  if (showBracketHub && bracketHubContext && !championPacket) {
+    const destClean = bracketHubContext.destRoomCode
+      ? sanitizeRoomCode(bracketHubContext.destRoomCode)
+      : '';
+    const ownRoomConnected =
+      connState === 'connected' && (!destClean || connectedRoomCode === destClean);
+
+    return (
+      <PlayerBracketHub
+        context={bracketHubContext}
+        bracket={bracketItems}
+        availableRooms={availableRooms}
+        ownRoomConnected={ownRoomConnected}
+        ownRoomLabel={lobby?.roomLabel || bracketHubContext.destRoomLabel}
+        yourTurn={yourTurnNotice}
+        onEnterOwnRoom={handleEnterOwnRoom}
+        onWarmUpCar={
+          bracketHubContext.mode === 'winner_waiting' && !yourTurnNotice
+            ? () => {
+                silentBracketBgRef.current = false;
+                showBracketHubRef.current = false;
+                setShowBracketHub(false);
+                if (connStateRef.current !== 'connected' && destClean.length >= 4) {
+                  setTransferringInfo({
+                    targetRoomCode: destClean,
+                    bannerText: 'Opening your Waiting Room…',
+                  });
+                }
+              }
+            : undefined
+        }
+        onExitToSetup={() => {
+          handleLeaveToSetup();
+          if (onBack) onBack();
+        }}
+      />
+    );
+  }
 
   // ============================================================================
   // ACTIVE CONTROLLER SHELL (Responsive Landscape + Portrait, Overlays, Settings)
@@ -3437,6 +3931,215 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
             </div>
           </div>
         )}
+
+      {/* ===================================================================== */}
+      {/* INLINE PRE-MATCH "FIX YOURSELF / CUSTOMIZE" DRAWER (Live Sync!)       */}
+      {/* ===================================================================== */}
+      {fixSetupOpen && !settingsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md sm:p-4">
+          <div className="relative flex max-h-[90dvh] w-full max-w-md flex-col gap-3 overflow-y-auto rounded-3xl border-2 border-sky-400/50 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+              <div className="flex items-center gap-2">
+                <Palette className="h-4 w-4 text-sky-400" />
+                <div>
+                  <h2 className="font-display text-base font-extrabold text-white">
+                    Fix Your Setup
+                  </h2>
+                  <p className="font-mono text-[9px] text-slate-400">
+                    Live-syncs to {selectedSlot.toUpperCase()} while staying locked in your room
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveWheel(null);
+                  setFixSetupOpen(false);
+                }}
+                className="cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Live Player Name & Team Name */}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1">
+                <label className="font-mono text-[9px] font-bold uppercase text-slate-400">
+                  Player Name
+                </label>
+                <input
+                  type="text"
+                  value={playerName}
+                  onChange={(e) => {
+                    const next = e.target.value.slice(0, 12);
+                    setPlayerName(next);
+                    syncProfileLive(next, bodyColor, armColor, groupName);
+                  }}
+                  placeholder={`PLAYER ${selectedSlot.slice(1)}`}
+                  maxLength={12}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs font-bold text-white outline-none focus:border-[#F05A1A]"
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="font-mono text-[9px] font-bold uppercase text-slate-400">
+                  Team Name
+                </label>
+                <input
+                  type="text"
+                  value={groupName}
+                  onChange={(e) => {
+                    const nextG = e.target.value.slice(0, 14);
+                    setGroupName(nextG);
+                    syncProfileLive(playerName, bodyColor, armColor, nextG);
+                  }}
+                  placeholder={isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel}
+                  maxLength={14}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs font-bold uppercase text-white outline-none focus:border-emerald-400"
+                />
+              </div>
+            </div>
+
+            {/* Live Robot Body & Arm Colors */}
+            <div className="flex flex-col gap-1.5">
+              <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                Robot Colors
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
+                  className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
+                    activeWheel === 'body'
+                      ? 'border-white bg-slate-800 text-white'
+                      : 'border-slate-700 bg-slate-950 text-slate-200'
+                  }`}
+                >
+                  <span>Body</span>
+                  <span
+                    className="h-4 w-4 rounded-full border border-white/70"
+                    style={{ backgroundColor: bodyHex }}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
+                  className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
+                    activeWheel === 'arm'
+                      ? 'border-white bg-slate-800 text-white'
+                      : 'border-slate-700 bg-slate-950 text-slate-200'
+                  }`}
+                >
+                  <span>Arm</span>
+                  <span
+                    className="h-4 w-4 rounded-full border border-white/70"
+                    style={{ backgroundColor: armHex }}
+                  />
+                </button>
+              </div>
+              {activeWheel && (
+                <div className="flex flex-col items-center rounded-xl border border-slate-700 bg-slate-950 p-2.5">
+                  <div className="mb-1.5 flex w-full items-center justify-between font-mono text-[10px] font-bold uppercase text-slate-300">
+                    <span>Pick {activeWheel} Color</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        hasCustomColorRef.current = false;
+                        setHasCustomColor(false);
+                        const def = getSlotDefaultColors(selectedSlot, activeMode);
+                        setBodyColor(def.bodyColor);
+                        setArmColor(def.armColor);
+                        syncProfileLive(playerName, def.bodyColor, def.armColor);
+                      }}
+                      className="cursor-pointer rounded bg-slate-800 px-2 py-0.5 text-[9px] text-sky-300 hover:bg-slate-700"
+                    >
+                      Team Default
+                    </button>
+                  </div>
+                  <ColorWheelPicker
+                    value={activeWheel === 'body' ? bodyHex : armHex}
+                    onChange={(hex) => {
+                      hasCustomColorRef.current = true;
+                      setHasCustomColor(true);
+                      if (activeWheel === 'body') {
+                        setBodyColor(hex);
+                        syncProfileLive(playerName, hex, armColor);
+                      } else {
+                        setArmColor(hex);
+                        syncProfileLive(playerName, bodyColor, hex);
+                      }
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Controller Style Switch */}
+            <div className="flex flex-col gap-1.5">
+              <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                Controller Style
+              </span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'erovoutika', label: 'Erovoutika', icon: SlidersHorizontal },
+                    { id: 'joystick', label: 'Joystick', icon: Gamepad2 },
+                    { id: 'keyboard', label: 'Keyboard', icon: Keyboard },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      resetAllPads();
+                      setControlStyle(id);
+                    }}
+                    className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
+                      controlStyle === id
+                        ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                        : 'border-slate-700 bg-slate-950 text-slate-300'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <p className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-center font-mono text-[10px] text-sky-200">
+              Drive your robot into starting position, then tap <strong className="text-emerald-300">READY</strong>!
+            </p>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveWheel(null);
+                  setFixSetupOpen(false);
+                }}
+                className="flex-1 cursor-pointer rounded-xl border border-slate-700 bg-slate-800 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
+              >
+                Position Car
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveWheel(null);
+                  setFixSetupOpen(false);
+                  if (!isReady) {
+                    handleToggleReady();
+                  }
+                }}
+                className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-500 py-2.5 font-display text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {isReady ? 'Keep Ready' : 'Done & Ready!'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ===================================================================== */}
       {/* CONTROLLER SETTINGS MODAL (Controls, Sensitivity, Sound, Pause, Sync) */}
