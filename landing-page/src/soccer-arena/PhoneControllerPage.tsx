@@ -1,22 +1,27 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Gamepad2,
   Lock,
   Maximize2,
   Minimize2,
   Palette,
   Pause,
-  Play,
   RefreshCw,
-  RotateCcw,
+  Settings,
+  SlidersHorizontal,
   Smartphone,
   User,
   Wifi,
   WifiOff,
+  X,
   Zap,
 } from 'lucide-react';
 import { ColorWheelPicker } from './ColorWheelPicker';
@@ -31,6 +36,8 @@ import {
 } from './wirelessLink';
 
 type ConnState = 'idle' | 'connecting' | 'lobby' | 'connected' | 'disconnected';
+type SetupStep = 'profile' | 'controller';
+type ControlStyle = 'erovoutika' | 'joystick';
 type SpeedPreset = 'low' | 'med' | 'high';
 
 const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
@@ -40,6 +47,7 @@ const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
 };
 
 const PAD_MAX_TRAVEL = 64;
+const JOY_MAX_RADIUS = 56;
 const PAD_DEADZONE = 0.08;
 
 function getInitialQueryParams(): { room: string; mode: GameMode } {
@@ -70,6 +78,7 @@ export function PhoneControllerPage() {
 
   const [roomInput, setRoomInput] = useState<string>(initial.current.room);
   const [connState, setConnState] = useState<ConnState>('idle');
+  const [setupStep, setSetupStep] = useState<SetupStep>('profile');
   const [statusMsg, setStatusMsg] = useState<string>('Connecting to arena room…');
   const [slotError, setSlotError] = useState<string | null>(null);
   const [lobby, setLobby] = useState<LobbySnapshot | null>(null);
@@ -80,6 +89,14 @@ export function PhoneControllerPage() {
   const [bodyColor, setBodyColor] = useState<RobotColor>('#F05A1A');
   const [armColor, setArmColor] = useState<RobotColor>('#F05A1A');
   const [activeWheel, setActiveWheel] = useState<'body' | 'arm' | null>(null);
+
+  // Controller choice & settings
+  const [controlStyle, setControlStyle] = useState<ControlStyle>('erovoutika');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [steerSensitivity, setSteerSensitivity] = useState<number>(1.0);
+  const [invertSteer, setInvertSteer] = useState<boolean>(false);
+  const [hapticsEnabled, setHapticsEnabled] = useState<boolean>(true);
+  const [isReady, setIsReady] = useState<boolean>(false);
 
   const [speedPreset, setSpeedPreset] = useState<SpeedPreset>('med');
   const [boostHeld, setBoostHeld] = useState(false);
@@ -94,12 +111,23 @@ export function PhoneControllerPage() {
   const [rightKnobDx, setRightKnobDx] = useState(0);
   const [rightActive, setRightActive] = useState(false);
 
+  // Single 360° Joystick visuals
+  const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [joyActive, setJoyActive] = useState(false);
+
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const connStateRef = useRef<ConnState>(connState);
   connStateRef.current = connState;
   const roomInputRef = useRef(roomInput);
   roomInputRef.current = roomInput;
   const joinedOnceRef = useRef(false);
+  const steerSensitivityRef = useRef(steerSensitivity);
+  steerSensitivityRef.current = steerSensitivity;
+  const invertSteerRef = useRef(invertSteer);
+  invertSteerRef.current = invertSteer;
+  const hapticsRef = useRef(hapticsEnabled);
+  hapticsRef.current = hapticsEnabled;
+
   const profileRef = useRef({
     slot: selectedSlot,
     playerName,
@@ -111,19 +139,23 @@ export function PhoneControllerPage() {
   const clientRef = useRef<PhoneControllerClient | null>(null);
   const leftPadRef = useRef<HTMLDivElement>(null);
   const rightPadRef = useRef<HTMLDivElement>(null);
+  const joyPadRef = useRef<HTMLDivElement>(null);
   const leftPointerRef = useRef<number | null>(null);
   const rightPointerRef = useRef<number | null>(null);
+  const joyPointerRef = useRef<number | null>(null);
 
   const driveRef = useRef<{
     throttle: number;
     turn: number;
     leftHeld: boolean;
     rightHeld: boolean;
+    joyHeld: boolean;
   }>({
     throttle: 0,
     turn: 0,
     leftHeld: false,
     rightHeld: false,
+    joyHeld: false,
   });
   const lastSendAtRef = useRef<number>(0);
 
@@ -132,6 +164,7 @@ export function PhoneControllerPage() {
   effectiveSpeedRef.current = effectiveSpeedLevel;
 
   const activeMode: GameMode = lobby?.mode ?? initial.current.mode;
+  const matchPhase = lobby?.matchPhase ?? 'READY';
   const homeTeamLabel =
     lobby?.teamNames.home || (activeMode === '3v3-cpu' ? 'BLUE TEAM' : 'ORANGE');
   const awayTeamLabel =
@@ -140,6 +173,17 @@ export function PhoneControllerPage() {
   const bodyHex = resolveRobotHex(bodyColor);
   const armHex = resolveRobotHex(armColor);
   const displayPlayerName = playerName.trim() || `PLAYER ${selectedSlot.slice(1)}`;
+
+  const pulseVibrate = useCallback((ms: number) => {
+    if (!hapticsRef.current) return;
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      try {
+        navigator.vibrate(ms);
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
 
   useEffect(() => {
     const onResize = () => setIsPortrait(window.innerHeight > window.innerWidth);
@@ -203,12 +247,15 @@ export function PhoneControllerPage() {
   const resetAllPads = useCallback(() => {
     leftPointerRef.current = null;
     rightPointerRef.current = null;
+    joyPointerRef.current = null;
     setLeftActive(false);
     setRightActive(false);
+    setJoyActive(false);
     setLeftKnobDy(0);
     setRightKnobDx(0);
+    setJoyKnob({ x: 0, y: 0 });
     setBoostHeld(false);
-    driveRef.current = { throttle: 0, turn: 0, leftHeld: false, rightHeld: false };
+    driveRef.current = { throttle: 0, turn: 0, leftHeld: false, rightHeld: false, joyHeld: false };
   }, []);
 
   const emitDrive = useCallback((force = false) => {
@@ -217,8 +264,22 @@ export function PhoneControllerPage() {
     if (force || now - lastSendAtRef.current >= 30) {
       lastSendAtRef.current = now;
       const d = driveRef.current;
-      const active = d.leftHeld || d.rightHeld || Math.abs(d.throttle) > 0 || Math.abs(d.turn) > 0;
-      clientRef.current?.sendDrive(d.throttle, d.turn, effectiveSpeedRef.current, active);
+      const active =
+        d.leftHeld ||
+        d.rightHeld ||
+        d.joyHeld ||
+        Math.abs(d.throttle) > 0 ||
+        Math.abs(d.turn) > 0;
+      const scaledTurn = Math.max(
+        -1,
+        Math.min(1, d.turn * steerSensitivityRef.current * (invertSteerRef.current ? -1 : 1)),
+      );
+      clientRef.current?.sendDrive(
+        d.throttle,
+        Number(scaledTurn.toFixed(3)),
+        effectiveSpeedRef.current,
+        active,
+      );
     }
   }, []);
 
@@ -237,8 +298,14 @@ export function PhoneControllerPage() {
         roomCode: code,
         onLobbyUpdate: (snap) => {
           setLobby(snap);
-          // Auto-select first free slot if current selection is not in this mode or already taken while in lobby
-          if (connStateRef.current !== 'connected') {
+          // Sync local ready indicator with host truth
+          if (connStateRef.current === 'connected') {
+            const mine = snap.slots[profileRef.current.slot];
+            if (mine) {
+              setIsReady(mine.ready);
+            }
+          } else {
+            // Auto-select first free slot if current selection is not in this mode or already taken while in lobby
             const avail = getAvailableSlotsForMode(snap.mode);
             setSelectedSlot((cur) => {
               if (avail.includes(cur) && !snap.slots[cur]?.connected) return cur;
@@ -257,6 +324,7 @@ export function PhoneControllerPage() {
           if (state === 'slot_taken') {
             setSlotError(msg || 'Slot already taken — pick another player.');
             setConnState('lobby');
+            setSetupStep('profile');
             return;
           }
           setConnState(state);
@@ -266,22 +334,18 @@ export function PhoneControllerPage() {
           }
           if (state === 'disconnected') {
             resetAllPads();
+            setIsReady(false);
           }
           if (state === 'connected') {
             joinedOnceRef.current = true;
             setSlotError(null);
-            if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-              try {
-                navigator.vibrate(40);
-              } catch {
-                // ignore
-              }
-            }
+            setIsReady(false);
+            pulseVibrate(40);
           }
         },
       });
     },
-    [resetAllPads],
+    [pulseVibrate, resetAllPads],
   );
 
   // Auto-connect to room lobby on load + automatic wake-from-sleep recovery
@@ -343,9 +407,20 @@ export function PhoneControllerPage() {
     }
   };
 
-  const handleJoinMatch = () => {
+  const handleContinueToController = () => {
     if (lobby?.slots[selectedSlot]?.connected) {
       setSlotError('That player slot is already taken! Pick another open player.');
+      return;
+    }
+    setActiveWheel(null);
+    setSlotError(null);
+    setSetupStep('controller');
+  };
+
+  const handleJoinAndEnterFullscreen = () => {
+    if (lobby?.slots[selectedSlot]?.connected) {
+      setSlotError('That player slot was just taken! Pick another open player.');
+      setSetupStep('profile');
       return;
     }
     void requestLandscapeFullscreen();
@@ -358,19 +433,31 @@ export function PhoneControllerPage() {
     });
   };
 
+  const syncProfileLive = (nextName: string, nextBody: RobotColor, nextArm: RobotColor) => {
+    if (connState !== 'connected') return;
+    clientRef.current?.updateProfile({
+      slot: selectedSlot,
+      playerName: nextName.trim().slice(0, 12),
+      bodyColor: resolveRobotHex(nextBody),
+      armColor: resolveRobotHex(nextArm),
+    });
+  };
+
+  const handleToggleReady = () => {
+    if (connState !== 'connected') return;
+    const next = !isReady;
+    setIsReady(next);
+    pulseVibrate(next ? 35 : 15);
+    clientRef.current?.setReady(next);
+  };
+
   const sendAction = (action: ControllerAction) => {
     if (connState !== 'connected') return;
-    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-      try {
-        navigator.vibrate(20);
-      } catch {
-        // ignore
-      }
-    }
+    pulseVibrate(20);
     clientRef.current?.sendAction(action);
   };
 
-  // LEFT PAD: Vertical Throttle (↑ FWD / ↓ BWD)
+  // --- EROVOUTIKA DUAL-PAD HANDLERS ---
   const updateLeftThrottle = (clientY: number, force = false) => {
     const pad = leftPadRef.current;
     if (!pad) return;
@@ -414,7 +501,6 @@ export function PhoneControllerPage() {
     emitDrive(true);
   };
 
-  // RIGHT PAD: Horizontal Steering (← LEFT / → RIGHT)
   const updateRightSteer = (clientX: number, force = false) => {
     const pad = rightPadRef.current;
     if (!pad) return;
@@ -458,11 +544,80 @@ export function PhoneControllerPage() {
     emitDrive(true);
   };
 
+  // --- 360° ANALOG JOYSTICK HANDLERS ---
+  const updateJoystick = (clientX: number, clientY: number, force = false) => {
+    const pad = joyPadRef.current;
+    if (!pad) return;
+    const rect = pad.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const maxR = Math.min(JOY_MAX_RADIUS, Math.min(rect.width, rect.height) * 0.36);
+
+    let dx = clientX - cx;
+    let dy = clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxR && dist > 0) {
+      dx = (dx / dist) * maxR;
+      dy = (dy / dist) * maxR;
+    }
+
+    const normX = -dx / (maxR || 1); // left = +1, right = -1
+    const normY = -dy / (maxR || 1); // up = +1, down = -1
+    const mag = Math.hypot(normX, normY);
+
+    let throttle = 0;
+    let turn = 0;
+    if (mag > PAD_DEADZONE) {
+      const scaledMag = (mag - PAD_DEADZONE) / (1 - PAD_DEADZONE);
+      throttle = Number(((normY / mag) * Math.min(1, scaledMag)).toFixed(3));
+      turn = Number(((normX / mag) * Math.min(1, scaledMag)).toFixed(3));
+    }
+
+    setJoyKnob({ x: dx, y: dy });
+    driveRef.current.throttle = throttle;
+    driveRef.current.turn = turn;
+    driveRef.current.joyHeld = true;
+    emitDrive(force);
+  };
+
+  const handleJoyDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (connState !== 'connected' || joyPointerRef.current !== null) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    joyPointerRef.current = e.pointerId;
+    setJoyActive(true);
+    updateJoystick(e.clientX, e.clientY, true);
+  };
+
+  const handleJoyMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (joyPointerRef.current !== e.pointerId) return;
+    updateJoystick(e.clientX, e.clientY, false);
+  };
+
+  const handleJoyUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (joyPointerRef.current !== e.pointerId) return;
+    joyPointerRef.current = null;
+    setJoyActive(false);
+    setJoyKnob({ x: 0, y: 0 });
+    driveRef.current.throttle = 0;
+    driveRef.current.turn = 0;
+    driveRef.current.joyHeld = false;
+    emitDrive(true);
+  };
+
   const pwmValue = SPEED_PWM_TABLE[effectiveSpeedLevel] ?? 186;
   const availableSlots = getAvailableSlotsForMode(activeMode);
 
-  // STEP 1: PHONE JOIN & CUSTOMIZE LOBBY (before entering Landscape Gamepad)
+  // Compute live connected/ready counts from lobby snapshot
+  const connectedCount = availableSlots.filter((s) => lobby?.slots[s]?.connected).length;
+  const readyCount = availableSlots.filter((s) => lobby?.slots[s]?.ready).length;
+
+  // ============================================================================
+  // PRE-CONNECTION SETUP FLOW (Step 1: Name/Team/Color -> Step 2: Choose Controller & Fullscreen)
+  // ============================================================================
   if (connState !== 'connected') {
+    const homeSlots = availableSlots.filter((s) => isHomeSlot(s, activeMode));
+    const awaySlots = availableSlots.filter((s) => !isHomeSlot(s, activeMode));
+
     return (
       <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] flex-col overflow-y-auto bg-[#060d19] p-4 text-slate-100">
         <div className="mx-auto my-auto flex w-full max-w-md flex-col gap-4 rounded-3xl border border-slate-700/80 bg-slate-900/90 p-5 shadow-2xl">
@@ -470,10 +625,10 @@ export function PhoneControllerPage() {
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
             <div>
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-[#F05A1A]">
-                EROVOUTIKA SOCCER ARENA
+                EROVOUTIKA SOCCER ARENA · STEP {setupStep === 'profile' ? '1 / 2' : '2 / 2'}
               </p>
               <h1 className="font-display text-lg font-extrabold text-white">
-                Join &amp; Customize Robot
+                {setupStep === 'profile' ? 'Join & Customize Robot' : 'Choose Your Controller'}
               </h1>
             </div>
             <span
@@ -510,175 +665,469 @@ export function PhoneControllerPage() {
             </div>
           )}
 
-          {/* Room Code (auto-filled from QR) */}
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              value={roomInput}
-              onChange={(e) => setRoomInput(sanitizeRoomCode(e.target.value))}
-              placeholder="ROOM CODE"
-              maxLength={6}
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-center font-mono text-sm font-bold uppercase tracking-widest text-white outline-none focus:border-sky-400"
-            />
-            {connState !== 'lobby' && (
-              <button
-                type="button"
-                onClick={() => handleConnectRoom(roomInput, false)}
-                className="shrink-0 cursor-pointer rounded-xl bg-[#F05A1A] px-4 py-2 font-mono text-xs font-bold text-white"
-              >
-                Connect
-              </button>
-            )}
-          </div>
-
           {slotError && (
             <div className="rounded-xl border border-red-500/50 bg-red-500/15 px-3 py-2 font-mono text-[11px] text-red-200">
               {slotError}
             </div>
           )}
 
-          {/* 1. Player Name Input */}
-          <div className="flex flex-col gap-1.5">
-            <label className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              <User className="h-3.5 w-3.5 text-sky-400" />
-              Your Player Name (Shown Below Robot)
-            </label>
-            <input
-              type="text"
-              value={playerName}
-              onChange={(e) => setPlayerName(e.target.value.slice(0, 12))}
-              placeholder={`e.g. MARK (default: ${selectedSlot.toUpperCase()})`}
-              maxLength={12}
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 font-mono text-sm font-bold text-white outline-none focus:border-[#F05A1A]"
-            />
-          </div>
-
-          {/* 2. Choose Team & Player Slot (Strictly 1 Device Per Slot) */}
-          <div className="flex flex-col gap-1.5">
-            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Choose Your Team &amp; Player Slot (1 Device Only)
-            </span>
-            <div className="grid grid-cols-2 gap-2">
-              {availableSlots.map((slotKey) => {
-                const info = lobby?.slots[slotKey];
-                const isTaken = Boolean(info?.connected);
-                const isSelected = selectedSlot === slotKey && !isTaken;
-                const isHome = isHomeSlot(slotKey, activeMode);
-                const teamTag = isHome ? homeTeamLabel : awayTeamLabel;
-                return (
-                  <button
-                    key={slotKey}
-                    type="button"
-                    disabled={isTaken}
-                    onClick={() => handleSelectSlot(slotKey)}
-                    className={`flex flex-col items-start gap-1 rounded-xl border p-2.5 text-left transition-all ${
-                      isTaken
-                        ? 'cursor-not-allowed border-slate-800 bg-slate-950/50 opacity-50'
-                        : isSelected
-                          ? 'cursor-pointer border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400'
-                          : 'cursor-pointer border-slate-700 bg-slate-950/80 hover:border-slate-500'
-                    }`}
-                  >
-                    <div className="flex w-full items-center justify-between">
-                      <span className="font-display text-sm font-bold text-white">
-                        Player {slotKey.slice(1)}
-                      </span>
-                      {isTaken ? (
-                        <span className="inline-flex items-center gap-0.5 rounded bg-red-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-red-300">
-                          <Lock className="h-2.5 w-2.5" />
-                          TAKEN
-                        </span>
-                      ) : isSelected ? (
-                        <Check className="h-4 w-4 text-emerald-400" />
-                      ) : null}
-                    </div>
-                    <span className="font-mono text-[10px] uppercase text-slate-400">
-                      {isTaken && info?.playerName ? info.playerName : teamTag}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 3. Customize Body & Arm Colors on Phone */}
-          <div className="flex flex-col gap-2">
-            <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              <Palette className="h-3.5 w-3.5 text-[#F05A1A]" />
-              Customize Your Robot Colors
-            </span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
-                className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
-                  activeWheel === 'body'
-                    ? 'border-white bg-slate-800 text-white'
-                    : 'border-slate-700 bg-slate-950 text-slate-200'
-                }`}
-              >
-                <span>Body</span>
-                <span
-                  className="h-5 w-5 rounded-full border-2 border-white/70"
-                  style={{ backgroundColor: bodyHex }}
+          {setupStep === 'profile' ? (
+            <>
+              {/* Room Code (auto-filled from QR) */}
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={roomInput}
+                  onChange={(e) => setRoomInput(sanitizeRoomCode(e.target.value))}
+                  placeholder="ROOM CODE"
+                  maxLength={6}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-center font-mono text-sm font-bold uppercase tracking-widest text-white outline-none focus:border-sky-400"
                 />
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
-                className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
-                  activeWheel === 'arm'
-                    ? 'border-white bg-slate-800 text-white'
-                    : 'border-slate-700 bg-slate-950 text-slate-200'
-                }`}
-              >
-                <span>Arm</span>
-                <span
-                  className="h-5 w-5 rounded-full border-2 border-white/70"
-                  style={{ backgroundColor: armHex }}
-                />
-              </button>
-            </div>
-
-            {activeWheel && (
-              <div className="flex flex-col items-center rounded-2xl border border-slate-700 bg-slate-950 p-3">
-                <div className="mb-2 flex w-full items-center justify-between font-mono text-[10px] font-bold uppercase text-slate-300">
-                  <span>Pick {activeWheel} Color</span>
+                {connState !== 'lobby' && (
                   <button
                     type="button"
-                    onClick={() => setActiveWheel(null)}
-                    className="rounded bg-slate-800 px-2 py-0.5 text-slate-200"
+                    onClick={() => handleConnectRoom(roomInput, false)}
+                    className="shrink-0 cursor-pointer rounded-xl bg-[#F05A1A] px-4 py-2 font-mono text-xs font-bold text-white"
                   >
-                    Done
+                    Connect
                   </button>
-                </div>
-                <ColorWheelPicker
-                  value={activeWheel === 'body' ? bodyHex : armHex}
-                  onChange={(hex) => {
-                    if (activeWheel === 'body') setBodyColor(hex);
-                    else setArmColor(hex);
-                  }}
+                )}
+              </div>
+
+              {/* 1. Player Name Input */}
+              <div className="flex flex-col gap-1.5">
+                <label className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  <User className="h-3.5 w-3.5 text-sky-400" />
+                  Your Player Name (Shown Below Robot)
+                </label>
+                <input
+                  type="text"
+                  value={playerName}
+                  onChange={(e) => setPlayerName(e.target.value.slice(0, 12))}
+                  placeholder={`e.g. MARK (default: ${selectedSlot.toUpperCase()})`}
+                  maxLength={12}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 font-mono text-sm font-bold text-white outline-none focus:border-[#F05A1A]"
                 />
               </div>
-            )}
-          </div>
 
-          {/* 4. Join & Enter Fullscreen Landscape Controller */}
-          <button
-            type="button"
-            disabled={connState !== 'lobby' || Boolean(lobby?.slots[selectedSlot]?.connected)}
-            onClick={handleJoinMatch}
-            className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3.5 font-display text-sm font-extrabold text-slate-950 shadow-xl transition-transform hover:bg-emerald-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Play className="h-4 w-4 fill-current" />
-            Join as {displayPlayerName} · Fullscreen Landscape
-          </button>
+              {/* 2. Choose Team & Player Slot (P1-P3 vs P4-P6 in 3v3, strictly 1 device per slot) */}
+              <div className="flex flex-col gap-2">
+                <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Choose Team &amp; Player Slot (1 Device Only)
+                </span>
+
+                <div className={`grid gap-2 ${awaySlots.length > 0 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                  {/* Left / Home Team Column (P1, P2, P3) */}
+                  <div className="flex flex-col gap-1.5 rounded-2xl border border-sky-500/30 bg-sky-500/5 p-2">
+                    <span className="px-1 font-mono text-[10px] font-bold uppercase text-sky-400">
+                      {homeTeamLabel}
+                    </span>
+                    {homeSlots.map((slotKey) => {
+                      const info = lobby?.slots[slotKey];
+                      const isTaken = Boolean(info?.connected);
+                      const isSelected = selectedSlot === slotKey && !isTaken;
+                      return (
+                        <button
+                          key={slotKey}
+                          type="button"
+                          disabled={isTaken}
+                          onClick={() => handleSelectSlot(slotKey)}
+                          className={`flex flex-col items-start gap-0.5 rounded-xl border p-2 text-left transition-all ${
+                            isTaken
+                              ? 'cursor-not-allowed border-slate-800 bg-slate-950/50 opacity-50'
+                              : isSelected
+                                ? 'cursor-pointer border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400'
+                                : 'cursor-pointer border-slate-700 bg-slate-950/80 hover:border-slate-500'
+                          }`}
+                        >
+                          <div className="flex w-full items-center justify-between">
+                            <span className="font-display text-sm font-bold text-white">
+                              Player {slotKey.slice(1)}
+                            </span>
+                            {isTaken ? (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-red-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-red-300">
+                                <Lock className="h-2.5 w-2.5" />
+                                TAKEN
+                              </span>
+                            ) : isSelected ? (
+                              <Check className="h-4 w-4 text-emerald-400" />
+                            ) : null}
+                          </div>
+                          {isTaken && info?.playerName && (
+                            <span className="truncate font-mono text-[10px] uppercase text-slate-400">
+                              {info.playerName}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Right / Away Team Column (P4, P5, P6) */}
+                  {awaySlots.length > 0 && (
+                    <div className="flex flex-col gap-1.5 rounded-2xl border border-[#F05A1A]/30 bg-[#F05A1A]/5 p-2">
+                      <span className="px-1 font-mono text-[10px] font-bold uppercase text-[#F05A1A]">
+                        {awayTeamLabel}
+                      </span>
+                      {awaySlots.map((slotKey) => {
+                        const info = lobby?.slots[slotKey];
+                        const isTaken = Boolean(info?.connected);
+                        const isSelected = selectedSlot === slotKey && !isTaken;
+                        return (
+                          <button
+                            key={slotKey}
+                            type="button"
+                            disabled={isTaken}
+                            onClick={() => handleSelectSlot(slotKey)}
+                            className={`flex flex-col items-start gap-0.5 rounded-xl border p-2 text-left transition-all ${
+                              isTaken
+                                ? 'cursor-not-allowed border-slate-800 bg-slate-950/50 opacity-50'
+                                : isSelected
+                                  ? 'cursor-pointer border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400'
+                                  : 'cursor-pointer border-slate-700 bg-slate-950/80 hover:border-slate-500'
+                            }`}
+                          >
+                            <div className="flex w-full items-center justify-between">
+                              <span className="font-display text-sm font-bold text-white">
+                                Player {slotKey.slice(1)}
+                              </span>
+                              {isTaken ? (
+                                <span className="inline-flex items-center gap-0.5 rounded bg-red-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-red-300">
+                                  <Lock className="h-2.5 w-2.5" />
+                                  TAKEN
+                                </span>
+                              ) : isSelected ? (
+                                <Check className="h-4 w-4 text-emerald-400" />
+                              ) : null}
+                            </div>
+                            {isTaken && info?.playerName && (
+                              <span className="truncate font-mono text-[10px] uppercase text-slate-400">
+                                {info.playerName}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 3. Customize Body & Arm Colors on Phone */}
+              <div className="flex flex-col gap-2">
+                <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  <Palette className="h-3.5 w-3.5 text-[#F05A1A]" />
+                  Customize Your Robot Colors
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
+                    className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
+                      activeWheel === 'body'
+                        ? 'border-white bg-slate-800 text-white'
+                        : 'border-slate-700 bg-slate-950 text-slate-200'
+                    }`}
+                  >
+                    <span>Body</span>
+                    <span
+                      className="h-5 w-5 rounded-full border-2 border-white/70"
+                      style={{ backgroundColor: bodyHex }}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
+                    className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
+                      activeWheel === 'arm'
+                        ? 'border-white bg-slate-800 text-white'
+                        : 'border-slate-700 bg-slate-950 text-slate-200'
+                    }`}
+                  >
+                    <span>Arm</span>
+                    <span
+                      className="h-5 w-5 rounded-full border-2 border-white/70"
+                      style={{ backgroundColor: armHex }}
+                    />
+                  </button>
+                </div>
+
+                {activeWheel && (
+                  <div className="flex flex-col items-center rounded-2xl border border-slate-700 bg-slate-950 p-3">
+                    <div className="mb-2 flex w-full items-center justify-between font-mono text-[10px] font-bold uppercase text-slate-300">
+                      <span>Pick {activeWheel} Color</span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveWheel(null)}
+                        className="rounded bg-slate-800 px-2 py-0.5 text-slate-200"
+                      >
+                        Done
+                      </button>
+                    </div>
+                    <ColorWheelPicker
+                      value={activeWheel === 'body' ? bodyHex : armHex}
+                      onChange={(hex) => {
+                        if (activeWheel === 'body') setBodyColor(hex);
+                        else setArmColor(hex);
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Next: Choose Controller */}
+              <button
+                type="button"
+                disabled={connState !== 'lobby' || Boolean(lobby?.slots[selectedSlot]?.connected)}
+                onClick={handleContinueToController}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#F05A1A] py-3.5 font-display text-sm font-extrabold text-white shadow-xl transition-transform hover:opacity-95 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Next: Choose Controller
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </>
+          ) : (
+            /* STEP 2: CHOOSE CONTROLLER STYLE + CONTINUE & ENTER FULLSCREEN */
+            <>
+              {/* Player Summary Strip */}
+              <div className="flex items-center justify-between rounded-2xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="h-4 w-4 rounded-full border border-white/70" style={{ backgroundColor: bodyHex }} />
+                  <span
+                    className="h-4 w-4 rounded-full border-2 border-dashed border-white/70"
+                    style={{ backgroundColor: armHex }}
+                  />
+                  <div>
+                    <p className="font-display text-sm font-bold text-white">{displayPlayerName}</p>
+                    <p className="font-mono text-[10px] uppercase text-slate-400">
+                      Player {selectedSlot.slice(1)} ·{' '}
+                      {isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSetupStep('profile')}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 font-mono text-[10px] font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  <ArrowLeft className="h-3 w-3" />
+                  Edit
+                </button>
+              </div>
+
+              {/* Controller Style Cards */}
+              <div className="grid grid-cols-1 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setControlStyle('erovoutika')}
+                  className={`flex cursor-pointer items-center gap-3 rounded-2xl border-2 p-3.5 text-left transition-all ${
+                    controlStyle === 'erovoutika'
+                      ? 'border-emerald-400 bg-emerald-500/15 shadow-lg'
+                      : 'border-slate-700 bg-slate-950/80 hover:border-slate-500'
+                  }`}
+                >
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-[#F05A1A]">
+                    <SlidersHorizontal className="h-6 w-6" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-display text-sm font-extrabold text-white">
+                        Erovoutika Controller
+                      </span>
+                      {controlStyle === 'erovoutika' && (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      Official E-Robot dual-pad: Left ↑FWD/↓BWD · Middle Controls · Right ←LEFT/→RIGHT
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setControlStyle('joystick')}
+                  className={`flex cursor-pointer items-center gap-3 rounded-2xl border-2 p-3.5 text-left transition-all ${
+                    controlStyle === 'joystick'
+                      ? 'border-emerald-400 bg-emerald-500/15 shadow-lg'
+                      : 'border-slate-700 bg-slate-950/80 hover:border-slate-500'
+                  }`}
+                >
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-sky-400">
+                    <Gamepad2 className="h-6 w-6" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-display text-sm font-extrabold text-white">
+                        Joystick
+                      </span>
+                      {controlStyle === 'joystick' && (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      Single 360° analog thumb joystick on the left + Speed, Boost &amp; Ready on the right
+                    </p>
+                  </div>
+                </button>
+              </div>
+
+              <p className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-center font-mono text-[10px] text-sky-200">
+                Tip: After joining, drive your robot into position on the pitch, then tap{' '}
+                <strong className="text-emerald-300">READY</strong>!
+              </p>
+
+              {/* Continue & Enter Fullscreen Button */}
+              <button
+                type="button"
+                disabled={connState !== 'lobby' || Boolean(lobby?.slots[selectedSlot]?.connected)}
+                onClick={handleJoinAndEnterFullscreen}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3.5 font-display text-sm font-extrabold text-slate-950 shadow-xl transition-transform hover:bg-emerald-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Maximize2 className="h-4 w-4" />
+                Continue &amp; Enter Fullscreen
+              </button>
+            </>
+          )}
         </div>
       </div>
     );
   }
 
-  // STEP 2: ACTIVE E-ROBOT DUAL-PAD LANDSCAPE CONTROLLER
+  // ============================================================================
+  // SHARED CENTER CONTROLS PANEL (Used in both Erovoutika Dual-Pad & Joystick modes)
+  // ============================================================================
+  const renderMiddleControls = (compact = false) => (
+    <div
+      className={`flex flex-col justify-between gap-2 rounded-2xl border border-slate-700/80 bg-[#040914] p-2.5 shadow-xl sm:p-3.5 ${
+        compact ? 'col-span-6' : 'col-span-4'
+      }`}
+    >
+      {/* Top Bar: Player + LIVE + Settings + Fullscreen */}
+      <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: bodyHex }} />
+          <span
+            className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/60"
+            style={{ backgroundColor: armHex }}
+          />
+          <span className="truncate font-mono text-[10px] font-bold uppercase tracking-wider text-white">
+            {displayPlayerName}
+          </span>
+        </div>
+        <div className="flex items-center gap-1">
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-300">
+            <Wifi className="h-2.5 w-2.5" />
+            LIVE
+          </span>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="inline-flex cursor-pointer items-center rounded border border-slate-700 bg-slate-900 p-1 text-slate-200 hover:bg-slate-800"
+            title="Controller Settings"
+          >
+            <Settings className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            className="inline-flex cursor-pointer items-center rounded border border-slate-700 bg-slate-900 p-1 text-slate-200 hover:bg-slate-800"
+            title="Toggle Fullscreen"
+          >
+            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Team & Slot Badge */}
+      <div className="flex items-center justify-between rounded-lg bg-slate-900/90 px-2.5 py-1 font-mono text-[9px] uppercase text-slate-300">
+        <span>{isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel}</span>
+        <span className="font-bold text-sky-300">{selectedSlot.toUpperCase()}</span>
+      </div>
+
+      {/* PRE-MATCH POSITIONING READY BUTTON (Auto-starts match when everyone is Ready!) */}
+      {matchPhase === 'READY' && (
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center justify-between font-mono text-[9px] uppercase text-sky-300">
+            <span>Position Car, Then Ready</span>
+            <span className="font-bold text-emerald-300">
+              {readyCount}/{Math.max(connectedCount, 1)} Ready
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleToggleReady}
+            className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-all active:scale-95 ${
+              isReady
+                ? 'border-emerald-300 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35'
+                : 'animate-pulse border-emerald-400/70 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+            }`}
+          >
+            <CheckCircle2 className="h-4 w-4" />
+            {isReady ? 'READY ✓ (WAITING…)' : "I'M READY"}
+          </button>
+        </div>
+      )}
+
+      {/* 3-Way Speed Selector */}
+      <div className="flex flex-col gap-1">
+        <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-wider text-slate-400">
+          <span>Speed</span>
+          <span className="text-slate-200">{pwmValue} PWM</span>
+        </div>
+        <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950 p-1">
+          {(['low', 'med', 'high'] as const).map((preset) => {
+            const active = speedPreset === preset && !boostHeld;
+            return (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setSpeedPreset(preset)}
+                style={active ? { backgroundColor: bodyHex } : undefined}
+                className={`cursor-pointer rounded-lg py-1.5 font-mono text-[10px] font-bold uppercase transition-colors ${
+                  active ? 'text-white shadow' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {preset}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Middle Action Buttons: HOLD BOOST + PAUSE (NO KICKOFF!) */}
+      <div className="flex flex-col gap-1.5">
+        <button
+          type="button"
+          onPointerDown={() => setBoostHeld(true)}
+          onPointerUp={() => setBoostHeld(false)}
+          onPointerLeave={() => setBoostHeld(false)}
+          onPointerCancel={() => setBoostHeld(false)}
+          className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-transform active:scale-95 ${
+            boostHeld
+              ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/40'
+              : 'border-amber-400/50 bg-amber-500/15 text-amber-300'
+          }`}
+        >
+          <Zap className="h-3.5 w-3.5" />
+          HOLD BOOST
+        </button>
+
+        <button
+          type="button"
+          onClick={() => sendAction('pause')}
+          className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-600 bg-slate-800/80 py-2 font-mono text-[10px] font-bold text-slate-200 active:scale-95"
+        >
+          <Pause className="h-3.5 w-3.5" />
+          PAUSE / RESUME
+        </button>
+      </div>
+    </div>
+  );
+
+  // ============================================================================
+  // ACTIVE LANDSCAPE CONTROLLER (Erovoutika Dual-Pad OR 360° Joystick + Settings)
+  // ============================================================================
   return (
     <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] select-none flex-col overflow-hidden bg-[#060d19] text-slate-100 touch-none">
       {/* Portrait Hint Strip */}
@@ -686,190 +1135,307 @@ export function PhoneControllerPage() {
         <div className="flex items-center justify-between gap-2 border-b border-amber-400/30 bg-amber-500/15 px-3 py-1.5 text-[11px] text-amber-200">
           <span className="flex items-center gap-1.5 font-medium">
             <Smartphone className="h-3.5 w-3.5 rotate-90 shrink-0" />
-            Rotate phone to landscape for best E-Robot grip
+            Rotate phone to landscape for best control
           </span>
           <button
             type="button"
             onClick={() => void requestLandscapeFullscreen()}
             className="shrink-0 rounded-md bg-amber-400 px-2.5 py-1 font-mono text-[10px] font-bold text-slate-950"
           >
-            Landscape FS
+            Enter Fullscreen
           </button>
         </div>
       )}
 
-      {/* E-Robot Official Dual-Pad Layout: Left FWD/BWD · Middle Buttons & Speed · Right LEFT/RIGHT */}
-      <div className="grid min-h-0 flex-1 grid-cols-12 gap-2.5 p-2.5 sm:gap-3.5 sm:p-4">
-        {/* LEFT PAD: Vertical Throttle (↑ FWD / ↓ BWD) */}
-        <div
-          ref={leftPadRef}
-          onPointerDown={handleLeftDown}
-          onPointerMove={handleLeftMove}
-          onPointerUp={handleLeftUp}
-          onPointerCancel={handleLeftUp}
-          className="relative col-span-4 flex flex-col items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 py-4 shadow-inner"
-          style={{ touchAction: 'none', borderColor: leftActive ? bodyHex : `${bodyHex}66` }}
-        >
-          <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
-            <ChevronUp className="h-4 w-4 text-slate-400" />
-            <span>FWD</span>
-          </div>
+      {controlStyle === 'erovoutika' ? (
+        /* EROVOUTIKA DUAL-PAD CONTROLLER: Left FWD/BWD · Middle Controls · Right LEFT/RIGHT */
+        <div className="grid min-h-0 flex-1 grid-cols-12 gap-2.5 p-2.5 sm:gap-3.5 sm:p-4">
+          {/* LEFT PAD: Vertical Throttle (↑ FWD / ↓ BWD) */}
+          <div
+            ref={leftPadRef}
+            onPointerDown={handleLeftDown}
+            onPointerMove={handleLeftMove}
+            onPointerUp={handleLeftUp}
+            onPointerCancel={handleLeftUp}
+            className="relative col-span-4 flex flex-col items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 py-4 shadow-inner"
+            style={{ touchAction: 'none', borderColor: leftActive ? bodyHex : `${bodyHex}66` }}
+          >
+            <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+              <ChevronUp className="h-4 w-4 text-slate-400" />
+              <span>FWD</span>
+            </div>
 
-          <div className="pointer-events-none relative flex flex-1 items-center justify-center">
-            <div className="h-28 w-1.5 rounded-full bg-slate-800/90" />
-            <div
-              className="absolute flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 border-white/80 text-white shadow-2xl sm:h-20 sm:w-20"
-              style={{
-                backgroundColor: bodyHex,
-                transform: `translateY(${leftKnobDy}px)`,
-              }}
-            >
-              <ChevronUp className="h-4 w-4 -mb-0.5" />
-              <ChevronDown className="h-4 w-4 -mt-0.5" />
+            <div className="pointer-events-none relative flex flex-1 items-center justify-center">
+              <div className="h-28 w-1.5 rounded-full bg-slate-800/90" />
+              <div
+                className="absolute flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 border-white/80 text-white shadow-2xl sm:h-20 sm:w-20"
+                style={{
+                  backgroundColor: bodyHex,
+                  transform: `translateY(${leftKnobDy}px)`,
+                }}
+              >
+                <ChevronUp className="h-4 w-4 -mb-0.5" />
+                <ChevronDown className="h-4 w-4 -mt-0.5" />
+              </div>
+            </div>
+
+            <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+              <span>BWD</span>
+              <ChevronDown className="h-4 w-4 text-slate-400" />
             </div>
           </div>
 
-          <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
-            <span>BWD</span>
-            <ChevronDown className="h-4 w-4 text-slate-400" />
+          {renderMiddleControls(false)}
+
+          {/* RIGHT PAD: Horizontal Steering (← LEFT / → RIGHT) */}
+          <div
+            ref={rightPadRef}
+            onPointerDown={handleRightDown}
+            onPointerMove={handleRightMove}
+            onPointerUp={handleRightUp}
+            onPointerCancel={handleRightUp}
+            className="relative col-span-4 flex items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 px-3 shadow-inner sm:px-5"
+            style={{ touchAction: 'none', borderColor: rightActive ? armHex : `${armHex}66` }}
+          >
+            <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+              <ChevronLeft className="h-4 w-4 text-slate-400" />
+              <span>LEFT</span>
+            </div>
+
+            <div className="pointer-events-none relative flex flex-1 items-center justify-center">
+              <div className="h-1.5 w-28 rounded-full bg-slate-800/90" />
+              <div
+                className="absolute flex h-16 w-16 items-center justify-center rounded-full border-2 border-white/80 text-white shadow-2xl sm:h-20 sm:w-20"
+                style={{
+                  backgroundColor: armHex,
+                  transform: `translateX(${rightKnobDx}px)`,
+                }}
+              >
+                <ChevronLeft className="h-4 w-4 -mr-0.5" />
+                <ChevronRight className="h-4 w-4 -ml-0.5" />
+              </div>
+            </div>
+
+            <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+              <ChevronRight className="h-4 w-4 text-slate-400" />
+              <span>RIGHT</span>
+            </div>
           </div>
         </div>
+      ) : (
+        /* 360° JOYSTICK CONTROLLER: Large Analog Stick Left + Controls Right */
+        <div className="grid min-h-0 flex-1 grid-cols-12 gap-3 p-3 sm:gap-4 sm:p-4">
+          {/* LEFT 6 COLS: 360° Analog Joystick */}
+          <div
+            ref={joyPadRef}
+            onPointerDown={handleJoyDown}
+            onPointerMove={handleJoyMove}
+            onPointerUp={handleJoyUp}
+            onPointerCancel={handleJoyUp}
+            className="relative col-span-6 flex items-center justify-center overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 shadow-inner"
+            style={{ touchAction: 'none', borderColor: joyActive ? bodyHex : `${bodyHex}66` }}
+          >
+            {/* Outer Joystick Ring */}
+            <div className="pointer-events-none relative flex h-44 w-44 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60 sm:h-52 sm:w-52">
+              <span className="absolute top-2 font-mono text-[9px] font-bold text-slate-500">FWD</span>
+              <span className="absolute bottom-2 font-mono text-[9px] font-bold text-slate-500">BWD</span>
+              <span className="absolute left-2.5 font-mono text-[9px] font-bold text-slate-500">L</span>
+              <span className="absolute right-2.5 font-mono text-[9px] font-bold text-slate-500">R</span>
 
-        {/* CENTER COLUMN: All Controls, Speed & Action Buttons in the Middle */}
-        <div className="col-span-4 flex flex-col justify-between gap-2 rounded-2xl border border-slate-700/80 bg-[#040914] p-2.5 shadow-xl sm:p-3.5">
-          <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1.5">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: bodyHex }} />
-              <span
-                className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/60"
-                style={{ backgroundColor: armHex }}
-              />
-              <span className="truncate font-mono text-[10px] font-bold uppercase tracking-wider text-white">
-                {displayPlayerName}
-              </span>
+              {/* Movable Thumb Knob */}
+              <div
+                className="flex h-20 w-20 items-center justify-center rounded-full border-2 border-white/85 text-white shadow-2xl sm:h-24 sm:w-24"
+                style={{
+                  backgroundColor: bodyHex,
+                  transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)`,
+                }}
+              >
+                <Gamepad2 className="h-7 w-7 opacity-90" />
+              </div>
             </div>
-            <div className="flex items-center gap-1">
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-300">
-                <Wifi className="h-2.5 w-2.5" />
-                LIVE
-              </span>
+          </div>
+
+          {renderMiddleControls(true)}
+        </div>
+      )}
+
+      {/* CONTROLLER SETTINGS MODAL (Live switch Erovoutika ↔ Joystick, Sensitivity, Invert, Name/Colors) */}
+      {settingsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
+          <div className="relative flex max-h-[90dvh] w-full max-w-md flex-col gap-3.5 overflow-y-auto rounded-3xl border border-slate-700 bg-slate-900 p-5 text-slate-100 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+              <div className="flex items-center gap-2">
+                <Settings className="h-4 w-4 text-[#F05A1A]" />
+                <h2 className="font-display text-base font-extrabold text-white">
+                  Controller Settings
+                </h2>
+              </div>
               <button
                 type="button"
-                onClick={() => void toggleFullscreen()}
-                className="inline-flex items-center rounded border border-slate-700 p-1 text-slate-200 hover:bg-slate-800"
-                title="Toggle Fullscreen"
+                onClick={() => {
+                  setActiveWheel(null);
+                  setSettingsOpen(false);
+                }}
+                className="cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
               >
-                {isFullscreen ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
+                <X className="h-4 w-4" />
               </button>
             </div>
-          </div>
 
-          {/* Team & Slot Badge */}
-          <div className="flex items-center justify-between rounded-lg bg-slate-900/90 px-2.5 py-1 font-mono text-[9px] uppercase text-slate-300">
-            <span>{isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel}</span>
-            <span className="font-bold text-sky-300">{selectedSlot.toUpperCase()}</span>
-          </div>
-
-          {/* 3-Way Speed Selector */}
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-wider text-slate-400">
-              <span>Speed</span>
-              <span className="text-slate-200">{pwmValue} PWM</span>
+            {/* Switch Control Layout */}
+            <div className="flex flex-col gap-1.5">
+              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Control Type
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetAllPads();
+                    setControlStyle('erovoutika');
+                  }}
+                  className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border py-2.5 font-mono text-xs font-bold ${
+                    controlStyle === 'erovoutika'
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                      : 'border-slate-700 bg-slate-950 text-slate-300'
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  Erovoutika
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetAllPads();
+                    setControlStyle('joystick');
+                  }}
+                  className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border py-2.5 font-mono text-xs font-bold ${
+                    controlStyle === 'joystick'
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                      : 'border-slate-700 bg-slate-950 text-slate-300'
+                  }`}
+                >
+                  <Gamepad2 className="h-3.5 w-3.5" />
+                  Joystick
+                </button>
+              </div>
             </div>
-            <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950 p-1">
-              {(['low', 'med', 'high'] as const).map((preset) => {
-                const active = speedPreset === preset && !boostHeld;
-                return (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setSpeedPreset(preset)}
-                    style={active ? { backgroundColor: bodyHex } : undefined}
-                    className={`rounded-lg py-1.5 font-mono text-[10px] font-bold uppercase transition-colors ${
-                      active ? 'text-white shadow' : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {preset}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
 
-          {/* Middle Action Buttons: BOOST + PAUSE + KICKOFF */}
-          <div className="flex flex-col gap-1.5">
+            {/* Steering Sensitivity */}
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between font-mono text-[10px] font-bold uppercase text-slate-400">
+                <span>Steering Sensitivity</span>
+                <span className="text-sky-300">{Math.round(steerSensitivity * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0.6}
+                max={1.4}
+                step={0.1}
+                value={steerSensitivity}
+                onChange={(e) => setSteerSensitivity(Number(e.target.value))}
+                className="h-2 w-full cursor-pointer accent-[#F05A1A]"
+              />
+            </div>
+
+            {/* Toggles: Invert Steering & Haptics */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setInvertSteer((v) => !v)}
+                className={`cursor-pointer rounded-xl border px-3 py-2 font-mono text-[11px] font-bold ${
+                  invertSteer
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                    : 'border-slate-700 bg-slate-950 text-slate-300'
+                }`}
+              >
+                Invert Steer: {invertSteer ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setHapticsEnabled((v) => !v)}
+                className={`cursor-pointer rounded-xl border px-3 py-2 font-mono text-[11px] font-bold ${
+                  hapticsEnabled
+                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                    : 'border-slate-700 bg-slate-950 text-slate-300'
+                }`}
+              >
+                Vibration: {hapticsEnabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            {/* Live Player Name & Robot Colors */}
+            <div className="flex flex-col gap-2 border-t border-slate-800 pt-2.5">
+              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Player Name &amp; Robot Colors (Live Sync)
+              </span>
+              <input
+                type="text"
+                value={playerName}
+                onChange={(e) => {
+                  const next = e.target.value.slice(0, 12);
+                  setPlayerName(next);
+                  syncProfileLive(next, bodyColor, armColor);
+                }}
+                placeholder={`PLAYER ${selectedSlot.slice(1)}`}
+                maxLength={12}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold text-white outline-none focus:border-[#F05A1A]"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
+                  className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold text-slate-200"
+                >
+                  <span>Body</span>
+                  <span
+                    className="h-4 w-4 rounded-full border border-white/70"
+                    style={{ backgroundColor: bodyHex }}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
+                  className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold text-slate-200"
+                >
+                  <span>Arm</span>
+                  <span
+                    className="h-4 w-4 rounded-full border border-white/70"
+                    style={{ backgroundColor: armHex }}
+                  />
+                </button>
+              </div>
+              {activeWheel && (
+                <div className="flex flex-col items-center rounded-xl border border-slate-700 bg-slate-950 p-2.5">
+                  <ColorWheelPicker
+                    value={activeWheel === 'body' ? bodyHex : armHex}
+                    onChange={(hex) => {
+                      if (activeWheel === 'body') {
+                        setBodyColor(hex);
+                        syncProfileLive(playerName, hex, armColor);
+                      } else {
+                        setArmColor(hex);
+                        syncProfileLive(playerName, bodyColor, hex);
+                      }
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
-              onPointerDown={() => setBoostHeld(true)}
-              onPointerUp={() => setBoostHeld(false)}
-              onPointerLeave={() => setBoostHeld(false)}
-              onPointerCancel={() => setBoostHeld(false)}
-              className={`flex items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-transform active:scale-95 ${
-                boostHeld
-                  ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/40'
-                  : 'border-amber-400/50 bg-amber-500/15 text-amber-300'
-              }`}
-            >
-              <Zap className="h-3.5 w-3.5" />
-              HOLD BOOST
-            </button>
-
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() => sendAction('pause')}
-                className="flex items-center justify-center gap-1 rounded-xl border border-emerald-400/40 bg-emerald-500/15 py-2 font-mono text-[10px] font-bold text-emerald-300 active:scale-95"
-              >
-                <Pause className="h-3.5 w-3.5" />
-                PAUSE
-              </button>
-              <button
-                type="button"
-                onClick={() => sendAction('kickoff')}
-                className="flex items-center justify-center gap-1 rounded-xl border border-slate-600 bg-slate-800/80 py-2 font-mono text-[10px] font-bold text-slate-200 active:scale-95"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                KICKOFF
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* RIGHT PAD: Horizontal Steering (← LEFT / → RIGHT) */}
-        <div
-          ref={rightPadRef}
-          onPointerDown={handleRightDown}
-          onPointerMove={handleRightMove}
-          onPointerUp={handleRightUp}
-          onPointerCancel={handleRightUp}
-          className="relative col-span-4 flex items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 px-3 shadow-inner sm:px-5"
-          style={{ touchAction: 'none', borderColor: rightActive ? armHex : `${armHex}66` }}
-        >
-          <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
-            <ChevronLeft className="h-4 w-4 text-slate-400" />
-            <span>LEFT</span>
-          </div>
-
-          <div className="pointer-events-none relative flex flex-1 items-center justify-center">
-            <div className="h-1.5 w-28 rounded-full bg-slate-800/90" />
-            <div
-              className="absolute flex h-16 w-16 items-center justify-center rounded-full border-2 border-white/80 text-white shadow-2xl sm:h-20 sm:w-20"
-              style={{
-                backgroundColor: armHex,
-                transform: `translateX(${rightKnobDx}px)`,
+              onClick={() => {
+                setActiveWheel(null);
+                setSettingsOpen(false);
               }}
+              className="w-full cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
             >
-              <ChevronLeft className="h-4 w-4 -mr-0.5" />
-              <ChevronRight className="h-4 w-4 -ml-0.5" />
-            </div>
-          </div>
-
-          <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
-            <ChevronRight className="h-4 w-4 text-slate-400" />
-            <span>RIGHT</span>
+              Done
+            </button>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

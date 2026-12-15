@@ -216,6 +216,29 @@ export function startKickoffCountdown(state: MatchState): void {
   state.phase = 'COUNTDOWN';
 }
 
+/**
+ * Start a 3-2-1 countdown keeping robots in their pre-match positioned spots!
+ * Resets score to 0:0, match timer to 3:00, zeroes velocities, and places the ball at center (or beside a blocking robot).
+ */
+export function startCountdownInPlace(state: MatchState): void {
+  state.scoreHome = 0;
+  state.scoreAway = 0;
+  state.lastScorer = null;
+  state.goalBannerTimer = 0;
+  state.matchTimeRemaining = MATCH_DURATION_SECONDS;
+  for (const r of state.robots) {
+    r.vx = 0;
+    r.vz = 0;
+    r.omega = 0;
+    r.pwmLeft = 0;
+    r.pwmRight = 0;
+  }
+  respawnBallAfterGoal(state);
+  state.countdownTimer = COUNTDOWN_SECONDS;
+  state.startFlashTimer = 0;
+  state.phase = 'COUNTDOWN';
+}
+
 /** Switch game mode, reset score to 0:0, and spawn mode-specific robots */
 export function setMatchMode(state: MatchState, mode: GameMode): void {
   state.mode = mode;
@@ -952,7 +975,6 @@ export function stepMatchPhysics(
   state.telemetry.speedPwm = speedPwm;
 
   if (
-    state.phase === 'READY' ||
     state.phase === 'MODE_SELECT' ||
     state.phase === 'PAUSED' ||
     state.phase === 'GAME_OVER'
@@ -960,6 +982,56 @@ export function stepMatchPhysics(
     state.telemetry.pwmLeft = 0;
     state.telemetry.pwmRight = 0;
     state.telemetry.ballSpeed = Math.hypot(state.ball.vx, state.ball.vz);
+    return;
+  }
+
+  // Pre-match positioning warmup: connected phone players can drive their robots into formation before READY!
+  if (state.phase === 'READY') {
+    const hasWarmupRemotes = Boolean(remoteInputs && Object.keys(remoteInputs).length > 0);
+    if (!hasWarmupRemotes) {
+      state.telemetry.pwmLeft = 0;
+      state.telemetry.pwmRight = 0;
+      state.telemetry.ballSpeed = 0;
+      return;
+    }
+
+    const warmupPwms = state.robots.map((robot) => {
+      const remote = remoteInputs?.[robot.slot];
+      if (remote) {
+        return computePlayerPwm(robot, remote);
+      }
+      return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
+    });
+
+    const subDt = dt / PHYSICS_SUBSTEPS;
+    for (let step = 0; step < PHYSICS_SUBSTEPS; step++) {
+      for (let i = 0; i < state.robots.length; i++) {
+        const r = state.robots[i];
+        if (remoteInputs?.[r.slot]) {
+          stepRobotKinematics(r, warmupPwms[i].pwmLeft, warmupPwms[i].pwmRight, subDt);
+        } else {
+          r.vx = 0;
+          r.vz = 0;
+          r.omega = 0;
+          r.pwmLeft = 0;
+          r.pwmRight = 0;
+        }
+      }
+      for (let i = 0; i < state.robots.length; i++) {
+        for (let j = i + 1; j < state.robots.length; j++) {
+          resolveRobotVsRobot(state.robots[i], state.robots[j]);
+        }
+      }
+    }
+
+    // Keep ball parked at center during positioning warmup
+    state.ball.x = 0;
+    state.ball.z = 0;
+    state.ball.vx = 0;
+    state.ball.vz = 0;
+    state.telemetry.pwmLeft = state.robots[0]?.pwmLeft ?? 0;
+    state.telemetry.pwmRight = state.robots[0]?.pwmRight ?? 0;
+    state.telemetry.ballSpeed = 0;
     return;
   }
 

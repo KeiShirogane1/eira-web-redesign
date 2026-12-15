@@ -11,7 +11,6 @@ import {
   Pause,
   Play,
   RotateCcw,
-  RefreshCw,
   Smartphone,
   Unplug,
   Users,
@@ -37,6 +36,7 @@ import {
   setRobotColors,
   setTargetScore,
   speedLevelToPwm,
+  startCountdownInPlace,
   startKickoffCountdown,
   stepMatchPhysics,
 } from './physics';
@@ -538,20 +538,9 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     }
   }, [handleOpenModeSelect, handleSelectMode, syncHudFromState]);
 
-  /** Kickoff = Restart current match (0:0 + 3-2-1 countdown) */
-  const handleKickoff = useCallback(() => {
-    const s = matchRef.current;
-    resetFullMatch(s);
-    if (s.phase !== 'READY' && s.phase !== 'MODE_SELECT') {
-      startKickoffCountdown(s);
-    }
-    setArenaFocused(true);
-    syncHudFromState();
-    sceneRef.current?.syncState(s, 0.016);
-  }, [syncHudFromState]);
-
   /** Reset = Open game mode picker so player can choose a new mode */
   const handleReset = useCallback(() => {
+    phoneHostRef.current?.resetReadyStates();
     handleOpenModeSelect();
   }, [handleOpenModeSelect]);
 
@@ -695,6 +684,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     const host = createArenaWirelessHost({
       initialMode: currentMode,
       initialTeamNames: teamNames,
+      initialMatchPhase: matchRef.current.phase,
       onStatus: (status) => {
         setPhoneHostStatus(status);
         (['p1', 'p2', 'p3', 'p4', 'p5', 'p6'] as PlayerSlot[]).forEach((s) => {
@@ -739,8 +729,6 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         // Camera mode (Overhead/Chase) can ONLY be changed from the laptop/website, never from phone controller
         if (pkt.action === 'pause') {
           handleTogglePlay();
-        } else if (pkt.action === 'kickoff') {
-          handleKickoff();
         }
       },
     });
@@ -754,7 +742,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     }).then(setRoomQrDataUrl);
 
     return host;
-  }, [handleKickoff, handleTogglePlay, teamNames]);
+  }, [handleTogglePlay, teamNames]);
 
   const getEffectiveSlot = useCallback(
     (desc: SlotDescriptor): SlotDescriptor & { playerName?: string } => {
@@ -803,8 +791,17 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     setActiveColorWheel(null);
     setPhoneModalOpen(false);
     setTargetScore(matchRef.current, targetScoreState);
-    resetFullMatch(matchRef.current);
-    startKickoffCountdown(matchRef.current);
+    const hasConnectedPhones = Boolean(
+      phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean),
+    );
+    if (hasConnectedPhones) {
+      // Preserve player-chosen robot positions from pre-match positioning warmup
+      startCountdownInPlace(matchRef.current);
+    } else {
+      resetFullMatch(matchRef.current);
+      startKickoffCountdown(matchRef.current);
+    }
+    phoneHostRef.current?.resetReadyStates();
     syncHudFromState();
 
     const isTouchOrNarrow =
@@ -817,7 +814,38 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         void enterFullscreen();
       }
     }
-  }, [fullscreen, enterFullscreen, syncHudFromState, targetScoreState]);
+  }, [fullscreen, enterFullscreen, phoneHostStatus, syncHudFromState, targetScoreState]);
+
+  // Keep connected phones synced with live matchPhase, mode, and teamNames
+  useEffect(() => {
+    if (phoneHostRef.current) {
+      phoneHostRef.current.updateLobbyMeta(hud.mode, teamNames, hud.phase);
+    }
+  }, [hud.mode, hud.phase, teamNames]);
+
+  // Auto-start match when all connected phone players press READY (no need to press Start on laptop!)
+  useEffect(() => {
+    if (hud.phase !== 'READY' || !phoneHostStatus) return;
+    const activeSlots = getSlotsForMode(hud.mode);
+    const connected = activeSlots.filter((d) => phoneHostStatus.connectedSlots[d.slot]);
+    const ready = activeSlots.filter((d) => phoneHostStatus.readySlots[d.slot]);
+    const minRequired = hud.mode === '1v1-cpu' ? 1 : 2;
+    if (connected.length < minRequired || ready.length !== connected.length) return;
+
+    // Start immediately when every slot for the mode is connected & ready; otherwise brief 2.5s grace window
+    const delayMs = connected.length === activeSlots.length ? 350 : 2500;
+    const timer = window.setTimeout(() => {
+      if (matchRef.current.phase !== 'READY') return;
+      setActiveColorWheel(null);
+      setPhoneModalOpen(false);
+      setTargetScore(matchRef.current, targetScoreState);
+      startCountdownInPlace(matchRef.current);
+      phoneHostRef.current?.resetReadyStates();
+      syncHudFromState();
+    }, delayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [hud.mode, hud.phase, phoneHostStatus, syncHudFromState, targetScoreState]);
 
   useEffect(() => {
     if (phoneModalOpen) {
@@ -931,14 +959,16 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       }
 
       // Build remote phone inputs map for all connected 3v3 / 1v1 slots (p1..p6)
-      // E-Robot Split Phone Controller (FWD/BWD + LEFT/RIGHT) always steers in intuitive car/tank mode
+      // E-Robot Split Phone Controller / Joystick always steers in intuitive car/tank mode
       const remoteInputs: Partial<Record<PlayerSlot, DriveInput>> = {};
       const ctrlMode = (cameraModeRef.current === 'overhead' ? 'arcade' : 'car') as
         | 'arcade'
         | 'car';
-      (['p2', 'p3', 'p4', 'p5', 'p6'] as PlayerSlot[]).forEach((slotKey) => {
+      (['p1', 'p2', 'p3', 'p4', 'p5', 'p6'] as PlayerSlot[]).forEach((slotKey) => {
         const rs = remoteSlotsRef.current[slotKey];
-        if (rs.connected && !(isTwoPlayer && slotKey === 'p2')) {
+        if (!rs.connected) return;
+        // During READY positioning warmup, include all connected phones (including p1 & p2) so players can position their cars!
+        if (matchRef.current.phase === 'READY' || (slotKey !== 'p1' && !(isTwoPlayer && slotKey === 'p2'))) {
           remoteInputs[slotKey] = {
             throttle: rs.throttle,
             turn: rs.turn,
@@ -1149,19 +1179,6 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             >
               {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
               {isPlaying ? 'Pause' : 'Play'}
-            </button>
-
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleKickoff();
-              }}
-              title="Restart match (0:0 kickoff)"
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2 py-1 font-mono text-[11px] transition-colors hover:bg-current/10 sm:px-2.5 sm:py-1.5 sm:text-xs"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Kickoff</span>
             </button>
 
             <button
@@ -1439,6 +1456,26 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                   </div>
 
                   <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    {phoneHostStatus &&
+                      Object.values(phoneHostStatus.connectedSlots).some(Boolean) && (
+                        <div className="flex w-full flex-col items-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/10 px-3 py-2">
+                          <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                            Position Your Cars · Auto-Starts When All Players Tap READY (
+                            {
+                              getSlotsForMode(hud.mode).filter(
+                                (d) => phoneHostStatus.readySlots[d.slot],
+                              ).length
+                            }
+                            /
+                            {
+                              getSlotsForMode(hud.mode).filter(
+                                (d) => phoneHostStatus.connectedSlots[d.slot],
+                              ).length
+                            }{' '}
+                            Ready)
+                          </span>
+                        </div>
+                      )}
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1894,10 +1931,17 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
 
                                 {isConnected ? (
                                   <>
-                                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
-                                      <Lock className="h-2.5 w-2.5" />
-                                      LIVE
-                                    </span>
+                                    {phoneHostStatus?.readySlots[desc.slot] ? (
+                                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2 py-0.5 font-mono text-[10px] font-extrabold text-slate-950">
+                                        <Check className="h-2.5 w-2.5" />
+                                        READY
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-300">
+                                        <Lock className="h-2.5 w-2.5" />
+                                        POSITIONING
+                                      </span>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() => phoneHostRef.current?.disconnectSlot(desc.slot)}

@@ -1,8 +1,8 @@
 import Peer, { type DataConnection } from 'peerjs';
-import type { GameMode, PlayerSlot, RobotColor } from './types';
+import type { GameMode, MatchPhase, PlayerSlot, RobotColor } from './types';
 
 export type { PlayerSlot };
-export type ControllerAction = 'pause' | 'kickoff' | 'camera' | 'start';
+export type ControllerAction = 'pause' | 'camera' | 'start';
 
 export interface PlayerProfile {
   slot: PlayerSlot;
@@ -14,6 +14,7 @@ export interface PlayerProfile {
 export interface LobbySlotInfo {
   slot: PlayerSlot;
   connected: boolean;
+  ready: boolean;
   playerName: string;
   bodyColor: RobotColor;
   armColor: RobotColor;
@@ -21,6 +22,7 @@ export interface LobbySlotInfo {
 
 export interface LobbySnapshot {
   mode: GameMode;
+  matchPhase: MatchPhase;
   teamNames: { home: string; away: string };
   slots: Record<PlayerSlot, LobbySlotInfo>;
 }
@@ -56,6 +58,12 @@ export interface ControllerActionPacket {
   action: ControllerAction;
 }
 
+export interface ControllerReadyPacket {
+  kind: 'ready';
+  slot: PlayerSlot;
+  ready: boolean;
+}
+
 export interface ControllerPingPacket {
   kind: 'ping';
   slot: PlayerSlot | null;
@@ -66,6 +74,7 @@ export type PhonePacket =
   | ControllerProfilePacket
   | ControllerDrivePacket
   | ControllerActionPacket
+  | ControllerReadyPacket
   | ControllerPingPacket;
 
 export interface HostLobbyStatePacket {
@@ -85,14 +94,16 @@ export interface WirelessHostStatus {
   roomCode: string;
   hostReady: boolean;
   connectedSlots: Record<PlayerSlot, boolean>;
+  readySlots: Record<PlayerSlot, boolean>;
   profiles: Record<PlayerSlot, PlayerProfile>;
   error: string | null;
 }
 
 export interface ArenaWirelessHost {
   roomCode: string;
-  updateLobbyMeta(mode: GameMode, teamNames: { home: string; away: string }): void;
+  updateLobbyMeta(mode: GameMode, teamNames: { home: string; away: string }, matchPhase?: MatchPhase): void;
   updateHostProfile(profile: PlayerProfile): void;
+  resetReadyStates(): void;
   disconnectSlot(slot: PlayerSlot): void;
   destroy(): void;
 }
@@ -100,6 +111,7 @@ export interface ArenaWirelessHost {
 export interface PhoneControllerClient {
   joinSlot(profile: PlayerProfile): void;
   updateProfile(profile: PlayerProfile): void;
+  setReady(ready: boolean): void;
   sendDrive(throttle: number, turn: number, speedLevel: number, active: boolean): void;
   sendAction(action: ControllerAction): void;
   disconnect(): void;
@@ -165,7 +177,8 @@ function isPhonePacket(data: unknown): data is PhonePacket {
     obj.kind === 'join' ||
     obj.kind === 'profile' ||
     obj.kind === 'drive' ||
-    obj.kind === 'action'
+    obj.kind === 'action' ||
+    obj.kind === 'ready'
   );
 }
 
@@ -184,6 +197,7 @@ export function createArenaWirelessHost(callbacks: {
   roomCode?: string;
   initialMode: GameMode;
   initialTeamNames: { home: string; away: string };
+  initialMatchPhase?: MatchPhase;
   onStatus: (status: WirelessHostStatus) => void;
   onProfileChange: (profile: PlayerProfile) => void;
   onDrive: (packet: ControllerDrivePacket) => void;
@@ -193,6 +207,7 @@ export function createArenaWirelessHost(callbacks: {
   const peerId = `${PEER_PREFIX}${roomCode}`;
 
   let currentMode: GameMode = callbacks.initialMode;
+  let currentMatchPhase: MatchPhase = callbacks.initialMatchPhase ?? 'READY';
   let teamNames = { ...callbacks.initialTeamNames };
   let profiles: Record<PlayerSlot, PlayerProfile> = defaultProfilesForMode(currentMode);
 
@@ -204,6 +219,14 @@ export function createArenaWirelessHost(callbacks: {
     p4: null,
     p5: null,
     p6: null,
+  };
+  const slotReady: Record<PlayerSlot, boolean> = {
+    p1: false,
+    p2: false,
+    p3: false,
+    p4: false,
+    p5: false,
+    p6: false,
   };
   const slotLastSeen: Record<PlayerSlot, number> = {
     p1: 0,
@@ -221,9 +244,11 @@ export function createArenaWirelessHost(callbacks: {
   const buildLobbySnapshot = (): LobbySnapshot => {
     const slots = {} as Record<PlayerSlot, LobbySlotInfo>;
     for (const s of ALL_SLOTS) {
+      const connected = Boolean(slotConns[s] && slotConns[s]?.open);
       slots[s] = {
         slot: s,
-        connected: Boolean(slotConns[s] && slotConns[s]?.open),
+        connected,
+        ready: connected && slotReady[s],
         playerName: profiles[s].playerName,
         bodyColor: profiles[s].bodyColor,
         armColor: profiles[s].armColor,
@@ -231,6 +256,7 @@ export function createArenaWirelessHost(callbacks: {
     }
     return {
       mode: currentMode,
+      matchPhase: currentMatchPhase,
       teamNames: { ...teamNames },
       slots,
     };
@@ -252,16 +278,25 @@ export function createArenaWirelessHost(callbacks: {
 
   const emitStatus = () => {
     if (destroyed) return;
+    const connectedSlots: Record<PlayerSlot, boolean> = {
+      p1: Boolean(slotConns.p1 && slotConns.p1.open),
+      p2: Boolean(slotConns.p2 && slotConns.p2.open),
+      p3: Boolean(slotConns.p3 && slotConns.p3.open),
+      p4: Boolean(slotConns.p4 && slotConns.p4.open),
+      p5: Boolean(slotConns.p5 && slotConns.p5.open),
+      p6: Boolean(slotConns.p6 && slotConns.p6.open),
+    };
     callbacks.onStatus({
       roomCode,
       hostReady,
-      connectedSlots: {
-        p1: Boolean(slotConns.p1 && slotConns.p1.open),
-        p2: Boolean(slotConns.p2 && slotConns.p2.open),
-        p3: Boolean(slotConns.p3 && slotConns.p3.open),
-        p4: Boolean(slotConns.p4 && slotConns.p4.open),
-        p5: Boolean(slotConns.p5 && slotConns.p5.open),
-        p6: Boolean(slotConns.p6 && slotConns.p6.open),
+      connectedSlots,
+      readySlots: {
+        p1: connectedSlots.p1 && slotReady.p1,
+        p2: connectedSlots.p2 && slotReady.p2,
+        p3: connectedSlots.p3 && slotReady.p3,
+        p4: connectedSlots.p4 && slotReady.p4,
+        p5: connectedSlots.p5 && slotReady.p5,
+        p6: connectedSlots.p6 && slotReady.p6,
       },
       profiles: { ...profiles },
       error: errorMsg,
@@ -271,6 +306,7 @@ export function createArenaWirelessHost(callbacks: {
 
   const clearSlot = (slot: PlayerSlot) => {
     slotConns[slot] = null;
+    slotReady[slot] = false;
     slotLastSeen[slot] = 0;
     callbacks.onDrive({
       kind: 'drive',
@@ -378,6 +414,7 @@ export function createArenaWirelessHost(callbacks: {
       }
       lockedSlot = requested;
       slotConns[requested] = conn;
+      slotReady[requested] = false;
       slotLastSeen[requested] = Date.now();
       profiles[requested] = {
         slot: requested,
@@ -433,6 +470,12 @@ export function createArenaWirelessHost(callbacks: {
         return;
       }
 
+      if (raw.kind === 'ready') {
+        slotReady[lockedSlot] = Boolean(raw.ready);
+        emitStatus();
+        return;
+      }
+
       if (raw.kind === 'drive') {
         callbacks.onDrive(raw);
       } else if (raw.kind === 'action') {
@@ -455,17 +498,25 @@ export function createArenaWirelessHost(callbacks: {
 
   return {
     roomCode,
-    updateLobbyMeta(mode, nextTeamNames) {
+    updateLobbyMeta(mode, nextTeamNames, matchPhase) {
       const modeChanged = mode !== currentMode;
       currentMode = mode;
       teamNames = { ...nextTeamNames };
+      if (matchPhase !== undefined) {
+        currentMatchPhase = matchPhase;
+      }
       if (modeChanged) {
         profiles = defaultProfilesForMode(mode);
+        for (const s of ALL_SLOTS) slotReady[s] = false;
       }
       emitStatus();
     },
     updateHostProfile(profile) {
       profiles[profile.slot] = { ...profile };
+      emitStatus();
+    },
+    resetReadyStates() {
+      for (const s of ALL_SLOTS) slotReady[s] = false;
       emitStatus();
     },
     disconnectSlot(slot: PlayerSlot) {
@@ -642,6 +693,15 @@ export function connectPhoneController(options: {
           bodyColor: profile.bodyColor,
           armColor: profile.armColor,
         } satisfies ControllerProfilePacket);
+      }
+    },
+    setReady(ready) {
+      if (conn && conn.open && joinedSlot) {
+        conn.send({
+          kind: 'ready',
+          slot: joinedSlot,
+          ready,
+        } satisfies ControllerReadyPacket);
       }
     },
     sendDrive(throttle, turn, speedLevel, active) {
