@@ -810,7 +810,10 @@ function stepBallPhysics(
   ball.z += ball.vz * dt;
 
   const r = ball.radius;
-  const wallRes = clampCircleToOvalArena(ball, r, BALL_WALL_RESTITUTION, true);
+  // When a robot is actively pressing the ball into the wall, use 0 restitution (no bounce/rattle)
+  const pressedByRobot = contacts.some((c) => c.team !== 'wall');
+  const wallRestitution = pressedByRobot ? 0 : BALL_WALL_RESTITUTION;
+  const wallRes = clampCircleToOvalArena(ball, r, wallRestitution, true);
   if (wallRes.hitWall) {
     contacts.push({ nx: wallRes.nx, nz: wallRes.nz, source: 'wall', team: 'wall' });
   }
@@ -841,7 +844,7 @@ function stepBallPhysics(
     [ARENA_DIM.pitchHalfX, ARENA_DIM.goalHalfZ],
   ];
   for (const [px, pz] of posts) {
-    const postHit = resolveCircleBallCollision(px, pz, 0.045, 0, 0, ball, 0.72);
+    const postHit = resolveCircleBallCollision(px, pz, 0.045, 0, 0, ball, wallRestitution);
     if (postHit.hit) {
       contacts.push({ nx: postHit.nx, nz: postHit.nz, source: 'wall', team: 'wall' });
     }
