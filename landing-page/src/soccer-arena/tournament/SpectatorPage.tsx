@@ -45,6 +45,7 @@ export function SpectatorPage() {
   const [cameraMode, setCameraMode] = useState<CameraMode>('overhead');
   const [followTarget, setFollowTarget] = useState<PlayerSlot | 'all'>('all');
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [switchModalOpen, setSwitchModalOpen] = useState(false);
   const [frameHud, setFrameHud] = useState<SpectatorStateSnapshot | null>(null);
 
   const canvasHostRef = useRef<HTMLDivElement>(null);
@@ -183,6 +184,9 @@ export function SpectatorPage() {
       setStatusMsg('Enter a 4-letter Room Code');
       return;
     }
+    setRoomInput(code);
+    setSwitchModalOpen(false);
+    latestFrameRef.current = null;
     clientRef.current?.disconnect();
     clientRef.current = connectSpectatorClient({
       roomCode: code,
@@ -250,24 +254,53 @@ export function SpectatorPage() {
     <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] flex-col bg-[#060d19] text-slate-100">
       {/* Watch-Only Spectator Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/90 px-3 py-2 backdrop-blur-md">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/20 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-sky-300">
             <Eye className="h-3.5 w-3.5" />
-            SPECTATOR · WATCH ONLY
+            SPECTATOR
           </span>
-          {frameHud?.roomLabel && (
-            <span className="font-display text-sm font-bold text-white">{frameHud.roomLabel}</span>
+
+          {/* 1-Click Room Switcher Pills (Switch between any active Tournament Room!) */}
+          {frameHud?.availableRooms && frameHud.availableRooms.length > 1 ? (
+            <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-700/80 bg-slate-900 p-0.5 font-mono text-[10px]">
+              {frameHud.availableRooms.map((rm) => {
+                const isCurrent = rm.roomCode === frameHud.roomCode;
+                return (
+                  <button
+                    key={rm.roomCode}
+                    type="button"
+                    onClick={() => {
+                      if (!isCurrent) handleConnect(rm.roomCode);
+                    }}
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 font-bold whitespace-nowrap transition-colors ${
+                      isCurrent
+                        ? 'bg-emerald-500 text-slate-950 shadow'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <span>{rm.label}</span>
+                    <span className="opacity-75">
+                      ({rm.scoreHome}-{rm.scoreAway})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            frameHud?.roomLabel && (
+              <span className="font-display text-sm font-bold text-white">{frameHud.roomLabel}</span>
+            )
           )}
-          <span
-            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
-              connState === 'connected'
-                ? 'bg-emerald-500/20 text-emerald-300'
-                : 'bg-amber-500/20 text-amber-300'
-            }`}
+
+          <button
+            type="button"
+            onClick={() => setSwitchModalOpen(true)}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-[10px] font-bold text-slate-200 hover:border-sky-400 hover:text-sky-300"
+            title="Switch Room by Code"
           >
-            {connState === 'connected' ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-            {connState === 'connected' ? `LIVE · ${roomInput}` : connState.toUpperCase()}
-          </span>
+            {connState === 'connected' ? <Wifi className="h-3 w-3 text-emerald-400" /> : <WifiOff className="h-3 w-3 text-amber-400" />}
+            {connState === 'connected' ? `ROOM ${roomInput} · Switch` : connState.toUpperCase()}
+          </button>
         </div>
 
         {/* Camera Mode & Fullscreen Controls (Spectator ONLY) */}
@@ -408,15 +441,15 @@ export function SpectatorPage() {
           </div>
         )}
 
-        {/* Room Code Join / Reconnect Overlay when not connected */}
-        {connState !== 'connected' && (
+        {/* Room Code Join / Switch Room Overlay */}
+        {(connState !== 'connected' || switchModalOpen) && (
           <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm">
             <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border border-slate-700 bg-slate-900 p-6 text-center shadow-2xl">
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-400">
                 <Eye className="h-6 w-6" />
               </div>
               <h1 className="font-display text-lg font-extrabold text-white">
-                Spectate Live Match
+                {switchModalOpen ? 'Switch Spectator Room' : 'Spectate Live Match'}
               </h1>
               <p className="font-mono text-xs text-slate-400">{statusMsg}</p>
               <div className="flex w-full items-center gap-2">
@@ -437,6 +470,15 @@ export function SpectatorPage() {
                   Watch
                 </button>
               </div>
+              {switchModalOpen && connState === 'connected' && (
+                <button
+                  type="button"
+                  onClick={() => setSwitchModalOpen(false)}
+                  className="cursor-pointer font-mono text-xs text-slate-400 hover:text-white"
+                >
+                  Cancel
+                </button>
+              )}
             </div>
           </div>
         )}

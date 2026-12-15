@@ -88,9 +88,21 @@ export type PhonePacket =
   | ControllerPingPacket
   | SpectatorSubscribePacket;
 
+export interface SpectatorRoomDirectoryItem {
+  roomId: number;
+  label: string;
+  roomCode: string;
+  teamHome: string;
+  teamAway: string;
+  scoreHome: number;
+  scoreAway: number;
+  phase: MatchPhase;
+}
+
 export interface SpectatorStateSnapshot {
   roomCode: string;
   roomLabel?: string;
+  availableRooms?: SpectatorRoomDirectoryItem[];
   mode: GameMode;
   phase: MatchPhase;
   scoreHome: number;

@@ -44,6 +44,7 @@ import {
   buildSpectatorUrl,
   createArenaWirelessHost,
   type ArenaWirelessHost,
+  type SpectatorRoomDirectoryItem,
   type SpectatorStateSnapshot,
   type WirelessHostStatus,
 } from '../wirelessLink';
@@ -150,11 +151,15 @@ function modeShortLabel(mode: GameMode): string {
   return mode === '3v3-cpu' ? '3v3' : '1v1';
 }
 
-function buildSnapshot(rt: RoomRuntime): SpectatorStateSnapshot {
+function buildSnapshot(
+  rt: RoomRuntime,
+  availableRooms?: SpectatorRoomDirectoryItem[],
+): SpectatorStateSnapshot {
   const s = rt.match;
   return {
     roomCode: rt.host.roomCode,
     roomLabel: rt.label,
+    availableRooms,
     mode: s.mode,
     phase: s.phase,
     scoreHome: s.scoreHome,
@@ -613,15 +618,35 @@ export function TournamentHubPage() {
     let lastTime = performance.now();
     let hudTimer = 0;
 
-    const tick = (now: number) => {
-      rafId = window.requestAnimationFrame(tick);
-      if (document.hidden) {
-        lastTime = now;
-        return;
+    const buildRoomDirectory = (): SpectatorRoomDirectoryItem[] => {
+      const list: SpectatorRoomDirectoryItem[] = [];
+      for (const m of bracketRef.current) {
+        if (m.roomId === null) continue;
+        const rt = roomsRef.current.get(m.roomId);
+        if (!rt) continue;
+        // Include Round-1 rooms + any active Waiting Stage room that has at least 1 advancing team
+        if (rt.isWaitingStage && rt.teamNames.home === 'TBD' && rt.teamNames.away === 'TBD') {
+          continue;
+        }
+        list.push({
+          roomId: rt.roomId,
+          label: rt.label,
+          roomCode: rt.host.roomCode,
+          teamHome: rt.teamNames.home,
+          teamAway: rt.teamNames.away,
+          scoreHome: rt.match.scoreHome,
+          scoreAway: rt.match.scoreAway,
+          phase: rt.match.phase,
+        });
       }
+      return list;
+    };
 
-      const dt = Math.min((now - lastTime) / 1000, 0.05);
+    const stepAllRooms = (now: number, render3D: boolean) => {
+      const dt = Math.min(Math.max((now - lastTime) / 1000, 0.001), 0.05);
       lastTime = now;
+
+      let directoryCache: SpectatorRoomDirectoryItem[] | null = null;
 
       for (const rt of roomsRef.current.values()) {
         const remoteInputs: Partial<Record<PlayerSlot, DriveInput>> = {};
@@ -667,15 +692,18 @@ export function TournamentHubPage() {
           handleMatchComplete(rt.roomId, rt.match.scoreHome, rt.match.scoreAway);
         }
 
-        if (rt.host.getSpectatorCount() > 0 && now - rt.lastBroadcastAt >= 40) {
+        if (rt.host.getSpectatorCount() > 0 && now - rt.lastBroadcastAt >= 36) {
           rt.lastBroadcastAt = now;
-          rt.host.broadcastSpectatorFrame(buildSnapshot(rt));
+          if (!directoryCache) directoryCache = buildRoomDirectory();
+          rt.host.broadcastSpectatorFrame(buildSnapshot(rt, directoryCache));
         }
       }
 
-      const spot = roomsRef.current.get(spotlightRoomRef.current);
-      if (spot) {
-        scene.syncState(spot.match, dt);
+      if (render3D) {
+        const spot = roomsRef.current.get(spotlightRoomRef.current);
+        if (spot) {
+          scene.syncState(spot.match, dt);
+        }
       }
 
       hudTimer += dt;
@@ -713,9 +741,36 @@ export function TournamentHubPage() {
       }
     };
 
+    const tick = (now: number) => {
+      rafId = window.requestAnimationFrame(tick);
+      if (document.hidden) return;
+      stepAllRooms(now, true);
+    };
+
+    // Unthrottled inline Web Worker ticker so all rooms keep running & streaming at ~30fps
+    // EVEN when the Management tab is in the background (e.g. while viewing Spectator in another tab!)
+    let bgWorker: Worker | null = null;
+    let bgWorkerUrl: string | null = null;
+    try {
+      const blob = new Blob(['setInterval(() => postMessage(0), 33);'], {
+        type: 'application/javascript',
+      });
+      bgWorkerUrl = URL.createObjectURL(blob);
+      bgWorker = new Worker(bgWorkerUrl);
+      bgWorker.onmessage = () => {
+        if (document.hidden) {
+          stepAllRooms(performance.now(), false);
+        }
+      };
+    } catch {
+      // Fallback if Worker blocked
+    }
+
     rafId = window.requestAnimationFrame(tick);
     return () => {
       window.cancelAnimationFrame(rafId);
+      bgWorker?.terminate();
+      if (bgWorkerUrl) URL.revokeObjectURL(bgWorkerUrl);
       ro.disconnect();
       scene.dispose();
       sceneRef.current = null;
