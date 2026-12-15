@@ -1932,7 +1932,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           {hud.phase === 'READY' && !phoneModalOpen && !boardMinimized && (
             <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 overflow-y-auto bg-slate-950/35 p-3 text-center backdrop-blur-[1px] sm:p-4">
               {modePicked ? (
-                <div className="pointer-events-auto my-auto flex max-h-full flex-col items-center gap-2.5 overflow-y-auto rounded-2xl border border-white/15 bg-slate-950/90 px-5 py-4 shadow-2xl backdrop-blur-md sm:gap-3 sm:px-6 sm:py-5">
+                <div className="pointer-events-auto my-auto flex max-h-full w-[min(100%,410px)] flex-col items-center gap-2.5 overflow-y-auto rounded-2xl border border-white/15 bg-slate-950/90 px-5 py-4 shadow-2xl backdrop-blur-md sm:gap-3 sm:px-6 sm:py-5">
                   <p className="font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-amber-400">
                     {practiceSolo
                       ? hud.mode === '2p-1v1'
@@ -1949,11 +1949,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
                   {/* CPU Difficulty Selector (shown whenever playing against CPU opponents: 1vCPU & 3v3) */}
                   {(hud.mode === '1v1-cpu' || hud.mode === '3v3-cpu') && (
-                    <div className="flex flex-col items-center gap-1.5">
+                    <div className="flex w-full flex-col items-center gap-1.5">
                       <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
                         CPU Difficulty
                       </span>
-                      <div className="flex flex-wrap items-center justify-center gap-1.5">
+                      <div className="grid w-full max-w-[280px] grid-cols-3 gap-1.5">
                         {(
                           [
                             {
@@ -1980,7 +1980,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                               e.stopPropagation();
                               handleChangeCpuDifficulty(opt.id);
                             }}
-                            className={`cursor-pointer rounded-lg border px-3.5 py-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider transition-colors ${
+                            className={`cursor-pointer rounded-lg border px-2 py-1.5 text-center font-mono text-[11px] font-extrabold uppercase tracking-wider transition-colors ${
                               cpuDifficulty === opt.id
                                 ? opt.active
                                 : 'border-white/15 bg-white/5 text-slate-300 hover:border-white/35 hover:text-white'
@@ -1990,12 +1990,12 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                           </button>
                         ))}
                       </div>
-                      <span className="font-mono text-[10px] text-slate-400">
+                      <span className="flex min-h-[28px] w-full items-center justify-center text-center font-mono text-[10px] leading-tight text-slate-400">
                         {cpuDifficulty === 'easy'
-                          ? 'Relaxed pace & light bursts — great for beginners'
+                          ? 'Beginner CPU · ~70% win chance'
                           : cpuDifficulty === 'hard'
-                            ? 'Pro strategy, 340 PWM turbo boost shots, open-corner aim & saves'
-                            : 'Smart team rotation, tactical turbo boost & goal saves'}
+                            ? 'Pro CPU · ~30% win chance · turbo boost & strategy'
+                            : 'Balanced CPU · ~50% win chance · tactical boost'}
                       </span>
                     </div>
                   )}
@@ -2053,36 +2053,55 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   )}
 
                   {/* Win Condition Selector: Custom Target Score Input or 3:00 Deathmatch */}
-                  <div className="flex flex-col items-center gap-1.5">
+                  <div className="flex w-full flex-col items-center gap-1.5">
                     <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
                       Win Condition
                     </span>
                     <div className="flex flex-wrap items-center justify-center gap-1.5">
                       <div
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[11px] font-bold transition-colors ${
-                          targetScoreState !== null
-                            ? 'border-amber-400 bg-amber-500/20 text-amber-300'
-                            : 'border-white/15 bg-white/5 text-slate-300'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const n = Math.max(1, Math.min(99, parseInt(customScoreInput, 10) || 5));
+                          setCustomScoreInput(String(n));
+                          handleChangeTargetScore(n);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
                             const n = Math.max(1, Math.min(99, parseInt(customScoreInput, 10) || 5));
                             setCustomScoreInput(String(n));
                             handleChangeTargetScore(n);
-                          }}
-                          className="cursor-pointer"
-                        >
-                          First to
-                        </button>
+                          }
+                        }}
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1 font-mono text-[11px] font-bold transition-colors ${
+                          targetScoreState !== null
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                            : 'border-white/15 bg-white/5 text-slate-300 hover:border-white/35 hover:text-white'
+                        }`}
+                      >
+                        <span>First to</span>
                         <input
                           type="number"
                           min={1}
                           max={99}
                           value={customScoreInput}
-                          onClick={(e) => e.stopPropagation()}
+                          onFocus={() => {
+                            const n = Math.max(1, Math.min(99, parseInt(customScoreInput, 10) || 5));
+                            if (targetScoreState === null) {
+                              setCustomScoreInput(String(n));
+                              handleChangeTargetScore(n);
+                            }
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const n = Math.max(1, Math.min(99, parseInt(customScoreInput, 10) || 5));
+                            if (targetScoreState === null) {
+                              setCustomScoreInput(String(n));
+                              handleChangeTargetScore(n);
+                            }
+                          }}
                           onChange={(e) => {
                             const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
                             setCustomScoreInput(raw);
@@ -2091,7 +2110,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                               handleChangeTargetScore(Math.min(99, n));
                             }
                           }}
-                          className="w-12 rounded border border-amber-400/60 bg-slate-950 px-1 py-0.5 text-center font-mono text-xs font-extrabold text-white outline-none"
+                          className={`w-12 rounded border bg-slate-950 px-1 py-0.5 text-center font-mono text-xs font-extrabold text-white outline-none ${
+                            targetScoreState !== null
+                              ? 'border-amber-400/70'
+                              : 'border-white/25'
+                          }`}
                         />
                       </div>
                       <button

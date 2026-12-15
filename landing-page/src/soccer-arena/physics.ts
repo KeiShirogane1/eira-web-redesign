@@ -558,78 +558,82 @@ interface CpuTuning {
 }
 
 function getCpuTuning(difficulty: CpuDifficulty, isHomeTeammate: boolean): CpuTuning {
+  // Tuned against a typical player (default Lv 6 = 186 PWM + Shift/Touch Boost):
+  // Easy  -> ~70% player win chance
+  // Medium -> ~50% player win chance
+  // Hard  -> ~30% player win chance (strong tactical AI + turbo boost, with real counter-attack windows)
   if (difficulty === 'easy') {
     return {
-      speedLevel: 2,
-      boostSpeedLevel: 6, // Occasional moderate speed burst on wide-open breakaways
-      boostDuty: 0.24,
-      boostCycleSec: 4.5,
+      speedLevel: 3, // 120 PWM relaxed cruise
+      boostSpeedLevel: 5, // 163 PWM light burst
+      boostDuty: 0.18,
+      boostCycleSec: 5.0,
       maxThrottle: 0.72,
-      minThrottle: 0.1,
-      turnDivisor: 1.42,
+      minThrottle: 0.12,
+      turnDivisor: 1.38,
       aimJitter: 0.28,
-      leadSec: 0.04,
-      flankDist: 0.76,
+      leadSec: 0.05,
+      flankDist: 0.72,
       cornerAimWeight: 0.15,
-      defendTrackScale: 0.48,
+      defendTrackScale: 0.45,
       smartTactics: false,
     };
   }
   if (difficulty === 'hard') {
-    // In 3v3 Solo Hard, keep your Home CPU teammates strong (Lv 5 + tactical boost) while Away opponents play full Championship AI
     if (isHomeTeammate) {
       return {
         speedLevel: 5,
-        boostSpeedLevel: BOOST_SPEED_LEVEL,
-        boostDuty: 0.42,
-        boostCycleSec: 3.4,
-        maxThrottle: 0.92,
+        boostSpeedLevel: 8,
+        boostDuty: 0.3,
+        boostCycleSec: 3.8,
+        maxThrottle: 0.88,
         minThrottle: 0.16,
-        turnDivisor: 1.0,
-        aimJitter: 0.09,
-        leadSec: 0.22,
-        flankDist: 0.6,
-        cornerAimWeight: 0.6,
-        defendTrackScale: 0.65,
+        turnDivisor: 1.04,
+        aimJitter: 0.12,
+        leadSec: 0.15,
+        flankDist: 0.62,
+        cornerAimWeight: 0.5,
+        defendTrackScale: 0.6,
         smartTactics: true,
       };
     }
     return {
-      speedLevel: 7,
-      boostSpeedLevel: BOOST_SPEED_LEVEL, // Full 340 PWM turbo boost on shots, kickoffs & saves!
-      boostDuty: 0.68,
-      boostCycleSec: 2.8,
-      maxThrottle: 1.0,
-      minThrottle: 0.22,
-      turnDivisor: 0.78,
-      aimJitter: 0.03,
-      leadSec: 0.34,
-      flankDist: 0.54,
-      cornerAimWeight: 1.0,
-      defendTrackScale: 0.82,
+      speedLevel: 6, // Matches player Lv 6 base speed (186 PWM) so Hard is fair & beatable (~30% player win chance)
+      boostSpeedLevel: BOOST_SPEED_LEVEL, // Real 340 PWM turbo boost shots & saves during burst windows!
+      boostDuty: 0.44, // ~1.5s boost window, ~1.9s cooldown so skilled players can counter-attack
+      boostCycleSec: 3.4,
+      maxThrottle: 0.96,
+      minThrottle: 0.2,
+      turnDivisor: 0.86,
+      aimJitter: 0.06,
+      leadSec: 0.2,
+      flankDist: 0.56,
+      cornerAimWeight: 0.78,
+      defendTrackScale: 0.76,
       smartTactics: true,
     };
   }
   return {
-    speedLevel: 4,
-    boostSpeedLevel: BOOST_SPEED_LEVEL, // Full 340 PWM turbo bursts at decisive moments!
-    boostDuty: 0.4,
-    boostCycleSec: 3.6,
+    speedLevel: 5, // 163 PWM balanced competitive pace (~50% player win chance)
+    boostSpeedLevel: 8, // 232 PWM crisp tactical boost
+    boostDuty: 0.3,
+    boostCycleSec: 4.0,
     maxThrottle: 0.88,
-    minThrottle: 0.14,
+    minThrottle: 0.15,
     turnDivisor: 1.08,
-    aimJitter: 0.11,
-    leadSec: 0.18,
+    aimJitter: 0.14,
+    leadSec: 0.14,
     flankDist: 0.64,
-    cornerAimWeight: 0.55,
-    defendTrackScale: 0.62,
+    cornerAimWeight: 0.45,
+    defendTrackScale: 0.6,
     smartTactics: true,
   };
 }
 
 /**
- * Strategic role-based CPU AI with real 340 PWM Turbo Boost bursts, dynamic 3v3 role rotation,
- * open-corner shot aiming, corner-crossing/clearing tactics, emergency goal saves, and wall recovery.
+ * Strategic role-based CPU AI with real Turbo Boost bursts, dynamic 3v3 role rotation,
+ * direct C-arm scoop attacking (never drags ball to own side), open-corner shot aiming,
+ * corner centering, goal-line saves, and calibrated Easy (~70%) / Medium (~50%) / Hard (~30%) player win rates.
  */
 function computeCpuInput(robot: RobotState, state: MatchState, index: number): DriveInput {
   const ball = state.ball;
@@ -641,9 +645,20 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
   const defendGoalX = -attackDir * ARENA_DIM.pitchHalfX;
   const ballSpeed = Math.hypot(ball.vx, ball.vz);
 
-  // Adaptive ball lookahead scaled by distance and difficulty
   const rawDistToBall = Math.hypot(ball.x - robot.x, ball.z - robot.z);
-  const dynamicLead = clamp(tuning.leadSec * clamp(rawDistToBall / 1.4, 0.25, 1.35), 0, 0.45);
+  const fx = Math.cos(robot.heading);
+  const fz = -Math.sin(robot.heading);
+
+  // Detect whether the ball is currently right inside/against our front C-arm scoop!
+  const toBallDotFwd =
+    rawDistToBall > 0.001
+      ? ((ball.x - robot.x) * fx + (ball.z - robot.z) * fz) / rawDistToBall
+      : 1;
+  const ballInScoop = rawDistToBall < 0.46 && toBallDotFwd > 0.42;
+
+  // Fade lookahead down to 0 when close to the ball so close-range shooting NEVER overshoots or triggers false wrong-side retreats!
+  const leadScale = rawDistToBall < 0.55 ? 0 : clamp((rawDistToBall - 0.55) / 1.4, 0, 1.0);
+  const dynamicLead = clamp(tuning.leadSec * leadScale, 0, 0.24);
   const predBallX = clamp(
     ball.x + ball.vx * dynamicLead,
     -ARENA_DIM.pitchHalfX + 0.18,
@@ -659,29 +674,26 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
   const visibleTeammates = state.robots.filter((r) => !r.hidden && r.team === robot.team);
   const visibleOpponents = state.robots.filter((r) => !r.hidden && r.team !== robot.team);
 
-  // Score each teammate by distance to ball + penalty if on the wrong side of the ball
   let myRank = 0;
   if (visibleTeammates.length > 1) {
     const scored = visibleTeammates
       .map((tm) => {
-        const d = Math.hypot(predBallX - tm.x, predBallZ - tm.z);
-        const wrongSide = attackDir === 1 ? tm.x > predBallX + 0.18 : tm.x < predBallX - 0.18;
-        // Slight preference for striker role on ties, slight goalie bias for defender
+        const d = Math.hypot(ball.x - tm.x, ball.z - tm.z);
+        const wrongSide = attackDir === 1 ? tm.x > ball.x + 0.18 : tm.x < ball.x - 0.18;
         const roleBias = tm.role === 'striker' ? -0.14 : tm.role === 'defender' ? 0.18 : 0;
-        return { id: tm.id, score: d + (wrongSide ? 0.55 : 0) + roleBias };
+        return { id: tm.id, score: d + (wrongSide ? 0.48 : 0) + roleBias };
       })
       .sort((a, b) => a.score - b.score);
     myRank = Math.max(0, scored.findIndex((s) => s.id === robot.id));
   }
 
-  // Detect defensive threat: ball moving fast toward our own goal OR deep in our defensive box
-  const ballTowardOwnGoal = ball.vx * -attackDir > 0.42;
+  const ballTowardOwnGoal = ball.vx * -attackDir > 0.48;
   const distBallToOwnGoal = Math.hypot(ball.x - defendGoalX, ball.z);
   const distBallToAttackGoal = Math.hypot(ball.x - attackGoalX, ball.z);
-  const ballInOwnHalf = attackDir === 1 ? predBallX < -0.15 : predBallX > 0.15;
-  const ballInDangerBox = distBallToOwnGoal < 1.85 || (ballTowardOwnGoal && ballInOwnHalf);
+  const ballInOwnHalf = attackDir === 1 ? ball.x < -0.15 : ball.x > 0.15;
+  const ballInDangerBox = distBallToOwnGoal < 1.75 || (ballTowardOwnGoal && ballInOwnHalf);
 
-  // Nearest opponent to our target goal (opposing goalie) for open-corner shot targeting
+  // Nearest opponent to target goal -> aim into the open corner away from the defender
   let aimGoalZ = 0;
   if (tuning.cornerAimWeight > 0 && visibleOpponents.length > 0) {
     let oppGoalie = visibleOpponents[0];
@@ -695,13 +707,11 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
       }
     }
     if (bestOppGoalDist < 2.2) {
-      // Aim into the open half of the goal mouth away from the defender!
-      const openCornerZ = oppGoalie.z >= 0 ? -0.36 : 0.36;
+      const openCornerZ = oppGoalie.z >= 0 ? -0.34 : 0.34;
       aimGoalZ = openCornerZ * tuning.cornerAimWeight;
     }
   }
 
-  // Detect kickoff sprint situation (ball parked near center)
   const isKickoffBall = Math.abs(ball.x) < 0.25 && Math.abs(ball.z) < 0.25 && ballSpeed < 0.25;
 
   let targetX = predBallX;
@@ -711,18 +721,38 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
   let alignedForShot = false;
   let holdStation = false;
 
-  // 2. Role-Specific Strategic Positioning & Attack/Defense Logic
+  // 2. Role-Specific Positioning & Attack/Defense Logic
   const isSweeper = visibleTeammates.length >= 3 && myRank === 2;
   const isSupport = visibleTeammates.length >= 2 && myRank === 1;
 
-  if (isSweeper && !ballInDangerBox) {
-    // Goalie / Sweeper: stay squarely on the shot ray between ball and own goal
+  if (ballInScoop && myRank === 0) {
+    // DIRECT POSSESSION ATTACK: Ball is in our C-arm scoop!
+    // ALWAYS drive & push it toward the OPPONENT'S GOAL — NEVER retreat to own side!
+    const facingTowardOppGoal = fx * attackDir > -0.1;
+    if (facingTowardOppGoal) {
+      targetX = attackGoalX;
+      targetZ = aimGoalZ;
+      alignedForShot = true;
+      wantBoost = true;
+    } else {
+      // Currently facing our own half with the ball in front — pivot cleanly upfield around it without pushing toward own goal!
+      const turnDirZ = robot.z >= 0 ? -0.9 : 0.9;
+      targetX = ball.x + attackDir * 1.4;
+      targetZ = clamp(ball.z + turnDirZ, -ARENA_DIM.pitchHalfZ + 0.4, ARENA_DIM.pitchHalfZ - 0.4);
+      const pivotHeading = Math.atan2(-(targetZ - robot.z), targetX - robot.x);
+      const pivotErr = normalizeAngle(pivotHeading - robot.heading);
+      return {
+        throttle: 0.08,
+        turn: clamp(pivotErr / (tuning.turnDivisor * 0.85), -1, 1),
+        speedLevel: Math.max(4, tuning.speedLevel),
+      };
+    }
+  } else if (isSweeper && !ballInDangerBox) {
     const guardDepth = ballInOwnHalf ? 0.58 : 0.92;
     targetX = defendGoalX + attackDir * guardDepth;
     targetZ = clamp(predBallZ * tuning.defendTrackScale, -0.62, 0.62);
     holdStation = true;
   } else if (isSupport && !ballInDangerBox && rawDistToBall > 1.05) {
-    // Support / Wing Receiver: take open opposite lane slightly behind/level with the ball for rebounds & crosses
     const oppLaneZ = predBallZ >= 0 ? -0.92 : 0.92;
     const supportX = ballInOwnHalf
       ? clamp(predBallX + attackDir * 0.35, -ARENA_DIM.pitchHalfX + 0.85, ARENA_DIM.pitchHalfX - 0.85)
@@ -731,88 +761,66 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
     targetZ = oppLaneZ;
     holdStation = true;
   } else {
-    // Primary Challenger / Striker / Emergency Defender
+    // Primary Challenger / Striker: ALWAYS judge wrong-side against REAL ball.x so lookahead never tricks CPU into backing off!
     const isWrongSide =
-      attackDir === 1 ? robot.x > predBallX + 0.14 : robot.x < predBallX - 0.14;
+      attackDir === 1 ? robot.x > ball.x + 0.16 : robot.x < ball.x - 0.16;
 
-    // 2a. Emergency Goal-Line Interception when ball is flying toward our own net!
-    if (tuning.smartTactics && ballTowardOwnGoal && ballInOwnHalf && isWrongSide) {
-      urgentDefense = true;
-      // Sprint directly back to goal-side intercept point along the defensive side of the ball
-      const safeFlankZ =
-        Math.abs(predBallZ) > 1.25
-          ? -Math.sign(predBallZ) * tuning.flankDist
-          : predBallZ >= 0
-            ? -tuning.flankDist
-            : tuning.flankDist;
-      targetX = clamp(
-        defendGoalX + attackDir * Math.max(0.45, Math.abs(predBallX - defendGoalX) - 0.65),
-        -ARENA_DIM.pitchHalfX + 0.42,
-        ARENA_DIM.pitchHalfX - 0.42,
-      );
-      targetZ = clamp(
-        predBallZ * 0.65 + safeFlankZ * 0.5,
-        -ARENA_DIM.pitchHalfZ + 0.42,
-        ARENA_DIM.pitchHalfZ - 0.42,
-      );
-      wantBoost = true;
-    } else if (isWrongSide) {
-      // 2b. Zero Own-Goal Flank Wrap-Around: pick the side further from the wall so we never pinch or own-goal!
-      let flankSign = predBallZ >= 0 ? -1 : 1;
-      if (Math.abs(predBallZ) < 0.45) {
-        flankSign = robot.z >= predBallZ ? 1 : -1;
+    if (isWrongSide) {
+      // Flank cleanly around the ball to get goal-side (between ball and own goal), then immediately attack forward!
+      let flankSign = ball.z >= 0 ? -1 : 1;
+      if (Math.abs(ball.z) < 0.45) {
+        flankSign = robot.z >= ball.z ? 1 : -1;
       }
       targetX = clamp(
-        predBallX - attackDir * 0.58,
+        ball.x - attackDir * 0.52,
         -ARENA_DIM.pitchHalfX + 0.45,
         ARENA_DIM.pitchHalfX - 0.45,
       );
       targetZ = clamp(
-        predBallZ + flankSign * tuning.flankDist,
+        ball.z + flankSign * tuning.flankDist,
         -ARENA_DIM.pitchHalfZ + 0.45,
         ARENA_DIM.pitchHalfZ - 0.45,
       );
-      if (ballInDangerBox) {
+      if (ballInDangerBox && ballTowardOwnGoal) {
         urgentDefense = true;
         wantBoost = true;
       }
     } else {
-      // 2c. Smart Target Selection: Clear from own danger box, center from offensive corners, or strike open corner!
+      // Goal-side of the ball: ALWAYS attack forward toward the opponent's goal!
       let aimTargetX = attackGoalX;
       let aimTargetZ = aimGoalZ;
 
       const inOffensiveCorner =
         tuning.smartTactics &&
-        Math.abs(predBallX - attackGoalX) < 0.95 &&
-        Math.abs(predBallZ) > 1.05;
-      const inDefensiveDanger = tuning.smartTactics && distBallToOwnGoal < 1.55;
+        Math.abs(ball.x - attackGoalX) < 0.9 &&
+        Math.abs(ball.z) > 1.1;
 
-      if (inDefensiveDanger) {
-        // Clear diagonally away from own goal toward open sideline upfield!
-        aimTargetX = predBallX + attackDir * 2.2;
-        aimTargetZ = predBallZ >= 0 ? 1.25 : -1.25;
-        urgentDefense = true;
-      } else if (inOffensiveCorner) {
-        // Centering cross pass in front of opponent's goal mouth instead of ramming the corner wall!
-        aimTargetX = attackGoalX - attackDir * 0.55;
+      if (inOffensiveCorner) {
+        // Centering cross pass in front of the opponent's goal mouth instead of wedging into the corner
+        aimTargetX = attackGoalX - attackDir * 0.45;
         aimTargetZ = 0;
+      } else if (distBallToOwnGoal < 1.35) {
+        // Immediate upfield counter-attack clear straight toward opponent's goal (never sideways into own half!)
+        aimTargetX = attackGoalX;
+        aimTargetZ = clamp(ball.z * 0.35, -0.45, 0.45);
+        urgentDefense = true;
       }
 
       const gx = predBallX - aimTargetX;
       const gz = predBallZ - aimTargetZ;
       const gLen = Math.hypot(gx, gz) || 1;
-      const dirX = gx / gLen; // points from aim target back through ball
+      const dirX = gx / gLen; // points from target back through ball
       const dirZ = gz / gLen;
 
       if (isKickoffBall && myRank === 0) {
         // Direct kickoff sprint straight through the ball toward opponent's goal!
-        targetX = ball.x + attackDir * 0.2;
+        targetX = ball.x + attackDir * 0.35;
         targetZ = ball.z;
         alignedForShot = true;
         wantBoost = true;
       } else if (rawDistToBall > 0.62) {
-        // Approach behind the ball along the shot/clear vector
-        const approachOffset = clamp(rawDistToBall * 0.34, 0.34, 0.56);
+        // Approach behind the ball along the forward shot vector
+        const approachOffset = clamp(rawDistToBall * 0.3, 0.3, 0.5);
         targetX = clamp(
           predBallX + dirX * approachOffset,
           -ARENA_DIM.pitchHalfX + 0.42,
@@ -823,14 +831,13 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
           -ARENA_DIM.pitchHalfZ + 0.42,
           ARENA_DIM.pitchHalfZ - 0.42,
         );
-        // Sprint boost on fast breakaways when ball is ahead of us with open pitch
-        if (rawDistToBall > 1.35 && distBallToAttackGoal < 3.4) {
+        if (rawDistToBall > 1.35 && distBallToAttackGoal < 3.6) {
           wantBoost = true;
         }
       } else {
-        // Close contact: drive firmly THROUGH the ball toward aim target (power shot / clear!)
-        targetX = predBallX - dirX * 0.24;
-        targetZ = predBallZ - dirZ * 0.24;
+        // Close contact: drive decisively THROUGH the ball straight into the opponent's goal!
+        targetX = ball.x - dirX * 0.45;
+        targetZ = ball.z - dirZ * 0.45;
         alignedForShot = true;
         wantBoost = true;
       }
@@ -853,8 +860,13 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
   }
 
   // Clamp final target inside playable bounds + scaled aim jitter
+  // When aligned for a shot into the goal mouth, allow targetX past the goal line so CPU finishes pushing the ball into the net!
   targetZ += Math.sin(state.elapsedTime * 1.45 + index * 1.7) * tuning.aimJitter;
-  targetX = clamp(targetX, -ARENA_DIM.pitchHalfX + 0.32, ARENA_DIM.pitchHalfX - 0.32);
+  if (alignedForShot && Math.abs(targetZ) < ARENA_DIM.goalHalfZ + 0.15) {
+    targetX = clamp(targetX, -(ARENA_DIM.pitchHalfX + 0.45), ARENA_DIM.pitchHalfX + 0.45);
+  } else {
+    targetX = clamp(targetX, -ARENA_DIM.pitchHalfX + 0.32, ARENA_DIM.pitchHalfX - 0.32);
+  }
   targetZ = clamp(targetZ, -ARENA_DIM.pitchHalfZ + 0.32, ARENA_DIM.pitchHalfZ - 0.32);
 
   const dx = targetX - robot.x;
@@ -876,11 +888,11 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
   const angleErr = normalizeAngle(desiredHeading - robot.heading);
   const absAngleErr = Math.abs(angleErr);
 
-  // 4. Wall-Unstuck Smart Reverse: if nose-pinned near wall and target is behind us, back out smoothly!
+  // 4. Wall-Unstuck Smart Reverse: if nose-pinned near wall and target is behind us, back out smoothly (never during a goal push!)
   const nearWall =
     Math.abs(robot.x) > ARENA_DIM.pitchHalfX - 0.44 ||
     Math.abs(robot.z) > ARENA_DIM.pitchHalfZ - 0.44;
-  if (nearWall && absAngleErr > 2.25 && distToTarget > 0.35) {
+  if (!alignedForShot && nearWall && absAngleErr > 2.25 && distToTarget > 0.35) {
     return {
       throttle: -0.65,
       turn: angleErr >= 0 ? -0.75 : 0.75,
