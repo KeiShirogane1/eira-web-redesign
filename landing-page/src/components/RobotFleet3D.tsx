@@ -47,12 +47,12 @@ const FLEET_ROBOTS: RobotFleetItem[] = [
     glb: 'robots/e-mazebot-v1.glb',
   },
   {
-    id: 'pickplace',
+    id: 'archery',
     code: '04',
-    name: 'E-Pick-and-Place V1',
-    category: 'Mobile Manipulator',
-    specs: '4-DOF SG90 Arm + Gear Gripper · Uno R3 + L298N + HC-05 · Center Swivel Caster',
-    glb: 'robots/e-pick-and-place-v1.glb',
+    name: 'E-Archery V1',
+    category: 'Autonomous Archery',
+    specs: 'Recurve Bow Launcher · MG996R Elevation Servo · HC-SR04 Ultrasonic · ESP32 + 2×18650 Pack',
+    glb: 'robots/e-archery-v1.glb',
   },
   {
     id: 'linebot',
