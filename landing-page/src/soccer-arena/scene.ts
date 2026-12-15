@@ -578,17 +578,23 @@ function buildArenaBoard(): { board: THREE.Group; leftGoal: GoalVisual; rightGoa
 }
 
 /** Procedural Erobot V1.5 SoccerBot fallback (front scoop faces +X) */
+const ROBOT_COLOR_HEX: Record<RobotColor, number> = {
+  orange: 0xf05a1a,
+  blue: 0x2563eb,
+  red: 0xef4444,
+  green: 0x22c55e,
+  yellow: 0xeab308,
+  purple: 0xa855f7,
+};
+
 function buildProceduralRobot(color: RobotColor, armColor: RobotColor): RobotVisual {
   const root = new THREE.Group();
   const modelSlot = new THREE.Group();
   root.add(modelSlot);
 
-  const primaryColor =
-    color === 'orange' ? 0xf05a1a : color === 'blue' ? 0x2563eb : 0xef4444;
-  const armHex =
-    armColor === 'orange' ? 0xf05a1a : armColor === 'blue' ? 0x2563eb : 0xef4444;
-  const accentColor =
-    armColor === 'orange' ? 0xfbbf24 : armColor === 'blue' ? 0x38bdf8 : 0xfca5a5;
+  const primaryColor = ROBOT_COLOR_HEX[color] ?? 0xf05a1a;
+  const armHex = ROBOT_COLOR_HEX[armColor] ?? 0xf05a1a;
+  const accentColor = armHex;
 
   // Soft ground contact shadow disc (0-cost alternative to expensive per-mesh shadow maps)
   const shadowDisc = new THREE.Mesh(
@@ -742,23 +748,19 @@ function prepareGlbRobot(
       obj.receiveShadow = false;
 
       const targetColor = isArmNode(obj) ? armColor : bodyColor;
-      if ((targetColor === 'blue' || targetColor === 'red') && obj.material) {
+      if (obj.material) {
         const tintMaterial = (mat: THREE.Material): THREE.Material => {
-          const cacheKey = `${targetColor}:${mat.uuid}`;
+          // Only recolor the 3D-printed PLA body/arm material; keep PCB, motors, tires, switches & gold pins authentic!
+          const isPlaMat = /erovoutika_orange_pla/i.test(mat.name);
+          if (!isPlaMat) return mat;
+
+          const cacheKey = `pla:${targetColor}:${mat.uuid}`;
           const cached = sharedTintCache.get(cacheKey);
           if (cached) return cached;
 
           const clonedMat = mat.clone();
           if (clonedMat instanceof THREE.MeshStandardMaterial) {
-            const hsl = { h: 0, s: 0, l: 0 };
-            clonedMat.color.getHSL(hsl);
-            if (hsl.s > 0.35 && (hsl.h < 0.18 || hsl.h > 0.92)) {
-              if (targetColor === 'blue') {
-                clonedMat.color.setHSL(0.58, Math.min(0.85, hsl.s), Math.max(0.38, hsl.l * 0.95));
-              } else {
-                clonedMat.color.setHSL(0.99, Math.min(0.92, hsl.s + 0.08), Math.max(0.36, hsl.l * 0.85));
-              }
-            }
+            clonedMat.color.setHex(ROBOT_COLOR_HEX[targetColor] ?? 0xf05a1a);
           }
           sharedTintCache.set(cacheKey, clonedMat);
           return clonedMat;
@@ -861,6 +863,16 @@ export function createSoccerArenaScene(
   const desiredCamP2Pos = new THREE.Vector3();
   const desiredCamP2Target = new THREE.Vector3();
   let smoothChaseYawP2 = Math.PI;
+
+  // 6-screen Chase camera pool for 3v3 (3 columns x 2 rows)
+  const sixCams = Array.from({ length: 6 }, (_, idx) => ({
+    cam: new THREE.PerspectiveCamera(46, 1.4, 0.1, 40),
+    pos: new THREE.Vector3(idx < 3 ? -2.2 : 2.2, 1.1, 0),
+    target: new THREE.Vector3(0, 0.15, 0),
+    desiredPos: new THREE.Vector3(),
+    desiredTarget: new THREE.Vector3(),
+    yaw: idx < 3 ? 0 : Math.PI,
+  }));
 
   camera.position.copy(camPos);
   camera.lookAt(camTarget);
@@ -1145,6 +1157,12 @@ export function createSoccerArenaScene(
 
       const fullW = Math.max(container.clientWidth, 260);
       const fullH = Math.max(container.clientHeight, 220);
+      const isSixScreenChase =
+        cameraMode === 'chase' &&
+        state.mode === '3v3-cpu' &&
+        state.phase !== 'READY' &&
+        state.phase !== 'MODE_SELECT' &&
+        state.robots.length >= 6;
       const isSplitScreen =
         cameraMode === 'chase' &&
         state.mode === '2p-1v1' &&
@@ -1152,7 +1170,46 @@ export function createSoccerArenaScene(
         state.phase !== 'MODE_SELECT' &&
         state.robots.length >= 2;
 
-      if (isSplitScreen) {
+      if (isSixScreenChase) {
+        const clampedDt = Math.min(dt, 0.05);
+        const yawAlpha = 1 - Math.exp(-9.5 * clampedDt);
+        const posAlpha = 1 - Math.exp(-12.0 * clampedDt);
+        const cols = 3;
+        const rows = 2;
+        const cellW = Math.floor(fullW / cols);
+        const cellH = Math.floor(fullH / rows);
+
+        renderer.setScissorTest(true);
+        for (let i = 0; i < 6; i++) {
+          const robot = state.robots[i];
+          const sc = sixCams[i];
+          const col = i % cols;
+          const row = Math.floor(i / cols); // 0 = top row (P1-P3), 1 = bottom row (P4-P6)
+          const vx = col * cellW;
+          const vw = col === cols - 1 ? fullW - vx : cellW;
+          // WebGL y=0 is bottom, so row 0 sits at top (y = fullH - cellH)
+          const vy = row === 0 ? fullH - cellH : 0;
+          const vh = row === 0 ? cellH : fullH - cellH;
+
+          sc.yaw = normalizeAngle(sc.yaw + normalizeAngle(robot.heading - sc.yaw) * yawAlpha);
+          const fx = Math.cos(sc.yaw);
+          const fz = -Math.sin(sc.yaw);
+          sc.desiredPos.set(robot.x - fx * 1.55, 1.0, robot.z - fz * 1.55);
+          sc.desiredTarget.set(robot.x + fx * 0.85, 0.15, robot.z + fz * 0.85);
+          sc.pos.lerp(sc.desiredPos, posAlpha);
+          sc.target.lerp(sc.desiredTarget, posAlpha);
+
+          sc.cam.aspect = vw / Math.max(vh, 1);
+          sc.cam.updateProjectionMatrix();
+          sc.cam.position.copy(sc.pos);
+          sc.cam.lookAt(sc.target);
+
+          renderer.setViewport(vx, vy, vw, vh);
+          renderer.setScissor(vx, vy, vw, vh);
+          renderer.render(scene, sc.cam);
+        }
+        renderer.setScissorTest(false);
+      } else if (isSplitScreen) {
         const halfW = Math.floor(fullW / 2);
         const rightW = fullW - halfW;
 

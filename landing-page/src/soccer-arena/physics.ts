@@ -30,6 +30,7 @@ export const ARENA_DIM: ArenaDimensions = {
 /** Speed level (0-9) -> Arduino PWM (0-255), matching Erobot V1.5 firmware presets */
 export const SPEED_PWM_TABLE = [0, 75, 98, 120, 142, 163, 186, 209, 232, 255] as const;
 export const DEFAULT_SPEED_LEVEL = 6;
+export const MATCH_DURATION_SECONDS = 180; // 3-minute match timer
 
 const PHYSICS_SUBSTEPS = 4;
 
@@ -189,6 +190,7 @@ export function createInitialMatchState(
     deadlockCount: null,
     deadlockAnchorX: 0,
     deadlockAnchorZ: 0,
+    matchTimeRemaining: MATCH_DURATION_SECONDS,
     elapsedTime: 0,
     robots: createRobotsForMode(mode),
     ball: createBall(),
@@ -227,6 +229,7 @@ export function setMatchMode(state: MatchState, mode: GameMode): void {
   state.deadlockCount = null;
   state.deadlockAnchorX = 0;
   state.deadlockAnchorZ = 0;
+  state.matchTimeRemaining = MATCH_DURATION_SECONDS;
   state.robots = createRobotsForMode(mode);
   state.ball.x = 0;
   state.ball.z = 0;
@@ -260,16 +263,30 @@ export function resetPositionsForKickoff(state: MatchState): void {
   state.deadlockAnchorZ = 0;
 }
 
-/** Full match restart: 0:0 score and kickoff positions in the current mode */
+/** Full match restart: 0:0 score, 3:00 timer, and kickoff positions in the current mode */
 export function resetFullMatch(state: MatchState): void {
   state.scoreHome = 0;
   state.scoreAway = 0;
   state.lastScorer = null;
   state.goalBannerTimer = 0;
+  state.matchTimeRemaining = MATCH_DURATION_SECONDS;
   resetPositionsForKickoff(state);
-  if (state.phase === 'GOAL_CELEBRATION') {
+  if (state.phase === 'GOAL_CELEBRATION' || state.phase === 'GAME_OVER') {
     state.phase = 'PLAYING';
   }
+}
+
+/** Customize a robot's body and arm colors live by player slot */
+export function setRobotColors(
+  state: MatchState,
+  slot: PlayerSlot,
+  bodyColor: RobotColor,
+  armColor: RobotColor,
+): void {
+  const robot = state.robots.find((r) => r.slot === slot);
+  if (!robot) return;
+  robot.color = bodyColor;
+  robot.armColor = armColor;
 }
 
 /**
@@ -865,7 +882,12 @@ export function stepMatchPhysics(
   state.telemetry.speedLevel = clamp(Math.round(player1Input.speedLevel), 0, 9);
   state.telemetry.speedPwm = speedPwm;
 
-  if (state.phase === 'READY' || state.phase === 'MODE_SELECT' || state.phase === 'PAUSED') {
+  if (
+    state.phase === 'READY' ||
+    state.phase === 'MODE_SELECT' ||
+    state.phase === 'PAUSED' ||
+    state.phase === 'GAME_OVER'
+  ) {
     state.telemetry.pwmLeft = 0;
     state.telemetry.pwmRight = 0;
     state.telemetry.ballSpeed = Math.hypot(state.ball.vx, state.ball.vz);
@@ -903,6 +925,28 @@ export function stepMatchPhysics(
   }
 
   state.elapsedTime += dt;
+  state.matchTimeRemaining = Math.max(0, state.matchTimeRemaining - dt);
+  if (state.matchTimeRemaining <= 0) {
+    state.matchTimeRemaining = 0;
+    state.deadlockCount = null;
+    state.dualTouchElapsed = 0;
+    state.idleCountdown = null;
+    state.idleElapsed = 0;
+    state.ball.vx = 0;
+    state.ball.vz = 0;
+    for (const r of state.robots) {
+      r.vx = 0;
+      r.vz = 0;
+      r.omega = 0;
+      r.pwmLeft = 0;
+      r.pwmRight = 0;
+    }
+    state.telemetry.pwmLeft = 0;
+    state.telemetry.pwmRight = 0;
+    state.telemetry.ballSpeed = 0;
+    state.phase = 'GAME_OVER';
+    return;
+  }
 
   // Compute wheel PWM for each robot once per frame
   const pwms = state.robots.map((robot, idx) => {

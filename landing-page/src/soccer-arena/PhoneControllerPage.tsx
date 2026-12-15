@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
-  Camera,
   Lock,
   Maximize2,
   Minimize2,
@@ -37,10 +36,22 @@ const COLOR_HEX: Record<RobotColor, string> = {
   orange: '#F05A1A',
   blue: '#38BDF8',
   red: '#EF4444',
+  green: '#22C55E',
+  yellow: '#EAB308',
+  purple: '#A855F7',
 };
 
 function parseColorParam(raw: string | null, fallback: RobotColor): RobotColor {
-  if (raw === 'orange' || raw === 'blue' || raw === 'red') return raw;
+  if (
+    raw === 'orange' ||
+    raw === 'blue' ||
+    raw === 'red' ||
+    raw === 'green' ||
+    raw === 'yellow' ||
+    raw === 'purple'
+  ) {
+    return raw;
+  }
   return fallback;
 }
 
@@ -518,19 +529,10 @@ export function PhoneControllerPage() {
 
             <button
               type="button"
-              onClick={() => sendAction('camera')}
-              className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-sky-400/40 bg-sky-500/15 py-2 font-mono text-[10px] font-bold text-sky-300 active:scale-95"
-            >
-              <Camera className="h-4 w-4" />
-              VIEW CAM
-            </button>
-
-            <button
-              type="button"
               onClick={() => sendAction('kickoff')}
-              className="col-span-2 flex items-center justify-center gap-1.5 rounded-xl border border-slate-600 bg-slate-800/80 py-1.5 font-mono text-[10px] font-bold text-slate-200 active:scale-95"
+              className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-slate-600 bg-slate-800/80 py-2 font-mono text-[10px] font-bold text-slate-200 active:scale-95"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RotateCcw className="h-4 w-4" />
               KICKOFF
             </button>
           </div>

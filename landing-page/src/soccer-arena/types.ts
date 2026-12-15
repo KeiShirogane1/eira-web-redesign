@@ -1,6 +1,6 @@
 export type TeamSide = 'home' | 'away';
 
-export type RobotColor = 'orange' | 'blue' | 'red';
+export type RobotColor = 'orange' | 'blue' | 'red' | 'green' | 'yellow' | 'purple';
 
 export type PlayerSlot = 'p1' | 'p2' | 'p3' | 'p4' | 'p5' | 'p6';
 
@@ -16,7 +16,8 @@ export type MatchPhase =
   | 'COUNTDOWN'
   | 'PLAYING'
   | 'PAUSED'
-  | 'GOAL_CELEBRATION';
+  | 'GOAL_CELEBRATION'
+  | 'GAME_OVER';
 
 export type CameraMode = 'overhead' | 'chase';
 
@@ -98,6 +99,8 @@ export interface MatchState {
   /** Anchor position where current deadlock check started (to distinguish moving vs stalled ball) */
   deadlockAnchorX: number;
   deadlockAnchorZ: number;
+  /** Match countdown timer in seconds (starts at 180 = 3:00, ends in GAME_OVER at 0) */
+  matchTimeRemaining: number;
   elapsedTime: number;
   robots: RobotState[];
   ball: BallState;

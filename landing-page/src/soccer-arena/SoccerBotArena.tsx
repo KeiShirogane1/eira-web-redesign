@@ -30,8 +30,10 @@ import {
 import {
   createInitialMatchState,
   DEFAULT_SPEED_LEVEL,
+  MATCH_DURATION_SECONDS,
   resetFullMatch,
   setMatchMode,
+  setRobotColors,
   speedLevelToPwm,
   startKickoffCountdown,
   stepMatchPhysics,
@@ -59,11 +61,23 @@ interface SlotDescriptor {
   arm: RobotColor;
 }
 
+const COLOR_OPTIONS: RobotColor[] = ['orange', 'blue', 'red', 'green', 'yellow', 'purple'];
+
 const COLOR_DOT: Record<RobotColor, string> = {
   orange: '#F05A1A',
   blue: '#38BDF8',
   red: '#EF4444',
+  green: '#22C55E',
+  yellow: '#EAB308',
+  purple: '#A855F7',
 };
+
+function formatMatchClock(seconds: number): string {
+  const s = Math.max(0, Math.ceil(seconds));
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
 
 function getSlotsForMode(mode: GameMode): SlotDescriptor[] {
   if (mode === '1v1-cpu') {
@@ -90,6 +104,7 @@ interface HudSnapshot {
   phase: MatchPhase;
   scoreHome: number;
   scoreAway: number;
+  matchTimeRemaining: number;
   lastScorer: TeamSide | null;
   countdownLabel: '3' | '2' | '1' | 'START!' | null;
   deadlockCount: 1 | 2 | 3 | null;
@@ -135,6 +150,9 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const [activeQrSlot, setActiveQrSlot] = useState<SlotDescriptor | null>(null);
   const [activeQrDataUrl, setActiveQrDataUrl] = useState<string>('');
   const [copiedSlot, setCopiedSlot] = useState<PlayerSlot | null>(null);
+  const [customColors, setCustomColors] = useState<
+    Partial<Record<PlayerSlot, { body: RobotColor; arm: RobotColor }>>
+  >({});
 
   const matchRef = useRef(createInitialMatchState('1v1-cpu', DEFAULT_SPEED_LEVEL));
   const sceneRef = useRef<SoccerArenaSceneController | null>(null);
@@ -170,6 +188,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     phase: 'READY',
     scoreHome: 0,
     scoreAway: 0,
+    matchTimeRemaining: MATCH_DURATION_SECONDS,
     lastScorer: null,
     countdownLabel: null,
     deadlockCount: null,
@@ -183,6 +202,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     const s = matchRef.current;
     setHud((prev) => {
       const nextIdle = s.idleCountdown !== null ? Number(s.idleCountdown.toFixed(1)) : null;
+      const nextClock = Math.ceil(s.matchTimeRemaining);
       let nextCountdown: '3' | '2' | '1' | 'START!' | null = null;
       if (s.phase === 'COUNTDOWN') {
         const n = Math.ceil(s.countdownTimer);
@@ -196,6 +216,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         prev.phase === s.phase &&
         prev.scoreHome === s.scoreHome &&
         prev.scoreAway === s.scoreAway &&
+        prev.matchTimeRemaining === nextClock &&
         prev.lastScorer === s.lastScorer &&
         prev.countdownLabel === nextCountdown &&
         prev.deadlockCount === s.deadlockCount &&
@@ -211,6 +232,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         phase: s.phase,
         scoreHome: s.scoreHome,
         scoreAway: s.scoreAway,
+        matchTimeRemaining: nextClock,
         lastScorer: s.lastScorer,
         countdownLabel: nextCountdown,
         deadlockCount: s.deadlockCount,
@@ -453,6 +475,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
 
   const handleSelectMode = useCallback(
     (mode: GameMode) => {
+      setCustomColors({});
       const s = matchRef.current;
       setMatchMode(s, mode);
       startKickoffCountdown(s);
@@ -675,9 +698,8 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         }
       },
       onAction: (pkt) => {
-        if (pkt.action === 'camera') {
-          setCameraMode((m) => (m === 'overhead' ? 'chase' : 'overhead'));
-        } else if (pkt.action === 'pause') {
+        // Camera mode (Overhead/Chase) can ONLY be changed from the laptop/website, never from phone controller
+        if (pkt.action === 'pause') {
           handleTogglePlay();
         } else if (pkt.action === 'kickoff') {
           handleKickoff();
@@ -687,6 +709,33 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     phoneHostRef.current = host;
     return host;
   }, [handleKickoff, handleTogglePlay]);
+
+  const getEffectiveSlot = useCallback(
+    (desc: SlotDescriptor): SlotDescriptor => {
+      const ov = customColors[desc.slot];
+      if (!ov) return desc;
+      return { ...desc, body: ov.body, arm: ov.arm };
+    },
+    [customColors],
+  );
+
+  const handleCustomizeColor = useCallback(
+    (desc: SlotDescriptor, part: 'body' | 'arm', nextColor: RobotColor) => {
+      const current = customColors[desc.slot] ?? { body: desc.body, arm: desc.arm };
+      const updated = part === 'body' ? { ...current, body: nextColor } : { ...current, arm: nextColor };
+      setCustomColors((prev) => ({ ...prev, [desc.slot]: updated }));
+      setRobotColors(matchRef.current, desc.slot, updated.body, updated.arm);
+    },
+    [customColors],
+  );
+
+  const handleStartGameFromHub = useCallback(() => {
+    setActiveQrSlot(null);
+    setPhoneModalOpen(false);
+    resetFullMatch(matchRef.current);
+    startKickoffCountdown(matchRef.current);
+    syncHudFromState();
+  }, [syncHudFromState]);
 
   const handleOpenPhoneHub = useCallback(() => {
     setPhoneModalOpen(true);
@@ -1015,6 +1064,19 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                   </span>
                 </>
               )}
+
+              {/* 3-Minute Match Clock */}
+              <span
+                className={`ml-1 inline-flex shrink-0 items-center rounded-lg border px-2 py-1 font-mono text-[11px] font-extrabold tracking-wider sm:text-xs ${
+                  hud.matchTimeRemaining <= 10 && hud.phase === 'PLAYING'
+                    ? 'animate-pulse border-red-500/60 bg-red-500/20 text-red-300'
+                    : hud.matchTimeRemaining <= 30 && hud.phase === 'PLAYING'
+                      ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
+                      : 'border-white/15 bg-slate-900/70 text-white'
+                }`}
+              >
+                {formatMatchClock(hud.matchTimeRemaining)}
+              </span>
             </div>
 
             {!fullscreen && (
@@ -1197,7 +1259,34 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           )}
 
           {/* Chase POV Rotation Hint */}
-          {cameraMode === 'chase' && hud.phase !== 'READY' && hud.phase !== 'MODE_SELECT' && (
+          {/* 3v3 6-Screen Chase Split-Screen Grid (3 Columns x 2 Rows) */}
+          {cameraMode === 'chase' &&
+            hud.mode === '3v3-cpu' &&
+            hud.phase !== 'READY' &&
+            hud.phase !== 'MODE_SELECT' && (
+              <div className="pointer-events-none absolute inset-0 z-10 grid grid-cols-3 grid-rows-2">
+                {getSlotsForMode('3v3-cpu').map((rawDesc) => {
+                  const desc = getEffectiveSlot(rawDesc);
+                  return (
+                    <div key={desc.slot} className="relative border border-white/25">
+                      <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-slate-950/80 px-2 py-0.5 font-mono text-[9px] font-bold text-white backdrop-blur-sm">
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: COLOR_DOT[desc.body] }}
+                        />
+                        <span
+                          className="h-2 w-2 rounded-full border border-white/60"
+                          style={{ backgroundColor: COLOR_DOT[desc.arm] }}
+                        />
+                        {desc.slot.toUpperCase()}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+          {cameraMode === 'chase' && hud.mode !== '3v3-cpu' && hud.phase !== 'READY' && hud.phase !== 'MODE_SELECT' && (
             <div
               className={`pointer-events-none absolute z-10 rounded-full border border-white/15 bg-slate-950/70 px-3 py-1 font-mono text-[10px] text-slate-200 backdrop-blur-md ${
                 hud.mode === '2p-1v1' ? 'bottom-3 left-1/2 -translate-x-1/2' : 'right-3 top-3'
@@ -1374,6 +1463,69 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             </div>
           )}
 
+          {/* Full-Time 3:00 Winner Announcement Overlay */}
+          {hud.phase === 'GAME_OVER' && (
+            <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+              <div className="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-[#F05A1A]/50 bg-slate-950/95 px-6 py-6 text-center text-white shadow-2xl">
+                <p className="font-mono text-[11px] font-bold uppercase tracking-[0.22em] text-amber-400">
+                  FULL TIME · 3:00 COMPLETE
+                </p>
+                <h3 className="font-display text-2xl font-extrabold tracking-tight sm:text-3xl">
+                  {hud.scoreHome === hud.scoreAway
+                    ? "IT'S A DRAW!"
+                    : hud.mode === '3v3-cpu'
+                      ? hud.scoreHome > hud.scoreAway
+                        ? 'BLUE TEAM WINS!'
+                        : 'ORANGE TEAM WINS!'
+                      : hud.mode === '2p-1v1'
+                        ? hud.scoreHome > hud.scoreAway
+                          ? 'PLAYER 1 ORANGE WINS!'
+                          : 'PLAYER 2 BLUE WINS!'
+                        : hud.scoreHome > hud.scoreAway
+                          ? 'YOU WIN!'
+                          : 'CPU WINS!'}
+                </h3>
+                <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/5 px-5 py-2.5 font-mono text-lg font-extrabold">
+                  <span className={hud.mode === '3v3-cpu' ? 'text-sky-400' : 'text-[#F05A1A]'}>
+                    {hud.mode === '3v3-cpu' ? 'BLUE' : hud.mode === '2p-1v1' ? 'P1' : 'YOU'}{' '}
+                    {hud.scoreHome}
+                  </span>
+                  <span className="opacity-40">:</span>
+                  <span className={hud.mode === '3v3-cpu' ? 'text-[#F05A1A]' : 'text-sky-400'}>
+                    {hud.scoreAway}{' '}
+                    {hud.mode === '3v3-cpu' ? 'ORANGE' : hud.mode === '2p-1v1' ? 'P2' : 'CPU'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400">
+                  Want to play another 3-minute match or return to the main menu?
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleStartOver();
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#F05A1A] px-5 py-2.5 font-display text-sm font-bold text-white shadow-lg transition-transform hover:scale-[1.03] active:scale-[0.98]"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    Restart
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenModeSelect();
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-5 py-2.5 font-display text-sm font-semibold text-white transition-colors hover:bg-white/20"
+                  >
+                    Main Menu
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* 1 - 2 - 3 Stuck-Ball Countdown (Between Cars or Corner -> Pops to Center Line) */}
           {hud.deadlockCount !== null && hud.phase === 'PLAYING' && (
             <div className="pointer-events-none absolute inset-x-0 top-4 z-20 flex justify-center px-4">
@@ -1493,7 +1645,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                     </div>
                   </div>
                 ) : (
-                  /* Per-Player Slot Cards for Current Mode */
+                  /* Per-Player Slot Cards for Current Mode with Body & Arm Color Pickers */
                   <div
                     className={`mt-4 grid gap-2.5 ${
                       hud.mode === '1v1-cpu'
@@ -1501,69 +1653,98 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                         : 'grid-cols-1 sm:grid-cols-2'
                     }`}
                   >
-                    {getSlotsForMode(hud.mode).map((desc) => {
+                    {getSlotsForMode(hud.mode).map((rawDesc) => {
+                      const desc = getEffectiveSlot(rawDesc);
                       const isConnected = Boolean(phoneHostStatus?.connectedSlots[desc.slot]);
                       return (
                         <div
                           key={desc.slot}
-                          className={`flex items-center justify-between gap-3 rounded-xl border p-3 ${
+                          className={`flex flex-col gap-2.5 rounded-xl border p-3 ${
                             isConnected
                               ? 'border-emerald-500/50 bg-emerald-500/10'
                               : 'border-slate-700/80 bg-slate-950/70'
                           }`}
                         >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="font-display text-sm font-bold text-white">
-                                {desc.label}
-                              </span>
-                              <span className="font-mono text-[10px] text-slate-400">
-                                {desc.teamLabel}
-                              </span>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-display text-sm font-bold text-white">
+                                  {desc.label}
+                                </span>
+                                <span className="font-mono text-[10px] text-slate-400">
+                                  {desc.teamLabel}
+                                </span>
+                              </div>
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[10px] uppercase text-slate-300">
-                              <span className="inline-flex items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5">
-                                <span
-                                  className="h-2 w-2 rounded-full"
-                                  style={{ backgroundColor: COLOR_DOT[desc.body] }}
-                                />
-                                {desc.body} body
-                              </span>
-                              <span className="inline-flex items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5">
-                                <span
-                                  className="h-2 w-2 rounded-full"
-                                  style={{ backgroundColor: COLOR_DOT[desc.arm] }}
-                                />
-                                {desc.arm} arm
-                              </span>
-                            </div>
-                          </div>
 
-                          {isConnected ? (
-                            <div className="flex shrink-0 flex-col items-end gap-1">
-                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
-                                <Lock className="h-2.5 w-2.5" />
-                                LOCKED (1/1)
-                              </span>
+                            {isConnected ? (
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                                  <Lock className="h-2.5 w-2.5" />
+                                  1/1
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => phoneHostRef.current?.disconnectSlot(desc.slot)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-red-400/40 bg-red-500/15 px-2 py-1 font-mono text-[10px] font-semibold text-red-300 hover:bg-red-500/25"
+                                >
+                                  <Unplug className="h-3 w-3" />
+                                  Kick
+                                </button>
+                              </div>
+                            ) : (
                               <button
                                 type="button"
-                                onClick={() => phoneHostRef.current?.disconnectSlot(desc.slot)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-red-400/40 bg-red-500/15 px-2.5 py-1 font-mono text-[10px] font-semibold text-red-300 hover:bg-red-500/25"
+                                onClick={() => handleShowSlotQr(desc)}
+                                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#F05A1A] px-3 py-1.5 font-mono text-[11px] font-bold text-white shadow hover:bg-[#ff6a2b]"
                               >
-                                <Unplug className="h-3 w-3" />
-                                Disconnect
+                                <QrCode className="h-3.5 w-3.5" />
+                                Connect {desc.label}
                               </button>
+                            )}
+                          </div>
+
+                          {/* Custom Body & Arm Color Swatches */}
+                          <div className="flex flex-col gap-1.5 border-t border-slate-800/90 pt-2 font-mono text-[9px] uppercase text-slate-400">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="w-10 shrink-0">Body:</span>
+                              <div className="flex items-center gap-1.5">
+                                {COLOR_OPTIONS.map((c) => (
+                                  <button
+                                    key={`b-${c}`}
+                                    type="button"
+                                    title={`${desc.label} Body: ${c}`}
+                                    onClick={() => handleCustomizeColor(desc, 'body', c)}
+                                    style={{ backgroundColor: COLOR_DOT[c] }}
+                                    className={`h-4 w-4 cursor-pointer rounded-full transition-transform ${
+                                      desc.body === c
+                                        ? 'scale-110 ring-2 ring-white ring-offset-1 ring-offset-slate-950'
+                                        : 'opacity-55 hover:opacity-100'
+                                    }`}
+                                  />
+                                ))}
+                              </div>
                             </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleShowSlotQr(desc)}
-                              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#F05A1A] px-3 py-2 font-mono text-[11px] font-bold text-white shadow hover:bg-[#ff6a2b]"
-                            >
-                              <QrCode className="h-3.5 w-3.5" />
-                              Connect {desc.label}
-                            </button>
-                          )}
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="w-10 shrink-0">Arm:</span>
+                              <div className="flex items-center gap-1.5">
+                                {COLOR_OPTIONS.map((c) => (
+                                  <button
+                                    key={`a-${c}`}
+                                    type="button"
+                                    title={`${desc.label} Arm: ${c}`}
+                                    onClick={() => handleCustomizeColor(desc, 'arm', c)}
+                                    style={{ backgroundColor: COLOR_DOT[c] }}
+                                    className={`h-4 w-4 cursor-pointer rounded-full transition-transform ${
+                                      desc.arm === c
+                                        ? 'scale-110 ring-2 ring-white ring-offset-1 ring-offset-slate-950'
+                                        : 'opacity-55 hover:opacity-100'
+                                    }`}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+                          </div>
                         </div>
                       );
                     })}
@@ -1573,13 +1754,11 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 <div className="mt-4 flex justify-end">
                   <button
                     type="button"
-                    onClick={() => {
-                      setActiveQrSlot(null);
-                      setPhoneModalOpen(false);
-                    }}
-                    className="rounded-xl bg-slate-800 px-4 py-2 font-mono text-xs font-bold text-white hover:bg-slate-700"
+                    onClick={handleStartGameFromHub}
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 font-display text-sm font-extrabold text-slate-950 shadow-lg hover:bg-emerald-400"
                   >
-                    Done · Back to Arena
+                    <Play className="h-4 w-4" />
+                    Start Game (3:00)
                   </button>
                 </div>
               </div>
