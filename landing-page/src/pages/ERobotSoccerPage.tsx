@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { ArrowLeft, Check, Copy, Eye, Gamepad2, QrCode, Trophy, X } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Eye, Gamepad2, QrCode, Swords, Trophy, X } from 'lucide-react';
 import QRCode from 'qrcode';
 import { buildSoccerManagementUrl } from '../soccer-arena/wirelessLink';
 import { TournamentHubPage } from '../soccer-arena/tournament/TournamentHubPage';
@@ -72,13 +72,13 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               Back
             </button>
             <span className="font-display text-sm font-extrabold text-white">
-              EROVOUTIKA · E-ROBOT SOCCER
+              EROVOUTIKA · PRACTICE MATCH
             </span>
             <div className="w-16" />
           </header>
           <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
             <Suspense fallback={<div className="h-[540px] w-full animate-pulse rounded-2xl bg-slate-900" />}>
-              <SoccerBotArena darkMode />
+              <SoccerBotArena darkMode practiceSolo />
             </Suspense>
           </main>
         </div>
@@ -104,7 +104,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
           <div className="w-24" />
         </header>
 
-        <main className="mx-auto my-auto flex w-full max-w-2xl flex-col items-center gap-6 px-4 py-10 text-center">
+        <main className="mx-auto my-auto flex w-full max-w-4xl flex-col items-center gap-6 px-4 py-10 text-center">
           <div>
             <p className="font-mono text-xs font-bold uppercase tracking-[0.22em] text-[#F05A1A]">
               E-Robot Soccer Arena
@@ -113,24 +113,24 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               Choose Your Role
             </h1>
             <p className="mt-2 text-sm text-slate-400">
-              Join a live room as a <strong className="text-white">Player</strong> to control your
-              robot, or enter as a <strong className="text-white">Spectator</strong> to watch live
-              in 3D.
+              Join a live room as a <strong className="text-white">Player</strong>, watch as a{' '}
+              <strong className="text-white">Spectator</strong>, or jump straight into a solo{' '}
+              <strong className="text-white">Practice Match</strong>.
             </p>
           </div>
 
-          <div className="grid w-full grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="grid w-full grid-cols-1 gap-4 sm:grid-cols-3">
             {/* PLAYER CARD */}
             <button
               type="button"
               onClick={() => setPublicChoice('player')}
-              className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-[#F05A1A]/50 bg-slate-900/90 p-7 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-[#F05A1A] hover:bg-[#F05A1A]/10 active:scale-[0.98]"
+              className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-[#F05A1A]/50 bg-slate-900/90 p-6 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-[#F05A1A] hover:bg-[#F05A1A]/10 active:scale-[0.98]"
             >
               <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#F05A1A]/20 text-[#F05A1A] transition-transform group-hover:scale-110">
                 <Gamepad2 className="h-8 w-8" />
               </div>
               <h2 className="font-display text-2xl font-extrabold text-white">Player</h2>
-              <p className="text-xs leading-relaxed text-slate-300">
+              <p className="flex-1 text-xs leading-relaxed text-slate-300">
                 Enter Room Code, pick your Team, Robot Colors &amp; Controller (Erovoutika,
                 Joystick, or Keyboard), position your car, and tap READY.
               </p>
@@ -143,13 +143,13 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
             <button
               type="button"
               onClick={() => setPublicChoice('spectator')}
-              className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-sky-400/50 bg-slate-900/90 p-7 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-sky-400 hover:bg-sky-500/10 active:scale-[0.98]"
+              className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-sky-400/50 bg-slate-900/90 p-6 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-sky-400 hover:bg-sky-500/10 active:scale-[0.98]"
             >
               <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-sky-500/20 text-sky-400 transition-transform group-hover:scale-110">
                 <Eye className="h-8 w-8" />
               </div>
               <h2 className="font-display text-2xl font-extrabold text-white">Spectator</h2>
-              <p className="text-xs leading-relaxed text-slate-300">
+              <p className="flex-1 text-xs leading-relaxed text-slate-300">
                 Watch live 3D matches only. Switch freely between Overhead &amp; Chase POV and
                 follow any player (P1–P6) in fullscreen.
               </p>
@@ -157,15 +157,28 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                 Watch as Spectator
               </span>
             </button>
-          </div>
 
-          <button
-            type="button"
-            onClick={() => setPublicChoice('quick')}
-            className="cursor-pointer font-mono text-xs text-slate-400 underline-offset-4 hover:text-white hover:underline"
-          >
-            Or play Local Quick Practice Match (1v1 / 2P / 3v3)
-          </button>
+            {/* PRACTICE MATCH CARD (Solo: 1vCPU, 1v1, 3v3 Solo Player) */}
+            <button
+              type="button"
+              onClick={() => setPublicChoice('quick')}
+              className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-emerald-400/50 bg-slate-900/90 p-6 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-emerald-400 hover:bg-emerald-500/10 active:scale-[0.98]"
+            >
+              <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400 transition-transform group-hover:scale-110">
+                <Swords className="h-8 w-8" />
+              </div>
+              <h2 className="font-display text-2xl font-extrabold text-white">Practice Match</h2>
+              <p className="flex-1 text-xs leading-relaxed text-slate-300">
+                Play solo locally — <strong className="text-white">1vCPU</strong>,{' '}
+                <strong className="text-white">1v1</strong>, or{' '}
+                <strong className="text-white">3v3 Solo Player</strong> (You + 2 CPU teammates vs 3
+                CPU). No room code needed.
+              </p>
+              <span className="mt-2 inline-flex items-center rounded-full bg-emerald-500 px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-slate-950">
+                Play Practice
+              </span>
+            </button>
+          </div>
         </main>
       </div>
     );
