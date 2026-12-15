@@ -97,6 +97,7 @@ interface HudSnapshot {
   scoreAway: number;
   matchTimeRemaining: number;
   lastScorer: TeamSide | null;
+  goalBannerActive: boolean;
   countdownLabel: '3' | '2' | '1' | 'START!' | null;
   deadlockCount: 1 | 2 | 3 | null;
   idleCountdown: number | null;
@@ -186,6 +187,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     scoreAway: 0,
     matchTimeRemaining: MATCH_DURATION_SECONDS,
     lastScorer: null,
+    goalBannerActive: false,
     countdownLabel: null,
     deadlockCount: null,
     idleCountdown: null,
@@ -199,6 +201,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     setHud((prev) => {
       const nextIdle = s.idleCountdown !== null ? Number(s.idleCountdown.toFixed(1)) : null;
       const nextClock = Math.ceil(s.matchTimeRemaining);
+      const nextGoalBanner = s.goalBannerTimer > 0 && s.lastScorer !== null;
       let nextCountdown: '3' | '2' | '1' | 'START!' | null = null;
       if (s.phase === 'COUNTDOWN') {
         const n = Math.ceil(s.countdownTimer);
@@ -214,6 +217,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         prev.scoreAway === s.scoreAway &&
         prev.matchTimeRemaining === nextClock &&
         prev.lastScorer === s.lastScorer &&
+        prev.goalBannerActive === nextGoalBanner &&
         prev.countdownLabel === nextCountdown &&
         prev.deadlockCount === s.deadlockCount &&
         prev.idleCountdown === nextIdle &&
@@ -230,6 +234,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         scoreAway: s.scoreAway,
         matchTimeRemaining: nextClock,
         lastScorer: s.lastScorer,
+        goalBannerActive: nextGoalBanner,
         countdownLabel: nextCountdown,
         deadlockCount: s.deadlockCount,
         idleCountdown: nextIdle,
@@ -1509,9 +1514,9 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             </div>
           )}
 
-          {/* Goal Celebration Banner */}
-          {hud.phase === 'GOAL_CELEBRATION' && hud.lastScorer && (
-            <div className="pointer-events-none absolute inset-x-0 top-6 z-20 flex justify-center px-4">
+          {/* Non-blocking Goal Flash Banner (game continues immediately, ball pops on center line) */}
+          {hud.goalBannerActive && hud.lastScorer && hud.phase === 'PLAYING' && (
+            <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4 sm:top-20">
               <div
                 className={`rounded-2xl border px-6 py-3 text-center font-display text-lg font-bold tracking-wide text-white shadow-2xl backdrop-blur-md sm:text-2xl ${
                   hud.mode === '3v3-cpu'

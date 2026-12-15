@@ -46,7 +46,7 @@ const BALL_MAX_SPEED = 4.5;
 const BALL_WALL_RESTITUTION = 0.72;
 const BALL_ROBOT_RESTITUTION = 0.02; // smooth solid contact with zero micro-bounce jitter
 
-const GOAL_CELEBRATION_SECONDS = 2.2;
+const GOAL_CELEBRATION_SECONDS = 1.6; // non-blocking GOAL! flash duration while play continues
 const COUNTDOWN_SECONDS = 3.0; // 3, 2, 1 before kickoff
 const START_FLASH_SECONDS = 0.65; // brief "START!" banner after 3-2-1
 const DUAL_TOUCH_BOUNCE_SECONDS = 3.0; // 1 -> 2 -> 3 timer before stalled ball pops to center line
@@ -910,6 +910,12 @@ export function stepMatchPhysics(
   if (state.startFlashTimer > 0) {
     state.startFlashTimer = Math.max(0, state.startFlashTimer - dt);
   }
+  if (state.goalBannerTimer > 0 && state.phase === 'PLAYING') {
+    state.goalBannerTimer = Math.max(0, state.goalBannerTimer - dt);
+    if (state.goalBannerTimer === 0) {
+      state.lastScorer = null;
+    }
+  }
 
   if (state.phase === 'GOAL_CELEBRATION') {
     state.goalBannerTimer -= dt;
@@ -1091,9 +1097,8 @@ export function stepMatchPhysics(
     }
     state.lastScorer = scorer;
     state.goalBannerTimer = GOAL_CELEBRATION_SECONDS;
-    state.idleElapsed = 0;
-    state.idleCountdown = null;
-    state.phase = 'GOAL_CELEBRATION';
+    // Continuous play: no 3-2-1 pause — immediately pop ball randomly onto center halfway line (x = 0)
+    popBallToCenterLine(state);
   } else {
     const ballSpeed = Math.hypot(state.ball.vx, state.ball.vz);
     const distFromCenter = Math.hypot(state.ball.x, state.ball.z);
