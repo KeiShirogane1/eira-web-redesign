@@ -14,6 +14,9 @@ import type { LegalDocKey, ProgramItem, ProgramTab } from './data/eiraData';
 const YansheeStoryTest = lazy(() =>
   import('./pages/YansheeStoryTest').then((m) => ({ default: m.YansheeStoryTest })),
 );
+const PhoneControllerPage = lazy(() =>
+  import('./soccer-arena/PhoneControllerPage').then((m) => ({ default: m.PhoneControllerPage })),
+);
 const StraightScrollLanding = lazy(() =>
   import('./components/StraightScrollLanding').then((m) => ({ default: m.StraightScrollLanding })),
 );
@@ -44,9 +47,12 @@ const LANDING_SECTIONS = [
   { id: 'contact', label: 'Contact' },
 ] as const;
 
-function getInitialStage(): 'story' | 'landing' {
+function getInitialStage(): 'story' | 'landing' | 'controller' {
   if (typeof window === 'undefined') return 'story';
   const params = new URLSearchParams(window.location.search);
+  if (params.get('view') === 'controller') {
+    return 'controller';
+  }
   if (params.get('entered') === '1' || params.get('view') === 'landing') {
     return 'landing';
   }
@@ -65,7 +71,7 @@ export default function App() {
     typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('entered') === '1',
   );
-  const [stage, setStage] = useState<'story' | 'landing'>(() => getInitialStage());
+  const [stage, setStage] = useState<'story' | 'landing' | 'controller'>(() => getInitialStage());
   const [flashVisible, setFlashVisible] = useState<boolean>(() => enteredFromStoryRef.current);
 
   const [darkMode, setDarkMode] = useState<boolean>(true);
@@ -365,7 +371,11 @@ export default function App() {
           }`}
         />
 
-        {stage === 'story' ? (
+        {stage === 'controller' ? (
+          <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
+            <PhoneControllerPage />
+          </Suspense>
+        ) : stage === 'story' ? (
           <Suspense fallback={<div className="min-h-screen bg-[#06080d]" />}>
             <YansheeStoryTest
               darkMode={darkMode}

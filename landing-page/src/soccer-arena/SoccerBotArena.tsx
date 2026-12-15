@@ -3,6 +3,8 @@ import {
   Bluetooth,
   Bot,
   Camera,
+  Check,
+  Copy,
   Gamepad2,
   Maximize2,
   Minimize2,
@@ -10,10 +12,19 @@ import {
   Play,
   RotateCcw,
   RefreshCw,
+  Smartphone,
   Users,
   Swords,
+  X,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import { MobileJoystick, type JoystickOutput } from './MobileJoystick';
+import {
+  buildControllerUrl,
+  createArenaWirelessHost,
+  type ArenaWirelessHost,
+  type WirelessHostStatus,
+} from './wirelessLink';
 import {
   createInitialMatchState,
   DEFAULT_SPEED_LEVEL,
@@ -91,6 +102,11 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const [glbReady, setGlbReady] = useState<boolean | null>(null);
   const [btStatus, setBtStatus] = useState<BtControllerStatus>('disconnected');
   const [btHint, setBtHint] = useState<string | null>(null);
+  const [phoneModalOpen, setPhoneModalOpen] = useState(false);
+  const [phoneHostStatus, setPhoneHostStatus] = useState<WirelessHostStatus | null>(null);
+  const [qrP1, setQrP1] = useState<string>('');
+  const [qrP2, setQrP2] = useState<string>('');
+  const [copiedSlot, setCopiedSlot] = useState<'p1' | 'p2' | null>(null);
 
   const matchRef = useRef(createInitialMatchState('1v1-cpu', DEFAULT_SPEED_LEVEL));
   const sceneRef = useRef<SoccerArenaSceneController | null>(null);
@@ -98,6 +114,19 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const nativeFsEnteredRef = useRef(false);
   const joystickRef = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
   const joystickP2Ref = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
+  const phoneP1Ref = useRef<{ throttle: number; turn: number; speedLevel: number; active: boolean }>({
+    throttle: 0,
+    turn: 0,
+    speedLevel: DEFAULT_SPEED_LEVEL,
+    active: false,
+  });
+  const phoneP2Ref = useRef<{ throttle: number; turn: number; speedLevel: number; active: boolean }>({
+    throttle: 0,
+    turn: 0,
+    speedLevel: DEFAULT_SPEED_LEVEL,
+    active: false,
+  });
+  const phoneHostRef = useRef<ArenaWirelessHost | null>(null);
   const btInputRef = useRef<{ throttle: number; turn: number; active: boolean; lastByteAt: number }>({
     throttle: 0,
     turn: 0,
@@ -682,12 +711,71 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     }
   }, [btStatus, handleDisconnectBt]);
 
-  // Clean up Web Serial port on unmount
+  // Clean up Web Serial port & Wireless Phone Host on unmount
   useEffect(() => {
     return () => {
       void handleDisconnectBt();
+      phoneHostRef.current?.destroy();
+      phoneHostRef.current = null;
     };
   }, [handleDisconnectBt]);
+
+  const handleOpenPhoneHub = useCallback(() => {
+    setPhoneModalOpen(true);
+    if (phoneHostRef.current) return;
+
+    const host = createArenaWirelessHost({
+      onStatus: (status) => {
+        setPhoneHostStatus(status);
+      },
+      onDrive: (pkt) => {
+        if (pkt.slot === 'p1') {
+          phoneP1Ref.current = {
+            throttle: pkt.throttle,
+            turn: pkt.turn,
+            speedLevel: pkt.speedLevel,
+            active: pkt.active,
+          };
+          setSpeedLevel(pkt.speedLevel);
+        } else {
+          phoneP2Ref.current = {
+            throttle: pkt.throttle,
+            turn: pkt.turn,
+            speedLevel: pkt.speedLevel,
+            active: pkt.active,
+          };
+        }
+      },
+      onAction: (pkt) => {
+        if (pkt.action === 'camera') {
+          setCameraMode((m) => (m === 'overhead' ? 'chase' : 'overhead'));
+        } else if (pkt.action === 'pause') {
+          handleTogglePlay();
+        } else if (pkt.action === 'kickoff') {
+          handleKickoff();
+        }
+      },
+    });
+    phoneHostRef.current = host;
+
+    const url1 = buildControllerUrl(host.roomCode, 'p1');
+    const url2 = buildControllerUrl(host.roomCode, 'p2');
+    void QRCode.toDataURL(url1, { width: 200, margin: 1, color: { dark: '#0f172a', light: '#ffffff' } }).then(
+      setQrP1,
+    );
+    void QRCode.toDataURL(url2, { width: 200, margin: 1, color: { dark: '#0f172a', light: '#ffffff' } }).then(
+      setQrP2,
+    );
+  }, [handleKickoff, handleTogglePlay]);
+
+  const handleCopyPhoneUrl = useCallback((slot: 'p1' | 'p2') => {
+    const code = phoneHostRef.current?.roomCode;
+    if (!code) return;
+    const url = buildControllerUrl(code, slot);
+    void navigator.clipboard?.writeText(url);
+    setCopiedSlot(slot);
+    window.setTimeout(() => setCopiedSlot((c) => (c === slot ? null : c)), 1600);
+  }, []);
 
   // Main simulation & render loop (only runs while visible)
   useEffect(() => {
@@ -721,6 +809,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       if (joystickRef.current.active) {
         p1Throttle = joystickRef.current.throttle;
         p1Turn = joystickRef.current.turn;
+      }
+      if (phoneP1Ref.current.active) {
+        p1Throttle = phoneP1Ref.current.throttle;
+        p1Turn = phoneP1Ref.current.turn;
       }
 
       // Erovoutika Bluetooth SPP Controller override (real F/B/L/R/S + 0-9 serial protocol)
@@ -756,6 +848,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           p2Throttle = joystickP2Ref.current.throttle;
           p2Turn = joystickP2Ref.current.turn;
         }
+        if (phoneP2Ref.current.active) {
+          p2Throttle = phoneP2Ref.current.throttle;
+          p2Turn = phoneP2Ref.current.turn;
+        }
 
         smoothP2InputRef.current.throttle +=
           (p2Throttle - smoothP2InputRef.current.throttle) * inputAlpha;
@@ -769,7 +865,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         p2Input = {
           throttle: smoothP2InputRef.current.throttle,
           turn: smoothP2InputRef.current.turn,
-          speedLevel: speedLevelRef.current,
+          speedLevel: phoneP2Ref.current.active ? phoneP2Ref.current.speedLevel : speedLevelRef.current,
           // Overhead = screen-relative (Right/Left/Up/Down); Chase = behind-the-car (Up=forward)
           controlMode: (cameraModeRef.current === 'overhead' ? 'arcade' : 'car') as
             | 'arcade'
@@ -1065,6 +1161,27 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                handleOpenPhoneHub();
+              }}
+              title="Connect 1 or 2 Phones as Wireless Landscape Controllers (QR Code)"
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors sm:px-2.5 sm:py-1.5 sm:text-xs ${
+                phoneHostStatus && (phoneHostStatus.p1Connected || phoneHostStatus.p2Connected)
+                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
+                  : 'border-[#F05A1A]/40 bg-[#F05A1A]/10 text-[#F05A1A] hover:bg-[#F05A1A]/20'
+              }`}
+            >
+              <Smartphone className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">
+                {phoneHostStatus && (phoneHostStatus.p1Connected || phoneHostStatus.p2Connected)
+                  ? `Phone ${(phoneHostStatus.p1Connected ? 1 : 0) + (phoneHostStatus.p2Connected ? 1 : 0)}P`
+                  : 'Phone'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
                 void handleToggleBtController();
               }}
               title={
@@ -1346,6 +1463,144 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                 <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#F05A1A] font-display text-sm font-extrabold text-white">
                   {hud.deadlockCount}
                 </span>
+              </div>
+            </div>
+          )}
+
+          {/* Wireless Phone Controller QR Hub Modal (1P Orange + 2P Blue) */}
+          {phoneModalOpen && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md"
+            >
+              <div className="relative max-h-full w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5">
+                <button
+                  type="button"
+                  onClick={() => setPhoneModalOpen(false)}
+                  aria-label="Close Phone Controller Hub"
+                  className="absolute right-3 top-3 rounded-lg border border-slate-700 p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+
+                <div className="flex flex-wrap items-center gap-2 pr-8">
+                  <Smartphone className="h-5 w-5 text-[#F05A1A]" />
+                  <h3 className="font-display text-base font-bold sm:text-lg">
+                    Phone Wireless Controllers (Landscape)
+                  </h3>
+                  {phoneHostStatus && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
+                        phoneHostStatus.hostReady
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                      }`}
+                    >
+                      ROOM {phoneHostStatus.roomCode} ·{' '}
+                      {phoneHostStatus.hostReady ? 'READY' : 'CONNECTING…'}
+                    </span>
+                  )}
+                </div>
+
+                <p className="mt-1.5 text-xs text-slate-400">
+                  Scan a QR code with your phone camera to open the dedicated landscape gamepad. Connect 2 phones and pick <strong className="text-sky-300">2P 1v1</strong> to battle wirelessly!
+                </p>
+
+                {phoneHostStatus?.error && (
+                  <p className="mt-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 font-mono text-[11px] text-red-300">
+                    {phoneHostStatus.error}
+                  </p>
+                )}
+
+                <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {/* P1 Orange Phone Card */}
+                  <div className="flex flex-col items-center rounded-xl border border-[#F05A1A]/45 bg-slate-950/70 p-3">
+                    <div className="flex w-full items-center justify-between">
+                      <span className="font-mono text-xs font-bold text-[#F05A1A]">P1 · ORANGE</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
+                          phoneHostStatus?.p1Connected
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {phoneHostStatus?.p1Connected ? 'CONNECTED' : 'WAITING'}
+                      </span>
+                    </div>
+                    {qrP1 ? (
+                      <img
+                        src={qrP1}
+                        alt="Scan for Player 1 Orange Phone Controller"
+                        className="my-2.5 h-32 w-32 rounded-lg bg-white p-1.5"
+                      />
+                    ) : (
+                      <div className="my-2.5 h-32 w-32 animate-pulse rounded-lg bg-slate-800" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleCopyPhoneUrl('p1')}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#F05A1A]/40 bg-[#F05A1A]/15 py-1.5 font-mono text-[11px] font-semibold text-[#F05A1A] hover:bg-[#F05A1A]/25"
+                    >
+                      {copiedSlot === 'p1' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedSlot === 'p1' ? 'Copied P1 Link!' : 'Copy P1 Link'}
+                    </button>
+                  </div>
+
+                  {/* P2 Blue Phone Card */}
+                  <div className="flex flex-col items-center rounded-xl border border-sky-400/45 bg-slate-950/70 p-3">
+                    <div className="flex w-full items-center justify-between">
+                      <span className="font-mono text-xs font-bold text-sky-400">P2 · BLUE</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
+                          phoneHostStatus?.p2Connected
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {phoneHostStatus?.p2Connected ? 'CONNECTED' : 'WAITING'}
+                      </span>
+                    </div>
+                    {qrP2 ? (
+                      <img
+                        src={qrP2}
+                        alt="Scan for Player 2 Blue Phone Controller"
+                        className="my-2.5 h-32 w-32 rounded-lg bg-white p-1.5"
+                      />
+                    ) : (
+                      <div className="my-2.5 h-32 w-32 animate-pulse rounded-lg bg-slate-800" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleCopyPhoneUrl('p2')}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-500/15 py-1.5 font-mono text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25"
+                    >
+                      {copiedSlot === 'p2' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedSlot === 'p2' ? 'Copied P2 Link!' : 'Copy P2 Link'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-4 flex justify-end gap-2">
+                  {phoneHostStatus?.p2Connected && hud.mode !== '2p-1v1' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleSelectMode('2p-1v1');
+                        setPhoneModalOpen(false);
+                      }}
+                      className="rounded-xl bg-sky-500 px-4 py-2 font-mono text-xs font-bold text-slate-950 hover:bg-sky-400"
+                    >
+                      Start 2P 1v1 Match
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPhoneModalOpen(false)}
+                    className="rounded-xl bg-[#F05A1A] px-4 py-2 font-mono text-xs font-bold text-white hover:bg-[#ff6a2b]"
+                  >
+                    Done · Play
+                  </button>
+                </div>
               </div>
             </div>
           )}
