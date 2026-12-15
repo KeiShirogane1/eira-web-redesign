@@ -74,19 +74,10 @@ function getSlotsForMode(mode: GameMode): SlotDescriptor[] {
   if (mode === '1v1-cpu') {
     return [{ slot: 'p1', label: 'Player 1', teamLabel: 'Orange', body: 'orange', arm: 'orange' }];
   }
-  if (mode === '2p-1v1') {
-    return [
-      { slot: 'p1', label: 'Player 1', teamLabel: 'Orange', body: 'orange', arm: 'orange' },
-      { slot: 'p2', label: 'Player 2', teamLabel: 'Blue', body: 'blue', arm: 'blue' },
-    ];
-  }
+  // 2P 1v1 (up to 2 phone controllers; 3v3 is web-only)
   return [
-    { slot: 'p1', label: 'Player 1', teamLabel: 'Blue Team', body: 'blue', arm: 'orange' },
-    { slot: 'p2', label: 'Player 2', teamLabel: 'Blue Team', body: 'blue', arm: 'red' },
-    { slot: 'p3', label: 'Player 3', teamLabel: 'Blue Team', body: 'blue', arm: 'blue' },
-    { slot: 'p4', label: 'Player 4', teamLabel: 'Orange Team', body: 'orange', arm: 'orange' },
-    { slot: 'p5', label: 'Player 5', teamLabel: 'Orange Team', body: 'orange', arm: 'red' },
-    { slot: 'p6', label: 'Player 6', teamLabel: 'Orange Team', body: 'orange', arm: 'blue' },
+    { slot: 'p1', label: 'Player 1', teamLabel: 'Orange', body: 'orange', arm: 'orange' },
+    { slot: 'p2', label: 'Player 2', teamLabel: 'Blue', body: 'blue', arm: 'blue' },
   ];
 }
 
@@ -473,29 +464,21 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       setCustomColors({});
       setActiveColorWheel(null);
       setActiveQrSlot(null);
+      setPhoneModalOpen(false);
       const s = matchRef.current;
       setMatchMode(s, mode);
+      startKickoffCountdown(s);
       keysRef.current.clear();
       smoothInputRef.current = { throttle: 0, turn: 0 };
       smoothP2InputRef.current = { throttle: 0, turn: 0 };
       setArenaFocused(true);
-
-      if (mode === '3v3-cpu') {
-        // Don't auto-start 3v3 yet — let players connect controllers & customize colors first!
-        s.phase = 'READY';
-        syncHudFromState();
-        sceneRef.current?.syncState(s, 0.016);
-        setPhoneModalOpen(true);
-        return;
-      }
-
-      startKickoffCountdown(s);
       syncHudFromState();
 
       const isTouchOrNarrow =
         window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
       if (isTouchOrNarrow) {
-        // Force clean Top View on phone when starting
+        // Force clean Top View + dual/single on-screen joystick on phone when starting
+        setShowJoystick(true);
         setCameraMode('overhead');
         sceneRef.current?.setCameraMode('overhead');
         if (!fullscreen) {
@@ -1143,26 +1126,29 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
               {cameraMode === 'overhead' ? 'Overhead' : 'Chase'}
             </button>
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleOpenPhoneHub();
-              }}
-              title="Connect Phone Controllers via QR Code (1 device per player)"
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors sm:px-2.5 sm:py-1.5 sm:text-xs ${
-                phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean)
-                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
-                  : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
-              }`}
-            >
-              <Smartphone className="h-3.5 w-3.5" />
-              <span>
-                {phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean)
-                  ? `Controllers (${Object.values(phoneHostStatus.connectedSlots).filter(Boolean).length})`
-                  : 'Connect Controller'}
-              </span>
-            </button>
+            {/* Connect Phone Controller (Web 1v1 only — hidden in 3v3 and on phones) */}
+            {hud.mode !== '3v3-cpu' && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleOpenPhoneHub();
+                }}
+                title="Connect Phone Controllers via QR Code (1 device per player)"
+                className={`hidden cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors sm:px-2.5 sm:py-1.5 sm:text-xs lg:inline-flex ${
+                  phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean)
+                    ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
+                    : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
+                }`}
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>
+                  {phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean)
+                    ? `Controllers (${Object.values(phoneHostStatus.connectedSlots).filter(Boolean).length})`
+                    : 'Connect Controller'}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1331,50 +1317,22 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           {/* Start / Click-to-Drive Overlay */}
           {hud.phase === 'READY' && !phoneModalOpen && (
             <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-slate-950/30 p-4 text-center backdrop-blur-[1px]">
-              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2.5">
-                {hud.mode === '3v3-cpu' ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleStartGameFromHub();
-                      }}
-                      className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-emerald-500 px-6 py-3 font-display text-sm font-extrabold text-slate-950 shadow-xl transition-transform hover:scale-105 active:scale-95 sm:text-base"
-                    >
-                      <Play className="h-4 w-4 fill-current" />
-                      Start 3v3 Match (3:00)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleOpenPhoneHub();
-                      }}
-                      className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#F05A1A]/60 bg-slate-950/85 px-5 py-3 font-mono text-xs font-bold text-[#F05A1A] shadow-xl hover:bg-slate-900 sm:text-sm"
-                    >
-                      <Smartphone className="h-4 w-4" />
-                      Connect Controllers
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleOpenModeSelect();
-                    }}
-                    className="inline-flex cursor-pointer items-center gap-2.5 rounded-full bg-[#F05A1A] px-6 py-3 font-display text-sm font-semibold text-white shadow-xl shadow-[#F05A1A]/30 transition-transform hover:scale-105 active:scale-95 sm:text-base"
-                  >
-                    <Play className="h-4 w-4 fill-current" />
-                    Start Match
-                  </button>
-                )}
-              </div>
-              <p className="hidden rounded-full bg-slate-950/75 px-3.5 py-1 font-mono text-[11px] text-slate-200 sm:block">
-                {hud.mode === '3v3-cpu'
-                  ? 'Connect phone controllers & pick colors, then press Start 3v3 Match'
-                  : '1v1 vs CPU · 2 Player (1v1) · 3v3 Arena (Up to 6 Phones)'}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleOpenModeSelect();
+                }}
+                className="pointer-events-auto inline-flex cursor-pointer items-center gap-2.5 rounded-full bg-[#F05A1A] px-6 py-3 font-display text-sm font-semibold text-white shadow-xl shadow-[#F05A1A]/30 transition-transform hover:scale-105 active:scale-95 sm:text-base"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                Start Match
+              </button>
+              <p className="hidden rounded-full bg-slate-950/75 px-3.5 py-1 font-mono text-[11px] text-slate-200 lg:block">
+                1v1 vs CPU · 2 Player (1v1) · 3v3 Arena (Web)
+              </p>
+              <p className="rounded-full bg-slate-950/75 px-3 py-1 font-mono text-[10px] text-slate-200 lg:hidden">
+                1v1 vs CPU · 2 Player (1v1 Dual Joystick)
               </p>
             </div>
           )}
@@ -1390,7 +1348,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                   Choose Your Arena Match
                 </h3>
 
-                <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
+                <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 sm:gap-3">
                   {/* 2 Player 1v1 */}
                   <button
                     type="button"
@@ -1402,24 +1360,27 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                   >
                     <Users className="h-6 w-6 text-[#F05A1A]" />
                     <span className="mt-2 font-display text-sm font-semibold">2 Player (1v1)</span>
-                    <span className="mt-1 font-mono text-[10px] text-slate-300">
+                    <span className="mt-1 hidden font-mono text-[10px] text-slate-300 lg:inline">
                       Orange (WASD) vs Blue (Arrows)
+                    </span>
+                    <span className="mt-1 font-mono text-[10px] text-slate-300 lg:hidden">
+                      2 Joysticks · Left Orange vs Right Blue
                     </span>
                   </button>
 
-                  {/* 3v3 Arena: 1P (Orange on Blue team) + 5 CPU vs Red */}
+                  {/* 3v3 Arena (Desktop Web only — hidden on phone) */}
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleSelectMode('3v3-cpu');
                     }}
-                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-sky-400/35 bg-sky-500/10 p-3.5 text-center transition-all hover:border-sky-400 hover:bg-sky-500/20 active:scale-[0.98]"
+                    className="group hidden cursor-pointer flex-col items-center rounded-xl border border-sky-400/35 bg-sky-500/10 p-3.5 text-center transition-all hover:border-sky-400 hover:bg-sky-500/20 active:scale-[0.98] lg:flex"
                   >
                     <Swords className="h-6 w-6 text-sky-400" />
                     <span className="mt-2 font-display text-sm font-semibold">3v3 Arena</span>
                     <span className="mt-1 font-mono text-[10px] text-slate-300">
-                      Blue Body (Orange/Red/Blue Arms) vs Orange Body (Orange/Red/Blue Arms)
+                      Web Only · Blue Body vs Orange Body (1P + 5 CPU)
                     </span>
                   </button>
 
