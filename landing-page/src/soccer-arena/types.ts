@@ -119,8 +119,12 @@ export interface MatchState {
   /** Anchor position where current deadlock check started (to distinguish moving vs stalled ball) */
   deadlockAnchorX: number;
   deadlockAnchorZ: number;
-  /** Match countdown timer in seconds (starts at 180 = 3:00, ends in GAME_OVER at 0) */
+  /** Match countdown timer in seconds (starts at 180 = 3:00, enters Golden Goal overtime if tied) */
   matchTimeRemaining: number;
+  /** True when match is tied at 0:00 and enters Sudden-Death Golden Goal overtime (next goal wins) */
+  overtime: boolean;
+  /** Brief net-ripple delay (seconds) after scoring before ball respawns on the center line */
+  goalRespawnTimer: number;
   /** Target score to win (e.g. 3, 5, 10), or null for 3:00 Deathmatch (highest score at timeout wins) */
   targetScore: number | null;
   elapsedTime: number;

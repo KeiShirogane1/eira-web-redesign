@@ -48,7 +48,8 @@ const BALL_MAX_SPEED = 4.5;
 const BALL_WALL_RESTITUTION = 0.72;
 const BALL_ROBOT_RESTITUTION = 0.02; // smooth solid contact with zero micro-bounce jitter
 
-const GOAL_CELEBRATION_SECONDS = 1.6; // non-blocking GOAL! flash duration while play continues
+const GOAL_CELEBRATION_SECONDS = 2.0; // non-blocking GOAL! flash duration while play continues
+const GOAL_RESPAWN_DELAY_SECONDS = 0.55; // snappy net-ripple delay before center-line respawn
 const COUNTDOWN_SECONDS = 3.0; // 3, 2, 1 before kickoff
 const START_FLASH_SECONDS = 0.65; // brief "START!" banner after 3-2-1
 const DUAL_TOUCH_BOUNCE_SECONDS = 3.0; // 1 -> 2 -> 3 timer before stalled ball pops to center line
@@ -193,6 +194,8 @@ export function createInitialMatchState(
     deadlockAnchorX: 0,
     deadlockAnchorZ: 0,
     matchTimeRemaining: MATCH_DURATION_SECONDS,
+    overtime: false,
+    goalRespawnTimer: 0,
     targetScore: DEFAULT_TARGET_SCORE,
     elapsedTime: 0,
     robots: createRobotsForMode(mode),
@@ -212,6 +215,10 @@ export function startKickoffCountdown(state: MatchState): void {
   resetPositionsForKickoff(state);
   state.lastScorer = null;
   state.goalBannerTimer = 0;
+  state.goalRespawnTimer = 0;
+  if (state.matchTimeRemaining > 0) {
+    state.overtime = false;
+  }
   state.countdownTimer = COUNTDOWN_SECONDS;
   state.startFlashTimer = 0;
   state.phase = 'COUNTDOWN';
@@ -226,6 +233,8 @@ export function startCountdownInPlace(state: MatchState): void {
   state.scoreAway = 0;
   state.lastScorer = null;
   state.goalBannerTimer = 0;
+  state.overtime = false;
+  state.goalRespawnTimer = 0;
   state.matchTimeRemaining = MATCH_DURATION_SECONDS;
   for (const r of state.robots) {
     r.vx = 0;
@@ -247,6 +256,8 @@ export function setMatchMode(state: MatchState, mode: GameMode): void {
   state.scoreAway = 0;
   state.lastScorer = null;
   state.goalBannerTimer = 0;
+  state.overtime = false;
+  state.goalRespawnTimer = 0;
   state.countdownTimer = 0;
   state.startFlashTimer = 0;
   state.idleElapsed = 0;
@@ -281,6 +292,7 @@ export function resetPositionsForKickoff(state: MatchState): void {
   state.ball.vx = 0;
   state.ball.vz = 0;
 
+  state.goalRespawnTimer = 0;
   state.idleElapsed = 0;
   state.idleCountdown = null;
   state.dualTouchElapsed = 0;
@@ -295,6 +307,8 @@ export function resetFullMatch(state: MatchState): void {
   state.scoreAway = 0;
   state.lastScorer = null;
   state.goalBannerTimer = 0;
+  state.overtime = false;
+  state.goalRespawnTimer = 0;
   state.matchTimeRemaining = MATCH_DURATION_SECONDS;
   resetPositionsForKickoff(state);
   if (state.phase === 'GOAL_CELEBRATION' || state.phase === 'GAME_OVER') {
@@ -450,7 +464,12 @@ function computePlayerPwm(
     const absErr = Math.abs(angleErr);
 
     const turnCmd = absErr < 0.04 ? 0 : clamp(angleErr / 0.55, -1, 1);
-    const alignFactor = Math.max(0.18, Math.cos(Math.min(absErr, Math.PI * 0.65)));
+    // Drop forward creep smoothly to 0 when reversing > 115° so joystick robots pivot tightly out of corners
+    const reversePivotCutoff = (115 * Math.PI) / 180;
+    const alignFactor =
+      absErr >= reversePivotCutoff
+        ? 0
+        : Math.pow(Math.cos((absErr / reversePivotCutoff) * (Math.PI * 0.5)), 1.15);
     const fwdCmd = mag * alignFactor;
 
     const turnGain = 0.68;
@@ -716,7 +735,12 @@ function resolveRobotVsBall(
 
   let armHitNormal: { nx: number; nz: number } | null = null;
   for (const [ax, az, ar] of armCircles) {
-    const hit = resolveCircleBallCollision(ax, az, ar, robot.vx, robot.vz, ball, 0.02);
+    // Include tangential rotational velocity (omega x leverArm) so turning hooks/flicks the ball cleanly
+    const ox = ax - robot.x;
+    const oz = az - robot.z;
+    const armVx = robot.vx + oz * robot.omega;
+    const armVz = robot.vz - ox * robot.omega;
+    const hit = resolveCircleBallCollision(ax, az, ar, armVx, armVz, ball, 0.02);
     if (hit.hit && !armHitNormal) {
       armHitNormal = { nx: hit.nx, nz: hit.nz };
     }
@@ -736,12 +760,15 @@ function resolveRobotVsBall(
     const ballFwd = ball.vx * fx + ball.vz * fz;
     const ballLat = ball.vx * rx + ball.vz * rz;
 
-    const targetFwd = Math.max(ballFwd, forwardSpeed * 1.15);
-    const fwdAlpha = 1 - Math.exp(-16 * dt);
+    const isBoosting = Math.max(Math.abs(robot.pwmLeft), Math.abs(robot.pwmRight)) > 255;
+    // Gentle cradle on normal drive (1.04x); crisp shot kick impulse when turbo boosting (1.30x)
+    const kickMultiplier = isBoosting ? 1.3 : 1.04;
+    const targetFwd = Math.max(ballFwd, forwardSpeed * kickMultiplier);
+    const fwdAlpha = 1 - Math.exp(-(isBoosting ? 22 : 14) * dt);
     const newFwd = ballFwd + (targetFwd - ballFwd) * fwdAlpha;
 
     // Only damp excess lateral jitter; do NOT magnet-pull the ball sideways
-    const latDamp = Math.exp(-6 * dt);
+    const latDamp = Math.exp(-(isBoosting ? 8 : 6.5) * dt);
     const newLat = ballLat * latDamp;
 
     ball.vx = fx * newFwd + rx * newLat;
@@ -814,6 +841,7 @@ function popBallToCenterLine(state: MatchState): void {
     const candidateZ = (Math.random() * 2 - 1) * maxZ;
     let minDist = Infinity;
     for (const r of robots) {
+      if (r.hidden) continue;
       const d = Math.hypot(0 - r.x, candidateZ - r.z);
       if (d < minDist) minDist = d;
     }
@@ -851,6 +879,7 @@ function respawnBallAfterGoal(state: MatchState): void {
   const minRobotDistAt = (z: number): number => {
     let minD = Infinity;
     for (const r of robots) {
+      if (r.hidden) continue;
       const d = Math.hypot(0 - r.x, z - r.z);
       if (d < minD) minD = d;
     }
@@ -962,6 +991,11 @@ function stepBallPhysics(
   return null;
 }
 
+export interface StepMatchPhysicsOptions {
+  /** When true, any non-hidden robot slot missing from remoteInputs (including p1/p2) falls back to CPU AI */
+  allowUnconnectedCpuFallback?: boolean;
+}
+
 /** Advance match physics by dt seconds using sub-stepping for all active robots */
 export function stepMatchPhysics(
   state: MatchState,
@@ -969,10 +1003,11 @@ export function stepMatchPhysics(
   player2Input: DriveInput | null,
   rawDt: number,
   remoteInputs?: Partial<Record<PlayerSlot, DriveInput>>,
+  options?: StepMatchPhysicsOptions,
 ): void {
   const dt = clamp(rawDt, 0.001, 0.05);
   const speedPwm = speedLevelToPwm(player1Input.speedLevel);
-  state.telemetry.speedLevel = clamp(Math.round(player1Input.speedLevel), 0, 9);
+  state.telemetry.speedLevel = clamp(Math.round(player1Input.speedLevel), 0, BOOST_SPEED_LEVEL);
   state.telemetry.speedPwm = speedPwm;
 
   if (
@@ -996,7 +1031,9 @@ export function stepMatchPhysics(
       return;
     }
 
+    const bothTeamsPresent = !state.robots.some((r) => r.hidden);
     const warmupPwms = state.robots.map((robot) => {
+      if (robot.hidden) return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
       const remote = remoteInputs?.[robot.slot];
       if (remote) {
         return computePlayerPwm(robot, remote);
@@ -1023,6 +1060,19 @@ export function stepMatchPhysics(
         for (let j = i + 1; j < state.robots.length; j++) {
           if (state.robots[j].hidden) continue;
           resolveRobotVsRobot(state.robots[i], state.robots[j]);
+        }
+      }
+      // Warmup half clamp when both teams are present so nobody spawn-camps the opponent's goal
+      if (bothTeamsPresent) {
+        for (const r of state.robots) {
+          if (r.hidden) continue;
+          if (r.team === 'home' && r.x > 0.22) {
+            r.x = 0.22;
+            if (r.vx > 0) r.vx = 0;
+          } else if (r.team === 'away' && r.x < -0.22) {
+            r.x = -0.22;
+            if (r.vx < 0) r.vx = 0;
+          }
         }
       }
     }
@@ -1075,45 +1125,59 @@ export function stepMatchPhysics(
   }
 
   state.elapsedTime += dt;
-  state.matchTimeRemaining = Math.max(0, state.matchTimeRemaining - dt);
-  if (state.matchTimeRemaining <= 0) {
-    state.matchTimeRemaining = 0;
-    state.deadlockCount = null;
-    state.dualTouchElapsed = 0;
-    state.idleCountdown = null;
-    state.idleElapsed = 0;
-    state.ball.vx = 0;
-    state.ball.vz = 0;
-    for (const r of state.robots) {
-      r.vx = 0;
-      r.vz = 0;
-      r.omega = 0;
-      r.pwmLeft = 0;
-      r.pwmRight = 0;
+  if (!state.overtime) {
+    state.matchTimeRemaining = Math.max(0, state.matchTimeRemaining - dt);
+    if (state.matchTimeRemaining <= 0) {
+      state.matchTimeRemaining = 0;
+      if (state.scoreHome === state.scoreAway) {
+        // Sudden-Death Overtime (Golden Goal): tied at 0:00 -> next goal wins immediately!
+        state.overtime = true;
+      } else {
+        state.deadlockCount = null;
+        state.dualTouchElapsed = 0;
+        state.idleCountdown = null;
+        state.idleElapsed = 0;
+        state.goalRespawnTimer = 0;
+        state.ball.vx = 0;
+        state.ball.vz = 0;
+        for (const r of state.robots) {
+          r.vx = 0;
+          r.vz = 0;
+          r.omega = 0;
+          r.pwmLeft = 0;
+          r.pwmRight = 0;
+        }
+        state.telemetry.pwmLeft = 0;
+        state.telemetry.pwmRight = 0;
+        state.telemetry.ballSpeed = 0;
+        state.phase = 'GAME_OVER';
+        return;
+      }
     }
-    state.telemetry.pwmLeft = 0;
-    state.telemetry.pwmRight = 0;
-    state.telemetry.ballSpeed = 0;
-    state.phase = 'GAME_OVER';
-    return;
   }
 
-  // Compute wheel PWM for each robot once per frame
+  // Compute wheel PWM for each active robot once per frame
   const pwms = state.robots.map((robot, idx) => {
+    if (robot.hidden) {
+      return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
+    }
     const remote = remoteInputs?.[robot.slot];
     if (remote) {
       return computePlayerPwm(robot, remote);
     }
-    if (robot.controller === 'player1') {
-      return computePlayerPwm(robot, player1Input);
-    }
-    if (robot.controller === 'player2' && player2Input) {
-      return computePlayerPwm(robot, player2Input);
+    if (!options?.allowUnconnectedCpuFallback) {
+      if (robot.controller === 'player1') {
+        return computePlayerPwm(robot, player1Input);
+      }
+      if (robot.controller === 'player2' && player2Input) {
+        return computePlayerPwm(robot, player2Input);
+      }
     }
     const cpuIn = computeCpuInput(robot, state, idx);
     return computeDifferentialPwm(cpuIn.throttle, cpuIn.turn, cpuIn.speedLevel, false);
   });
 
+  const inGoalRipple = state.goalRespawnTimer > 0;
   const subDt = dt / PHYSICS_SUBSTEPS;
   let scorer: TeamSide | null = null;
   let homeTouchedBall = false;
@@ -1122,20 +1186,72 @@ export function stepMatchPhysics(
   for (let step = 0; step < PHYSICS_SUBSTEPS; step++) {
     const contacts: ContactNormal[] = [];
 
-    // 1. Step all robot kinematics
+    // 1. Step all active robot kinematics
     for (let i = 0; i < state.robots.length; i++) {
-      stepRobotKinematics(state.robots[i], pwms[i].pwmLeft, pwms[i].pwmRight, subDt);
+      const r = state.robots[i];
+      if (r.hidden) {
+        r.vx = 0;
+        r.vz = 0;
+        r.omega = 0;
+        r.pwmLeft = 0;
+        r.pwmRight = 0;
+        continue;
+      }
+      stepRobotKinematics(r, pwms[i].pwmLeft, pwms[i].pwmRight, subDt);
     }
 
-    // 2. Pairwise robot-vs-robot collisions
+    // 2. Pairwise robot-vs-robot collisions (skip hidden robots)
     for (let i = 0; i < state.robots.length; i++) {
+      if (state.robots[i].hidden) continue;
       for (let j = i + 1; j < state.robots.length; j++) {
+        if (state.robots[j].hidden) continue;
         resolveRobotVsRobot(state.robots[i], state.robots[j]);
       }
     }
 
-    // 3. Robot-vs-ball collisions
+    if (inGoalRipple) {
+      // Ball visibly ripples and settles inside the goal net for 0.55s before center-line respawn
+      const netDrag = Math.exp(-6.5 * subDt);
+      state.ball.vx *= netDrag;
+      state.ball.vz *= netDrag;
+      state.ball.x += state.ball.vx * subDt;
+      state.ball.z += state.ball.vz * subDt;
+
+      const r = state.ball.radius;
+      const backNetX = ARENA_DIM.pitchHalfX + ARENA_DIM.goalDepth - r;
+      const minGoalX = ARENA_DIM.pitchHalfX + r * 0.25;
+      const maxGoalZ = Math.max(0.05, ARENA_DIM.goalHalfZ - r);
+
+      if (state.ball.x >= 0) {
+        if (state.ball.x > backNetX) {
+          state.ball.x = backNetX;
+          state.ball.vx = -Math.abs(state.ball.vx) * 0.2;
+        } else if (state.ball.x < minGoalX) {
+          state.ball.x = minGoalX;
+          state.ball.vx = Math.abs(state.ball.vx) * 0.2;
+        }
+      } else {
+        if (state.ball.x < -backNetX) {
+          state.ball.x = -backNetX;
+          state.ball.vx = Math.abs(state.ball.vx) * 0.2;
+        } else if (state.ball.x > -minGoalX) {
+          state.ball.x = -minGoalX;
+          state.ball.vx = -Math.abs(state.ball.vx) * 0.2;
+        }
+      }
+      if (state.ball.z > maxGoalZ) {
+        state.ball.z = maxGoalZ;
+        state.ball.vz = -Math.abs(state.ball.vz) * 0.2;
+      } else if (state.ball.z < -maxGoalZ) {
+        state.ball.z = -maxGoalZ;
+        state.ball.vz = Math.abs(state.ball.vz) * 0.2;
+      }
+      continue;
+    }
+
+    // 3. Robot-vs-ball collisions (skip hidden robots)
     for (const robot of state.robots) {
+      if (robot.hidden) continue;
       resolveRobotVsBall(robot, state.ball, subDt, contacts);
     }
 
@@ -1156,7 +1272,7 @@ export function stepMatchPhysics(
       let sumVz = 0;
       let count = 0;
       for (const r of state.robots) {
-        if (touchingBots.has(r.id)) {
+        if (!r.hidden && touchingBots.has(r.id)) {
           sumVx += r.vx;
           sumVz += r.vz;
           count++;
@@ -1175,6 +1291,19 @@ export function stepMatchPhysics(
     resolveWallPinch(state.ball, state.robots, contacts, subDt);
   }
 
+  // Advance post-goal net-ripple delay and respawn ball cleanly on center line when finished
+  if (inGoalRipple) {
+    state.goalRespawnTimer = Math.max(0, state.goalRespawnTimer - dt);
+    if (state.goalRespawnTimer === 0) {
+      respawnBallAfterGoal(state);
+    }
+    const p1Pwm = pwms[0] ?? { pwmLeft: 0, pwmRight: 0 };
+    state.telemetry.pwmLeft = p1Pwm.pwmLeft;
+    state.telemetry.pwmRight = p1Pwm.pwmRight;
+    state.telemetry.ballSpeed = Math.hypot(state.ball.vx, state.ball.vz);
+    return;
+  }
+
   // 1-2-3 Deadlock countdown -> random pop onto center halfway line (x = 0):
   // - Between cars: counts 1-2-3 ONLY if ball is stalled (if still moving, keep ball there!)
   // - In corner: counts 1-2-3 even with small wiggle/little movement, then pops to center line
@@ -1184,6 +1313,7 @@ export function stepMatchPhysics(
     let awayNear = false;
     let nearCount = 0;
     for (const r of state.robots) {
+      if (r.hidden) continue;
       if (Math.hypot(state.ball.x - r.x, state.ball.z - r.z) <= battleRange) {
         nearCount += 1;
         if (r.team === 'home') homeNear = true;
@@ -1233,7 +1363,7 @@ export function stepMatchPhysics(
     state.deadlockCount = null;
   }
 
-  if (scorer) {
+  if (scorer && state.goalRespawnTimer <= 0) {
     if (scorer === 'home') {
       state.scoreHome += 1;
     } else {
@@ -1241,16 +1371,17 @@ export function stepMatchPhysics(
     }
     state.lastScorer = scorer;
     state.goalBannerTimer = GOAL_CELEBRATION_SECONDS;
+    state.deadlockCount = null;
+    state.dualTouchElapsed = 0;
+    state.idleCountdown = null;
+    state.idleElapsed = 0;
 
     const reachedTarget =
       state.targetScore !== null &&
       (state.scoreHome >= state.targetScore || state.scoreAway >= state.targetScore);
 
-    if (reachedTarget) {
-      state.deadlockCount = null;
-      state.dualTouchElapsed = 0;
-      state.idleCountdown = null;
-      state.idleElapsed = 0;
+    if (reachedTarget || state.overtime) {
+      state.goalRespawnTimer = 0;
       state.ball.vx = 0;
       state.ball.vz = 0;
       for (const r of state.robots) {
@@ -1265,10 +1396,10 @@ export function stepMatchPhysics(
       state.telemetry.ballSpeed = 0;
       state.phase = 'GAME_OVER';
     } else {
-      // Continuous play: place ball at exact center (0, 0) if clear, else just to the side along x = 0
-      respawnBallAfterGoal(state);
+      // Snappy 0.55s net-ripple delay so players/spectators see the ball hit the net before live center respawn
+      state.goalRespawnTimer = GOAL_RESPAWN_DELAY_SECONDS;
     }
-  } else {
+  } else if (!scorer) {
     const ballSpeed = Math.hypot(state.ball.vx, state.ball.vz);
     const distFromCenter = Math.hypot(state.ball.x, state.ball.z);
     if (ballSpeed < IDLE_SPEED_EPSILON && distFromCenter > IDLE_CENTER_EPSILON) {
@@ -1276,12 +1407,8 @@ export function stepMatchPhysics(
       if (state.idleElapsed >= IDLE_TRIGGER_DELAY) {
         const remaining = IDLE_COUNTDOWN_SECONDS - (state.idleElapsed - IDLE_TRIGGER_DELAY);
         if (remaining <= 0) {
-          state.ball.x = 0;
-          state.ball.z = 0;
-          state.ball.vx = 0;
-          state.ball.vz = 0;
-          state.idleElapsed = 0;
-          state.idleCountdown = null;
+          // Safe respawn along center line so ball never spawns inside a parked robot
+          respawnBallAfterGoal(state);
         } else {
           state.idleCountdown = remaining;
         }

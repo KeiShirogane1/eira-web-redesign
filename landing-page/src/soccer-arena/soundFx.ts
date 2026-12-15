@@ -1,0 +1,367 @@
+const STORAGE_KEY = 'erovoutika-soccer-muted';
+
+export type HapticPattern =
+  | 'tap'
+  | 'ready'
+  | 'countdown'
+  | 'start'
+  | 'goal'
+  | 'overtime'
+  | 'opponent'
+  | 'champion';
+
+let audioCtx: AudioContext | null = null;
+let cachedMuted: boolean | null = null;
+
+function readStoredMuted(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    return window.localStorage.getItem(STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function isSoundMuted(): boolean {
+  if (cachedMuted === null) {
+    cachedMuted = readStoredMuted();
+  }
+  return cachedMuted;
+}
+
+export function setSoundMuted(muted: boolean): void {
+  cachedMuted = Boolean(muted);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(STORAGE_KEY, cachedMuted ? 'true' : 'false');
+    }
+  } catch {
+    // ignore storage errors (private mode / restricted iframe)
+  }
+}
+
+function getOrCreateAudioContext(): AudioContext | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    if (!audioCtx) {
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx) return null;
+      audioCtx = new Ctx();
+    }
+    return audioCtx;
+  } catch {
+    return null;
+  }
+}
+
+export function unlockAudio(): void {
+  try {
+    const ctx = getOrCreateAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {
+        // ignore autoplay policy rejection
+      });
+    }
+    // Play a 1-sample silent buffer to reliably unlock iOS Safari audio
+    const buffer = ctx.createBuffer(1, 1, 22050);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    source.start(0);
+  } catch {
+    // ignore
+  }
+}
+
+function getReadyContext(): AudioContext | null {
+  if (isSoundMuted()) return null;
+  const ctx = getOrCreateAudioContext();
+  if (!ctx) return null;
+  try {
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {
+        // ignore
+      });
+    }
+  } catch {
+    return null;
+  }
+  return ctx;
+}
+
+interface ToneOptions {
+  type: OscillatorType;
+  freq: number;
+  endFreq?: number;
+  startOffset?: number;
+  duration: number;
+  gain: number;
+  filterFreq?: number;
+}
+
+function scheduleTone(ctx: AudioContext, opts: ToneOptions): void {
+  const now = ctx.currentTime + (opts.startOffset ?? 0);
+  const osc = ctx.createOscillator();
+  const gainNode = ctx.createGain();
+
+  osc.type = opts.type;
+  osc.frequency.setValueAtTime(opts.freq, now);
+  if (opts.endFreq !== undefined && opts.endFreq > 0) {
+    osc.frequency.exponentialRampToValueAtTime(opts.endFreq, now + opts.duration);
+  }
+
+  const peakGain = Math.max(0.0005, opts.gain);
+  const attack = Math.min(0.012, opts.duration * 0.2);
+  gainNode.gain.setValueAtTime(0.0001, now);
+  gainNode.gain.linearRampToValueAtTime(peakGain, now + attack);
+  gainNode.gain.exponentialRampToValueAtTime(0.0001, now + opts.duration);
+
+  if (opts.filterFreq) {
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(opts.filterFreq, now);
+    osc.connect(filter);
+    filter.connect(gainNode);
+  } else {
+    osc.connect(gainNode);
+  }
+
+  gainNode.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + opts.duration + 0.02);
+}
+
+export function playCountdownTick(step: 3 | 2 | 1): void {
+  try {
+    const ctx = getReadyContext();
+    if (!ctx) return;
+    const freqMap: Record<3 | 2 | 1, number> = {
+      3: 523.25, // C5
+      2: 587.33, // D5
+      1: 659.25, // E5
+    };
+    const freq = freqMap[step];
+    scheduleTone(ctx, { type: 'triangle', freq, duration: 0.14, gain: 0.18 });
+    scheduleTone(ctx, { type: 'sine', freq: freq * 2, duration: 0.09, gain: 0.05 });
+  } catch {
+    // ignore
+  }
+}
+
+export function playWhistleStart(): void {
+  try {
+    const ctx = getReadyContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const duration = 0.34;
+
+    // Referee pea-whistle trill (carrier + subtle LFO modulation)
+    const carrier = ctx.createOscillator();
+    const lfo = ctx.createOscillator();
+    const lfoGain = ctx.createGain();
+    const masterGain = ctx.createGain();
+
+    carrier.type = 'sine';
+    carrier.frequency.setValueAtTime(2720, now);
+    carrier.frequency.exponentialRampToValueAtTime(2880, now + 0.08);
+    carrier.frequency.setValueAtTime(2800, now + 0.18);
+
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(34, now);
+    lfoGain.gain.setValueAtTime(110, now);
+
+    lfo.connect(lfoGain);
+    lfoGain.connect(carrier.frequency);
+
+    masterGain.gain.setValueAtTime(0.0001, now);
+    masterGain.gain.linearRampToValueAtTime(0.14, now + 0.015);
+    masterGain.gain.setValueAtTime(0.14, now + duration - 0.07);
+    masterGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    carrier.connect(masterGain);
+    masterGain.connect(ctx.destination);
+    carrier.start(now);
+    lfo.start(now);
+    carrier.stop(now + duration + 0.02);
+    lfo.stop(now + duration + 0.02);
+
+    // Bright kickoff chord accent
+    scheduleTone(ctx, { type: 'triangle', freq: 880, duration: 0.22, gain: 0.12 });
+    scheduleTone(ctx, { type: 'triangle', freq: 1108.73, startOffset: 0.03, duration: 0.2, gain: 0.08 });
+  } catch {
+    // ignore
+  }
+}
+
+export function playGoalHorn(team: 'home' | 'away'): void {
+  try {
+    const ctx = getReadyContext();
+    if (!ctx) return;
+    const notes =
+      team === 'home'
+        ? [261.63, 329.63, 392.0, 523.25] // C major stadium horn
+        : [293.66, 369.99, 440.0, 587.33]; // D major stadium horn
+
+    // Warm brass blast
+    for (let i = 0; i < 3; i++) {
+      scheduleTone(ctx, {
+        type: 'sawtooth',
+        freq: notes[i],
+        duration: 0.52,
+        gain: 0.065,
+        filterFreq: 1450,
+      });
+    }
+    // Bright celebratory chime arpeggio
+    notes.forEach((f, idx) => {
+      scheduleTone(ctx, {
+        type: 'triangle',
+        freq: f * 2,
+        startOffset: 0.04 + idx * 0.075,
+        duration: 0.26,
+        gain: 0.09,
+      });
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export function playOvertimeSiren(): void {
+  try {
+    const ctx = getReadyContext();
+    if (!ctx) return;
+    // Dramatic golden-goal double rising siren sweep
+    scheduleTone(ctx, {
+      type: 'sawtooth',
+      freq: 392,
+      endFreq: 784,
+      startOffset: 0,
+      duration: 0.36,
+      gain: 0.11,
+      filterFreq: 1600,
+    });
+    scheduleTone(ctx, {
+      type: 'triangle',
+      freq: 587.33,
+      endFreq: 1174.66,
+      startOffset: 0.38,
+      duration: 0.42,
+      gain: 0.13,
+      filterFreq: 2000,
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export function playDeadlockTick(step: 1 | 2 | 3): void {
+  try {
+    const ctx = getReadyContext();
+    if (!ctx) return;
+    const freq = step === 1 ? 410 : step === 2 ? 500 : 620;
+    scheduleTone(ctx, {
+      type: 'square',
+      freq,
+      endFreq: freq * 0.88,
+      duration: 0.075,
+      gain: 0.07,
+      filterFreq: 1100,
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export function playOpponentArrived(): void {
+  try {
+    const ctx = getReadyContext();
+    if (!ctx) return;
+    // Welcoming 2-note chime (G5 -> C6)
+    scheduleTone(ctx, { type: 'sine', freq: 783.99, startOffset: 0, duration: 0.18, gain: 0.14 });
+    scheduleTone(ctx, { type: 'triangle', freq: 1046.5, startOffset: 0.13, duration: 0.28, gain: 0.15 });
+  } catch {
+    // ignore
+  }
+}
+
+export function playChampionFanfare(): void {
+  try {
+    const ctx = getReadyContext();
+    if (!ctx) return;
+    const melody: ReadonlyArray<{ freq: number; offset: number; dur: number; gain: number }> = [
+      { freq: 523.25, offset: 0.0, dur: 0.18, gain: 0.14 }, // C5
+      { freq: 659.25, offset: 0.14, dur: 0.18, gain: 0.14 }, // E5
+      { freq: 783.99, offset: 0.28, dur: 0.18, gain: 0.15 }, // G5
+      { freq: 1046.5, offset: 0.44, dur: 0.78, gain: 0.17 }, // C6
+    ];
+    for (const n of melody) {
+      scheduleTone(ctx, {
+        type: 'triangle',
+        freq: n.freq,
+        startOffset: n.offset,
+        duration: n.dur,
+        gain: n.gain,
+      });
+      scheduleTone(ctx, {
+        type: 'sawtooth',
+        freq: n.freq * 0.5,
+        startOffset: n.offset,
+        duration: n.dur,
+        gain: n.gain * 0.35,
+        filterFreq: 1500,
+      });
+    }
+    // Sustained triumphant harmonic bed on final note
+    for (const chordFreq of [523.25, 659.25, 783.99]) {
+      scheduleTone(ctx, {
+        type: 'sine',
+        freq: chordFreq,
+        startOffset: 0.44,
+        duration: 0.85,
+        gain: 0.075,
+      });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function playReadyClick(ready: boolean): void {
+  try {
+    const ctx = getReadyContext();
+    if (!ctx) return;
+    if (ready) {
+      scheduleTone(ctx, { type: 'triangle', freq: 520, startOffset: 0, duration: 0.06, gain: 0.11 });
+      scheduleTone(ctx, { type: 'triangle', freq: 780, startOffset: 0.055, duration: 0.09, gain: 0.12 });
+    } else {
+      scheduleTone(ctx, { type: 'sine', freq: 440, endFreq: 310, duration: 0.09, gain: 0.09 });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+const HAPTIC_PATTERNS: Record<HapticPattern, number | number[]> = {
+  tap: 14,
+  ready: [18, 35, 28],
+  countdown: 24,
+  start: [35, 30, 75],
+  goal: [60, 40, 60, 40, 120],
+  overtime: [80, 50, 80, 50, 140],
+  opponent: [25, 45, 50],
+  champion: [50, 35, 50, 35, 70, 45, 160],
+};
+
+export function triggerHaptic(pattern: HapticPattern): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(HAPTIC_PATTERNS[pattern]);
+    }
+  } catch {
+    // ignore
+  }
+}

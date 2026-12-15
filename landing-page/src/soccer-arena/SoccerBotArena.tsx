@@ -16,6 +16,8 @@ import {
   Unplug,
   Users,
   Swords,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
@@ -43,6 +45,16 @@ import {
   stepMatchPhysics,
 } from './physics';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from './scene';
+import {
+  isSoundMuted,
+  playCountdownTick,
+  playDeadlockTick,
+  playGoalHorn,
+  playOvertimeSiren,
+  playWhistleStart,
+  setSoundMuted,
+  unlockAudio,
+} from './soundFx';
 import {
   resolveRobotHex,
   type CameraMode,
@@ -105,6 +117,7 @@ interface HudSnapshot {
   scoreHome: number;
   scoreAway: number;
   matchTimeRemaining: number;
+  overtime: boolean;
   lastScorer: TeamSide | null;
   goalBannerActive: boolean;
   countdownLabel: '3' | '2' | '1' | 'START!' | null;
@@ -154,6 +167,31 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const [phoneModalOpen, setPhoneModalOpen] = useState(false);
   const [boardMinimized, setBoardMinimized] = useState(false);
   const [kbControlsOpen, setKbControlsOpen] = useState(false);
+  const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
+  const audioUnlockedRef = useRef<boolean>(false);
+  const audioPrevRef = useRef<{
+    phase: MatchPhase;
+    countdownInt: number;
+    scoreHome: number;
+    scoreAway: number;
+    overtime: boolean;
+    deadlock: 1 | 2 | 3 | null;
+  } | null>(null);
+
+  const ensureAudioUnlocked = useCallback(() => {
+    if (audioUnlockedRef.current) return;
+    audioUnlockedRef.current = true;
+    unlockAudio();
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    ensureAudioUnlocked();
+    setMuted((prev) => {
+      const next = !prev;
+      setSoundMuted(next);
+      return next;
+    });
+  }, [ensureAudioUnlocked]);
   const [kbDriveStyle, setKbDriveStyle] = useState<'auto' | 'car' | 'arcade'>('auto');
   const [kbInvertSteer, setKbInvertSteer] = useState(false);
   const kbDriveStyleRef = useRef<'auto' | 'car' | 'arcade'>(kbDriveStyle);
@@ -221,6 +259,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     scoreHome: 0,
     scoreAway: 0,
     matchTimeRemaining: MATCH_DURATION_SECONDS,
+    overtime: false,
     lastScorer: null,
     goalBannerActive: false,
     countdownLabel: null,
@@ -251,6 +290,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         prev.scoreHome === s.scoreHome &&
         prev.scoreAway === s.scoreAway &&
         prev.matchTimeRemaining === nextClock &&
+        prev.overtime === s.overtime &&
         prev.lastScorer === s.lastScorer &&
         prev.goalBannerActive === nextGoalBanner &&
         prev.countdownLabel === nextCountdown &&
@@ -268,6 +308,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         scoreHome: s.scoreHome,
         scoreAway: s.scoreAway,
         matchTimeRemaining: nextClock,
+        overtime: s.overtime,
         lastScorer: s.lastScorer,
         goalBannerActive: nextGoalBanner,
         countdownLabel: nextCountdown,
@@ -550,6 +591,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       handleOpenModeSelect();
     } else if (s.phase === 'MODE_SELECT') {
       handleSelectMode(s.mode);
+    } else if (s.phase === 'PAUSED') {
+      s.phase = s.countdownTimer > 0 ? 'COUNTDOWN' : 'PLAYING';
+      setArenaFocused(true);
+      syncHudFromState();
     } else {
       s.phase = 'PLAYING';
       setArenaFocused(true);
@@ -587,27 +632,36 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     syncHudFromState();
   }, [syncHudFromState]);
 
-  const handleJoystickChange = useCallback((output: JoystickOutput) => {
-    joystickRef.current = output;
-    if (output.active && (Math.abs(output.throttle) > 0.05 || Math.abs(output.turn) > 0.05)) {
-      const s = matchRef.current;
-      if (s.phase === 'READY' || s.phase === 'PAUSED') {
-        s.phase = 'PLAYING';
+  const handleJoystickChange = useCallback(
+    (output: JoystickOutput) => {
+      joystickRef.current = output;
+      if (output.active && (Math.abs(output.throttle) > 0.05 || Math.abs(output.turn) > 0.05)) {
+        const s = matchRef.current;
+        // Never skip pre-match READY/countdown when touching the joystick; only resume from PAUSED
+        if (s.phase === 'PAUSED') {
+          s.phase = s.countdownTimer > 0 ? 'COUNTDOWN' : 'PLAYING';
+          syncHudFromState();
+        }
+        setArenaFocused(true);
       }
-      setArenaFocused(true);
-    }
-  }, []);
+    },
+    [syncHudFromState],
+  );
 
-  const handleJoystickP2Change = useCallback((output: JoystickOutput) => {
-    joystickP2Ref.current = output;
-    if (output.active && (Math.abs(output.throttle) > 0.05 || Math.abs(output.turn) > 0.05)) {
-      const s = matchRef.current;
-      if (s.phase === 'READY' || s.phase === 'PAUSED') {
-        s.phase = 'PLAYING';
+  const handleJoystickP2Change = useCallback(
+    (output: JoystickOutput) => {
+      joystickP2Ref.current = output;
+      if (output.active && (Math.abs(output.throttle) > 0.05 || Math.abs(output.turn) > 0.05)) {
+        const s = matchRef.current;
+        if (s.phase === 'PAUSED') {
+          s.phase = s.countdownTimer > 0 ? 'COUNTDOWN' : 'PLAYING';
+          syncHudFromState();
+        }
+        setArenaFocused(true);
       }
-      setArenaFocused(true);
-    }
-  }, []);
+    },
+    [syncHudFromState],
+  );
 
   // Desktop keyboard controls (WASD / Arrows / 0-9 / Space / Esc)
   useEffect(() => {
@@ -664,7 +718,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         if (e.code !== 'KeyQ' && e.code !== 'KeyE' && e.code !== 'ShiftLeft' && e.code !== 'ShiftRight') {
           const s = matchRef.current;
           if (s.phase === 'PAUSED') {
-            s.phase = 'PLAYING';
+            s.phase = s.countdownTimer > 0 ? 'COUNTDOWN' : 'PLAYING';
             syncHudFromState();
           }
         }
@@ -761,9 +815,13 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
         }
       },
       onAction: (pkt) => {
-        // Camera mode (Overhead/Chase) can ONLY be changed from the laptop/website, never from phone controller
+        // Camera mode (Overhead/Chase) can ONLY be changed from the laptop/website, never from phone controller.
+        // Ignore remote 'pause' during READY, MODE_SELECT, or GAME_OVER so tapping Pause before kickoff never opens Mode Select!
         if (pkt.action === 'pause') {
-          handleTogglePlay();
+          const phase = matchRef.current.phase;
+          if (phase === 'PLAYING' || phase === 'COUNTDOWN' || phase === 'PAUSED') {
+            handleTogglePlay();
+          }
         }
       },
     });
@@ -1102,11 +1160,61 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
 
       sceneRef.current?.syncState(matchRef.current, dt);
 
+      // Subtle Web Audio cues on state transitions (respects mute state)
+      {
+        const s = matchRef.current;
+        const cInt =
+          s.phase === 'COUNTDOWN' ? Math.max(1, Math.min(3, Math.ceil(s.countdownTimer))) : 0;
+        const prev = audioPrevRef.current;
+        if (!prev) {
+          audioPrevRef.current = {
+            phase: s.phase,
+            countdownInt: cInt,
+            scoreHome: s.scoreHome,
+            scoreAway: s.scoreAway,
+            overtime: s.overtime,
+            deadlock: s.deadlockCount,
+          };
+        } else {
+          if (s.phase === 'COUNTDOWN' && cInt > 0 && cInt !== prev.countdownInt) {
+            playCountdownTick(cInt as 1 | 2 | 3);
+          }
+          if (prev.phase === 'COUNTDOWN' && s.phase === 'PLAYING') {
+            playWhistleStart();
+          }
+          if (s.scoreHome > prev.scoreHome) {
+            playGoalHorn('home');
+          } else if (s.scoreAway > prev.scoreAway) {
+            playGoalHorn('away');
+          }
+          if (!prev.overtime && s.overtime) {
+            playOvertimeSiren();
+          }
+          if (s.deadlockCount !== null && s.deadlockCount !== prev.deadlock) {
+            playDeadlockTick(s.deadlockCount);
+          }
+          prev.phase = s.phase;
+          prev.countdownInt = cInt;
+          prev.scoreHome = s.scoreHome;
+          prev.scoreAway = s.scoreAway;
+          prev.overtime = s.overtime;
+          prev.deadlock = s.deadlockCount;
+        }
+      }
+
       // Stream live arena snapshot (~20Hz) to connected phone/laptop controllers & spectators
       streamTimer += dt;
-      if (streamTimer >= 0.05 && phoneHostRef.current && phoneHostRef.current.getSpectatorCount() > 0) {
+      if (streamTimer >= 0.05 && phoneHostRef.current && phoneHostRef.current.getTotalConnectionCount() > 0) {
         streamTimer = 0;
         const s = matchRef.current;
+        const activeSlotDescs = getSlotsForMode(s.mode);
+        const connectedCount = activeSlotDescs.filter(
+          (d) => remoteSlotsRef.current[d.slot].connected,
+        ).length;
+        const readyCount = activeSlotDescs.filter((d) => {
+          const r = s.robots.find((bot) => bot.slot === d.slot);
+          return Boolean(remoteSlotsRef.current[d.slot].connected && r?.isReady);
+        }).length;
         phoneHostRef.current.broadcastSpectatorFrame({
           roomCode: phoneHostRef.current.roomCode,
           mode: s.mode,
@@ -1114,6 +1222,10 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           scoreHome: s.scoreHome,
           scoreAway: s.scoreAway,
           matchTimeRemaining: s.matchTimeRemaining,
+          overtime: s.overtime,
+          connectedCount,
+          readyCount,
+          maxSlots: activeSlotDescs.length,
           targetScore: s.targetScore,
           teamNames: { ...teamNamesRef.current },
           lastScorer: s.lastScorer,
@@ -1246,6 +1358,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       <div
         ref={stageRef}
         tabIndex={0}
+        onPointerDown={ensureAudioUnlocked}
         onClick={() => setArenaFocused(true)}
         onFocus={() => setArenaFocused(true)}
         onBlur={(e) => {
@@ -1424,6 +1537,22 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
               <span className="hidden md:inline">Joystick</span>
             </button>
 
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleToggleMute();
+              }}
+              title={muted ? 'Unmute Arena Sound FX' : 'Mute Arena Sound FX'}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors sm:px-2.5 sm:py-1.5 sm:text-xs ${
+                muted
+                  ? 'border-current/15 opacity-70 hover:opacity-100'
+                  : 'border-emerald-400/50 bg-emerald-500/15 text-emerald-400'
+              }`}
+            >
+              {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+            </button>
+
             {/* Top-right Fullscreen button (always visible in fullscreen & on desktop) */}
             <button
               type="button"
@@ -1502,17 +1631,19 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
               <span className="ml-0.5 text-base sm:text-xl">{hud.scoreHome}</span>
             </div>
 
-            {/* Center: 3:00 Match Clock */}
+            {/* Center: 3:00 Match Clock / Overtime Golden Goal Indicator */}
             <div
               className={`inline-flex items-center justify-center rounded-2xl border px-4 py-1.5 font-mono text-lg font-extrabold tracking-[0.16em] shadow-xl backdrop-blur-md sm:px-6 sm:py-2 sm:text-2xl ${
-                hud.matchTimeRemaining <= 10 && hud.phase === 'PLAYING'
-                  ? 'animate-pulse border-red-500/70 bg-red-950/85 text-red-200'
-                  : hud.matchTimeRemaining <= 30 && hud.phase === 'PLAYING'
-                    ? 'border-amber-400/70 bg-amber-950/80 text-amber-200'
-                    : 'border-slate-600/70 bg-slate-950/85 text-white'
+                hud.overtime && hud.phase === 'PLAYING'
+                  ? 'animate-pulse border-amber-400/80 bg-amber-500/25 text-amber-200'
+                  : hud.matchTimeRemaining <= 10 && hud.phase === 'PLAYING'
+                    ? 'animate-pulse border-red-500/70 bg-red-950/85 text-red-200'
+                    : hud.matchTimeRemaining <= 30 && hud.phase === 'PLAYING'
+                      ? 'border-amber-400/70 bg-amber-950/80 text-amber-200'
+                      : 'border-slate-600/70 bg-slate-950/85 text-white'
               }`}
             >
-              {formatMatchClock(hud.matchTimeRemaining)}
+              {hud.overtime && hud.phase === 'PLAYING' ? 'OT' : formatMatchClock(hud.matchTimeRemaining)}
             </div>
 
             {/* Right: Away Score */}
@@ -1888,6 +2019,19 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             </div>
           )}
 
+          {/* Overtime Golden Goal Banner */}
+          {hud.overtime &&
+            hud.phase === 'PLAYING' &&
+            !hud.goalBannerActive &&
+            hud.deadlockCount === null &&
+            hud.idleCountdown === null && (
+              <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4 sm:top-20">
+                <div className="animate-pulse rounded-full border border-amber-400/80 bg-amber-500/25 px-4 py-1.5 font-mono text-[11px] font-extrabold uppercase tracking-[0.2em] text-amber-200 shadow-xl backdrop-blur-md sm:text-xs">
+                  OVERTIME · GOLDEN GOAL — NEXT GOAL WINS!
+                </div>
+              </div>
+            )}
+
           {/* Non-blocking Goal Flash Banner (game continues immediately, ball pops on center line) */}
           {hud.goalBannerActive && hud.lastScorer && hud.phase === 'PLAYING' && (
             <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4 sm:top-20">
@@ -1915,10 +2059,12 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
             <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
               <div className="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-[#F05A1A]/50 bg-slate-950/95 px-6 py-6 text-center text-white shadow-2xl">
                 <p className="font-mono text-[11px] font-bold uppercase tracking-[0.22em] text-amber-400">
-                  {targetScoreState !== null &&
-                  (hud.scoreHome >= targetScoreState || hud.scoreAway >= targetScoreState)
-                    ? `FIRST TO ${targetScoreState} · MATCH COMPLETE`
-                    : 'FULL TIME · 3:00 COMPLETE'}
+                  {hud.overtime
+                    ? 'OVERTIME GOLDEN GOAL · MATCH COMPLETE'
+                    : targetScoreState !== null &&
+                        (hud.scoreHome >= targetScoreState || hud.scoreAway >= targetScoreState)
+                      ? `FIRST TO ${targetScoreState} · MATCH COMPLETE`
+                      : 'FULL TIME · 3:00 COMPLETE'}
                 </p>
                 <h3 className="font-display text-2xl font-extrabold tracking-tight sm:text-3xl">
                   {hud.scoreHome === hud.scoreAway
@@ -1941,7 +2087,9 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                   </span>
                 </div>
                 <p className="text-xs text-slate-400">
-                  Want to play another 3-minute match or return to the main menu?
+                  {targetScoreState !== null
+                    ? `Want to play another First-to-${targetScoreState} match or return to the main menu?`
+                    : 'Want to play another 3:00 Deathmatch or return to the main menu?'}
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-3">
                   <button

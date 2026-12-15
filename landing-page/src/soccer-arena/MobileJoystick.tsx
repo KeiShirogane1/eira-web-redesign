@@ -1,5 +1,12 @@
-import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Square } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import { Square, Zap } from 'lucide-react';
+import { BOOST_SPEED_LEVEL } from './physics';
 
 export interface JoystickOutput {
   /** Forward/reverse (car) or screen Up/Down (arcade) in [-1, 1] */
@@ -21,6 +28,8 @@ export interface MobileJoystickProps {
   onChangeP2?: (output: JoystickOutput) => void;
   onSpeedChange: (level: number) => void;
   onStop: () => void;
+  /** Optional hold-to-boost callback (consistent with PhoneControllerPage's hold boost feel) */
+  onBoostChange?: (boosting: boolean) => void;
 }
 
 const BASE_SIZE = 136;
@@ -53,6 +62,8 @@ function FloatingStickZone({
   const zoneRef = useRef<HTMLDivElement>(null);
   const activePointerId = useRef<number | null>(null);
   const originLocalRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
   const [dragging, setDragging] = useState(false);
   const [spawnPos, setSpawnPos] = useState<{ x: number; y: number } | null>(null);
@@ -81,44 +92,64 @@ function FloatingStickZone({
     [rotatedLandscape],
   );
 
-  const emitFromLocalDelta = useCallback(
-    (rawDx: number, rawDy: number) => {
-      let dx = rawDx;
-      let dy = rawDy;
-      const dist = Math.hypot(dx, dy);
+  const emitFromLocalDelta = useCallback((rawDx: number, rawDy: number) => {
+    let dx = rawDx;
+    let dy = rawDy;
+    const dist = Math.hypot(dx, dy);
 
-      if (dist > MAX_RADIUS) {
-        const scale = MAX_RADIUS / dist;
-        dx *= scale;
-        dy *= scale;
-      }
+    if (dist > MAX_RADIUS) {
+      const scale = MAX_RADIUS / dist;
+      dx *= scale;
+      dy *= scale;
+    }
 
-      setKnobOffset({ x: dx, y: dy });
+    setKnobOffset({ x: dx, y: dy });
 
-      const normX = dx / MAX_RADIUS;
-      const normY = -dy / MAX_RADIUS;
-      const mag = Math.hypot(normX, normY);
+    const normX = dx / MAX_RADIUS;
+    const normY = -dy / MAX_RADIUS;
+    const mag = Math.hypot(normX, normY);
 
-      if (mag < DEADZONE) {
-        onChange({ throttle: 0, turn: 0, active: true });
-        return;
-      }
+    if (mag < DEADZONE) {
+      onChangeRef.current({ throttle: 0, turn: 0, active: true });
+      return;
+    }
 
-      const linearMag = Math.min(1, (mag - DEADZONE) / (1 - DEADZONE));
-      const curvedMag = Math.pow(linearMag, 1.4);
-      const scale = curvedMag / mag;
-      onChange({ throttle: normY * scale, turn: -normX * scale, active: true });
-    },
-    [onChange],
-  );
+    const linearMag = Math.min(1, (mag - DEADZONE) / (1 - DEADZONE));
+    const curvedMag = Math.pow(linearMag, 1.4);
+    const scale = curvedMag / mag;
+    onChangeRef.current({ throttle: normY * scale, turn: -normX * scale, active: true });
+  }, []);
 
   const resetStick = useCallback(() => {
+    if (activePointerId.current === null) return;
     activePointerId.current = null;
     setDragging(false);
     setSpawnPos(null);
     setKnobOffset({ x: 0, y: 0 });
-    onChange({ throttle: 0, turn: 0, active: false });
-  }, [onChange]);
+    onChangeRef.current({ throttle: 0, turn: 0, active: false });
+  }, []);
+
+  // Ensure an interrupted touch (tab switch, OS gesture, window blur, unmount) NEVER leaves the robot stuck driving
+  useEffect(() => {
+    const onWindowBlur = () => {
+      resetStick();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        resetStick();
+      }
+    };
+    window.addEventListener('blur', onWindowBlur);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('blur', onWindowBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (activePointerId.current !== null) {
+        activePointerId.current = null;
+        onChangeRef.current({ throttle: 0, turn: 0, active: false });
+      }
+    };
+  }, [resetStick]);
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (activePointerId.current !== null) return;
@@ -131,13 +162,17 @@ function FloatingStickZone({
     const clampedY = Math.max(half * 0.7, Math.min(local.h - half * 0.7, local.y));
 
     activePointerId.current = e.pointerId;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic pointer capture failure
+    }
 
     originLocalRef.current = { x: clampedX, y: clampedY };
     setSpawnPos({ x: clampedX, y: clampedY });
     setKnobOffset({ x: 0, y: 0 });
     setDragging(true);
-    onChange({ throttle: 0, turn: 0, active: true });
+    onChangeRef.current({ throttle: 0, turn: 0, active: true });
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -174,9 +209,18 @@ function FloatingStickZone({
     if (activePointerId.current !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
     }
+    resetStick();
+  };
+
+  const handleLostPointerCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (activePointerId.current !== e.pointerId) return;
     resetStick();
   };
 
@@ -205,6 +249,7 @@ function FloatingStickZone({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUpOrCancel}
       onPointerCancel={handlePointerUpOrCancel}
+      onLostPointerCapture={handleLostPointerCapture}
       style={{ touchAction: 'none' }}
       className={`pointer-events-auto absolute inset-y-0 ${
         side === 'left' ? 'left-0' : 'right-0'
@@ -282,10 +327,101 @@ export function MobileJoystick({
   onChangeP2,
   onSpeedChange,
   onStop,
+  onBoostChange,
 }: MobileJoystickProps) {
+  const [boosting, setBoosting] = useState(false);
+  const boostPointerIdRef = useRef<number | null>(null);
+  const boostingRef = useRef(false);
+  const preBoostSpeedRef = useRef<number>(Math.min(9, Math.max(1, speedLevel)));
+  const speedLevelRef = useRef(speedLevel);
+  speedLevelRef.current = speedLevel;
+  const onBoostChangeRef = useRef(onBoostChange);
+  onBoostChangeRef.current = onBoostChange;
+  const onSpeedChangeRef = useRef(onSpeedChange);
+  onSpeedChangeRef.current = onSpeedChange;
+
+  const endBoost = useCallback(() => {
+    if (!boostingRef.current && boostPointerIdRef.current === null) return;
+    boostPointerIdRef.current = null;
+    boostingRef.current = false;
+    setBoosting(false);
+    if (onBoostChangeRef.current) {
+      onBoostChangeRef.current(false);
+    } else {
+      onSpeedChangeRef.current(preBoostSpeedRef.current);
+    }
+  }, []);
+
+  // Release held boost safely on window blur, visibility hidden, or unmount
+  useEffect(() => {
+    const onBlur = () => endBoost();
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') endBoost();
+    };
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (boostingRef.current) {
+        boostingRef.current = false;
+        boostPointerIdRef.current = null;
+        if (onBoostChangeRef.current) {
+          onBoostChangeRef.current(false);
+        } else {
+          onSpeedChangeRef.current(preBoostSpeedRef.current);
+        }
+      }
+    };
+  }, [endBoost]);
+
+  const handleBoostDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (boostPointerIdRef.current !== null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    boostPointerIdRef.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    if (!boostingRef.current) {
+      if (speedLevelRef.current <= 9) {
+        preBoostSpeedRef.current = Math.max(1, speedLevelRef.current);
+      }
+      boostingRef.current = true;
+      setBoosting(true);
+      if (onBoostChangeRef.current) {
+        onBoostChangeRef.current(true);
+      } else {
+        onSpeedChangeRef.current(BOOST_SPEED_LEVEL);
+      }
+    }
+  };
+
+  const handleBoostUpOrCancel = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (boostPointerIdRef.current !== e.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    endBoost();
+  };
+
+  const handleBoostLostCapture = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (boostPointerIdRef.current !== e.pointerId) return;
+    endBoost();
+  };
+
   const panelBg = darkMode
     ? 'bg-slate-950/75 border-white/15 text-slate-100'
     : 'bg-white/85 border-slate-900/15 text-slate-900';
+  const displayedSpeed = boosting ? preBoostSpeedRef.current : Math.min(9, Math.max(1, speedLevel));
 
   return (
     <div className="pointer-events-none absolute inset-0 z-20 select-none">
@@ -301,7 +437,7 @@ export function MobileJoystick({
         onChange={onChange}
       />
 
-      {/* Right-half floating joystick (Player 2 Blue) in 2P 1v1 mode — OR Speed/Stop pad in 1P modes */}
+      {/* Right-half floating joystick (Player 2 Blue) in 2P 1v1 mode — OR Speed/Boost/Stop pad in 1P modes */}
       {dualMode && onChangeP2 ? (
         <FloatingStickZone
           side="right"
@@ -319,22 +455,45 @@ export function MobileJoystick({
         >
           <div className="flex items-center gap-2">
             <span className="font-mono text-[10px] uppercase tracking-wider opacity-80">
-              SPD {speedLevel}
+              {boosting ? 'BOOST' : `SPD ${displayedSpeed}`}
             </span>
             <input
               type="range"
               min={1}
               max={9}
               step={1}
-              value={speedLevel}
+              value={displayedSpeed}
               aria-label="Robot motor speed level"
-              onChange={(e) => onSpeedChange(Number(e.target.value))}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                preBoostSpeedRef.current = next;
+                onSpeedChange(next);
+              }}
               className="h-1.5 w-20 cursor-pointer accent-[#F05A1A]"
             />
           </div>
           <button
             type="button"
-            onClick={onStop}
+            onPointerDown={handleBoostDown}
+            onPointerUp={handleBoostUpOrCancel}
+            onPointerCancel={handleBoostUpOrCancel}
+            onLostPointerCapture={handleBoostLostCapture}
+            style={{ touchAction: 'none' }}
+            className={`inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider transition-colors ${
+              boosting
+                ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-md shadow-amber-500/40'
+                : 'border-amber-400/50 bg-amber-500/15 text-amber-400 active:bg-amber-500/30'
+            }`}
+          >
+            <Zap className="h-3 w-3" />
+            {boosting ? 'Boosting!' : 'Boost'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              endBoost();
+              onStop();
+            }}
             className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-red-400 transition-colors active:bg-red-500/30"
           >
             <Square className="h-3 w-3 fill-current" />

@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type FormEvent,
   type MutableRefObject,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -15,19 +16,24 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Crown,
   Eye,
   Gamepad2,
   Keyboard,
+  Loader2,
   Lock,
   Maximize2,
   Minimize2,
   Palette,
   Pause,
+  Play,
   RefreshCw,
   Settings,
   SlidersHorizontal,
   Trophy,
   User,
+  Volume2,
+  VolumeX,
   Wifi,
   WifiOff,
   X,
@@ -35,11 +41,35 @@ import {
 } from 'lucide-react';
 import { ColorWheelPicker } from './ColorWheelPicker';
 import { ARENA_DIM, BOOST_SPEED_LEVEL, SPEED_PWM_TABLE } from './physics';
-import { resolveRobotHex, type GameMode, type PlayerSlot, type RobotColor } from './types';
+import {
+  isSoundMuted,
+  playChampionFanfare,
+  playCountdownTick,
+  playDeadlockTick,
+  playGoalHorn,
+  playOpponentArrived,
+  playOvertimeSiren,
+  playReadyClick,
+  playWhistleStart,
+  setSoundMuted,
+  triggerHaptic,
+  unlockAudio,
+  type HapticPattern,
+} from './soundFx';
+import {
+  resolveRobotHex,
+  type ControlMode,
+  type GameMode,
+  type MatchPhase,
+  type PlayerSlot,
+  type RobotColor,
+  type TeamSide,
+} from './types';
 import {
   connectPhoneController,
   sanitizeRoomCode,
   type ControllerAction,
+  type HostChampionPacket,
   type HostTransferPacket,
   type LobbySnapshot,
   type PhoneControllerClient,
@@ -47,9 +77,10 @@ import {
 } from './wirelessLink';
 
 type ConnState = 'idle' | 'connecting' | 'lobby' | 'connected' | 'disconnected';
-type SetupStep = 'profile' | 'controller';
 type ControlStyle = 'erovoutika' | 'joystick' | 'keyboard';
 type SpeedPreset = 'low' | 'med' | 'high';
+
+const CONTROLLER_PREFS_KEY = 'erovoutika-controller-prefs-v1';
 
 const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
   low: 3, // 120 PWM
@@ -60,6 +91,80 @@ const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
 const PAD_MAX_TRAVEL = 64;
 const JOY_MAX_RADIUS = 56;
 const PAD_DEADZONE = 0.08;
+const MAX_AUTO_RECONNECT_ATTEMPTS = 3;
+
+interface StoredControllerPrefs {
+  playerName?: string;
+  teamName?: string;
+  bodyColor?: RobotColor;
+  armColor?: RobotColor;
+  hasCustomColor?: boolean;
+  controlStyle?: ControlStyle;
+  steerSensitivity?: number;
+  invertSteer?: boolean;
+  speedLevel?: number;
+  hapticsEnabled?: boolean;
+}
+
+interface ControllerFrameHud {
+  roomCode: string;
+  mode: GameMode;
+  phase: MatchPhase;
+  scoreHome: number;
+  scoreAway: number;
+  clockSec: number;
+  overtime: boolean;
+  countdownInt: number;
+  startFlash: boolean;
+  goalBanner: boolean;
+  lastScorer: TeamSide | null;
+  deadlockCount: 1 | 2 | 3 | null;
+  idleCountdown: number | null;
+  targetScore: number | null;
+  isGrandFinal: boolean;
+  championName: string | null;
+  teamNames: { home: string; away: string };
+}
+
+function loadStoredPrefs(): StoredControllerPrefs {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(CONTROLLER_PREFS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    return parsed as StoredControllerPrefs;
+  } catch {
+    return {};
+  }
+}
+
+function saveStoredPrefs(prefs: StoredControllerPrefs): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(CONTROLLER_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore private-mode or quota storage errors
+  }
+}
+
+function speedLevelToPreset(level?: number): SpeedPreset {
+  if (typeof level !== 'number' || Number.isNaN(level)) return 'med';
+  if (level <= 4) return 'low';
+  if (level >= 8) return 'high';
+  return 'med';
+}
+
+function getDefaultControlStyle(): ControlStyle {
+  if (
+    typeof window !== 'undefined' &&
+    !window.matchMedia('(pointer: coarse)').matches &&
+    window.innerWidth >= 900
+  ) {
+    return 'keyboard';
+  }
+  return 'erovoutika';
+}
 
 function getInitialQueryParams(): { room: string; mode: GameMode } {
   if (typeof window === 'undefined') {
@@ -84,6 +189,51 @@ function isHomeSlot(slot: PlayerSlot, mode: GameMode): boolean {
   return slot === 'p1';
 }
 
+function isTeamTbd(teamName?: string): boolean {
+  return Boolean(teamName && teamName.trim().toUpperCase() === 'TBD');
+}
+
+function isSlotTbd(slot: PlayerSlot, snap: LobbySnapshot | null): boolean {
+  if (!snap) return false;
+  const home = isHomeSlot(slot, snap.mode);
+  return isTeamTbd(home ? snap.teamNames.home : snap.teamNames.away);
+}
+
+function getTeamAccent(side: TeamSide, mode: GameMode): 'blue' | 'orange' {
+  if (mode === '3v3-cpu') return side === 'home' ? 'blue' : 'orange';
+  return side === 'home' ? 'orange' : 'blue';
+}
+
+function getSlotDefaultColors(
+  slot: PlayerSlot,
+  mode: GameMode,
+): { bodyColor: string; armColor: string } {
+  if (mode === '3v3-cpu') {
+    const map: Record<PlayerSlot, { bodyColor: string; armColor: string }> = {
+      p1: { bodyColor: '#2563EB', armColor: '#F05A1A' },
+      p2: { bodyColor: '#2563EB', armColor: '#EF4444' },
+      p3: { bodyColor: '#2563EB', armColor: '#2563EB' },
+      p4: { bodyColor: '#F05A1A', armColor: '#F05A1A' },
+      p5: { bodyColor: '#F05A1A', armColor: '#EF4444' },
+      p6: { bodyColor: '#F05A1A', armColor: '#2563EB' },
+    };
+    return map[slot];
+  }
+  return slot === 'p1'
+    ? { bodyColor: '#F05A1A', armColor: '#F05A1A' }
+    : { bodyColor: '#2563EB', armColor: '#2563EB' };
+}
+
+/** Returns high-contrast dark or light ink color so white/bright custom robot colors stay readable. */
+function getContrastTextColor(hex: string): '#0f172a' | '#ffffff' {
+  const clean = resolveRobotHex(hex).replace('#', '');
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const lum = (r * 299 + g * 587 + b * 114) / 1000;
+  return lum >= 158 ? '#0f172a' : '#ffffff';
+}
+
 function formatMiniClock(sec: number): string {
   const s = Math.max(0, Math.ceil(sec));
   const m = Math.floor(s / 60);
@@ -91,17 +241,34 @@ function formatMiniClock(sec: number): string {
   return `${m}:${r.toString().padStart(2, '0')}`;
 }
 
-/** Live on-screen Mini Arena Canvas so players can see & drive their car right on their controller screen! */
+function normalizeAngleDelta(delta: number): number {
+  let a = delta;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+/** Smooth 3:2 Interpolated Live Mini Arena Canvas so players see & drive their robot right on their screen! */
 function ControllerLivePitch({
   frameRef,
   mySlot,
+  mode,
   scoreLabel,
+  overtime,
+  deadlockCount,
+  idleCountdown,
 }: {
   frameRef: MutableRefObject<SpectatorStateSnapshot | null>;
   mySlot: PlayerSlot;
+  mode: GameMode;
   scoreLabel: string;
+  overtime: boolean;
+  deadlockCount: 1 | 2 | 3 | null;
+  idleCountdown: number | null;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const modeRef = useRef<GameMode>(mode);
+  modeRef.current = mode;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -109,28 +276,52 @@ function ControllerLivePitch({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    // 240x160 canvas with 15px horizontal / 10px vertical padding => 210x140 inner pitch (exact 3:2 ratio!)
     const w = canvas.width;
     const h = canvas.height;
-    const padX = 12;
-    const padY = 8;
+    const padX = 15;
+    const padY = 10;
     const pitchW = w - padX * 2;
     const pitchH = h - padY * 2;
     const mapX = (x: number) => padX + ((x + ARENA_DIM.pitchHalfX) / ARENA_DIM.pitchLength) * pitchW;
     const mapZ = (z: number) => padY + ((z + ARENA_DIM.pitchHalfZ) / ARENA_DIM.pitchWidth) * pitchH;
 
+    const smooth: {
+      roomCode: string | null;
+      ball: { x: number; z: number } | null;
+      robots: Map<string, { x: number; z: number; heading: number }>;
+    } = {
+      roomCode: null,
+      ball: null,
+      robots: new Map(),
+    };
+
     let rafId = 0;
-    const draw = () => {
+    let lastTs = performance.now();
+
+    const draw = (now: number) => {
       rafId = window.requestAnimationFrame(draw);
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+      const alpha = 1 - Math.exp(-18 * dt);
+
       const frame = frameRef.current;
+      const drawMode = frame?.mode ?? modeRef.current;
+      const homeAccent = getTeamAccent('home', drawMode);
+      const awayAccent = getTeamAccent('away', drawMode);
+
       ctx.clearRect(0, 0, w, h);
 
-      // Stadium oval floor
+      // Stadium oval floor (3:2)
       ctx.fillStyle = '#0c1f3d';
       ctx.beginPath();
-      ctx.roundRect(padX, padY, pitchW, pitchH, 20);
+      ctx.roundRect(padX, padY, pitchW, pitchH, 24);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle =
+        frame?.overtime
+          ? 'rgba(251, 191, 36, 0.72)'
+          : 'rgba(148, 163, 184, 0.45)';
+      ctx.lineWidth = frame?.overtime ? 2 : 1.5;
       ctx.stroke();
 
       // Halfway line & center circle
@@ -142,57 +333,120 @@ function ControllerLivePitch({
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.arc(w / 2, h / 2, 16, 0, Math.PI * 2);
+      ctx.arc(w / 2, h / 2, 18, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Goals
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.55)';
-      ctx.fillRect(padX - 6, h / 2 - 16, 6, 32);
-      ctx.fillStyle = 'rgba(240, 90, 26, 0.65)';
-      ctx.fillRect(w - padX, h / 2 - 16, 6, 32);
+      // Dynamic team-colored goals (1v1: Left=Orange / Right=Blue; 3v3: Left=Blue / Right=Orange)
+      ctx.fillStyle =
+        homeAccent === 'blue' ? 'rgba(56, 189, 248, 0.72)' : 'rgba(240, 90, 26, 0.78)';
+      ctx.fillRect(padX - 7, h / 2 - 22, 7, 44);
+      ctx.fillStyle =
+        awayAccent === 'blue' ? 'rgba(56, 189, 248, 0.72)' : 'rgba(240, 90, 26, 0.78)';
+      ctx.fillRect(w - padX, h / 2 - 22, 7, 44);
 
       if (!frame) return;
 
+      const roomChanged = smooth.roomCode !== frame.roomCode;
+      if (roomChanged) {
+        smooth.roomCode = frame.roomCode;
+        smooth.ball = { x: frame.ball.x, z: frame.ball.z };
+        smooth.robots.clear();
+      }
+
+      // Interpolate or snap ball (teleport snap threshold > 1.1m)
+      if (!smooth.ball) {
+        smooth.ball = { x: frame.ball.x, z: frame.ball.z };
+      } else {
+        const bDist = Math.hypot(frame.ball.x - smooth.ball.x, frame.ball.z - smooth.ball.z);
+        if (bDist > 1.1) {
+          smooth.ball.x = frame.ball.x;
+          smooth.ball.z = frame.ball.z;
+        } else {
+          smooth.ball.x += (frame.ball.x - smooth.ball.x) * alpha;
+          smooth.ball.z += (frame.ball.z - smooth.ball.z) * alpha;
+        }
+      }
+
+      const seenIds = new Set<string>();
+      const pulse = 0.5 + 0.5 * Math.sin(now * 0.0085);
+
       for (const r of frame.robots) {
-        const rx = mapX(r.x);
-        const rz = mapZ(r.z);
+        seenIds.add(r.id);
+        let sr = smooth.robots.get(r.id);
+        if (!sr) {
+          sr = { x: r.x, z: r.z, heading: r.heading };
+          smooth.robots.set(r.id, sr);
+        } else {
+          const rDist = Math.hypot(r.x - sr.x, r.z - sr.z);
+          if (rDist > 1.1) {
+            sr.x = r.x;
+            sr.z = r.z;
+            sr.heading = r.heading;
+          } else {
+            sr.x += (r.x - sr.x) * alpha;
+            sr.z += (r.z - sr.z) * alpha;
+            sr.heading += normalizeAngleDelta(r.heading - sr.heading) * alpha;
+          }
+        }
+
+        const rx = mapX(sr.x);
+        const rz = mapZ(sr.z);
         const isMe = r.slot === mySlot;
 
         if (isMe) {
-          // Bright highlight ring around YOUR robot
+          // Bright pulsing outer halo around YOUR robot so you always find yourself instantly
+          ctx.strokeStyle = `rgba(56, 189, 248, ${(0.35 + pulse * 0.55).toFixed(2)})`;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(rx, rz, 10.5 + pulse * 3.2, 0, Math.PI * 2);
+          ctx.stroke();
+
           ctx.strokeStyle = '#ffffff';
           ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.arc(rx, rz, 10, 0, Math.PI * 2);
+          ctx.arc(rx, rz, 9.8, 0, Math.PI * 2);
           ctx.stroke();
         }
 
         ctx.fillStyle = resolveRobotHex(r.color);
         ctx.beginPath();
-        ctx.arc(rx, rz, 6.2, 0, Math.PI * 2);
+        ctx.arc(rx, rz, 6.8, 0, Math.PI * 2);
         ctx.fill();
 
         // Front arm heading notch
         ctx.strokeStyle = resolveRobotHex(r.armColor);
-        ctx.lineWidth = 2.4;
+        ctx.lineWidth = 2.6;
         ctx.beginPath();
         ctx.moveTo(rx, rz);
-        ctx.lineTo(rx + Math.cos(r.heading) * 8.5, rz - Math.sin(r.heading) * 8.5);
+        ctx.lineTo(rx + Math.cos(sr.heading) * 9.5, rz - Math.sin(sr.heading) * 9.5);
         ctx.stroke();
 
         if (frame.phase === 'READY' && r.isReady) {
           ctx.strokeStyle = '#34d399';
           ctx.lineWidth = 1.8;
           ctx.beginPath();
-          ctx.arc(rx, rz, 12.5, 0, Math.PI * 2);
+          ctx.arc(rx, rz, 13.5, 0, Math.PI * 2);
           ctx.stroke();
         }
       }
 
-      // Soccer ball
+      for (const id of smooth.robots.keys()) {
+        if (!seenIds.has(id)) smooth.robots.delete(id);
+      }
+
+      // Soccer ball (+ deadlock/idle pulsing warning halo)
+      const bx = mapX(smooth.ball.x);
+      const bz = mapZ(smooth.ball.z);
+      if (frame.deadlockCount !== null || frame.idleCountdown !== null) {
+        ctx.strokeStyle = `rgba(251, 191, 36, ${(0.45 + pulse * 0.5).toFixed(2)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(bx, bz, 7.5 + pulse * 3.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
-      ctx.arc(mapX(frame.ball.x), mapZ(frame.ball.z), 4, 0, Math.PI * 2);
+      ctx.arc(bx, bz, 4.4, 0, Math.PI * 2);
       ctx.fill();
     };
 
@@ -202,58 +456,132 @@ function ControllerLivePitch({
 
   return (
     <div className="relative overflow-hidden rounded-xl border border-sky-500/35 bg-slate-950/90 p-1">
-      <div className="mb-0.5 flex items-center justify-between px-1 font-mono text-[8px] font-bold uppercase text-sky-300">
-        <span>Live Arena (You = White Ring)</span>
-        <span className="text-white">{scoreLabel}</span>
+      <div className="mb-0.5 flex items-center justify-between gap-1 px-1 font-mono text-[8px] font-bold uppercase text-sky-300">
+        <span className="truncate">Live Arena (You = Ring)</span>
+        <span className={`shrink-0 ${overtime ? 'animate-pulse text-amber-300' : 'text-white'}`}>
+          {scoreLabel}
+        </span>
       </div>
-      <canvas ref={canvasRef} width={220} height={110} className="h-[78px] w-full object-contain sm:h-[96px]" />
+
+      {/* Ball Locked [1/2/3] & Idle Reset status pill above the mini-pitch */}
+      {(deadlockCount !== null || idleCountdown !== null) && (
+        <div className="mb-1 flex justify-center">
+          {deadlockCount !== null ? (
+            <span className="inline-flex items-center gap-1 rounded-full border border-[#F05A1A]/75 bg-[#F05A1A]/20 px-2 py-0.5 font-mono text-[9px] font-extrabold tracking-wider text-amber-200">
+              BALL LOCKED [{deadlockCount}/3]
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 font-mono text-[9px] font-extrabold tracking-wider text-amber-200">
+              IDLE RESET · {idleCountdown?.toFixed(1)}s
+            </span>
+          )}
+        </div>
+      )}
+
+      <canvas
+        ref={canvasRef}
+        width={240}
+        height={160}
+        className="mx-auto aspect-[3/2] max-h-[78px] w-full max-w-[126px] object-contain sm:max-h-[96px] sm:max-w-[150px]"
+      />
     </div>
   );
 }
 
-export function PhoneControllerPage() {
+export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
   const initial = useRef(getInitialQueryParams());
+  const savedPrefs = useRef<StoredControllerPrefs>(loadStoredPrefs());
 
   const [roomInput, setRoomInput] = useState<string>(initial.current.room);
+  const [connectedRoomCode, setConnectedRoomCode] = useState<string>('');
   const [connState, setConnState] = useState<ConnState>('idle');
-  const [setupStep, setSetupStep] = useState<SetupStep>('profile');
-  const [statusMsg, setStatusMsg] = useState<string>('Connecting to arena room…');
+  const [statusMsg, setStatusMsg] = useState<string>(
+    initial.current.room ? `Connecting to room ${initial.current.room}…` : 'Enter 4-letter room code to join',
+  );
   const [slotError, setSlotError] = useState<string | null>(null);
   const [pendingTransfer, setPendingTransfer] = useState<HostTransferPacket | null>(null);
+  const [transferCountdown, setTransferCountdown] = useState<number | null>(null);
+  const [transferringInfo, setTransferringInfo] = useState<{
+    targetRoomCode: string;
+    bannerText: string;
+  } | null>(null);
   const [transferBanner, setTransferBanner] = useState<string | null>(null);
-  const [eliminatedMsg, setEliminatedMsg] = useState<string | null>(null);
+  const [opponentArrivedToast, setOpponentArrivedToast] = useState<boolean>(false);
+  const [eliminatedInfo, setEliminatedInfo] = useState<{
+    message: string;
+    spectatorRoomCode?: string;
+  } | null>(null);
+  const [championPacket, setChampionPacket] = useState<HostChampionPacket | null>(null);
+  const [showStandaloneSummary, setShowStandaloneSummary] = useState<boolean>(false);
+  const [gameOverDismissed, setGameOverDismissed] = useState<boolean>(false);
+
+  const [isReconnecting, setIsReconnecting] = useState<boolean>(false);
+  const [reconnectStatus, setReconnectStatus] = useState<string>('Reconnecting to arena…');
+  const [reconnectExhausted, setReconnectExhausted] = useState<boolean>(false);
+
   const [showLivePitch, setShowLivePitch] = useState<boolean>(true);
-  const [liveScoreHud, setLiveScoreHud] = useState<string>('0 - 0 · 3:00');
+  const [frameHud, setFrameHud] = useState<ControllerFrameHud | null>(null);
   const [lobby, setLobby] = useState<LobbySnapshot | null>(null);
   const liveFrameRef = useRef<SpectatorStateSnapshot | null>(null);
 
-  // Player selection & customization on the phone
+  // Player selection & customization persisted via localStorage
   const [selectedSlot, setSelectedSlot] = useState<PlayerSlot>('p1');
-  const [playerName, setPlayerName] = useState<string>('');
-  const [groupName, setGroupName] = useState<string>('');
-  const [bodyColor, setBodyColor] = useState<RobotColor>('#F05A1A');
-  const [armColor, setArmColor] = useState<RobotColor>('#F05A1A');
+  const [playerName, setPlayerName] = useState<string>(() =>
+    typeof savedPrefs.current.playerName === 'string'
+      ? savedPrefs.current.playerName.slice(0, 12)
+      : '',
+  );
+  const [groupName, setGroupName] = useState<string>(() =>
+    typeof savedPrefs.current.teamName === 'string'
+      ? savedPrefs.current.teamName.slice(0, 14)
+      : '',
+  );
+
+  const initialDefaults = getSlotDefaultColors('p1', initial.current.mode);
+  const [bodyColor, setBodyColor] = useState<RobotColor>(() =>
+    savedPrefs.current.hasCustomColor !== false && typeof savedPrefs.current.bodyColor === 'string'
+      ? resolveRobotHex(savedPrefs.current.bodyColor)
+      : initialDefaults.bodyColor,
+  );
+  const [armColor, setArmColor] = useState<RobotColor>(() =>
+    savedPrefs.current.hasCustomColor !== false && typeof savedPrefs.current.armColor === 'string'
+      ? resolveRobotHex(savedPrefs.current.armColor)
+      : initialDefaults.armColor,
+  );
+  const [hasCustomColor, setHasCustomColor] = useState<boolean>(() =>
+    Boolean(savedPrefs.current.hasCustomColor),
+  );
+  const hasCustomColorRef = useRef<boolean>(hasCustomColor);
+  hasCustomColorRef.current = hasCustomColor;
   const [activeWheel, setActiveWheel] = useState<'body' | 'arm' | null>(null);
 
-  // Controller choice & settings (auto-default to keyboard on desktop non-touch screens)
+  // Controller choice & settings (loaded from localStorage or auto-detected)
   const [controlStyle, setControlStyle] = useState<ControlStyle>(() => {
-    if (typeof window !== 'undefined' && !window.matchMedia('(pointer: coarse)').matches && window.innerWidth >= 900) {
-      return 'keyboard';
-    }
-    return 'erovoutika';
+    const saved = savedPrefs.current.controlStyle;
+    if (saved === 'erovoutika' || saved === 'joystick' || saved === 'keyboard') return saved;
+    return getDefaultControlStyle();
   });
   const [pressedKeys, setPressedKeys] = useState<Record<string, boolean>>({});
   const pressedKeysRef = useRef<Set<string>>(new Set());
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [steerSensitivity, setSteerSensitivity] = useState<number>(1.0);
-  const [invertSteer, setInvertSteer] = useState<boolean>(false);
-  const [hapticsEnabled, setHapticsEnabled] = useState<boolean>(true);
+  const [steerSensitivity, setSteerSensitivity] = useState<number>(() => {
+    const s = savedPrefs.current.steerSensitivity;
+    return typeof s === 'number' && Number.isFinite(s) ? Math.max(0.6, Math.min(1.4, s)) : 1.0;
+  });
+  const [invertSteer, setInvertSteer] = useState<boolean>(() =>
+    Boolean(savedPrefs.current.invertSteer),
+  );
+  const [hapticsEnabled, setHapticsEnabled] = useState<boolean>(() =>
+    savedPrefs.current.hapticsEnabled !== undefined ? Boolean(savedPrefs.current.hapticsEnabled) : true,
+  );
+  const [soundMuted, setSoundMutedState] = useState<boolean>(() => isSoundMuted());
   const [isReady, setIsReady] = useState<boolean>(false);
 
-  const [speedPreset, setSpeedPreset] = useState<SpeedPreset>('med');
+  const [speedPreset, setSpeedPreset] = useState<SpeedPreset>(() =>
+    speedLevelToPreset(savedPrefs.current.speedLevel),
+  );
   const [boostHeld, setBoostHeld] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [fsPromptDismissed, setFsPromptDismissed] = useState(false);
   const [isPortrait, setIsPortrait] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
   );
@@ -271,11 +599,13 @@ export function PhoneControllerPage() {
   const joyOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+  const audioUnlockedRef = useRef<boolean>(false);
   const connStateRef = useRef<ConnState>(connState);
   connStateRef.current = connState;
   const roomInputRef = useRef(roomInput);
   roomInputRef.current = roomInput;
   const joinedOnceRef = useRef(false);
+  const manualDisconnectRef = useRef(false);
   const steerSensitivityRef = useRef(steerSensitivity);
   steerSensitivityRef.current = steerSensitivity;
   const invertSteerRef = useRef(invertSteer);
@@ -284,7 +614,50 @@ export function PhoneControllerPage() {
   hapticsRef.current = hapticsEnabled;
   const controlStyleRef = useRef<ControlStyle>(controlStyle);
   controlStyleRef.current = controlStyle;
+  const speedPresetRef = useRef<SpeedPreset>(speedPreset);
+  speedPresetRef.current = speedPreset;
   const activeModeRef = useRef<GameMode>(initial.current.mode);
+  const lastLobbyModeRef = useRef<GameMode | null>(null);
+  const prevWaitingForOpponentRef = useRef<boolean>(false);
+
+  // StrictMode-safe refs for transfer & auto-reconnect state machines
+  const pendingTransferRef = useRef<HostTransferPacket | null>(null);
+  const proceedNextMatchRef = useRef<() => void>(() => {});
+  const transferInFlightRef = useRef<boolean>(false);
+  const transferringRef = useRef<boolean>(false);
+  transferringRef.current = Boolean(transferringInfo);
+  const isReconnectingRef = useRef<boolean>(false);
+  isReconnectingRef.current = isReconnecting;
+  const isAutoRejoinRef = useRef<boolean>(false);
+  const slotTakenRetryCountRef = useRef<number>(0);
+  const slotTakenRetryTimerRef = useRef<number | null>(null);
+  const reconnectAttemptRef = useRef<number>(0);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const opponentToastTimerRef = useRef<number | null>(null);
+  const transferBannerTimerRef = useRef<number | null>(null);
+  const connectSessionIdRef = useRef<number>(0);
+
+  const prevEventsRef = useRef<{
+    initialized: boolean;
+    roomCode: string;
+    countdownInt: number;
+    startFlash: boolean;
+    scoreHome: number;
+    scoreAway: number;
+    overtime: boolean;
+    deadlockCount: 1 | 2 | 3 | null;
+    phase: MatchPhase;
+  }>({
+    initialized: false,
+    roomCode: '',
+    countdownInt: 0,
+    startFlash: false,
+    scoreHome: 0,
+    scoreAway: 0,
+    overtime: false,
+    deadlockCount: null,
+    phase: 'READY',
+  });
 
   const profileRef = useRef<{
     slot: PlayerSlot;
@@ -313,6 +686,8 @@ export function PhoneControllerPage() {
   const joyPadRef = useRef<HTMLDivElement>(null);
   const leftPointerRef = useRef<number | null>(null);
   const rightPointerRef = useRef<number | null>(null);
+  const leftOriginYRef = useRef<number | null>(null);
+  const rightOriginXRef = useRef<number | null>(null);
   const joyPointerRef = useRef<number | null>(null);
   const boostPointerRef = useRef<number | null>(null);
   const boostHeldRef = useRef<boolean>(false);
@@ -337,37 +712,105 @@ export function PhoneControllerPage() {
   const effectiveSpeedRef = useRef(effectiveSpeedLevel);
   effectiveSpeedRef.current = effectiveSpeedLevel;
 
-  const activeMode: GameMode = lobby?.mode ?? initial.current.mode;
+  const activeMode: GameMode = lobby?.mode ?? activeModeRef.current;
   activeModeRef.current = activeMode;
-  const matchPhase = lobby?.matchPhase ?? 'READY';
+  const effectiveMatchPhase: MatchPhase = frameHud?.phase ?? lobby?.matchPhase ?? 'READY';
+  const effectiveMatchPhaseRef = useRef<MatchPhase>(effectiveMatchPhase);
+  effectiveMatchPhaseRef.current = effectiveMatchPhase;
+
+  const canPlayerPause = lobby?.allowPlayerPause !== false;
+  const canPlayerPauseRef = useRef<boolean>(canPlayerPause);
+  canPlayerPauseRef.current = canPlayerPause;
+
   const homeTeamLabel =
-    lobby?.teamNames.home || (activeMode === '3v3-cpu' ? 'BLUE TEAM' : 'ORANGE');
+    lobby?.teamNames.home ||
+    frameHud?.teamNames.home ||
+    (activeMode === '3v3-cpu' ? 'BLUE TEAM' : 'ORANGE');
   const awayTeamLabel =
-    lobby?.teamNames.away || (activeMode === '3v3-cpu' ? 'ORANGE TEAM' : 'BLUE');
+    lobby?.teamNames.away ||
+    frameHud?.teamNames.away ||
+    (activeMode === '3v3-cpu' ? 'ORANGE TEAM' : 'BLUE');
 
   const bodyHex = resolveRobotHex(bodyColor);
   const armHex = resolveRobotHex(armColor);
+  const bodyInk = getContrastTextColor(bodyHex);
+  const armInk = getContrastTextColor(armHex);
   const displayPlayerName = playerName.trim() || `PLAYER ${selectedSlot.slice(1)}`;
 
-  const pulseVibrate = useCallback((ms: number) => {
-    if (!hapticsRef.current) return;
-    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-      try {
-        navigator.vibrate(ms);
-      } catch {
-        // ignore
-      }
+  // Persist player preferences to localStorage whenever they change
+  useEffect(() => {
+    saveStoredPrefs({
+      playerName,
+      teamName: groupName,
+      bodyColor: bodyHex,
+      armColor: armHex,
+      hasCustomColor,
+      controlStyle,
+      steerSensitivity,
+      invertSteer,
+      speedLevel: SPEED_PRESET_LEVEL[speedPreset],
+      hapticsEnabled,
+    });
+  }, [
+    playerName,
+    groupName,
+    bodyHex,
+    armHex,
+    hasCustomColor,
+    controlStyle,
+    steerSensitivity,
+    invertSteer,
+    speedPreset,
+    hapticsEnabled,
+  ]);
+
+  const unlockAudioOnce = useCallback(() => {
+    if (!audioUnlockedRef.current) {
+      audioUnlockedRef.current = true;
+      unlockAudio();
     }
+  }, []);
+
+  const fireHaptic = useCallback((pattern: HapticPattern) => {
+    if (!hapticsRef.current) return;
+    triggerHaptic(pattern);
+  }, []);
+
+  const clearPendingTimers = useCallback(() => {
+    if (slotTakenRetryTimerRef.current !== null) {
+      window.clearTimeout(slotTakenRetryTimerRef.current);
+      slotTakenRetryTimerRef.current = null;
+    }
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  }, []);
+
+  const resetEventTrackers = useCallback(() => {
+    prevEventsRef.current = {
+      initialized: false,
+      roomCode: '',
+      countdownInt: 0,
+      startFlash: false,
+      scoreHome: 0,
+      scoreAway: 0,
+      overtime: false,
+      deadlockCount: null,
+      phase: 'READY',
+    };
+    prevWaitingForOpponentRef.current = false;
+    setFrameHud(null);
+    setOpponentArrivedToast(false);
+    setShowStandaloneSummary(false);
+    setGameOverDismissed(false);
   }, []);
 
   useEffect(() => {
     const onResize = () => setIsPortrait(window.innerHeight > window.innerWidth);
     const onFsChange = () => {
-      const active = Boolean(document.fullscreenElement);
-      setIsFullscreen(active);
-      if (!active) {
-        setFsPromptDismissed(false);
-      }
+      // Never re-open a blocking fullscreen modal when fullscreen exits!
+      setIsFullscreen(Boolean(document.fullscreenElement));
     };
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
@@ -399,7 +842,7 @@ export function PhoneControllerPage() {
         await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
       }
     } catch {
-      // ignore on iOS Safari
+      // ignore on iOS Safari / restricted browsers
     }
     try {
       const orientation = screen.orientation as ScreenOrientation & {
@@ -414,6 +857,7 @@ export function PhoneControllerPage() {
   }, [acquireWakeLock]);
 
   const toggleFullscreen = useCallback(async () => {
+    unlockAudioOnce();
     if (document.fullscreenElement) {
       try {
         await document.exitFullscreen();
@@ -423,14 +867,17 @@ export function PhoneControllerPage() {
     } else {
       await requestLandscapeFullscreen();
     }
-  }, [requestLandscapeFullscreen]);
+  }, [requestLandscapeFullscreen, unlockAudioOnce]);
 
   const resetAllPads = useCallback(() => {
     leftPointerRef.current = null;
     rightPointerRef.current = null;
+    leftOriginYRef.current = null;
+    rightOriginXRef.current = null;
     joyPointerRef.current = null;
     boostPointerRef.current = null;
     boostHeldRef.current = false;
+    effectiveSpeedRef.current = SPEED_PRESET_LEVEL[speedPresetRef.current];
     setLeftActive(false);
     setRightActive(false);
     setJoyActive(false);
@@ -450,21 +897,22 @@ export function PhoneControllerPage() {
       const d = driveRef.current;
       const boosting = boostHeldRef.current;
       const isJoystick = controlStyleRef.current === 'joystick';
-      const driveControlMode = isJoystick ? 'arcade' : 'car';
+      let driveControlMode: ControlMode = isJoystick ? 'arcade' : 'car';
 
       let outThrottle = d.throttle;
       let outTurn = d.turn;
+      const joyMag = Math.hypot(d.throttle, d.turn);
 
-      // While HOLD BOOST is pressed without touching the stick, boost forward toward opponent goal!
-      if (boosting && Math.abs(d.throttle) < 0.05 && Math.abs(d.turn) < 0.05 && !d.leftHeld && !d.joyHeld) {
-        if (isJoystick) {
-          // Arcade mode: Left-side team attacks right (+X => turn = -1), Right-side team attacks left (-X => turn = +1)
-          const homeSide = isHomeSlot(profileRef.current.slot, activeModeRef.current);
-          outThrottle = 0;
-          outTurn = homeSide ? -1 : 1;
-        } else {
-          outThrottle = 1;
-        }
+      // Neutral Boost handling:
+      // In Joystick mode with neutral stick (joyMag < 0.05), switch to 'car' straight-forward boost
+      // so the robot dashes cleanly forward without EVER spinning in circles under Chase POV!
+      // In Erovoutika / Keyboard mode without throttle held, drive straight forward while preserving steering.
+      if (boosting && isJoystick && joyMag < 0.05) {
+        driveControlMode = 'car';
+        outThrottle = 1;
+        outTurn = 0;
+      } else if (boosting && !isJoystick && Math.abs(d.throttle) < 0.05 && !d.leftHeld) {
+        outThrottle = 1;
       }
 
       const active =
@@ -474,15 +922,28 @@ export function PhoneControllerPage() {
         d.joyHeld ||
         Math.abs(outThrottle) > 0 ||
         Math.abs(outTurn) > 0;
-      const scaledTurn = isJoystick
-        ? Math.max(-1, Math.min(1, outTurn))
-        : Math.max(
-            -1,
-            Math.min(1, outTurn * steerSensitivityRef.current * (invertSteerRef.current ? -1 : 1)),
-          );
+
+      let finalThrottle = outThrottle;
+      let finalTurn = outTurn;
+
+      if (isJoystick && driveControlMode === 'arcade') {
+        // Scale 360° joystick response cleanly with steerSensitivity (0.6..1.4) so it is never a dead setting
+        const mag = Math.hypot(outThrottle, outTurn);
+        if (mag > 0.001) {
+          const sensScale = Math.min(1, mag * steerSensitivityRef.current) / mag;
+          finalThrottle = Math.max(-1, Math.min(1, outThrottle * sensScale));
+          finalTurn = Math.max(-1, Math.min(1, outTurn * sensScale));
+        }
+      } else {
+        finalTurn = Math.max(
+          -1,
+          Math.min(1, outTurn * steerSensitivityRef.current * (invertSteerRef.current ? -1 : 1)),
+        );
+      }
+
       clientRef.current?.sendDrive(
-        outThrottle,
-        Number(scaledTurn.toFixed(3)),
+        Number(finalThrottle.toFixed(3)),
+        Number(finalTurn.toFixed(3)),
         effectiveSpeedRef.current,
         active,
         driveControlMode,
@@ -491,86 +952,375 @@ export function PhoneControllerPage() {
   }, []);
 
   const handleConnectRoom = useCallback(
-    (codeOverride?: string, autoRejoin = false) => {
+    (
+      codeOverride?: string,
+      autoRejoin = false,
+      opts?: { isTransfer?: boolean; targetMode?: GameMode; preserveOverlay?: boolean },
+    ) => {
       const code = sanitizeRoomCode(codeOverride ?? roomInputRef.current);
       if (code.length < 4) {
         setStatusMsg('Enter 4-letter room code');
         return;
       }
 
+      clearPendingTimers();
+      manualDisconnectRef.current = false;
+      isAutoRejoinRef.current = autoRejoin;
+      slotTakenRetryCountRef.current = 0;
       resetAllPads();
       setSlotError(null);
-      setEliminatedMsg(null);
+      setEliminatedInfo(null);
+      setChampionPacket(null);
+      pendingTransferRef.current = null;
       setPendingTransfer(null);
+      setTransferCountdown(null);
+
+      if (!opts?.preserveOverlay && !opts?.isTransfer) {
+        setTransferringInfo(null);
+        transferInFlightRef.current = false;
+        setIsReconnecting(false);
+        setReconnectExhausted(false);
+      }
+
+      if (opts?.targetMode) {
+        activeModeRef.current = opts.targetMode;
+      }
+
+      // Clear stale room state before connecting to new room
+      setLobby(null);
+      lastLobbyModeRef.current = null;
+      liveFrameRef.current = null;
+      resetEventTrackers();
+
+      const sessionId = ++connectSessionIdRef.current;
       clientRef.current?.disconnect();
       clientRef.current = connectPhoneController({
         roomCode: code,
         onFrame: (frame) => {
+          if (sessionId !== connectSessionIdRef.current) return;
           liveFrameRef.current = frame;
-          setLiveScoreHud(
-            `${frame.scoreHome} - ${frame.scoreAway} · ${formatMiniClock(frame.matchTimeRemaining)}`,
-          );
+
+          const countdownInt = frame.phase === 'COUNTDOWN' ? Math.max(0, Math.ceil(frame.countdownTimer)) : 0;
+          const startFlash = frame.startFlashTimer > 0;
+          const goalBanner = frame.goalBannerTimer > 0.4;
+          const clockSec = Math.max(0, Math.ceil(frame.matchTimeRemaining));
+          const idleRounded =
+            frame.idleCountdown !== null ? Number(frame.idleCountdown.toFixed(1)) : null;
+
+          // Edge-triggered sound & haptic cues (seeded on first frame of each room so reconnects don't replay stale cues)
+          const prev = prevEventsRef.current;
+          if (!prev.initialized || prev.roomCode !== frame.roomCode) {
+            prevEventsRef.current = {
+              initialized: true,
+              roomCode: frame.roomCode,
+              countdownInt,
+              startFlash,
+              scoreHome: frame.scoreHome,
+              scoreAway: frame.scoreAway,
+              overtime: Boolean(frame.overtime),
+              deadlockCount: frame.deadlockCount,
+              phase: frame.phase,
+            };
+          } else {
+            if (
+              frame.phase === 'COUNTDOWN' &&
+              (countdownInt === 3 || countdownInt === 2 || countdownInt === 1) &&
+              countdownInt !== prev.countdownInt
+            ) {
+              playCountdownTick(countdownInt);
+              fireHaptic('countdown');
+            }
+            if (
+              (startFlash && !prev.startFlash) ||
+              (prev.phase === 'COUNTDOWN' && frame.phase === 'PLAYING')
+            ) {
+              playWhistleStart();
+              fireHaptic('start');
+            }
+            if (frame.scoreHome > prev.scoreHome || frame.scoreAway > prev.scoreAway) {
+              const scorer: TeamSide = frame.scoreHome > prev.scoreHome ? 'home' : 'away';
+              playGoalHorn(scorer);
+              fireHaptic('goal');
+            }
+            if (Boolean(frame.overtime) && !prev.overtime) {
+              playOvertimeSiren();
+              fireHaptic('overtime');
+            }
+            if (frame.deadlockCount !== null && frame.deadlockCount !== prev.deadlockCount) {
+              playDeadlockTick(frame.deadlockCount);
+              fireHaptic('tap');
+            }
+            prevEventsRef.current = {
+              initialized: true,
+              roomCode: frame.roomCode,
+              countdownInt,
+              startFlash,
+              scoreHome: frame.scoreHome,
+              scoreAway: frame.scoreAway,
+              overtime: Boolean(frame.overtime),
+              deadlockCount: frame.deadlockCount,
+              phase: frame.phase,
+            };
+          }
+
+          // Diff-throttled React HUD update (avoids unnecessary 15Hz React re-renders)
+          setFrameHud((cur) => {
+            if (
+              cur &&
+              cur.roomCode === frame.roomCode &&
+              cur.mode === frame.mode &&
+              cur.phase === frame.phase &&
+              cur.scoreHome === frame.scoreHome &&
+              cur.scoreAway === frame.scoreAway &&
+              cur.clockSec === clockSec &&
+              cur.overtime === Boolean(frame.overtime) &&
+              cur.countdownInt === countdownInt &&
+              cur.startFlash === startFlash &&
+              cur.goalBanner === goalBanner &&
+              cur.lastScorer === frame.lastScorer &&
+              cur.deadlockCount === frame.deadlockCount &&
+              cur.idleCountdown === idleRounded &&
+              cur.targetScore === frame.targetScore &&
+              cur.isGrandFinal === Boolean(frame.isGrandFinal) &&
+              cur.championName === (frame.championName ?? null) &&
+              cur.teamNames.home === frame.teamNames.home &&
+              cur.teamNames.away === frame.teamNames.away
+            ) {
+              return cur;
+            }
+            return {
+              roomCode: frame.roomCode,
+              mode: frame.mode,
+              phase: frame.phase,
+              scoreHome: frame.scoreHome,
+              scoreAway: frame.scoreAway,
+              clockSec,
+              overtime: Boolean(frame.overtime),
+              countdownInt,
+              startFlash,
+              goalBanner,
+              lastScorer: frame.lastScorer,
+              deadlockCount: frame.deadlockCount,
+              idleCountdown: idleRounded,
+              targetScore: frame.targetScore,
+              isGrandFinal: Boolean(frame.isGrandFinal),
+              championName: frame.championName ?? null,
+              teamNames: { home: frame.teamNames.home, away: frame.teamNames.away },
+            };
+          });
         },
         onTransfer: (pkt) => {
-          // Popup Victory + NEXT MATCH button! Clicking it moves this player straight into the next Waiting Room!
+          if (sessionId !== connectSessionIdRef.current) return;
           resetAllPads();
+          pendingTransferRef.current = pkt;
+          transferInFlightRef.current = false;
           setPendingTransfer(pkt);
-          pulseVibrate(60);
+          setTransferCountdown(3);
+          playReadyClick(true);
+          fireHaptic('goal');
         },
-        onEliminated: (msg) => {
-          setEliminatedMsg(msg);
+        onEliminated: (msg, spectatorRoomCode) => {
+          if (sessionId !== connectSessionIdRef.current) return;
+          clearPendingTimers();
+          joinedOnceRef.current = false;
+          manualDisconnectRef.current = true;
+          isAutoRejoinRef.current = false;
+          setIsReconnecting(false);
+          setReconnectExhausted(false);
           resetAllPads();
+          setEliminatedInfo({ message: msg, spectatorRoomCode });
+          fireHaptic('tap');
+        },
+        onChampion: (pkt) => {
+          if (sessionId !== connectSessionIdRef.current) return;
+          clearPendingTimers();
+          joinedOnceRef.current = false;
+          manualDisconnectRef.current = true;
+          isAutoRejoinRef.current = false;
+          setIsReconnecting(false);
+          setReconnectExhausted(false);
+          resetAllPads();
+          setChampionPacket(pkt);
+          playChampionFanfare();
+          fireHaptic('champion');
         },
         onLobbyUpdate: (snap) => {
+          if (sessionId !== connectSessionIdRef.current) return;
           setLobby(snap);
-          // Sync local ready indicator with host truth
+          activeModeRef.current = snap.mode;
+
+          // Detect opponent arriving in Waiting Room (waitingForOpponent: true -> false)
+          if (
+            prevWaitingForOpponentRef.current &&
+            !snap.waitingForOpponent &&
+            connStateRef.current === 'connected'
+          ) {
+            setOpponentArrivedToast(true);
+            playOpponentArrived();
+            fireHaptic('opponent');
+            if (opponentToastTimerRef.current !== null) {
+              window.clearTimeout(opponentToastTimerRef.current);
+            }
+            opponentToastTimerRef.current = window.setTimeout(() => {
+              setOpponentArrivedToast(false);
+            }, 5500);
+          }
+          prevWaitingForOpponentRef.current = Boolean(snap.waitingForOpponent);
+
+          // Sync local ready indicator with host truth while connected
           if (connStateRef.current === 'connected') {
             const mine = snap.slots[profileRef.current.slot];
             if (mine) {
               setIsReady(mine.ready);
             }
-          } else {
-            // Auto-select first free slot if current selection is not in this mode or already taken while in lobby
-            const avail = getAvailableSlotsForMode(snap.mode);
-            setSelectedSlot((cur) => {
-              if (avail.includes(cur) && !snap.slots[cur]?.connected) return cur;
-              const firstFree = avail.find((s) => !snap.slots[s]?.connected);
-              const next = firstFree ?? avail[0] ?? 'p1';
-              const def = snap.slots[next];
-              if (def) {
-                setBodyColor(resolveRobotHex(def.bodyColor));
-                setArmColor(resolveRobotHex(def.armColor));
-              }
-              return next;
-            });
-          }
-        },
-        onStateChange: (state, msg) => {
-          if (state === 'slot_taken') {
-            setSlotError(msg || 'Slot already taken — pick another player.');
-            setConnState('lobby');
-            setSetupStep('profile');
             return;
           }
+
+          // While transferring or auto-rejoining, preserve the player's target slot and custom colors
+          if (transferringRef.current || isReconnectingRef.current || isAutoRejoinRef.current) {
+            return;
+          }
+
+          const modeChanged = lastLobbyModeRef.current !== snap.mode;
+          lastLobbyModeRef.current = snap.mode;
+
+          // Auto-select first open, non-TBD slot if current selection is invalid/taken/TBD
+          const avail = getAvailableSlotsForMode(snap.mode);
+          setSelectedSlot((cur) => {
+            const curValid =
+              avail.includes(cur) && !snap.slots[cur]?.connected && !isSlotTbd(cur, snap);
+            const next = curValid
+              ? cur
+              : (avail.find((s) => !snap.slots[s]?.connected && !isSlotTbd(s, snap)) ??
+                avail.find((s) => !isSlotTbd(s, snap)) ??
+                avail[0] ??
+                'p1');
+
+            // Sync team default colors on mode change (e.g. entering 3v3-cpu) or slot change
+            // unless the player has explicitly customized colors in this session
+            if ((modeChanged || next !== cur) && !hasCustomColorRef.current) {
+              const def = getSlotDefaultColors(next, snap.mode);
+              setBodyColor(def.bodyColor);
+              setArmColor(def.armColor);
+            }
+            return next;
+          });
+        },
+        onStateChange: (state, msg) => {
+          if (sessionId !== connectSessionIdRef.current) return;
+          if (state === 'slot_taken') {
+            // During auto-rejoin/transfer, retry joinSlot once after 1.5s in case host hasn't reaped ghost connection yet
+            if (
+              (isAutoRejoinRef.current || isReconnectingRef.current || transferringRef.current) &&
+              slotTakenRetryCountRef.current < 1
+            ) {
+              slotTakenRetryCountRef.current += 1;
+              setReconnectStatus('Reclaiming your slot…');
+              setStatusMsg('Reclaiming your slot…');
+              slotTakenRetryTimerRef.current = window.setTimeout(() => {
+                slotTakenRetryTimerRef.current = null;
+                clientRef.current?.joinSlot(profileRef.current);
+              }, 1500);
+              return;
+            }
+
+            clearPendingTimers();
+            isAutoRejoinRef.current = false;
+            transferInFlightRef.current = false;
+            setTransferringInfo(null);
+            setIsReconnecting(false);
+            setReconnectExhausted(false);
+            setSlotError(msg || 'Slot already taken — pick another player.');
+            setConnState('lobby');
+            return;
+          }
+
           setConnState(state);
           if (msg) setStatusMsg(msg);
-          if (state === 'lobby' && autoRejoin && joinedOnceRef.current) {
-            clientRef.current?.joinSlot(profileRef.current);
+
+          if (state === 'lobby') {
+            setConnectedRoomCode(code);
+            if (isAutoRejoinRef.current && joinedOnceRef.current) {
+              clientRef.current?.joinSlot(profileRef.current);
+            }
+            return;
           }
+
+          if (state === 'connected') {
+            clearPendingTimers();
+            setConnectedRoomCode(code);
+            joinedOnceRef.current = true;
+            isAutoRejoinRef.current = false;
+            transferInFlightRef.current = false;
+            reconnectAttemptRef.current = 0;
+            slotTakenRetryCountRef.current = 0;
+            setTransferringInfo(null);
+            setIsReconnecting(false);
+            setReconnectExhausted(false);
+            setSlotError(null);
+            setIsReady(false);
+            fireHaptic('ready');
+            return;
+          }
+
           if (state === 'disconnected') {
             resetAllPads();
             setIsReady(false);
-          }
-          if (state === 'connected') {
-            joinedOnceRef.current = true;
-            setSlotError(null);
-            setIsReady(false);
-            pulseVibrate(40);
+
+            // If a disconnect happens while the 3s Victory -> Next Match modal is open, advance immediately instead of reconnecting to the finished room
+            if (pendingTransferRef.current && !manualDisconnectRef.current) {
+              proceedNextMatchRef.current();
+              return;
+            }
+
+            const wasHostKicked = Boolean(
+              msg && msg.toLowerCase().includes('disconnected by arena host'),
+            );
+            if (wasHostKicked || manualDisconnectRef.current) {
+              // Explicitly kicked by host (HOST_DISCONNECTED) or user left: do NOT silently auto-rejoin!
+              clearPendingTimers();
+              joinedOnceRef.current = false;
+              isAutoRejoinRef.current = false;
+              transferInFlightRef.current = false;
+              setTransferringInfo(null);
+              setIsReconnecting(false);
+              setReconnectExhausted(false);
+              return;
+            }
+
+            // If player had already joined (or is mid-transfer), stay in-place with Reconnecting overlay & retry
+            if (joinedOnceRef.current || transferringRef.current) {
+              // Disconnect dead client immediately so duplicate timeout/error events cannot double-fire
+              clientRef.current?.disconnect();
+              clientRef.current = null;
+              if (reconnectTimerRef.current !== null) return;
+              setIsReconnecting(true);
+              const attempt = reconnectAttemptRef.current + 1;
+              if (attempt <= MAX_AUTO_RECONNECT_ATTEMPTS) {
+                reconnectAttemptRef.current = attempt;
+                const delayMs = attempt === 1 ? 1200 : attempt === 2 ? 2400 : 4000;
+                setReconnectExhausted(false);
+                setReconnectStatus(
+                  `Connection interrupted — reconnecting (${attempt}/${MAX_AUTO_RECONNECT_ATTEMPTS})…`,
+                );
+                reconnectTimerRef.current = window.setTimeout(() => {
+                  reconnectTimerRef.current = null;
+                  if (manualDisconnectRef.current || !joinedOnceRef.current) return;
+                  handleConnectRoom(code, true, {
+                    isTransfer: transferringRef.current,
+                    preserveOverlay: true,
+                  });
+                }, delayMs);
+              } else {
+                setReconnectExhausted(true);
+                setReconnectStatus(msg || 'Could not reach room — tap Retry Now.');
+              }
+            }
           }
         },
       });
     },
-    [pulseVibrate, resetAllPads],
+    [clearPendingTimers, fireHaptic, resetAllPads, resetEventTrackers],
   );
 
   // Auto-connect to room lobby on load + automatic wake-from-sleep recovery
@@ -583,11 +1333,21 @@ export function PhoneControllerPage() {
       resetAllPads();
       if (document.visibilityState === 'hidden') return;
       void acquireWakeLock();
+      const targetCode = sanitizeRoomCode(roomInputRef.current);
       if (
         (connStateRef.current === 'disconnected' || connStateRef.current === 'idle') &&
-        sanitizeRoomCode(roomInputRef.current).length >= 4
+        targetCode.length >= 4 &&
+        !manualDisconnectRef.current
       ) {
-        handleConnectRoom(roomInputRef.current, joinedOnceRef.current);
+        if (joinedOnceRef.current) {
+          reconnectAttemptRef.current = 0;
+          setIsReconnecting(true);
+          setReconnectExhausted(false);
+          setReconnectStatus(`Waking up — reconnecting to Room ${targetCode}…`);
+          handleConnectRoom(targetCode, true, { preserveOverlay: true });
+        } else {
+          handleConnectRoom(targetCode, false);
+        }
       }
     };
 
@@ -608,6 +1368,13 @@ export function PhoneControllerPage() {
       window.removeEventListener('pageshow', handleWakeOrOnline);
       window.removeEventListener('online', handleWakeOrOnline);
       window.removeEventListener('blur', handleBlurOrHide);
+      clearPendingTimers();
+      if (opponentToastTimerRef.current !== null) {
+        window.clearTimeout(opponentToastTimerRef.current);
+      }
+      if (transferBannerTimerRef.current !== null) {
+        window.clearTimeout(transferBannerTimerRef.current);
+      }
       void wakeLockRef.current?.release();
       clientRef.current?.disconnect();
       clientRef.current = null;
@@ -615,46 +1382,74 @@ export function PhoneControllerPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Stream continuous boost packets while HOLD BOOST is pressed so it never drops until released
   useEffect(() => {
     if (connState !== 'connected') return;
     emitDrive(true);
     if (!boostHeld) return;
-    // Stream continuous boost packets while HOLD BOOST is pressed so it never drops until released
     const id = window.setInterval(() => {
       emitDrive(true);
     }, 50);
     return () => window.clearInterval(id);
   }, [connState, boostHeld, effectiveSpeedLevel, emitDrive]);
 
+  // Show Standalone Quick Match Summary shortly after GAME_OVER if no tournament packet (transfer/eliminated/champion) arrived
+  useEffect(() => {
+    if (effectiveMatchPhase !== 'GAME_OVER') {
+      setShowStandaloneSummary(false);
+      setGameOverDismissed(false);
+      return;
+    }
+    if (pendingTransfer || transferringInfo || eliminatedInfo || championPacket || gameOverDismissed) {
+      setShowStandaloneSummary(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setShowStandaloneSummary(true);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    effectiveMatchPhase,
+    pendingTransfer,
+    transferringInfo,
+    eliminatedInfo,
+    championPacket,
+    gameOverDismissed,
+  ]);
+
+  const handleRoomFormSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    unlockAudioOnce();
+    handleConnectRoom(roomInput, false);
+  };
+
   const handleSelectSlot = (slot: PlayerSlot) => {
-    if (lobby?.slots[slot]?.connected) return;
+    unlockAudioOnce();
+    if (lobby?.slots[slot]?.connected || isSlotTbd(slot, lobby)) return;
     setSelectedSlot(slot);
     setSlotError(null);
-    const info = lobby?.slots[slot];
-    if (info) {
-      setBodyColor(resolveRobotHex(info.bodyColor));
-      setArmColor(resolveRobotHex(info.armColor));
+    if (!hasCustomColorRef.current) {
+      const def = getSlotDefaultColors(slot, activeMode);
+      setBodyColor(def.bodyColor);
+      setArmColor(def.armColor);
     }
   };
 
-  const handleContinueToController = () => {
-    if (lobby?.slots[selectedSlot]?.connected) {
-      setSlotError('That player slot is already taken! Pick another open player.');
+  const handleJoinAndDrive = () => {
+    unlockAudioOnce();
+    if (isSlotTbd(selectedSlot, lobby)) {
+      setSlotError('This side is still TBD — pick an active team slot.');
       return;
     }
-    setActiveWheel(null);
-    setSlotError(null);
-    setSetupStep('controller');
-  };
-
-  const handleJoinAndEnterFullscreen = () => {
     if (lobby?.slots[selectedSlot]?.connected) {
       setSlotError('That player slot was just taken! Pick another open player.');
-      setSetupStep('profile');
       return;
     }
+    // Gently request landscape fullscreen once on join — never block with a 2nd popup!
     void requestLandscapeFullscreen();
     setActiveWheel(null);
+    setSlotError(null);
+    fireHaptic('tap');
     clientRef.current?.joinSlot({
       slot: selectedSlot,
       playerName: playerName.trim().slice(0, 12),
@@ -680,55 +1475,114 @@ export function PhoneControllerPage() {
     });
   };
 
+  // StrictMode-safe auto-transfer handler: zero side-effects inside state updaters!
   const handleProceedNextMatch = useCallback(() => {
-    setPendingTransfer((pkt) => {
-      if (!pkt) return null;
-      setTransferBanner(pkt.bannerText);
-      setRoomInput(pkt.targetRoomCode);
-      roomInputRef.current = pkt.targetRoomCode;
-      setSelectedSlot(pkt.targetSlot);
-      profileRef.current = { ...profileRef.current, slot: pkt.targetSlot };
-      joinedOnceRef.current = true;
-      liveFrameRef.current = null;
-      window.setTimeout(() => {
-        handleConnectRoom(pkt.targetRoomCode, true);
-      }, 40);
-      window.setTimeout(() => {
-        setTransferBanner((cur) => (cur === pkt.bannerText ? null : cur));
-      }, 5000);
-      return null;
-    });
-  }, [handleConnectRoom]);
+    const pkt = pendingTransferRef.current;
+    if (!pkt || transferInFlightRef.current) return;
 
-  // Auto-switch winning player to the next Waiting Room after 3.5s (or immediately when they press Next Match!)
+    transferInFlightRef.current = true;
+    pendingTransferRef.current = null;
+    setPendingTransfer(null);
+    setTransferCountdown(null);
+    setTransferringInfo({ targetRoomCode: pkt.targetRoomCode, bannerText: pkt.bannerText });
+    setTransferBanner(pkt.bannerText);
+    setRoomInput(pkt.targetRoomCode);
+    roomInputRef.current = pkt.targetRoomCode;
+    setSelectedSlot(pkt.targetSlot);
+    activeModeRef.current = pkt.targetMode;
+    // Preserve custom bodyColor / armColor / playerName / teamName across transfer!
+    profileRef.current = {
+      ...profileRef.current,
+      slot: pkt.targetSlot,
+    };
+    joinedOnceRef.current = true;
+    reconnectAttemptRef.current = 0;
+
+    handleConnectRoom(pkt.targetRoomCode, true, {
+      isTransfer: true,
+      targetMode: pkt.targetMode,
+      preserveOverlay: true,
+    });
+
+    if (transferBannerTimerRef.current !== null) {
+      window.clearTimeout(transferBannerTimerRef.current);
+    }
+    transferBannerTimerRef.current = window.setTimeout(() => {
+      setTransferBanner((cur) => (cur === pkt.bannerText ? null : cur));
+    }, 6000);
+  }, [handleConnectRoom]);
+  proceedNextMatchRef.current = handleProceedNextMatch;
+
+  // Live ticking 3 -> 2 -> 1 -> Next Match auto-advance countdown on Victory modal
   useEffect(() => {
-    if (!pendingTransfer) return;
-    const t = window.setTimeout(() => {
-      handleProceedNextMatch();
-    }, 3500);
-    return () => window.clearTimeout(t);
+    if (!pendingTransfer) {
+      setTransferCountdown(null);
+      return;
+    }
+    setTransferCountdown(3);
+    let remaining = 3;
+    const intervalId = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        window.clearInterval(intervalId);
+        setTransferCountdown(0);
+        handleProceedNextMatch();
+      } else {
+        setTransferCountdown(remaining);
+      }
+    }, 1000);
+    return () => window.clearInterval(intervalId);
   }, [pendingTransfer, handleProceedNextMatch]);
 
   const handleToggleReady = useCallback(() => {
     if (connStateRef.current !== 'connected') return;
+    unlockAudioOnce();
     setIsReady((prev) => {
       const next = !prev;
-      pulseVibrate(next ? 35 : 15);
+      playReadyClick(next);
+      fireHaptic(next ? 'ready' : 'tap');
       clientRef.current?.setReady(next);
       return next;
     });
-  }, [pulseVibrate]);
+  }, [fireHaptic, unlockAudioOnce]);
 
   const sendAction = useCallback(
     (action: ControllerAction) => {
       if (connStateRef.current !== 'connected') return;
-      pulseVibrate(20);
+      if (action === 'pause' && !canPlayerPauseRef.current) return;
+      unlockAudioOnce();
+      fireHaptic('tap');
       clientRef.current?.sendAction(action);
     },
-    [pulseVibrate],
+    [fireHaptic, unlockAudioOnce],
   );
 
-  // PC / Laptop Keyboard controls when connected in 'keyboard' mode (also works anytime while not typing in an input!)
+  const handleLeaveToSetup = useCallback(() => {
+    clearPendingTimers();
+    manualDisconnectRef.current = true;
+    joinedOnceRef.current = false;
+    isAutoRejoinRef.current = false;
+    transferInFlightRef.current = false;
+    pendingTransferRef.current = null;
+    resetAllPads();
+    clientRef.current?.disconnect();
+    clientRef.current = null;
+    setPendingTransfer(null);
+    setTransferringInfo(null);
+    setIsReconnecting(false);
+    setReconnectExhausted(false);
+    setEliminatedInfo(null);
+    setChampionPacket(null);
+    setShowStandaloneSummary(false);
+    setSettingsOpen(false);
+    setLobby(null);
+    setConnectedRoomCode('');
+    resetEventTrackers();
+    setConnState('idle');
+    setStatusMsg('Disconnected — enter a room code to join.');
+  }, [clearPendingTimers, resetAllPads, resetEventTrackers]);
+
+  // PC / Laptop Keyboard controls when connected (also works anytime while not typing in an input)
   useEffect(() => {
     if (connState !== 'connected') return;
 
@@ -754,7 +1608,12 @@ export function PhoneControllerPage() {
       if (k.has('KeyA') || k.has('ArrowLeft')) turn += 1;
       if (k.has('KeyD') || k.has('ArrowRight')) turn -= 1;
 
+      // Synchronously update BOTH refs BEFORE emitDrive so the very first Boost packet has 340 PWM!
       const shiftBoost = k.has('ShiftLeft') || k.has('ShiftRight');
+      boostHeldRef.current = shiftBoost;
+      effectiveSpeedRef.current = shiftBoost
+        ? BOOST_SPEED_LEVEL
+        : SPEED_PRESET_LEVEL[speedPresetRef.current];
       setBoostHeld(shiftBoost);
 
       const kbActive = throttle !== 0 || turn !== 0;
@@ -772,26 +1631,41 @@ export function PhoneControllerPage() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (isInputTarget(e.target) || settingsOpen) return;
+      unlockAudioOnce();
       if (e.code === 'Digit1') {
         setSpeedPreset('low');
+        speedPresetRef.current = 'low';
+        if (!boostHeldRef.current) effectiveSpeedRef.current = SPEED_PRESET_LEVEL.low;
         return;
       }
       if (e.code === 'Digit2') {
         setSpeedPreset('med');
+        speedPresetRef.current = 'med';
+        if (!boostHeldRef.current) effectiveSpeedRef.current = SPEED_PRESET_LEVEL.med;
         return;
       }
       if (e.code === 'Digit3') {
         setSpeedPreset('high');
+        speedPresetRef.current = 'high';
+        if (!boostHeldRef.current) effectiveSpeedRef.current = SPEED_PRESET_LEVEL.high;
         return;
       }
-      if (e.code === 'KeyR' && matchPhase === 'READY') {
+      if (e.code === 'KeyR' && effectiveMatchPhaseRef.current === 'READY') {
         e.preventDefault();
         handleToggleReady();
         return;
       }
       if (e.code === 'Space') {
-        e.preventDefault();
-        sendAction('pause');
+        // Never send pause in tournament rooms (allowPlayerPause === false) or outside live match
+        if (
+          canPlayerPauseRef.current &&
+          (effectiveMatchPhaseRef.current === 'PLAYING' ||
+            effectiveMatchPhaseRef.current === 'PAUSED' ||
+            effectiveMatchPhaseRef.current === 'COUNTDOWN')
+        ) {
+          e.preventDefault();
+          sendAction('pause');
+        }
         return;
       }
       if (DRIVE_KEYS.has(e.code)) {
@@ -828,16 +1702,16 @@ export function PhoneControllerPage() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [connState, emitDrive, handleToggleReady, matchPhase, sendAction, settingsOpen]);
+  }, [connState, emitDrive, handleToggleReady, sendAction, settingsOpen, unlockAudioOnce]);
 
-  // --- EROVOUTIKA DUAL-PAD HANDLERS ---
+  // --- EROVOUTIKA DUAL-PAD HANDLERS (Clamped Relative Touch Origin + PreventDefault + LostCapture Safety) ---
   const updateLeftThrottle = (clientY: number, force = false) => {
     const pad = leftPadRef.current;
     if (!pad) return;
     const rect = pad.getBoundingClientRect();
-    const cy = rect.top + rect.height / 2;
-    const maxTravel = Math.min(PAD_MAX_TRAVEL, rect.height * 0.34);
-    const dy = Math.max(-maxTravel, Math.min(maxTravel, clientY - cy));
+    const maxTravel = Math.min(PAD_MAX_TRAVEL, Math.max(36, rect.height * 0.32));
+    const originY = leftOriginYRef.current ?? rect.top + rect.height / 2;
+    const dy = Math.max(-maxTravel, Math.min(maxTravel, clientY - originY));
     const norm = -dy / (maxTravel || 1);
     const mag = Math.abs(norm);
     const throttle =
@@ -853,7 +1727,24 @@ export function PhoneControllerPage() {
 
   const handleLeftDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (connState !== 'connected' || leftPointerRef.current !== null) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    e.preventDefault();
+    unlockAudioOnce();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    const rect = leftPadRef.current?.getBoundingClientRect();
+    if (rect) {
+      const maxTravel = Math.min(PAD_MAX_TRAVEL, Math.max(36, rect.height * 0.32));
+      // Clamped relative origin: resting near middle grabs smoothly at 0; tapping top/bottom arrows responds immediately!
+      const minOrigin = rect.top + maxTravel;
+      const maxOrigin = rect.bottom - maxTravel;
+      leftOriginYRef.current =
+        minOrigin <= maxOrigin
+          ? Math.max(minOrigin, Math.min(maxOrigin, e.clientY))
+          : rect.top + rect.height / 2;
+    }
     leftPointerRef.current = e.pointerId;
     setLeftActive(true);
     updateLeftThrottle(e.clientY, true);
@@ -861,12 +1752,14 @@ export function PhoneControllerPage() {
 
   const handleLeftMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (leftPointerRef.current !== e.pointerId) return;
+    e.preventDefault();
     updateLeftThrottle(e.clientY, false);
   };
 
-  const handleLeftUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (leftPointerRef.current !== e.pointerId) return;
+  const releaseLeftPad = (pointerId: number) => {
+    if (leftPointerRef.current !== pointerId) return;
     leftPointerRef.current = null;
+    leftOriginYRef.current = null;
     setLeftActive(false);
     setLeftKnobDy(0);
     driveRef.current.throttle = 0;
@@ -874,13 +1767,26 @@ export function PhoneControllerPage() {
     emitDrive(true);
   };
 
+  const handleLeftUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (leftPointerRef.current !== e.pointerId) return;
+    e.preventDefault();
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    releaseLeftPad(e.pointerId);
+  };
+
   const updateRightSteer = (clientX: number, force = false) => {
     const pad = rightPadRef.current;
     if (!pad) return;
     const rect = pad.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const maxTravel = Math.min(PAD_MAX_TRAVEL, rect.width * 0.34);
-    const dx = Math.max(-maxTravel, Math.min(maxTravel, clientX - cx));
+    const maxTravel = Math.min(PAD_MAX_TRAVEL, Math.max(36, rect.width * 0.32));
+    const originX = rightOriginXRef.current ?? rect.left + rect.width / 2;
+    const dx = Math.max(-maxTravel, Math.min(maxTravel, clientX - originX));
     const norm = -dx / (maxTravel || 1);
     const mag = Math.abs(norm);
     const turn =
@@ -896,7 +1802,23 @@ export function PhoneControllerPage() {
 
   const handleRightDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (connState !== 'connected' || rightPointerRef.current !== null) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    e.preventDefault();
+    unlockAudioOnce();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    const rect = rightPadRef.current?.getBoundingClientRect();
+    if (rect) {
+      const maxTravel = Math.min(PAD_MAX_TRAVEL, Math.max(36, rect.width * 0.32));
+      const minOrigin = rect.left + maxTravel;
+      const maxOrigin = rect.right - maxTravel;
+      rightOriginXRef.current =
+        minOrigin <= maxOrigin
+          ? Math.max(minOrigin, Math.min(maxOrigin, e.clientX))
+          : rect.left + rect.width / 2;
+    }
     rightPointerRef.current = e.pointerId;
     setRightActive(true);
     updateRightSteer(e.clientX, true);
@@ -904,17 +1826,32 @@ export function PhoneControllerPage() {
 
   const handleRightMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (rightPointerRef.current !== e.pointerId) return;
+    e.preventDefault();
     updateRightSteer(e.clientX, false);
   };
 
-  const handleRightUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (rightPointerRef.current !== e.pointerId) return;
+  const releaseRightPad = (pointerId: number) => {
+    if (rightPointerRef.current !== pointerId) return;
     rightPointerRef.current = null;
+    rightOriginXRef.current = null;
     setRightActive(false);
     setRightKnobDx(0);
     driveRef.current.turn = 0;
     driveRef.current.rightHeld = false;
     emitDrive(true);
+  };
+
+  const handleRightUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (rightPointerRef.current !== e.pointerId) return;
+    e.preventDefault();
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    releaseRightPad(e.pointerId);
   };
 
   // --- 360° MOBILE LEGENDS-STYLE DYNAMIC FLOATING JOYSTICK HANDLERS ---
@@ -932,7 +1869,6 @@ export function PhoneControllerPage() {
     let dy = localY - joyOriginRef.current.y;
     const rawDist = Math.hypot(dx, dy);
 
-    // Mobile Legends-style soft follow when thumb drifts far past the rim
     if (rawDist > JOY_FOLLOW_THRESHOLD && rawDist > 0.001) {
       const pull = (rawDist - JOY_FOLLOW_THRESHOLD) * 0.55;
       const margin = 52;
@@ -956,8 +1892,8 @@ export function PhoneControllerPage() {
       dy = (dy / dist) * maxR;
     }
 
-    const normX = -dx / (maxR || 1); // left = +1, right = -1
-    const normY = -dy / (maxR || 1); // up = +1, down = -1
+    const normX = -dx / (maxR || 1);
+    const normY = -dy / (maxR || 1);
     const mag = Math.hypot(normX, normY);
 
     let throttle = 0;
@@ -979,10 +1915,15 @@ export function PhoneControllerPage() {
     if (connState !== 'connected' || joyPointerRef.current !== null) return;
     const pad = joyPadRef.current;
     if (!pad) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    e.preventDefault();
+    unlockAudioOnce();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
     joyPointerRef.current = e.pointerId;
 
-    // Spawn/center the joystick directly where the thumb touched (just like Mobile Legends!)
     const rect = pad.getBoundingClientRect();
     const margin = 56;
     const clampedX = Math.max(margin, Math.min(rect.width - margin, e.clientX - rect.left));
@@ -999,11 +1940,12 @@ export function PhoneControllerPage() {
 
   const handleJoyMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (joyPointerRef.current !== e.pointerId) return;
+    e.preventDefault();
     updateJoystick(e.clientX, e.clientY, false);
   };
 
-  const handleJoyUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (joyPointerRef.current !== e.pointerId) return;
+  const releaseJoyPad = (pointerId: number) => {
+    if (joyPointerRef.current !== pointerId) return;
     joyPointerRef.current = null;
     setJoyActive(false);
     setJoyOrigin(null);
@@ -1014,35 +1956,143 @@ export function PhoneControllerPage() {
     emitDrive(true);
   };
 
+  const handleJoyUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (joyPointerRef.current !== e.pointerId) return;
+    e.preventDefault();
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    releaseJoyPad(e.pointerId);
+  };
+
+  // Synchronous Boost pointer handlers (fixes stale first Boost packet!)
+  const handleBoostPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (connState !== 'connected') return;
+    e.preventDefault();
+    unlockAudioOnce();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    boostPointerRef.current = e.pointerId;
+    boostHeldRef.current = true;
+    effectiveSpeedRef.current = BOOST_SPEED_LEVEL;
+    setBoostHeld(true);
+    fireHaptic('tap');
+    emitDrive(true);
+  };
+
+  const releaseBoost = (pointerId: number) => {
+    if (boostPointerRef.current !== pointerId) return;
+    boostPointerRef.current = null;
+    boostHeldRef.current = false;
+    effectiveSpeedRef.current = SPEED_PRESET_LEVEL[speedPresetRef.current];
+    setBoostHeld(false);
+    emitDrive(true);
+  };
+
+  const handleBoostPointerUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (boostPointerRef.current !== e.pointerId) return;
+    e.preventDefault();
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    releaseBoost(e.pointerId);
+  };
+
   const pwmValue = SPEED_PWM_TABLE[effectiveSpeedLevel] ?? 186;
   const availableSlots = getAvailableSlotsForMode(activeMode);
-
-  // Compute live connected/ready counts from lobby snapshot
   const connectedCount = availableSlots.filter((s) => lobby?.slots[s]?.connected).length;
   const readyCount = availableSlots.filter((s) => lobby?.slots[s]?.ready).length;
 
+  const liveScoreHud = frameHud
+    ? `${frameHud.scoreHome} - ${frameHud.scoreAway} · ${
+        frameHud.overtime ? 'OT' : formatMiniClock(frameHud.clockSec)
+      }`
+    : '0 - 0 · 3:00';
+
+  const keepControllerShell =
+    connState === 'connected' ||
+    Boolean(transferringInfo) ||
+    isReconnecting ||
+    Boolean(championPacket) ||
+    Boolean(eliminatedInfo);
+
   // ============================================================================
-  // PRE-CONNECTION SETUP FLOW (Step 1: Name/Team/Color -> Step 2: Choose Controller & Fullscreen)
+  // STREAMLINED 1-SCREEN SETUP FLOW (Room -> Name/Slot/Colors/Controller -> Join & Drive)
   // ============================================================================
-  if (connState !== 'connected') {
+  if (!keepControllerShell) {
     const homeSlots = availableSlots.filter((s) => isHomeSlot(s, activeMode));
     const awaySlots = availableSlots.filter((s) => !isHomeSlot(s, activeMode));
+    const homeAccent = getTeamAccent('home', activeMode);
+    const awayAccent = getTeamAccent('away', activeMode);
+    const homeTbd = isTeamTbd(lobby?.teamNames.home);
+    const awayTbd = isTeamTbd(lobby?.teamNames.away);
+    const roomEditedWhileConnected =
+      connState === 'lobby' &&
+      sanitizeRoomCode(roomInput).length >= 4 &&
+      sanitizeRoomCode(roomInput) !== connectedRoomCode;
+    const selectedSlotDisabled =
+      connState !== 'lobby' ||
+      Boolean(lobby?.slots[selectedSlot]?.connected) ||
+      isSlotTbd(selectedSlot, lobby);
+
+    const homeBoxClass =
+      homeAccent === 'blue'
+        ? 'border-sky-500/35 bg-sky-500/5'
+        : 'border-[#F05A1A]/35 bg-[#F05A1A]/5';
+    const homeTitleClass = homeAccent === 'blue' ? 'text-sky-400' : 'text-[#F05A1A]';
+    const awayBoxClass =
+      awayAccent === 'blue'
+        ? 'border-sky-500/35 bg-sky-500/5'
+        : 'border-[#F05A1A]/35 bg-[#F05A1A]/5';
+    const awayTitleClass = awayAccent === 'blue' ? 'text-sky-400' : 'text-[#F05A1A]';
+
+    const styleHints: Record<ControlStyle, string> = {
+      erovoutika: 'Dual-Pad: Left ↑FWD/↓BWD · Center Controls · Right ←LEFT/→RIGHT',
+      joystick: '360° Floating Thumb Joystick + Speed & Hold Boost',
+      keyboard: 'WASD / Arrows · Shift Boost · 1/2/3 Speed · R Ready',
+    };
 
     return (
-      <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] flex-col overflow-y-auto bg-[#060d19] p-4 text-slate-100">
-        <div className="mx-auto my-auto flex w-full max-w-md flex-col gap-4 rounded-3xl border border-slate-700/80 bg-slate-900/90 p-5 shadow-2xl">
-          {/* Header */}
-          <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-            <div>
-              <p className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-[#F05A1A]">
-                EROVOUTIKA SOCCER ARENA · STEP {setupStep === 'profile' ? '1 / 2' : '2 / 2'}
-              </p>
-              <h1 className="font-display text-lg font-extrabold text-white">
-                {setupStep === 'profile' ? 'Join & Customize Robot' : 'Choose Your Controller'}
-              </h1>
+      <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] flex-col overflow-y-auto bg-[#060d19] p-3 text-slate-100 sm:p-4">
+        <div className="mx-auto my-auto flex w-full max-w-md flex-col gap-3 rounded-3xl border border-slate-700/80 bg-slate-900/95 p-4 shadow-2xl sm:p-5">
+          {/* Header with optional Back button */}
+          <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div className="flex min-w-0 items-center gap-2">
+              {onBack && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleLeaveToSetup();
+                    onBack();
+                  }}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-[10px] font-bold text-slate-200 hover:border-slate-500 hover:bg-slate-800"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  Back
+                </button>
+              )}
+              <div className="min-w-0">
+                <p className="truncate font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-[#F05A1A]">
+                  EROVOUTIKA ARENA{lobby?.roomLabel ? ` · ${lobby.roomLabel}` : ''}
+                </p>
+                <h1 className="truncate font-display text-base font-extrabold text-white sm:text-lg">
+                  Join &amp; Drive
+                </h1>
+              </div>
             </div>
             <span
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-mono text-[10px] font-bold ${
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 font-mono text-[10px] font-bold ${
                 connState === 'lobby'
                   ? 'bg-emerald-500/20 text-emerald-300'
                   : connState === 'connecting'
@@ -1052,28 +2102,72 @@ export function PhoneControllerPage() {
             >
               {connState === 'lobby' ? (
                 <Wifi className="h-3 w-3" />
+              ) : connState === 'connecting' ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
               ) : (
                 <WifiOff className="h-3 w-3" />
               )}
-              {connState === 'lobby' ? 'CONNECTED' : connState === 'connecting' ? 'CONNECTING' : 'OFFLINE'}
+              {connState === 'lobby'
+                ? 'CONNECTED'
+                : connState === 'connecting'
+                  ? 'CONNECTING'
+                  : 'OFFLINE'}
             </span>
           </div>
 
-          {/* Disconnected Retry Box */}
-          {connState === 'disconnected' && (
-            <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-amber-400/50 bg-amber-500/10 p-4 text-center">
-              <p className="font-display text-sm font-bold text-white">You Are Disconnected</p>
-              <p className="font-mono text-[11px] text-amber-200">{statusMsg}</p>
-              <button
-                type="button"
-                onClick={() => handleConnectRoom(roomInput, joinedOnceRef.current)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 font-mono text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Connect Again
-              </button>
+          {/* Room Code Form (Enter submits immediately; Switch stays usable when editing code in lobby) */}
+          <form onSubmit={handleRoomFormSubmit} className="flex flex-col gap-1.5">
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={roomInput}
+                onChange={(e) => setRoomInput(sanitizeRoomCode(e.target.value))}
+                placeholder="ROOM CODE (E.G. ABCD)"
+                maxLength={6}
+                autoCapitalize="characters"
+                autoComplete="off"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-center font-mono text-sm font-bold uppercase tracking-widest text-white outline-none focus:border-sky-400"
+              />
+              {(connState !== 'lobby' || roomEditedWhileConnected) && (
+                <button
+                  type="submit"
+                  disabled={connState === 'connecting' || sanitizeRoomCode(roomInput).length < 4}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#F05A1A] px-4 py-2 font-mono text-xs font-bold text-white transition-opacity hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {connState === 'connecting' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {roomEditedWhileConnected ? 'Switch' : 'Connect'}
+                </button>
+              )}
             </div>
-          )}
+
+            {/* Always render statusMsg clearly across disconnected / connecting / lobby */}
+            <div
+              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-1.5 font-mono text-[10px] ${
+                connState === 'disconnected'
+                  ? 'border-amber-400/50 bg-amber-500/10 text-amber-200'
+                  : connState === 'connecting'
+                    ? 'border-sky-400/40 bg-sky-500/10 text-sky-200'
+                    : connState === 'lobby'
+                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                      : 'border-slate-800 bg-slate-950/70 text-slate-400'
+              }`}
+            >
+              <span className="truncate">{statusMsg}</span>
+              {connState === 'disconnected' && sanitizeRoomCode(roomInput).length >= 4 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockAudioOnce();
+                    handleConnectRoom(roomInput, false);
+                  }}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1 font-mono text-[10px] font-extrabold text-slate-950 hover:bg-emerald-400"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Retry
+                </button>
+              )}
+            </div>
+          </form>
 
           {slotError && (
             <div className="rounded-xl border border-red-500/50 bg-red-500/15 px-3 py-2 font-mono text-[11px] text-red-200">
@@ -1081,804 +2175,897 @@ export function PhoneControllerPage() {
             </div>
           )}
 
-          {setupStep === 'profile' ? (
-            <>
-              {/* Room Code (auto-filled from QR) */}
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={roomInput}
-                  onChange={(e) => setRoomInput(sanitizeRoomCode(e.target.value))}
-                  placeholder="ROOM CODE"
-                  maxLength={6}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-center font-mono text-sm font-bold uppercase tracking-widest text-white outline-none focus:border-sky-400"
-                />
-                {connState !== 'lobby' && (
-                  <button
-                    type="button"
-                    onClick={() => handleConnectRoom(roomInput, false)}
-                    className="shrink-0 cursor-pointer rounded-xl bg-[#F05A1A] px-4 py-2 font-mono text-xs font-bold text-white"
-                  >
-                    Connect
-                  </button>
-                )}
-              </div>
+          {/* 1. Player Name & Group / Team Name */}
+          <div className="grid grid-cols-2 gap-2">
+            <div className="flex flex-col gap-1">
+              <label className="flex items-center gap-1 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                <User className="h-3 w-3 text-sky-400" />
+                Player Name
+              </label>
+              <input
+                type="text"
+                value={playerName}
+                onChange={(e) => setPlayerName(e.target.value.slice(0, 12))}
+                placeholder={`PLAYER ${selectedSlot.slice(1)}`}
+                maxLength={12}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs font-bold text-white outline-none focus:border-[#F05A1A]"
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label className="flex items-center gap-1 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                <User className="h-3 w-3 text-emerald-400" />
+                Team Name
+              </label>
+              <input
+                type="text"
+                value={groupName}
+                onChange={(e) => setGroupName(e.target.value.slice(0, 14))}
+                placeholder={
+                  isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel
+                }
+                maxLength={14}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs font-bold uppercase text-white outline-none focus:border-emerald-400"
+              />
+            </div>
+          </div>
 
-              {/* 1. Player Name & Group / Team Name Inputs */}
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <div className="flex flex-col gap-1">
-                  <label className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    <User className="h-3.5 w-3.5 text-sky-400" />
-                    Player Name
-                  </label>
-                  <input
-                    type="text"
-                    value={playerName}
-                    onChange={(e) => setPlayerName(e.target.value.slice(0, 12))}
-                    placeholder={`e.g. MARK (${selectedSlot.toUpperCase()})`}
-                    maxLength={12}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 font-mono text-sm font-bold text-white outline-none focus:border-[#F05A1A]"
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    <User className="h-3.5 w-3.5 text-emerald-400" />
-                    Group / Team Name
-                  </label>
-                  <input
-                    type="text"
-                    value={groupName}
-                    onChange={(e) => setGroupName(e.target.value.slice(0, 14))}
-                    placeholder={
-                      isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel
-                    }
-                    maxLength={14}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 font-mono text-sm font-bold uppercase text-white outline-none focus:border-emerald-400"
-                  />
-                </div>
-              </div>
+          {/* 2. Choose Team & Player Slot (Dynamic Team Colors + Disabled TBD Waiting Slots) */}
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
+              Choose Team &amp; Player Slot (1 Device Only)
+            </span>
 
-              {/* 2. Choose Team & Player Slot (P1-P3 vs P4-P6 in 3v3, strictly 1 device per slot) */}
-              <div className="flex flex-col gap-2">
-                <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Choose Team &amp; Player Slot (1 Device Only)
-                </span>
-
-                <div className={`grid gap-2 ${awaySlots.length > 0 ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                  {/* Left / Home Team Column (P1, P2, P3) */}
-                  <div className="flex flex-col gap-1.5 rounded-2xl border border-sky-500/30 bg-sky-500/5 p-2">
-                    <span className="px-1 font-mono text-[10px] font-bold uppercase text-sky-400">
-                      {homeTeamLabel}
+            <div className={`grid gap-2 ${awaySlots.length > 0 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              {/* Left / Home Team Column */}
+              <div className={`flex flex-col gap-1.5 rounded-2xl border p-2 ${homeBoxClass}`}>
+                <div className="flex items-center justify-between px-1">
+                  <span className={`truncate font-mono text-[10px] font-bold uppercase ${homeTitleClass}`}>
+                    {homeTeamLabel}
+                  </span>
+                  {homeTbd && (
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[8px] font-bold uppercase text-slate-400">
+                      TBD · Waiting
                     </span>
-                    {homeSlots.map((slotKey) => {
-                      const info = lobby?.slots[slotKey];
-                      const isTaken = Boolean(info?.connected);
-                      const isSelected = selectedSlot === slotKey && !isTaken;
-                      return (
-                        <button
-                          key={slotKey}
-                          type="button"
-                          disabled={isTaken}
-                          onClick={() => handleSelectSlot(slotKey)}
-                          className={`flex flex-col items-start gap-0.5 rounded-xl border p-2 text-left transition-all ${
-                            isTaken
-                              ? 'cursor-not-allowed border-slate-800 bg-slate-950/50 opacity-50'
-                              : isSelected
-                                ? 'cursor-pointer border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400'
-                                : 'cursor-pointer border-slate-700 bg-slate-950/80 hover:border-slate-500'
-                          }`}
-                        >
-                          <div className="flex w-full items-center justify-between">
-                            <span className="font-display text-sm font-bold text-white">
-                              Player {slotKey.slice(1)}
-                            </span>
-                            {isTaken ? (
-                              <span className="inline-flex items-center gap-0.5 rounded bg-red-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-red-300">
-                                <Lock className="h-2.5 w-2.5" />
-                                TAKEN
-                              </span>
-                            ) : isSelected ? (
-                              <Check className="h-4 w-4 text-emerald-400" />
-                            ) : null}
-                          </div>
-                          {isTaken && info?.playerName && (
-                            <span className="truncate font-mono text-[10px] uppercase text-slate-400">
-                              {info.playerName}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Right / Away Team Column (P4, P5, P6) */}
-                  {awaySlots.length > 0 && (
-                    <div className="flex flex-col gap-1.5 rounded-2xl border border-[#F05A1A]/30 bg-[#F05A1A]/5 p-2">
-                      <span className="px-1 font-mono text-[10px] font-bold uppercase text-[#F05A1A]">
-                        {awayTeamLabel}
-                      </span>
-                      {awaySlots.map((slotKey) => {
-                        const info = lobby?.slots[slotKey];
-                        const isTaken = Boolean(info?.connected);
-                        const isSelected = selectedSlot === slotKey && !isTaken;
-                        return (
-                          <button
-                            key={slotKey}
-                            type="button"
-                            disabled={isTaken}
-                            onClick={() => handleSelectSlot(slotKey)}
-                            className={`flex flex-col items-start gap-0.5 rounded-xl border p-2 text-left transition-all ${
-                              isTaken
-                                ? 'cursor-not-allowed border-slate-800 bg-slate-950/50 opacity-50'
-                                : isSelected
-                                  ? 'cursor-pointer border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400'
-                                  : 'cursor-pointer border-slate-700 bg-slate-950/80 hover:border-slate-500'
-                            }`}
-                          >
-                            <div className="flex w-full items-center justify-between">
-                              <span className="font-display text-sm font-bold text-white">
-                                Player {slotKey.slice(1)}
-                              </span>
-                              {isTaken ? (
-                                <span className="inline-flex items-center gap-0.5 rounded bg-red-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-red-300">
-                                  <Lock className="h-2.5 w-2.5" />
-                                  TAKEN
-                                </span>
-                              ) : isSelected ? (
-                                <Check className="h-4 w-4 text-emerald-400" />
-                              ) : null}
-                            </div>
-                            {isTaken && info?.playerName && (
-                              <span className="truncate font-mono text-[10px] uppercase text-slate-400">
-                                {info.playerName}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
                   )}
                 </div>
+                {homeSlots.map((slotKey) => {
+                  const info = lobby?.slots[slotKey];
+                  const isTaken = Boolean(info?.connected);
+                  const isDisabled = isTaken || homeTbd;
+                  const isSelected = selectedSlot === slotKey && !isDisabled;
+                  return (
+                    <button
+                      key={slotKey}
+                      type="button"
+                      disabled={isDisabled}
+                      onClick={() => handleSelectSlot(slotKey)}
+                      className={`flex flex-col items-start gap-0.5 rounded-xl border p-2 text-left transition-all ${
+                        isDisabled
+                          ? 'cursor-not-allowed border-slate-800 bg-slate-950/50 opacity-50'
+                          : isSelected
+                            ? 'cursor-pointer border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400'
+                            : 'cursor-pointer border-slate-700 bg-slate-950/80 hover:border-slate-500'
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-1">
+                        <span className="font-display text-xs font-bold text-white sm:text-sm">
+                          Player {slotKey.slice(1)}
+                        </span>
+                        {homeTbd ? (
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[8px] font-bold text-slate-400">
+                            TBD · Waiting
+                          </span>
+                        ) : isTaken ? (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-red-500/20 px-1.5 py-0.5 font-mono text-[8px] font-bold text-red-300">
+                            <Lock className="h-2.5 w-2.5" />
+                            TAKEN
+                          </span>
+                        ) : isSelected ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        ) : null}
+                      </div>
+                      {isTaken && info?.playerName && (
+                        <span className="truncate font-mono text-[9px] uppercase text-slate-400">
+                          {info.playerName}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* 3. Customize Body & Arm Colors on Phone */}
-              <div className="flex flex-col gap-2">
-                <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  <Palette className="h-3.5 w-3.5 text-[#F05A1A]" />
-                  Customize Your Robot Colors
-                </span>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
-                    className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
-                      activeWheel === 'body'
-                        ? 'border-white bg-slate-800 text-white'
-                        : 'border-slate-700 bg-slate-950 text-slate-200'
-                    }`}
-                  >
-                    <span>Body</span>
-                    <span
-                      className="h-5 w-5 rounded-full border-2 border-white/70"
-                      style={{ backgroundColor: bodyHex }}
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
-                    className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
-                      activeWheel === 'arm'
-                        ? 'border-white bg-slate-800 text-white'
-                        : 'border-slate-700 bg-slate-950 text-slate-200'
-                    }`}
-                  >
-                    <span>Arm</span>
-                    <span
-                      className="h-5 w-5 rounded-full border-2 border-white/70"
-                      style={{ backgroundColor: armHex }}
-                    />
-                  </button>
-                </div>
-
-                {activeWheel && (
-                  <div className="flex flex-col items-center rounded-2xl border border-slate-700 bg-slate-950 p-3">
-                    <div className="mb-2 flex w-full items-center justify-between font-mono text-[10px] font-bold uppercase text-slate-300">
-                      <span>Pick {activeWheel} Color</span>
+              {/* Right / Away Team Column */}
+              {awaySlots.length > 0 && (
+                <div className={`flex flex-col gap-1.5 rounded-2xl border p-2 ${awayBoxClass}`}>
+                  <div className="flex items-center justify-between px-1">
+                    <span className={`truncate font-mono text-[10px] font-bold uppercase ${awayTitleClass}`}>
+                      {awayTeamLabel}
+                    </span>
+                    {awayTbd && (
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[8px] font-bold uppercase text-slate-400">
+                        TBD · Waiting
+                      </span>
+                    )}
+                  </div>
+                  {awaySlots.map((slotKey) => {
+                    const info = lobby?.slots[slotKey];
+                    const isTaken = Boolean(info?.connected);
+                    const isDisabled = isTaken || awayTbd;
+                    const isSelected = selectedSlot === slotKey && !isDisabled;
+                    return (
                       <button
+                        key={slotKey}
                         type="button"
-                        onClick={() => setActiveWheel(null)}
-                        className="rounded bg-slate-800 px-2 py-0.5 text-slate-200"
+                        disabled={isDisabled}
+                        onClick={() => handleSelectSlot(slotKey)}
+                        className={`flex flex-col items-start gap-0.5 rounded-xl border p-2 text-left transition-all ${
+                          isDisabled
+                            ? 'cursor-not-allowed border-slate-800 bg-slate-950/50 opacity-50'
+                            : isSelected
+                              ? 'cursor-pointer border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400'
+                              : 'cursor-pointer border-slate-700 bg-slate-950/80 hover:border-slate-500'
+                        }`}
                       >
-                        Done
+                        <div className="flex w-full items-center justify-between gap-1">
+                          <span className="font-display text-xs font-bold text-white sm:text-sm">
+                            Player {slotKey.slice(1)}
+                          </span>
+                          {awayTbd ? (
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[8px] font-bold text-slate-400">
+                              TBD · Waiting
+                            </span>
+                          ) : isTaken ? (
+                            <span className="inline-flex items-center gap-0.5 rounded bg-red-500/20 px-1.5 py-0.5 font-mono text-[8px] font-bold text-red-300">
+                              <Lock className="h-2.5 w-2.5" />
+                              TAKEN
+                            </span>
+                          ) : isSelected ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-400" />
+                          ) : null}
+                        </div>
+                        {isTaken && info?.playerName && (
+                          <span className="truncate font-mono text-[9px] uppercase text-slate-400">
+                            {info.playerName}
+                          </span>
+                        )}
                       </button>
-                    </div>
-                    <ColorWheelPicker
-                      value={activeWheel === 'body' ? bodyHex : armHex}
-                      onChange={(hex) => {
-                        if (activeWheel === 'body') setBodyColor(hex);
-                        else setArmColor(hex);
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
 
-              {/* Next: Choose Controller */}
+          {/* 3. Robot Colors (Body & Arm) */}
+          <div className="flex flex-col gap-1.5">
+            <span className="flex items-center gap-1.5 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
+              <Palette className="h-3 w-3 text-[#F05A1A]" />
+              Robot Colors
+            </span>
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                disabled={connState !== 'lobby' || Boolean(lobby?.slots[selectedSlot]?.connected)}
-                onClick={handleContinueToController}
-                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#F05A1A] py-3.5 font-display text-sm font-extrabold text-white shadow-xl transition-transform hover:opacity-95 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
+                className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-1.5 font-mono text-xs font-bold ${
+                  activeWheel === 'body'
+                    ? 'border-white bg-slate-800 text-white'
+                    : 'border-slate-700 bg-slate-950 text-slate-200'
+                }`}
               >
-                Next: Choose Controller
-                <ArrowRight className="h-4 w-4" />
+                <span>Body</span>
+                <span
+                  className="h-4 w-4 rounded-full border-2 border-white/70"
+                  style={{ backgroundColor: bodyHex }}
+                />
               </button>
-            </>
-          ) : (
-            /* STEP 2: CHOOSE CONTROLLER STYLE + CONTINUE & ENTER FULLSCREEN */
-            <>
-              {/* Player Summary Strip */}
-              <div className="flex items-center justify-between rounded-2xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2.5">
-                <div className="flex items-center gap-2">
-                  <span className="h-4 w-4 rounded-full border border-white/70" style={{ backgroundColor: bodyHex }} />
-                  <span
-                    className="h-4 w-4 rounded-full border-2 border-dashed border-white/70"
-                    style={{ backgroundColor: armHex }}
-                  />
-                  <div>
-                    <p className="font-display text-sm font-bold text-white">{displayPlayerName}</p>
-                    <p className="font-mono text-[10px] uppercase text-slate-400">
-                      Player {selectedSlot.slice(1)} ·{' '}
-                      {isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel}
-                    </p>
+              <button
+                type="button"
+                onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
+                className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-1.5 font-mono text-xs font-bold ${
+                  activeWheel === 'arm'
+                    ? 'border-white bg-slate-800 text-white'
+                    : 'border-slate-700 bg-slate-950 text-slate-200'
+                }`}
+              >
+                <span>Arm</span>
+                <span
+                  className="h-4 w-4 rounded-full border-2 border-white/70"
+                  style={{ backgroundColor: armHex }}
+                />
+              </button>
+            </div>
+
+            {activeWheel && (
+              <div className="flex flex-col items-center rounded-2xl border border-slate-700 bg-slate-950 p-3">
+                <div className="mb-2 flex w-full items-center justify-between gap-2 font-mono text-[10px] font-bold uppercase text-slate-300">
+                  <span>Pick {activeWheel} Color</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        hasCustomColorRef.current = false;
+                        setHasCustomColor(false);
+                        const def = getSlotDefaultColors(selectedSlot, activeMode);
+                        setBodyColor(def.bodyColor);
+                        setArmColor(def.armColor);
+                      }}
+                      className="cursor-pointer rounded bg-slate-800/80 px-2 py-0.5 text-[9px] text-sky-300 hover:bg-slate-700"
+                    >
+                      Team Default
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveWheel(null)}
+                      className="cursor-pointer rounded bg-slate-800 px-2 py-0.5 text-slate-200 hover:bg-slate-700"
+                    >
+                      Done
+                    </button>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSetupStep('profile')}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 font-mono text-[10px] font-bold text-slate-200 hover:bg-slate-700"
-                >
-                  <ArrowLeft className="h-3 w-3" />
-                  Edit
-                </button>
+                <ColorWheelPicker
+                  value={activeWheel === 'body' ? bodyHex : armHex}
+                  onChange={(hex) => {
+                    hasCustomColorRef.current = true;
+                    setHasCustomColor(true);
+                    if (activeWheel === 'body') setBodyColor(hex);
+                    else setArmColor(hex);
+                  }}
+                />
               </div>
+            )}
+          </div>
 
-              {/* Controller Style Cards */}
-              <div className="grid grid-cols-1 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setControlStyle('erovoutika')}
-                  className={`flex cursor-pointer items-center gap-3 rounded-2xl border-2 p-3.5 text-left transition-all ${
-                    controlStyle === 'erovoutika'
-                      ? 'border-emerald-400 bg-emerald-500/15 shadow-lg'
-                      : 'border-slate-700 bg-slate-950/80 hover:border-slate-500'
-                  }`}
-                >
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-[#F05A1A]">
-                    <SlidersHorizontal className="h-6 w-6" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-display text-sm font-extrabold text-white">
-                        Erovoutika Controller
-                      </span>
-                      {controlStyle === 'erovoutika' && (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                      )}
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-slate-400">
-                      Official E-Robot dual-pad: Left ↑FWD/↓BWD · Middle Controls · Right ←LEFT/→RIGHT
-                    </p>
-                  </div>
-                </button>
+          {/* 4. Compact 3-Pill Controller Style Selector right on Setup Screen */}
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
+              Controller Style
+            </span>
+            <div className="grid grid-cols-3 gap-1 rounded-2xl border border-slate-800 bg-slate-950 p-1">
+              {(
+                [
+                  { id: 'erovoutika', label: 'Erovoutika Pad', icon: SlidersHorizontal },
+                  { id: 'joystick', label: 'Joystick', icon: Gamepad2 },
+                  { id: 'keyboard', label: 'Keyboard', icon: Keyboard },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => {
+                const active = controlStyle === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      unlockAudioOnce();
+                      setControlStyle(id);
+                    }}
+                    className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl px-1.5 py-2 font-mono text-[10px] font-bold transition-all ${
+                      active
+                        ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/70'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-center font-mono text-[9px] text-slate-400">
+              {styleHints[controlStyle]}
+            </p>
+          </div>
 
-                <button
-                  type="button"
-                  onClick={() => setControlStyle('joystick')}
-                  className={`flex cursor-pointer items-center gap-3 rounded-2xl border-2 p-3.5 text-left transition-all ${
-                    controlStyle === 'joystick'
-                      ? 'border-emerald-400 bg-emerald-500/15 shadow-lg'
-                      : 'border-slate-700 bg-slate-950/80 hover:border-slate-500'
-                  }`}
-                >
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-sky-400">
-                    <Gamepad2 className="h-6 w-6" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-display text-sm font-extrabold text-white">
-                        Joystick
-                      </span>
-                      {controlStyle === 'joystick' && (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                      )}
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-slate-400">
-                      Single 360° analog thumb joystick on the left + Speed, Boost &amp; Ready on the right
-                    </p>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setControlStyle('keyboard')}
-                  className={`flex cursor-pointer items-center gap-3 rounded-2xl border-2 p-3.5 text-left transition-all ${
-                    controlStyle === 'keyboard'
-                      ? 'border-emerald-400 bg-emerald-500/15 shadow-lg'
-                      : 'border-slate-700 bg-slate-950/80 hover:border-slate-500'
-                  }`}
-                >
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-emerald-400">
-                    <Keyboard className="h-6 w-6" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-display text-sm font-extrabold text-white">
-                        Keyboard (PC / Laptop)
-                      </span>
-                      {controlStyle === 'keyboard' && (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                      )}
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-slate-400">
-                      Drive with WASD or Arrow Keys · Shift Boost · 1/2/3 Speed · R Ready · Space Pause
-                    </p>
-                  </div>
-                </button>
-              </div>
-
-              <p className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-center font-mono text-[10px] text-sky-200">
-                Tip: After joining, drive your robot into position on the pitch, then tap{' '}
-                <strong className="text-emerald-300">READY</strong>!
-              </p>
-
-              {/* Continue & Enter Fullscreen Button */}
-              <button
-                type="button"
-                disabled={connState !== 'lobby' || Boolean(lobby?.slots[selectedSlot]?.connected)}
-                onClick={handleJoinAndEnterFullscreen}
-                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3.5 font-display text-sm font-extrabold text-slate-950 shadow-xl transition-transform hover:bg-emerald-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Maximize2 className="h-4 w-4" />
-                Continue &amp; Enter Fullscreen
-              </button>
-            </>
-          )}
+          {/* 5. Single-Tap Primary CTA: Join & Drive */}
+          <button
+            type="button"
+            disabled={selectedSlotDisabled}
+            onClick={handleJoinAndDrive}
+            className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 font-display text-sm font-extrabold text-slate-950 shadow-xl shadow-emerald-500/20 transition-transform hover:bg-emerald-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Zap className="h-4 w-4" />
+            Join &amp; Drive
+          </button>
         </div>
       </div>
     );
   }
 
   // ============================================================================
-  // SHARED CENTER CONTROLS PANEL (Used in both Erovoutika Dual-Pad & Joystick modes)
+  // SHARED CENTER CONTROLS PANEL (Used in Erovoutika, Joystick & Keyboard layouts)
   // ============================================================================
-  const renderMiddleControls = (compact = false) => (
-    <div
-      className={`flex flex-col justify-between gap-2 rounded-2xl border border-slate-700/80 bg-[#040914] p-2.5 shadow-xl sm:p-3.5 ${
-        compact ? 'col-span-6' : 'col-span-4'
-      }`}
-    >
-      {/* Top Bar: Player + LIVE + Settings + Fullscreen */}
-      <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: bodyHex }} />
-          <span
-            className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/60"
-            style={{ backgroundColor: armHex }}
-          />
-          <span className="truncate font-mono text-[10px] font-bold uppercase tracking-wider text-white">
-            {displayPlayerName}
-          </span>
-        </div>
-        <div className="flex items-center gap-1">
-          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-300">
-            <Wifi className="h-2.5 w-2.5" />
-            LIVE
-          </span>
-          <button
-            type="button"
-            onClick={() => setShowLivePitch((v) => !v)}
-            className={`inline-flex cursor-pointer items-center rounded border p-1 ${
-              showLivePitch
-                ? 'border-sky-400/60 bg-sky-500/20 text-sky-300'
-                : 'border-slate-700 bg-slate-900 text-slate-400'
-            }`}
-            title="Toggle Live Arena View on Screen"
-          >
-            <Eye className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="inline-flex cursor-pointer items-center rounded border border-slate-700 bg-slate-900 p-1 text-slate-200 hover:bg-slate-800"
-            title="Controller Settings"
-          >
-            <Settings className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void toggleFullscreen()}
-            className="inline-flex cursor-pointer items-center rounded border border-slate-700 bg-slate-900 p-1 text-slate-200 hover:bg-slate-800"
-            title="Toggle Fullscreen"
-          >
-            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-          </button>
-        </div>
-      </div>
+  const renderMiddleControls = (layout: 'erovoutika-land' | 'side' | 'portrait-top', hideBoost = false) => {
+    const colClass =
+      layout === 'portrait-top'
+        ? 'w-full'
+        : layout === 'side'
+          ? 'col-span-6'
+          : 'col-span-4';
 
-      {/* Team & Slot Badge */}
-      <div className="flex items-center justify-between rounded-lg bg-slate-900/90 px-2.5 py-1 font-mono text-[9px] uppercase text-slate-300">
-        <span className="truncate">
-          {lobby?.roomLabel ? `${lobby.roomLabel} · ` : ''}
-          {isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel}
-        </span>
-        <span className="shrink-0 font-bold text-sky-300">{selectedSlot.toUpperCase()}</span>
-      </div>
-
-      {/* Auto-Transfer Victory Banner */}
-      {transferBanner && (
-        <div className="rounded-xl border border-amber-400/60 bg-amber-500/20 px-2.5 py-1.5 text-center font-mono text-[10px] font-extrabold text-amber-200">
-          {transferBanner}
-        </div>
-      )}
-
-      {/* Live On-Screen Arena View (Play & see your car directly on your phone/laptop screen!) */}
-      {showLivePitch && (
-        <ControllerLivePitch
-          frameRef={liveFrameRef}
-          mySlot={selectedSlot}
-          scoreLabel={liveScoreHud}
-        />
-      )}
-
-      {/* PRE-MATCH POSITIONING READY / CANCEL READY BUTTON (Auto-starts match when everyone is Ready!) */}
-      {matchPhase === 'READY' && (
-        <div className="flex flex-col gap-1">
-          {lobby?.waitingForOpponent ? (
-            <div className="rounded-xl border border-sky-400/60 bg-sky-500/15 px-2.5 py-2 text-center">
-              <p className="font-display text-[11px] font-extrabold uppercase tracking-wider text-sky-300">
-                Waiting for Opponent · Please Standby
-              </p>
-              <p className="mt-0.5 font-mono text-[9px] text-slate-200">
-                Drive your car on screen while waiting!
-              </p>
-            </div>
-          ) : (
-            <>
-              <div className="flex items-center justify-between font-mono text-[9px] uppercase text-sky-300">
-                <span>{isReady ? 'Ready! Waiting for others' : 'Position Car, Then Ready'}</span>
-                <span className="font-bold text-emerald-300">
-                  {readyCount}/{Math.max(connectedCount, 1)} Ready
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={handleToggleReady}
-                className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-all active:scale-95 ${
-                  isReady
-                    ? 'border-red-400/80 bg-red-500/20 text-red-200 hover:bg-red-500/30'
-                    : 'animate-pulse border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35 hover:bg-emerald-400'
-                }`}
-              >
-                {isReady ? <X className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
-                {isReady ? 'CANCEL READY' : 'READY'}
-              </button>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* 3-Way Speed Selector */}
-      <div className="flex flex-col gap-1">
-        <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-wider text-slate-400">
-          <span>Speed</span>
-          <span className="text-slate-200">{pwmValue} PWM</span>
-        </div>
-        <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950 p-1">
-          {(['low', 'med', 'high'] as const).map((preset) => {
-            const active = speedPreset === preset && !boostHeld;
-            return (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => setSpeedPreset(preset)}
-                style={active ? { backgroundColor: bodyHex } : undefined}
-                className={`cursor-pointer rounded-lg py-1.5 font-mono text-[10px] font-bold uppercase transition-colors ${
-                  active ? 'text-white shadow' : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {preset}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Middle Action Buttons: HOLD BOOST + PAUSE (NO KICKOFF!) */}
-      <div className="flex flex-col gap-1.5">
-        <button
-          type="button"
-          onPointerDown={(e) => {
-            if (connState !== 'connected') return;
-            e.preventDefault();
-            try {
-              e.currentTarget.setPointerCapture(e.pointerId);
-            } catch {
-              // ignore
-            }
-            boostPointerRef.current = e.pointerId;
-            boostHeldRef.current = true;
-            setBoostHeld(true);
-            emitDrive(true);
-          }}
-          onPointerUp={(e) => {
-            if (boostPointerRef.current !== e.pointerId) return;
-            boostPointerRef.current = null;
-            boostHeldRef.current = false;
-            setBoostHeld(false);
-            emitDrive(true);
-          }}
-          onPointerCancel={(e) => {
-            if (boostPointerRef.current !== e.pointerId) return;
-            boostPointerRef.current = null;
-            boostHeldRef.current = false;
-            setBoostHeld(false);
-            emitDrive(true);
-          }}
-          style={{ touchAction: 'none' }}
-          className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-colors ${
-            boostHeld
-              ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/40'
-              : 'border-amber-400/50 bg-amber-500/15 text-amber-300'
-          }`}
-        >
-          <Zap className="h-3.5 w-3.5" />
-          {boostHeld ? 'BOOSTING!' : 'HOLD BOOST'}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => sendAction('pause')}
-          className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-600 bg-slate-800/80 py-2 font-mono text-[10px] font-bold text-slate-200 active:scale-95"
-        >
-          <Pause className="h-3.5 w-3.5" />
-          PAUSE / RESUME
-        </button>
-      </div>
-    </div>
-  );
-
-  // ============================================================================
-  // ACTIVE LANDSCAPE CONTROLLER (Erovoutika Dual-Pad OR 360° Joystick + Settings)
-  // ============================================================================
-  return (
-    <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] select-none flex-col overflow-hidden bg-[#060d19] text-slate-100 touch-none">
-      {/* Centered Enter Fullscreen Popup in the Middle of the Screen */}
-      {!isFullscreen && !fsPromptDismissed && !settingsOpen && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
-          <div className="flex w-full max-w-xs flex-col items-center gap-3 rounded-3xl border border-emerald-400/45 bg-slate-900/95 p-5 text-center shadow-2xl">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
-              <Maximize2 className="h-6 w-6" />
-            </div>
-            <div>
-              <h2 className="font-display text-base font-extrabold text-white">
-                Enter Fullscreen
-              </h2>
-              <p className="mt-1 font-mono text-[11px] text-slate-300">
-                {isPortrait
-                  ? 'Tap below to enter landscape fullscreen for full controller grip.'
-                  : 'Tap below to lock fullscreen so controls stay smooth.'}
-              </p>
-            </div>
+    return (
+      <div
+        className={`flex min-h-0 flex-col justify-between gap-1.5 overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#040914] p-2 shadow-xl sm:gap-2 sm:p-3 ${colClass}`}
+      >
+        {/* Top Bar: Player + LIVE + MiniPitch Toggle + Settings + Sleek Fullscreen Pill */}
+        <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: bodyHex }} />
+            <span
+              className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/60"
+              style={{ backgroundColor: armHex }}
+            />
+            <span className="truncate font-mono text-[10px] font-bold uppercase tracking-wider text-white">
+              {displayPlayerName}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {frameHud?.overtime && effectiveMatchPhase === 'PLAYING' ? (
+              <span className="inline-flex animate-pulse items-center gap-1 rounded-full border border-amber-400/70 bg-amber-500/20 px-1.5 py-0.5 font-mono text-[8px] font-extrabold text-amber-200">
+                OT · GOLDEN GOAL
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-300">
+                <Wifi className="h-2.5 w-2.5" />
+                LIVE
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowLivePitch((v) => !v)}
+              className={`inline-flex cursor-pointer items-center rounded border p-1 ${
+                showLivePitch
+                  ? 'border-sky-400/60 bg-sky-500/20 text-sky-300'
+                  : 'border-slate-700 bg-slate-900 text-slate-400'
+              }`}
+              title="Toggle Live Arena View"
+            >
+              <Eye className="h-3.5 w-3.5" />
+            </button>
             <button
               type="button"
               onClick={() => {
-                setFsPromptDismissed(true);
-                void requestLandscapeFullscreen();
+                unlockAudioOnce();
+                setSettingsOpen(true);
               }}
-              className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 font-display text-sm font-extrabold text-slate-950 shadow-lg hover:bg-emerald-400 active:scale-95"
+              className="inline-flex cursor-pointer items-center rounded border border-slate-700 bg-slate-900 p-1 text-slate-200 hover:bg-slate-800"
+              title="Controller Settings"
             >
-              <Maximize2 className="h-4 w-4" />
-              Enter Fullscreen
+              <Settings className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
-              onClick={() => setFsPromptDismissed(true)}
-              className="cursor-pointer font-mono text-[10px] text-slate-400 underline-offset-4 hover:text-slate-200 hover:underline"
+              onClick={() => void toggleFullscreen()}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[9px] font-bold text-slate-200 hover:bg-slate-800"
+              title="Toggle Fullscreen"
             >
-              Continue without fullscreen
+              {isFullscreen ? (
+                <Minimize2 className="h-3 w-3" />
+              ) : (
+                <Maximize2 className="h-3 w-3" />
+              )}
+              <span className="hidden sm:inline">{isFullscreen ? 'Exit' : 'Fullscreen'}</span>
             </button>
           </div>
         </div>
-      )}
 
+        {/* Team & Slot Badge */}
+        <div className="flex items-center justify-between rounded-lg bg-slate-900/90 px-2.5 py-1 font-mono text-[9px] uppercase text-slate-300">
+          <span className="truncate">
+            {lobby?.roomLabel ? `${lobby.roomLabel} · ` : ''}
+            {isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel}
+          </span>
+          <span className="shrink-0 font-bold text-sky-300">{selectedSlot.toUpperCase()}</span>
+        </div>
+
+        {/* Auto-Transfer Victory Banner */}
+        {transferBanner && (
+          <div className="rounded-xl border border-amber-400/60 bg-amber-500/20 px-2.5 py-1 text-center font-mono text-[10px] font-extrabold text-amber-200">
+            {transferBanner}
+          </div>
+        )}
+
+        {/* Opponent Arrived Toast (waitingForOpponent flipped true -> false!) */}
+        {opponentArrivedToast && (
+          <div className="animate-pulse rounded-xl border border-emerald-400/80 bg-emerald-500/25 px-2.5 py-1.5 text-center font-mono text-[10px] font-extrabold text-emerald-200 shadow-lg shadow-emerald-500/20">
+            OPPONENT ARRIVED! Positions reset — Tap READY!
+          </div>
+        )}
+
+        {/* Live 3:2 Interpolated On-Screen Arena View */}
+        {showLivePitch && (
+          <ControllerLivePitch
+            frameRef={liveFrameRef}
+            mySlot={selectedSlot}
+            mode={activeMode}
+            scoreLabel={liveScoreHud}
+            overtime={Boolean(frameHud?.overtime)}
+            deadlockCount={
+              effectiveMatchPhase === 'PLAYING' ? (frameHud?.deadlockCount ?? null) : null
+            }
+            idleCountdown={
+              effectiveMatchPhase === 'PLAYING' ? (frameHud?.idleCountdown ?? null) : null
+            }
+          />
+        )}
+
+        {/* PRE-MATCH POSITIONING READY / CANCEL READY BUTTON */}
+        {effectiveMatchPhase === 'READY' && (
+          <div className="flex flex-col gap-1">
+            {lobby?.waitingForOpponent ? (
+              <div className="rounded-xl border border-sky-400/60 bg-sky-500/15 px-2.5 py-1.5 text-center">
+                <p className="font-display text-[11px] font-extrabold uppercase tracking-wider text-sky-300">
+                  Waiting for Opponent · Standby
+                </p>
+                <p className="mt-0.5 font-mono text-[9px] text-slate-200">
+                  Warm up and drive on screen while waiting!
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between font-mono text-[9px] uppercase text-sky-300">
+                  <span className="truncate">
+                    {isReady ? 'Ready! Waiting for others' : 'Position Car, Then Ready'}
+                  </span>
+                  <span className="shrink-0 font-bold text-emerald-300">
+                    {readyCount}/{Math.max(connectedCount, 1)} Ready
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleToggleReady}
+                  className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-all active:scale-95 ${
+                    isReady
+                      ? 'border-red-400/80 bg-red-500/20 text-red-200 hover:bg-red-500/30'
+                      : 'animate-pulse border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35 hover:bg-emerald-400'
+                  }`}
+                >
+                  {isReady ? <X className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+                  {isReady ? 'CANCEL READY' : 'READY'}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* 3-Way Speed Selector (High-Contrast Text on Bright Custom Colors!) */}
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-wider text-slate-400">
+            <span>Speed</span>
+            <span className={boostHeld ? 'font-bold text-amber-300' : 'text-slate-200'}>
+              {boostHeld ? `BOOST · ${pwmValue} PWM` : `${pwmValue} PWM`}
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950 p-1">
+            {(['low', 'med', 'high'] as const).map((preset) => {
+              const active = speedPreset === preset && !boostHeld;
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => {
+                    unlockAudioOnce();
+                    setSpeedPreset(preset);
+                    speedPresetRef.current = preset;
+                    if (!boostHeldRef.current) {
+                      effectiveSpeedRef.current = SPEED_PRESET_LEVEL[preset];
+                    }
+                  }}
+                  style={active ? { backgroundColor: bodyHex, color: bodyInk } : undefined}
+                  className={`cursor-pointer rounded-lg py-1.5 font-mono text-[10px] font-bold uppercase transition-colors ${
+                    active ? 'shadow' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {preset}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* HOLD BOOST ONLY (Pause safely moved to Settings & hidden in tournament rooms!) */}
+        {!hideBoost && (
+          <button
+            type="button"
+            onPointerDown={handleBoostPointerDown}
+            onPointerUp={handleBoostPointerUp}
+            onPointerCancel={handleBoostPointerUp}
+            onLostPointerCapture={(e) => releaseBoost(e.pointerId)}
+            style={{ touchAction: 'none' }}
+            className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2.5 font-display text-xs font-extrabold tracking-wider transition-colors ${
+              boostHeld
+                ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/40'
+                : 'border-amber-400/50 bg-amber-500/15 text-amber-300'
+            }`}
+          >
+            <Zap className="h-3.5 w-3.5" />
+            {boostHeld ? 'BOOSTING!' : 'HOLD BOOST'}
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  // Compute scoring team visual accent for GOAL! flash
+  const goalScorerAccent =
+    frameHud?.lastScorer ? getTeamAccent(frameHud.lastScorer, frameHud.mode) : 'orange';
+  const goalScorerName =
+    frameHud?.lastScorer === 'home'
+      ? homeTeamLabel
+      : frameHud?.lastScorer === 'away'
+        ? awayTeamLabel
+        : '';
+
+  // Compute standalone GAME_OVER outcome
+  const myTeamSide: TeamSide = isHomeSlot(selectedSlot, activeMode) ? 'home' : 'away';
+  const standaloneScoreHome = frameHud?.scoreHome ?? 0;
+  const standaloneScoreAway = frameHud?.scoreAway ?? 0;
+  const standaloneMyScore = myTeamSide === 'home' ? standaloneScoreHome : standaloneScoreAway;
+  const standaloneOppScore = myTeamSide === 'home' ? standaloneScoreAway : standaloneScoreHome;
+  const standaloneOutcome =
+    standaloneMyScore > standaloneOppScore
+      ? 'VICTORY!'
+      : standaloneMyScore < standaloneOppScore
+        ? 'MATCH COMPLETE'
+        : 'FULL TIME · DRAW';
+
+  // ============================================================================
+  // ACTIVE CONTROLLER SHELL (Responsive Landscape + Portrait, Overlays, Settings)
+  // ============================================================================
+  return (
+    <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] select-none flex-col overflow-hidden bg-[#060d19] text-slate-100 touch-none">
+      {/* Main Control Surface */}
       {controlStyle === 'erovoutika' ? (
-        /* EROVOUTIKA DUAL-PAD CONTROLLER: Left FWD/BWD · Middle Controls · Right LEFT/RIGHT */
-        <div className="grid min-h-0 flex-1 grid-cols-12 gap-2.5 p-2.5 sm:gap-3.5 sm:p-4">
-          {/* LEFT PAD: Vertical Throttle (↑ FWD / ↓ BWD) */}
-          <div
-            ref={leftPadRef}
-            onPointerDown={handleLeftDown}
-            onPointerMove={handleLeftMove}
-            onPointerUp={handleLeftUp}
-            onPointerCancel={handleLeftUp}
-            className="relative col-span-4 flex flex-col items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 py-4 shadow-inner"
-            style={{ touchAction: 'none', borderColor: leftActive ? bodyHex : `${bodyHex}66` }}
-          >
-            <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
-              <ChevronUp className="h-4 w-4 text-slate-400" />
-              <span>FWD</span>
-            </div>
-
-            <div className="pointer-events-none relative flex flex-1 items-center justify-center">
-              <div className="h-28 w-1.5 rounded-full bg-slate-800/90" />
+        isPortrait ? (
+          /* PORTRAIT EROVOUTIKA LAYOUT: Spacious Controls/MiniPitch Top + Wide Dual Pads Bottom */
+          <div className="flex min-h-0 flex-1 flex-col gap-2 p-2.5">
+            {renderMiddleControls('portrait-top')}
+            <div className="grid min-h-[195px] flex-1 grid-cols-2 gap-2.5">
+              {/* LEFT PAD: Vertical Throttle */}
               <div
-                className="absolute flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 border-white/80 text-white shadow-2xl sm:h-20 sm:w-20"
-                style={{
-                  backgroundColor: bodyHex,
-                  transform: `translateY(${leftKnobDy}px)`,
-                }}
+                ref={leftPadRef}
+                onPointerDown={handleLeftDown}
+                onPointerMove={handleLeftMove}
+                onPointerUp={handleLeftUp}
+                onPointerCancel={handleLeftUp}
+                onLostPointerCapture={(e) => releaseLeftPad(e.pointerId)}
+                className="relative flex flex-col items-center justify-between overflow-hidden rounded-[1.75rem] border-2 bg-slate-900/80 py-3 shadow-inner"
+                style={{ touchAction: 'none', borderColor: leftActive ? bodyHex : `${bodyHex}66` }}
               >
-                <ChevronUp className="h-4 w-4 -mb-0.5" />
-                <ChevronDown className="h-4 w-4 -mt-0.5" />
+                <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[10px] font-bold tracking-widest text-slate-300">
+                  <ChevronUp className="h-4 w-4 text-slate-400" />
+                  <span>FWD</span>
+                </div>
+                <div className="pointer-events-none relative flex flex-1 items-center justify-center">
+                  <div className="h-24 w-1.5 rounded-full bg-slate-800/90" />
+                  <div
+                    className="absolute flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 shadow-2xl"
+                    style={{
+                      backgroundColor: bodyHex,
+                      color: bodyInk,
+                      borderColor:
+                        bodyInk === '#0f172a' ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.85)',
+                      transform: `translateY(${leftKnobDy}px)`,
+                    }}
+                  >
+                    <ChevronUp className="h-4 w-4 -mb-0.5" />
+                    <ChevronDown className="h-4 w-4 -mt-0.5" />
+                  </div>
+                </div>
+                <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[10px] font-bold tracking-widest text-slate-300">
+                  <span>BWD</span>
+                  <ChevronDown className="h-4 w-4 text-slate-400" />
+                </div>
+              </div>
+
+              {/* RIGHT PAD: Horizontal Steering */}
+              <div
+                ref={rightPadRef}
+                onPointerDown={handleRightDown}
+                onPointerMove={handleRightMove}
+                onPointerUp={handleRightUp}
+                onPointerCancel={handleRightUp}
+                onLostPointerCapture={(e) => releaseRightPad(e.pointerId)}
+                className="relative flex items-center justify-between overflow-hidden rounded-[1.75rem] border-2 bg-slate-900/80 px-2.5 shadow-inner"
+                style={{ touchAction: 'none', borderColor: rightActive ? armHex : `${armHex}66` }}
+              >
+                <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[10px] font-bold tracking-widest text-slate-300">
+                  <ChevronLeft className="h-4 w-4 text-slate-400" />
+                  <span>L</span>
+                </div>
+                <div className="pointer-events-none relative flex flex-1 items-center justify-center">
+                  <div className="h-1.5 w-24 rounded-full bg-slate-800/90" />
+                  <div
+                    className="absolute flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl"
+                    style={{
+                      backgroundColor: armHex,
+                      color: armInk,
+                      borderColor:
+                        armInk === '#0f172a' ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.85)',
+                      transform: `translateX(${rightKnobDx}px)`,
+                    }}
+                  >
+                    <ChevronLeft className="h-4 w-4 -mr-0.5" />
+                    <ChevronRight className="h-4 w-4 -ml-0.5" />
+                  </div>
+                </div>
+                <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[10px] font-bold tracking-widest text-slate-300">
+                  <ChevronRight className="h-4 w-4 text-slate-400" />
+                  <span>R</span>
+                </div>
               </div>
             </div>
-
-            <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
-              <span>BWD</span>
-              <ChevronDown className="h-4 w-4 text-slate-400" />
-            </div>
           </div>
-
-          {renderMiddleControls(false)}
-
-          {/* RIGHT PAD: Horizontal Steering (← LEFT / → RIGHT) */}
-          <div
-            ref={rightPadRef}
-            onPointerDown={handleRightDown}
-            onPointerMove={handleRightMove}
-            onPointerUp={handleRightUp}
-            onPointerCancel={handleRightUp}
-            className="relative col-span-4 flex items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 px-3 shadow-inner sm:px-5"
-            style={{ touchAction: 'none', borderColor: rightActive ? armHex : `${armHex}66` }}
-          >
-            <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
-              <ChevronLeft className="h-4 w-4 text-slate-400" />
-              <span>LEFT</span>
-            </div>
-
-            <div className="pointer-events-none relative flex flex-1 items-center justify-center">
-              <div className="h-1.5 w-28 rounded-full bg-slate-800/90" />
-              <div
-                className="absolute flex h-16 w-16 items-center justify-center rounded-full border-2 border-white/80 text-white shadow-2xl sm:h-20 sm:w-20"
-                style={{
-                  backgroundColor: armHex,
-                  transform: `translateX(${rightKnobDx}px)`,
-                }}
-              >
-                <ChevronLeft className="h-4 w-4 -mr-0.5" />
-                <ChevronRight className="h-4 w-4 -ml-0.5" />
-              </div>
-            </div>
-
-            <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
-              <ChevronRight className="h-4 w-4 text-slate-400" />
-              <span>RIGHT</span>
-            </div>
-          </div>
-        </div>
-      ) : controlStyle === 'joystick' ? (
-        /* 360° JOYSTICK CONTROLLER: Large Analog Stick Left + Controls Right */
-        <div className="grid min-h-0 flex-1 grid-cols-12 gap-3 p-3 sm:gap-4 sm:p-4">
-          {/* LEFT 6 COLS: 360° Mobile Legends-Style Dynamic Floating Joystick */}
-          <div
-            ref={joyPadRef}
-            onPointerDown={handleJoyDown}
-            onPointerMove={handleJoyMove}
-            onPointerUp={handleJoyUp}
-            onPointerCancel={handleJoyUp}
-            className="relative col-span-6 overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 shadow-inner"
-            style={{ touchAction: 'none', borderColor: joyActive ? bodyHex : `${bodyHex}66` }}
-          >
-            {/* Outer Joystick Ring — snaps directly under thumb on touch, returns to center on release */}
+        ) : (
+          /* LANDSCAPE EROVOUTIKA DUAL-PAD CONTROLLER: Left FWD/BWD · Middle Controls · Right LEFT/RIGHT */
+          <div className="grid min-h-0 flex-1 grid-cols-12 gap-2.5 p-2.5 sm:gap-3.5 sm:p-4">
+            {/* LEFT PAD: Vertical Throttle */}
             <div
-              className="pointer-events-none absolute flex h-40 w-40 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60 sm:h-48 sm:w-48"
-              style={{
-                left: joyOrigin ? `${joyOrigin.x}px` : '50%',
-                top: joyOrigin ? `${joyOrigin.y}px` : '50%',
-                transform: 'translate(-50%, -50%)',
-                opacity: joyActive ? 1 : 0.78,
-              }}
+              ref={leftPadRef}
+              onPointerDown={handleLeftDown}
+              onPointerMove={handleLeftMove}
+              onPointerUp={handleLeftUp}
+              onPointerCancel={handleLeftUp}
+              onLostPointerCapture={(e) => releaseLeftPad(e.pointerId)}
+              className="relative col-span-4 flex flex-col items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 py-4 shadow-inner"
+              style={{ touchAction: 'none', borderColor: leftActive ? bodyHex : `${bodyHex}66` }}
             >
-              <span className="absolute top-2 font-mono text-[10px] font-bold text-slate-400">▲</span>
-              <span className="absolute bottom-2 font-mono text-[10px] font-bold text-slate-400">▼</span>
-              <span className="absolute left-2.5 font-mono text-[10px] font-bold text-slate-400">◀</span>
-              <span className="absolute right-2.5 font-mono text-[10px] font-bold text-slate-400">▶</span>
+              <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+                <ChevronUp className="h-4 w-4 text-slate-400" />
+                <span>FWD</span>
+              </div>
 
-              {/* Movable Thumb Knob */}
-              <div
-                className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-white/85 text-white shadow-2xl sm:h-20 sm:w-20"
-                style={{
-                  backgroundColor: bodyHex,
-                  transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)`,
-                }}
-              >
-                <Gamepad2 className="h-6 w-6 opacity-90" />
+              <div className="pointer-events-none relative flex flex-1 items-center justify-center">
+                <div className="h-28 w-1.5 rounded-full bg-slate-800/90" />
+                <div
+                  className="absolute flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 shadow-2xl sm:h-20 sm:w-20"
+                  style={{
+                    backgroundColor: bodyHex,
+                    color: bodyInk,
+                    borderColor:
+                      bodyInk === '#0f172a' ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.85)',
+                    transform: `translateY(${leftKnobDy}px)`,
+                  }}
+                >
+                  <ChevronUp className="h-4 w-4 -mb-0.5" />
+                  <ChevronDown className="h-4 w-4 -mt-0.5" />
+                </div>
+              </div>
+
+              <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+                <span>BWD</span>
+                <ChevronDown className="h-4 w-4 text-slate-400" />
+              </div>
+            </div>
+
+            {renderMiddleControls('erovoutika-land')}
+
+            {/* RIGHT PAD: Horizontal Steering */}
+            <div
+              ref={rightPadRef}
+              onPointerDown={handleRightDown}
+              onPointerMove={handleRightMove}
+              onPointerUp={handleRightUp}
+              onPointerCancel={handleRightUp}
+              onLostPointerCapture={(e) => releaseRightPad(e.pointerId)}
+              className="relative col-span-4 flex items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 px-3 shadow-inner sm:px-5"
+              style={{ touchAction: 'none', borderColor: rightActive ? armHex : `${armHex}66` }}
+            >
+              <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+                <ChevronLeft className="h-4 w-4 text-slate-400" />
+                <span>LEFT</span>
+              </div>
+
+              <div className="pointer-events-none relative flex flex-1 items-center justify-center">
+                <div className="h-1.5 w-28 rounded-full bg-slate-800/90" />
+                <div
+                  className="absolute flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl sm:h-20 sm:w-20"
+                  style={{
+                    backgroundColor: armHex,
+                    color: armInk,
+                    borderColor:
+                      armInk === '#0f172a' ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.85)',
+                    transform: `translateX(${rightKnobDx}px)`,
+                  }}
+                >
+                  <ChevronLeft className="h-4 w-4 -mr-0.5" />
+                  <ChevronRight className="h-4 w-4 -ml-0.5" />
+                </div>
+              </div>
+
+              <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+                <ChevronRight className="h-4 w-4 text-slate-400" />
+                <span>RIGHT</span>
               </div>
             </div>
           </div>
+        )
+      ) : controlStyle === 'joystick' ? (
+        isPortrait ? (
+          /* PORTRAIT 360° JOYSTICK LAYOUT: Top Controls + Bottom Dual-Thumb Stick & Big Boost */
+          <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-2.5">
+            {renderMiddleControls('portrait-top', true)}
+            <div className="grid min-h-[210px] flex-1 grid-cols-12 gap-2.5">
+              <div
+                ref={joyPadRef}
+                onPointerDown={handleJoyDown}
+                onPointerMove={handleJoyMove}
+                onPointerUp={handleJoyUp}
+                onPointerCancel={handleJoyUp}
+                onLostPointerCapture={(e) => releaseJoyPad(e.pointerId)}
+                className="relative col-span-8 overflow-hidden rounded-[1.75rem] border-2 bg-slate-900/80 shadow-inner"
+                style={{ touchAction: 'none', borderColor: joyActive ? bodyHex : `${bodyHex}66` }}
+              >
+                <div
+                  className="pointer-events-none absolute flex h-36 w-36 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60"
+                  style={{
+                    left: joyOrigin ? `${joyOrigin.x}px` : '50%',
+                    top: joyOrigin ? `${joyOrigin.y}px` : '50%',
+                    transform: 'translate(-50%, -50%)',
+                    opacity: joyActive ? 1 : 0.78,
+                  }}
+                >
+                  <span className="absolute top-1.5 font-mono text-[9px] font-bold text-slate-400">▲</span>
+                  <span className="absolute bottom-1.5 font-mono text-[9px] font-bold text-slate-400">▼</span>
+                  <span className="absolute left-2 font-mono text-[9px] font-bold text-slate-400">◀</span>
+                  <span className="absolute right-2 font-mono text-[9px] font-bold text-slate-400">▶</span>
+                  <div
+                    className="flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl"
+                    style={{
+                      backgroundColor: bodyHex,
+                      color: bodyInk,
+                      borderColor:
+                        bodyInk === '#0f172a' ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.85)',
+                      transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)`,
+                    }}
+                  >
+                    <Gamepad2 className="h-6 w-6 opacity-90" />
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onPointerDown={handleBoostPointerDown}
+                onPointerUp={handleBoostPointerUp}
+                onPointerCancel={handleBoostPointerUp}
+                onLostPointerCapture={(e) => releaseBoost(e.pointerId)}
+                style={{ touchAction: 'none' }}
+                className={`col-span-4 flex cursor-pointer flex-col items-center justify-center gap-2 rounded-[1.75rem] border-2 font-display text-sm font-extrabold tracking-wider transition-colors ${
+                  boostHeld
+                    ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-xl shadow-amber-500/40'
+                    : 'border-amber-400/55 bg-amber-500/15 text-amber-300'
+                }`}
+              >
+                <Zap className="h-7 w-7" />
+                <span>{boostHeld ? 'BOOST!' : 'BOOST'}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          /* LANDSCAPE 360° JOYSTICK CONTROLLER: Large Analog Stick Left + Controls Right */
+          <div className="grid min-h-0 flex-1 grid-cols-12 gap-3 p-3 sm:gap-4 sm:p-4">
+            <div
+              ref={joyPadRef}
+              onPointerDown={handleJoyDown}
+              onPointerMove={handleJoyMove}
+              onPointerUp={handleJoyUp}
+              onPointerCancel={handleJoyUp}
+              onLostPointerCapture={(e) => releaseJoyPad(e.pointerId)}
+              className="relative col-span-6 overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 shadow-inner"
+              style={{ touchAction: 'none', borderColor: joyActive ? bodyHex : `${bodyHex}66` }}
+            >
+              <div
+                className="pointer-events-none absolute flex h-40 w-40 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60 sm:h-48 sm:w-48"
+                style={{
+                  left: joyOrigin ? `${joyOrigin.x}px` : '50%',
+                  top: joyOrigin ? `${joyOrigin.y}px` : '50%',
+                  transform: 'translate(-50%, -50%)',
+                  opacity: joyActive ? 1 : 0.78,
+                }}
+              >
+                <span className="absolute top-2 font-mono text-[10px] font-bold text-slate-400">▲</span>
+                <span className="absolute bottom-2 font-mono text-[10px] font-bold text-slate-400">▼</span>
+                <span className="absolute left-2.5 font-mono text-[10px] font-bold text-slate-400">◀</span>
+                <span className="absolute right-2.5 font-mono text-[10px] font-bold text-slate-400">▶</span>
 
-          {renderMiddleControls(true)}
-        </div>
+                <div
+                  className="flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl sm:h-20 sm:w-20"
+                  style={{
+                    backgroundColor: bodyHex,
+                    color: bodyInk,
+                    borderColor:
+                      bodyInk === '#0f172a' ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.85)',
+                    transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)`,
+                  }}
+                >
+                  <Gamepad2 className="h-6 w-6 opacity-90" />
+                </div>
+              </div>
+            </div>
+
+            {renderMiddleControls('side')}
+          </div>
+        )
       ) : (
-        /* PC / LAPTOP KEYBOARD CONTROLLER: Live Keycap Telemetry + Center Controls */
-        <div className="grid min-h-0 flex-1 grid-cols-12 gap-3 p-3 sm:gap-4 sm:p-4">
-          <div className="col-span-6 flex flex-col items-center justify-center gap-4 rounded-[2rem] border-2 border-slate-700/80 bg-slate-900/80 p-4 shadow-inner">
+        /* PC / LAPTOP KEYBOARD CONTROLLER: Live Keycap Telemetry + Controls */
+        <div
+          className={
+            isPortrait
+              ? 'flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-2.5'
+              : 'grid min-h-0 flex-1 grid-cols-12 gap-3 p-3 sm:gap-4 sm:p-4'
+          }
+        >
+          {isPortrait && renderMiddleControls('portrait-top')}
+
+          <div
+            className={`${
+              isPortrait ? 'flex-1 py-4' : 'col-span-6'
+            } flex flex-col items-center justify-center gap-4 rounded-[2rem] border-2 border-slate-700/80 bg-slate-900/80 p-4 shadow-inner`}
+          >
             <div className="flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-wider text-emerald-300">
               <Keyboard className="h-4 w-4" />
               PC / Laptop Keyboard Active
             </div>
 
-            {/* Live WASD / Arrows Keycap Grid */}
+            {/* Live WASD / Arrows Keycap Grid (with high-contrast ink on bright custom robot colors!) */}
             <div className="flex flex-col items-center gap-2">
               <div
                 className={`flex h-14 w-14 flex-col items-center justify-center rounded-xl border-2 font-mono text-sm font-extrabold transition-all ${
                   pressedKeys.KeyW || pressedKeys.ArrowUp
-                    ? 'scale-95 border-white text-white shadow-lg'
+                    ? 'scale-95 border-white shadow-lg'
                     : 'border-slate-700 bg-slate-950 text-slate-300'
                 }`}
                 style={
-                  pressedKeys.KeyW || pressedKeys.ArrowUp ? { backgroundColor: bodyHex } : undefined
+                  pressedKeys.KeyW || pressedKeys.ArrowUp
+                    ? { backgroundColor: bodyHex, color: bodyInk }
+                    : undefined
                 }
               >
                 <span>W</span>
-                <span className="text-[9px] opacity-70">↑ FWD</span>
+                <span className="text-[9px] opacity-75">↑ FWD</span>
               </div>
               <div className="flex items-center gap-2">
                 <div
                   className={`flex h-14 w-14 flex-col items-center justify-center rounded-xl border-2 font-mono text-sm font-extrabold transition-all ${
                     pressedKeys.KeyA || pressedKeys.ArrowLeft
-                      ? 'scale-95 border-white text-white shadow-lg'
+                      ? 'scale-95 border-white shadow-lg'
                       : 'border-slate-700 bg-slate-950 text-slate-300'
                   }`}
                   style={
                     pressedKeys.KeyA || pressedKeys.ArrowLeft
-                      ? { backgroundColor: armHex }
+                      ? { backgroundColor: armHex, color: armInk }
                       : undefined
                   }
                 >
                   <span>A</span>
-                  <span className="text-[9px] opacity-70">← LEFT</span>
+                  <span className="text-[9px] opacity-75">← LEFT</span>
                 </div>
                 <div
                   className={`flex h-14 w-14 flex-col items-center justify-center rounded-xl border-2 font-mono text-sm font-extrabold transition-all ${
                     pressedKeys.KeyS || pressedKeys.ArrowDown
-                      ? 'scale-95 border-white text-white shadow-lg'
+                      ? 'scale-95 border-white shadow-lg'
                       : 'border-slate-700 bg-slate-950 text-slate-300'
                   }`}
                   style={
                     pressedKeys.KeyS || pressedKeys.ArrowDown
-                      ? { backgroundColor: bodyHex }
+                      ? { backgroundColor: bodyHex, color: bodyInk }
                       : undefined
                   }
                 >
                   <span>S</span>
-                  <span className="text-[9px] opacity-70">↓ BWD</span>
+                  <span className="text-[9px] opacity-75">↓ BWD</span>
                 </div>
                 <div
                   className={`flex h-14 w-14 flex-col items-center justify-center rounded-xl border-2 font-mono text-sm font-extrabold transition-all ${
                     pressedKeys.KeyD || pressedKeys.ArrowRight
-                      ? 'scale-95 border-white text-white shadow-lg'
+                      ? 'scale-95 border-white shadow-lg'
                       : 'border-slate-700 bg-slate-950 text-slate-300'
                   }`}
                   style={
                     pressedKeys.KeyD || pressedKeys.ArrowRight
-                      ? { backgroundColor: armHex }
+                      ? { backgroundColor: armHex, color: armInk }
                       : undefined
                   }
                 >
                   <span>D</span>
-                  <span className="text-[9px] opacity-70">→ RIGHT</span>
+                  <span className="text-[9px] opacity-75">→ RIGHT</span>
                 </div>
               </div>
             </div>
@@ -1893,17 +3080,206 @@ export function PhoneControllerPage() {
               <span className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1">
                 <strong className="text-emerald-300">R</strong> Ready
               </span>
-              <span className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1">
-                <strong className="text-white">Space</strong> Pause
-              </span>
+              {canPlayerPause && (
+                <span className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1">
+                  <strong className="text-white">Space</strong> Pause
+                </span>
+              )}
             </div>
           </div>
 
-          {renderMiddleControls(true)}
+          {!isPortrait && renderMiddleControls('side')}
         </div>
       )}
 
-      {/* VICTORY -> NEXT MATCH POPUP MODAL (Even 1 player clicking moves straight into the Waiting Room!) */}
+      {/* ===================================================================== */}
+      {/* NON-BLOCKING LIVE MATCH OVERLAYS (3-2-1-GO!, GOAL!, OVERTIME, PAUSED) */}
+      {/* ===================================================================== */}
+
+      {/* 3 · 2 · 1 · GO! Countdown Pulse Overlay */}
+      {connState === 'connected' &&
+        !settingsOpen &&
+        ((frameHud?.phase === 'COUNTDOWN' && frameHud.countdownInt > 0) ||
+          (frameHud?.phase === 'PLAYING' && frameHud.startFlash)) && (
+          <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center">
+            <div
+              className={`flex flex-col items-center rounded-3xl border-2 px-8 py-4 shadow-2xl backdrop-blur-sm ${
+                frameHud.phase === 'PLAYING'
+                  ? 'animate-bounce border-emerald-400 bg-emerald-950/80 text-emerald-300'
+                  : 'animate-pulse border-sky-400 bg-slate-950/80 text-white'
+              }`}
+            >
+              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.26em] text-sky-300">
+                {frameHud.phase === 'PLAYING' ? 'KICKOFF' : 'GET READY'}
+              </span>
+              <span className="font-display text-6xl font-black leading-none tracking-tight sm:text-7xl">
+                {frameHud.phase === 'PLAYING' ? 'GO!' : frameHud.countdownInt}
+              </span>
+            </div>
+          </div>
+        )}
+
+      {/* GOAL! Brief Team-Colored Celebration Flash */}
+      {connState === 'connected' &&
+        !settingsOpen &&
+        frameHud?.goalBanner &&
+        frameHud.lastScorer && (
+          <div className="pointer-events-none fixed inset-x-0 top-3 z-30 flex justify-center px-4">
+            <div
+              className={`flex items-center gap-2.5 rounded-2xl border-2 px-5 py-2 shadow-2xl backdrop-blur-md ${
+                goalScorerAccent === 'blue'
+                  ? 'border-sky-400 bg-sky-950/90 text-sky-200 shadow-sky-500/30'
+                  : 'border-[#F05A1A] bg-orange-950/90 text-orange-200 shadow-[#F05A1A]/30'
+              }`}
+            >
+              <Trophy className="h-5 w-5 text-amber-300" />
+              <div className="text-center">
+                <p className="font-display text-lg font-black uppercase leading-none tracking-wider text-white">
+                  GOAL!
+                </p>
+                {goalScorerName && (
+                  <p className="mt-0.5 font-mono text-[10px] font-bold uppercase">
+                    {goalScorerName} · {frameHud.scoreHome} - {frameHud.scoreAway}
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+      {/* MATCH PAUSED Calm Non-Blocking Overlay */}
+      {connState === 'connected' &&
+        effectiveMatchPhase === 'PAUSED' &&
+        !settingsOpen &&
+        !pendingTransfer &&
+        !transferringInfo &&
+        !isReconnecting && (
+          <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center bg-slate-950/45 backdrop-blur-[2px]">
+            <div className="pointer-events-auto flex flex-col items-center gap-2 rounded-3xl border border-slate-600/80 bg-slate-900/95 px-6 py-4 text-center shadow-2xl">
+              <div className="flex items-center gap-2 font-display text-lg font-extrabold tracking-wider text-white">
+                <Pause className="h-5 w-5 text-amber-300" />
+                MATCH PAUSED
+              </div>
+              <p className="font-mono text-[10px] text-slate-300">
+                {canPlayerPause
+                  ? 'Tap Resume below or open Settings.'
+                  : 'Waiting for Room Manager to resume.'}
+              </p>
+              {canPlayerPause && (
+                <button
+                  type="button"
+                  onClick={() => sendAction('pause')}
+                  className="mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 font-mono text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  Resume Match
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+      {/* ===================================================================== */}
+      {/* IN-PLACE TRANSFERRING OVERLAY (Never flashes Setup form on win!)      */}
+      {/* ===================================================================== */}
+      {transferringInfo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-md">
+          <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border-2 border-emerald-400/60 bg-slate-900 p-6 text-center shadow-2xl">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-300">
+              <Loader2 className="h-8 w-8 animate-spin" />
+            </div>
+            <div>
+              <p className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-emerald-300">
+                Advancing Winner
+              </p>
+              <h2 className="mt-1 font-display text-xl font-extrabold text-white">
+                Advancing to Room {transferringInfo.targetRoomCode}…
+              </h2>
+              <p className="mt-1 font-mono text-xs text-slate-300">
+                {transferringInfo.bannerText}
+              </p>
+              <p className="mt-1 font-mono text-[10px] text-sky-300">
+                {isReconnecting ? reconnectStatus : statusMsg}
+              </p>
+            </div>
+            {reconnectExhausted && (
+              <div className="flex w-full gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    reconnectAttemptRef.current = 0;
+                    setReconnectExhausted(false);
+                    handleConnectRoom(transferringInfo.targetRoomCode, true, {
+                      isTransfer: true,
+                      preserveOverlay: true,
+                    });
+                  }}
+                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-500 py-2.5 font-mono text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry Transfer
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLeaveToSetup}
+                  className="flex-1 cursor-pointer rounded-xl border border-slate-700 bg-slate-800 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  Setup
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* IN-PLACE RECONNECTING OVERLAY (Phone sleep/wake or transient drop)    */}
+      {/* ===================================================================== */}
+      {isReconnecting && !transferringInfo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/88 p-4 backdrop-blur-md">
+          <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border-2 border-amber-400/55 bg-slate-900 p-6 text-center shadow-2xl">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300">
+              {reconnectExhausted ? (
+                <WifiOff className="h-6 w-6" />
+              ) : (
+                <Loader2 className="h-6 w-6 animate-spin" />
+              )}
+            </div>
+            <div>
+              <h2 className="font-display text-lg font-extrabold text-white">
+                {reconnectExhausted ? 'Connection Lost' : `Reconnecting to Room ${roomInput}…`}
+              </h2>
+              <p className="mt-1 font-mono text-xs text-amber-200">{reconnectStatus}</p>
+            </div>
+            <div className="flex w-full gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  reconnectAttemptRef.current = 0;
+                  setReconnectExhausted(false);
+                  setReconnectStatus(`Reconnecting to Room ${roomInput}…`);
+                  handleConnectRoom(roomInput, true, { preserveOverlay: true });
+                }}
+                className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-500 py-2.5 font-mono text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Retry Now
+              </button>
+              <button
+                type="button"
+                onClick={handleLeaveToSetup}
+                className="flex-1 cursor-pointer rounded-xl border border-slate-700 bg-slate-800 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
+              >
+                Back to Setup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* VICTORY -> NEXT MATCH POPUP MODAL (Live 3...2...1... Auto-Countdown)  */}
+      {/* ===================================================================== */}
       {pendingTransfer && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
           <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-3xl border-2 border-emerald-400/70 bg-slate-900 p-6 text-center shadow-2xl">
@@ -1918,6 +3294,11 @@ export function PhoneControllerPage() {
               <p className="mt-1.5 font-mono text-xs text-slate-300">
                 {pendingTransfer.bannerText}
               </p>
+              {transferCountdown !== null && transferCountdown > 0 && (
+                <p className="mt-2 font-mono text-[11px] font-bold text-emerald-300">
+                  Auto-advancing in {transferCountdown}…
+                </p>
+              )}
             </div>
             <button
               type="button"
@@ -1925,32 +3306,82 @@ export function PhoneControllerPage() {
               className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3.5 font-display text-base font-extrabold text-slate-950 shadow-xl transition-transform hover:bg-emerald-400 active:scale-95"
             >
               Next Match
+              {transferCountdown !== null && transferCountdown > 0 ? ` (${transferCountdown})` : ''}
               <ArrowRight className="h-5 w-5" />
             </button>
           </div>
         </div>
       )}
 
-      {/* Eliminated / Match Complete Overlay */}
-      {eliminatedMsg && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
-          <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border border-slate-700 bg-slate-900 p-6 text-center shadow-2xl">
-            <h2 className="font-display text-xl font-extrabold text-white">Match Finished</h2>
-            <p className="font-mono text-xs text-slate-300">{eliminatedMsg}</p>
+      {/* ===================================================================== */}
+      {/* GRAND FINAL CHAMPION CELEBRATION MODAL (onChampion)                   */}
+      {/* ===================================================================== */}
+      {championPacket && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-md">
+          <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-3xl border-2 border-amber-400/80 bg-gradient-to-b from-slate-900 via-slate-900 to-amber-950/40 p-6 text-center shadow-2xl shadow-amber-500/25">
+            <div className="flex h-16 w-16 animate-bounce items-center justify-center rounded-2xl border border-amber-300/60 bg-amber-400/20 text-amber-300 shadow-lg shadow-amber-400/30">
+              <Crown className="h-9 w-9" />
+            </div>
+            <div>
+              <p className="font-mono text-[10px] font-extrabold uppercase tracking-[0.26em] text-amber-300">
+                TOURNAMENT CHAMPION
+              </p>
+              <h2 className="mt-1 font-display text-2xl font-black uppercase text-white">
+                {championPacket.championName}
+              </h2>
+              <p className="mt-1 font-mono text-lg font-extrabold text-amber-200">
+                {championPacket.scoreHome} - {championPacket.scoreAway}
+              </p>
+              <p className="mt-1.5 font-mono text-xs text-slate-300">{championPacket.message}</p>
+            </div>
             <div className="flex w-full gap-2">
               <a
-                href={`${import.meta.env.BASE_URL}?view=spectator&room=${roomInput}`}
-                className="inline-flex flex-1 items-center justify-center rounded-xl bg-sky-500 py-2.5 font-mono text-xs font-extrabold text-slate-950 hover:bg-sky-400"
+                href={`${import.meta.env.BASE_URL}?view=spectator&room=${
+                  championPacket.spectatorRoomCode || roomInput
+                }`}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-amber-400 py-2.5 font-mono text-xs font-extrabold text-slate-950 hover:bg-amber-300"
               >
-                Watch Finals
+                <Trophy className="h-3.5 w-3.5" />
+                Watch Bracket
               </a>
               <button
                 type="button"
                 onClick={() => {
-                  setEliminatedMsg(null);
-                  clientRef.current?.disconnect();
-                  setConnState('idle');
+                  handleLeaveToSetup();
+                  if (onBack) onBack();
                 }}
+                className="flex-1 cursor-pointer rounded-xl border border-slate-700 bg-slate-800 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
+              >
+                Return
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* ELIMINATED / WATCH NEXT MATCH MODAL (Routes to spectatorRoomCode!)    */}
+      {/* ===================================================================== */}
+      {eliminatedInfo && !championPacket && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
+          <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border border-slate-700 bg-slate-900 p-6 text-center shadow-2xl">
+            <h2 className="font-display text-xl font-extrabold text-white">Match Finished</h2>
+            <p className="font-mono text-xs text-slate-300">{eliminatedInfo.message}</p>
+            <div className="flex w-full gap-2">
+              <a
+                href={`${import.meta.env.BASE_URL}?view=spectator&room=${
+                  eliminatedInfo.spectatorRoomCode || roomInput
+                }`}
+                className="inline-flex flex-1 items-center justify-center rounded-xl bg-sky-500 py-2.5 font-mono text-xs font-extrabold text-slate-950 hover:bg-sky-400"
+              >
+                {eliminatedInfo.spectatorRoomCode &&
+                eliminatedInfo.spectatorRoomCode !== roomInput
+                  ? 'Watch Next Match'
+                  : 'Watch Finals'}
+              </a>
+              <button
+                type="button"
+                onClick={handleLeaveToSetup}
                 className="flex-1 cursor-pointer rounded-xl border border-slate-700 bg-slate-800 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
               >
                 Join New Room
@@ -1960,7 +3391,56 @@ export function PhoneControllerPage() {
         </div>
       )}
 
-      {/* CONTROLLER SETTINGS MODAL (Live switch Erovoutika ↔ Joystick, Sensitivity, Invert, Name/Colors) */}
+      {/* ===================================================================== */}
+      {/* STANDALONE QUICK MATCH GAME_OVER SUMMARY CARD                         */}
+      {/* ===================================================================== */}
+      {showStandaloneSummary &&
+        !pendingTransfer &&
+        !transferringInfo &&
+        !eliminatedInfo &&
+        !championPacket && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
+            <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-3xl border-2 border-sky-400/50 bg-slate-900 p-6 text-center shadow-2xl">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-500/20 text-amber-300">
+                <Trophy className="h-8 w-8" />
+              </div>
+              <div>
+                <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-sky-300">
+                  Final Score
+                </p>
+                <h2 className="mt-1 font-display text-2xl font-extrabold text-white">
+                  {standaloneOutcome}
+                </h2>
+                <p className="mt-1.5 font-mono text-sm font-bold text-slate-200">
+                  {homeTeamLabel} {standaloneScoreHome} - {standaloneScoreAway} {awayTeamLabel}
+                </p>
+              </div>
+              <div className="flex w-full gap-2">
+                <button
+                  type="button"
+                  onClick={() => setGameOverDismissed(true)}
+                  className="flex-1 cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-mono text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                >
+                  Stay Ready
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleLeaveToSetup();
+                    if (onBack) onBack();
+                  }}
+                  className="flex-1 cursor-pointer rounded-xl border border-slate-700 bg-slate-800 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  Return
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+      {/* ===================================================================== */}
+      {/* CONTROLLER SETTINGS MODAL (Controls, Sensitivity, Sound, Pause, Sync) */}
+      {/* ===================================================================== */}
       {settingsOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
           <div className="relative flex max-h-[90dvh] w-full max-w-md flex-col gap-3.5 overflow-y-auto rounded-3xl border border-slate-700 bg-slate-900 p-5 text-slate-100 shadow-2xl">
@@ -2037,10 +3517,12 @@ export function PhoneControllerPage() {
               </div>
             </div>
 
-            {/* Steering Sensitivity */}
+            {/* Steering Sensitivity / Joystick Response */}
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between font-mono text-[10px] font-bold uppercase text-slate-400">
-                <span>Steering Sensitivity</span>
+                <span>
+                  {controlStyle === 'joystick' ? 'Joystick Response' : 'Steering Sensitivity'}
+                </span>
                 <span className="text-sky-300">{Math.round(steerSensitivity * 100)}%</span>
               </div>
               <input
@@ -2052,38 +3534,71 @@ export function PhoneControllerPage() {
                 onChange={(e) => setSteerSensitivity(Number(e.target.value))}
                 className="h-2 w-full cursor-pointer accent-[#F05A1A]"
               />
+              {controlStyle === 'joystick' && (
+                <p className="font-mono text-[9px] text-slate-400">
+                  Scales 360° joystick response speed. Invert Steer applies to Erovoutika Pad &amp;
+                  Keyboard modes.
+                </p>
+              )}
             </div>
 
-            {/* Toggles: Invert Steering & Haptics */}
-            <div className="grid grid-cols-2 gap-2">
+            {/* Toggles: Sound On/Off, Vibration, Invert Steering */}
+            <div className="grid grid-cols-3 gap-1.5">
               <button
                 type="button"
-                onClick={() => setInvertSteer((v) => !v)}
-                className={`cursor-pointer rounded-xl border px-3 py-2 font-mono text-[11px] font-bold ${
-                  invertSteer
-                    ? 'border-amber-400 bg-amber-500/20 text-amber-300'
-                    : 'border-slate-700 bg-slate-950 text-slate-300'
+                onClick={() => {
+                  const nextMuted = !soundMuted;
+                  setSoundMuted(nextMuted);
+                  setSoundMutedState(nextMuted);
+                  if (!nextMuted) {
+                    unlockAudio();
+                    playReadyClick(true);
+                  }
+                }}
+                className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border px-2 py-2 font-mono text-[10px] font-bold ${
+                  !soundMuted
+                    ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                    : 'border-slate-700 bg-slate-950 text-slate-400'
                 }`}
               >
-                Invert Steer: {invertSteer ? 'ON' : 'OFF'}
+                {soundMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                Sound: {soundMuted ? 'OFF' : 'ON'}
               </button>
               <button
                 type="button"
                 onClick={() => setHapticsEnabled((v) => !v)}
-                className={`cursor-pointer rounded-xl border px-3 py-2 font-mono text-[11px] font-bold ${
+                className={`cursor-pointer rounded-xl border px-2 py-2 font-mono text-[10px] font-bold ${
                   hapticsEnabled
                     ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
-                    : 'border-slate-700 bg-slate-950 text-slate-300'
+                    : 'border-slate-700 bg-slate-950 text-slate-400'
                 }`}
               >
-                Vibration: {hapticsEnabled ? 'ON' : 'OFF'}
+                Vibrate: {hapticsEnabled ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setInvertSteer((v) => !v)}
+                className={`cursor-pointer rounded-xl border px-2 py-2 font-mono text-[10px] font-bold ${
+                  controlStyle === 'joystick'
+                    ? 'border-slate-800 bg-slate-950/60 text-slate-500'
+                    : invertSteer
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                      : 'border-slate-700 bg-slate-950 text-slate-300'
+                }`}
+                title={
+                  controlStyle === 'joystick'
+                    ? 'Applies to Erovoutika Pad and Keyboard modes'
+                    : 'Invert left/right steering direction'
+                }
+              >
+                Invert: {invertSteer ? 'ON' : 'OFF'}
               </button>
             </div>
 
             {/* Live Player Name, Group Name & Robot Colors */}
             <div className="flex flex-col gap-2 border-t border-slate-800 pt-2.5">
               <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Player Name, Group Name &amp; Colors (Live Sync)
+                Player Name, Team Name &amp; Colors (Live Sync)
               </span>
               <div className="grid grid-cols-2 gap-2">
                 <input
@@ -2106,7 +3621,7 @@ export function PhoneControllerPage() {
                     setGroupName(nextG);
                     syncProfileLive(playerName, bodyColor, armColor, nextG);
                   }}
-                  placeholder="GROUP NAME"
+                  placeholder="TEAM NAME"
                   maxLength={14}
                   className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold uppercase text-white outline-none focus:border-emerald-400"
                 />
@@ -2140,6 +3655,8 @@ export function PhoneControllerPage() {
                   <ColorWheelPicker
                     value={activeWheel === 'body' ? bodyHex : armHex}
                     onChange={(hex) => {
+                      hasCustomColorRef.current = true;
+                      setHasCustomColor(true);
                       if (activeWheel === 'body') {
                         setBodyColor(hex);
                         syncProfileLive(playerName, hex, armColor);
@@ -2153,16 +3670,52 @@ export function PhoneControllerPage() {
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setActiveWheel(null);
-                setSettingsOpen(false);
-              }}
-              className="w-full cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
-            >
-              Done
-            </button>
+            {/* Safe Match Controls (Pause ONLY shown when allowPlayerPause !== false; Leave Room) */}
+            <div className="flex flex-col gap-2 border-t border-slate-800 pt-2.5">
+              <div className="flex gap-2">
+                {canPlayerPause && (
+                  <button
+                    type="button"
+                    disabled={
+                      effectiveMatchPhase !== 'PLAYING' &&
+                      effectiveMatchPhase !== 'PAUSED' &&
+                      effectiveMatchPhase !== 'COUNTDOWN'
+                    }
+                    onClick={() => {
+                      sendAction('pause');
+                      setSettingsOpen(false);
+                    }}
+                    className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 py-2 font-mono text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {effectiveMatchPhase === 'PAUSED' ? (
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                    ) : (
+                      <Pause className="h-3.5 w-3.5" />
+                    )}
+                    {effectiveMatchPhase === 'PAUSED' ? 'Resume Match' : 'Pause Match'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleLeaveToSetup}
+                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-red-500/40 bg-red-500/10 py-2 font-mono text-[11px] font-bold text-red-300 hover:bg-red-500/20"
+                >
+                  <WifiOff className="h-3.5 w-3.5" />
+                  Leave Room
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveWheel(null);
+                  setSettingsOpen(false);
+                }}
+                className="w-full cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
+              >
+                Done
+              </button>
+            </div>
           </div>
         </div>
       )}

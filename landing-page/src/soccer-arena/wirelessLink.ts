@@ -27,6 +27,7 @@ export interface LobbySnapshot {
   teamNames: { home: string; away: string };
   waitingForOpponent?: boolean;
   roomLabel?: string;
+  allowPlayerPause?: boolean;
   slots: Record<PlayerSlot, LobbySlotInfo>;
 }
 
@@ -127,6 +128,12 @@ export interface SpectatorStateSnapshot {
   scoreHome: number;
   scoreAway: number;
   matchTimeRemaining: number;
+  overtime?: boolean;
+  isGrandFinal?: boolean;
+  championName?: string | null;
+  connectedCount?: number;
+  readyCount?: number;
+  maxSlots?: number;
   targetScore: number | null;
   teamNames: { home: string; away: string };
   lastScorer: TeamSide | null;
@@ -173,6 +180,22 @@ export interface HostTransferPacket {
 export interface HostEliminatedPacket {
   kind: 'eliminated';
   message: string;
+  spectatorRoomCode?: string;
+}
+
+export interface HostChampionPacket {
+  kind: 'champion';
+  championName: string;
+  scoreHome: number;
+  scoreAway: number;
+  message: string;
+  spectatorRoomCode?: string;
+}
+
+export interface HostTournamentMetaPacket {
+  kind: 'tournament_meta';
+  availableRooms: SpectatorRoomDirectoryItem[];
+  bracket: SpectatorBracketItem[];
 }
 
 export interface HostSpectatorTransferPacket {
@@ -192,6 +215,8 @@ export type HostPacket =
   | HostSpectatorFramePacket
   | HostTransferPacket
   | HostEliminatedPacket
+  | HostChampionPacket
+  | HostTournamentMetaPacket
   | HostSpectatorTransferPacket
   | HostReplyPacket;
 
@@ -210,11 +235,16 @@ export interface ArenaWirelessHost {
     mode: GameMode,
     teamNames: { home: string; away: string },
     matchPhase?: MatchPhase,
-    options?: { waitingForOpponent?: boolean; roomLabel?: string },
+    options?: { waitingForOpponent?: boolean; roomLabel?: string; allowPlayerPause?: boolean },
   ): void;
   updateHostProfile(profile: PlayerProfile): void;
   broadcastSpectatorFrame(frame: SpectatorStateSnapshot): void;
+  broadcastTournamentMeta(
+    availableRooms: SpectatorRoomDirectoryItem[],
+    bracket: SpectatorBracketItem[],
+  ): void;
   getSpectatorCount(): number;
+  getTotalConnectionCount(): number;
   transferSlot(
     slot: PlayerSlot,
     targetRoomCode: string,
@@ -223,7 +253,15 @@ export interface ArenaWirelessHost {
     bannerText: string,
   ): void;
   transferSpectators(targetRoomCode: string, roomLabel: string): void;
-  notifyEliminated(slot: PlayerSlot, message: string): void;
+  notifyEliminated(slot: PlayerSlot, message: string, spectatorRoomCode?: string): void;
+  notifyChampion(
+    slot: PlayerSlot,
+    championName: string,
+    scoreHome: number,
+    scoreAway: number,
+    message: string,
+    spectatorRoomCode?: string,
+  ): void;
   resetReadyStates(): void;
   disconnectSlot(slot: PlayerSlot): void;
   destroy(): void;
@@ -332,11 +370,29 @@ function isHostPacket(data: unknown): data is HostPacket {
     obj.kind === 'spectator_frame' ||
     obj.kind === 'transfer' ||
     obj.kind === 'eliminated' ||
+    obj.kind === 'champion' ||
+    obj.kind === 'tournament_meta' ||
     obj.kind === 'spectator_transfer' ||
     obj.kind === 'accepted' ||
     obj.kind === 'rejected' ||
     obj.kind === 'pong'
   );
+}
+
+const BACKPRESSURE_LIMIT_BYTES = 65536;
+const PLAYER_FRAME_MIN_INTERVAL_MS = 65; // ~15Hz lean mini-pitch updates for controller phones
+
+function isBackpressured(conn: DataConnection): boolean {
+  const dc = (conn as DataConnection & { dataChannel?: RTCDataChannel }).dataChannel;
+  return Boolean(dc && dc.bufferedAmount > BACKPRESSURE_LIMIT_BYTES);
+}
+
+function stripMetaFromFrame(frame: SpectatorStateSnapshot): SpectatorStateSnapshot {
+  if (frame.availableRooms === undefined && frame.bracket === undefined) {
+    return frame;
+  }
+  const { availableRooms: _rooms, bracket: _bracket, ...lean } = frame;
+  return lean;
 }
 
 export function createArenaWirelessHost(callbacks: {
@@ -356,12 +412,19 @@ export function createArenaWirelessHost(callbacks: {
   let currentMatchPhase: MatchPhase = callbacks.initialMatchPhase ?? 'READY';
   let waitingForOpponent = false;
   let roomLabel: string | undefined;
+  let allowPlayerPause: boolean | undefined;
   let teamNames = { ...callbacks.initialTeamNames };
   let profiles: Record<PlayerSlot, PlayerProfile> = defaultProfilesForMode(currentMode);
 
   const allConns = new Set<DataConnection>();
   const spectatorConns = new Set<DataConnection>();
   let latestSpectatorFrame: SpectatorStateSnapshot | null = null;
+  let latestTournamentMeta: {
+    availableRooms: SpectatorRoomDirectoryItem[];
+    bracket: SpectatorBracketItem[];
+  } | null = null;
+  let lastPlayerFrameAt = 0;
+  let lastPlayerEventSig = '';
   const slotConns: Record<PlayerSlot, DataConnection | null> = {
     p1: null,
     p2: null,
@@ -410,6 +473,7 @@ export function createArenaWirelessHost(callbacks: {
       teamNames: { ...teamNames },
       waitingForOpponent,
       roomLabel,
+      allowPlayerPause,
       slots,
     };
   };
@@ -477,6 +541,8 @@ export function createArenaWirelessHost(callbacks: {
     for (const s of ALL_SLOTS) {
       const c = slotConns[s];
       if (c && slotLastSeen[s] > 0 && now - slotLastSeen[s] > 6000) {
+        allConns.delete(c);
+        spectatorConns.delete(c);
         try {
           c.close();
         } catch {
@@ -493,6 +559,16 @@ export function createArenaWirelessHost(callbacks: {
     hostReady = true;
     errorMsg = null;
     emitStatus();
+  });
+
+  peer.on('disconnected', () => {
+    if (!destroyed) {
+      try {
+        peer.reconnect();
+      } catch {
+        // ignore
+      }
+    }
   });
 
   peer.on('error', (err) => {
@@ -607,11 +683,24 @@ export function createArenaWirelessHost(callbacks: {
 
       if (raw.kind === 'spectate') {
         spectatorConns.add(conn);
+        if (latestTournamentMeta && conn.open) {
+          try {
+            conn.send({
+              kind: 'tournament_meta',
+              availableRooms: latestTournamentMeta.availableRooms,
+              bracket: latestTournamentMeta.bracket,
+            } satisfies HostTournamentMetaPacket);
+          } catch {
+            // ignore
+          }
+        }
         if (latestSpectatorFrame && conn.open) {
           try {
             conn.send({
               kind: 'spectator_frame',
-              frame: latestSpectatorFrame,
+              frame: latestTournamentMeta
+                ? stripMetaFromFrame(latestSpectatorFrame)
+                : latestSpectatorFrame,
             } satisfies HostSpectatorFramePacket);
           } catch {
             // ignore
@@ -699,6 +788,9 @@ export function createArenaWirelessHost(callbacks: {
       if (opts?.roomLabel !== undefined) {
         roomLabel = opts.roomLabel;
       }
+      if (opts?.allowPlayerPause !== undefined) {
+        allowPlayerPause = opts.allowPlayerPause;
+      }
       if (modeChanged) {
         profiles = defaultProfilesForMode(mode);
         for (const s of ALL_SLOTS) slotReady[s] = false;
@@ -709,21 +801,73 @@ export function createArenaWirelessHost(callbacks: {
       profiles[profile.slot] = { ...profile };
       emitStatus();
     },
-    broadcastSpectatorFrame(frame) {
-      latestSpectatorFrame = frame;
-      if (destroyed || allConns.size === 0) return;
-      const pkt: HostSpectatorFramePacket = { kind: 'spectator_frame', frame };
-      for (const c of allConns) {
-        if (c.open) {
+    broadcastTournamentMeta(availableRooms, bracket) {
+      latestTournamentMeta = { availableRooms, bracket };
+      if (destroyed || spectatorConns.size === 0) return;
+      const pkt: HostTournamentMetaPacket = {
+        kind: 'tournament_meta',
+        availableRooms,
+        bracket,
+      };
+      for (const sc of spectatorConns) {
+        if (sc.open && !isBackpressured(sc)) {
           try {
-            c.send(pkt);
+            sc.send(pkt);
           } catch {
             // ignore
           }
         }
       }
     },
+    broadcastSpectatorFrame(frame) {
+      latestSpectatorFrame = frame;
+      if (destroyed || allConns.size === 0) return;
+
+      // 1. Send full live frame (without duplicating tournament_meta if sent separately) to spectators (~28Hz)
+      if (spectatorConns.size > 0) {
+        const spectatorFrame = latestTournamentMeta ? stripMetaFromFrame(frame) : frame;
+        const specPkt: HostSpectatorFramePacket = {
+          kind: 'spectator_frame',
+          frame: spectatorFrame,
+        };
+        for (const sc of spectatorConns) {
+          if (sc.open && !isBackpressured(sc)) {
+            try {
+              sc.send(specPkt);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+
+      // 2. Send lean mini-pitch frame (stripped of bracket/availableRooms) to player phones throttled to ~15Hz
+      const now = Date.now();
+      const eventSig = `${frame.phase}|${frame.scoreHome}:${frame.scoreAway}|${frame.overtime ? 1 : 0}|${frame.deadlockCount ?? ''}|${frame.lastScorer ?? ''}|${Math.ceil(frame.countdownTimer)}`;
+      const urgentEvent = eventSig !== lastPlayerEventSig;
+      if (urgentEvent || now - lastPlayerFrameAt >= PLAYER_FRAME_MIN_INTERVAL_MS) {
+        lastPlayerFrameAt = now;
+        lastPlayerEventSig = eventSig;
+        const playerPkt: HostSpectatorFramePacket = {
+          kind: 'spectator_frame',
+          frame: stripMetaFromFrame(frame),
+        };
+        for (const c of allConns) {
+          if (spectatorConns.has(c)) continue;
+          if (c.open && !isBackpressured(c)) {
+            try {
+              c.send(playerPkt);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+    },
     getSpectatorCount() {
+      return spectatorConns.size;
+    },
+    getTotalConnectionCount() {
       return allConns.size;
     },
     transferSlot(slot, targetRoomCode, targetSlot, targetMode, bannerText) {
@@ -759,14 +903,31 @@ export function createArenaWirelessHost(callbacks: {
         }
       }
     },
-    notifyEliminated(slot, message) {
+    notifyEliminated(slot, message, spectatorRoomCode) {
       const existing = slotConns[slot];
       if (!existing || !existing.open) return;
       try {
         existing.send({
           kind: 'eliminated',
           message,
+          spectatorRoomCode: spectatorRoomCode ? sanitizeRoomCode(spectatorRoomCode) : undefined,
         } satisfies HostEliminatedPacket);
+      } catch {
+        // ignore
+      }
+    },
+    notifyChampion(slot, championName, scoreHome, scoreAway, message, spectatorRoomCode) {
+      const existing = slotConns[slot];
+      if (!existing || !existing.open) return;
+      try {
+        existing.send({
+          kind: 'champion',
+          championName,
+          scoreHome,
+          scoreAway,
+          message,
+          spectatorRoomCode: spectatorRoomCode ? sanitizeRoomCode(spectatorRoomCode) : undefined,
+        } satisfies HostChampionPacket);
       } catch {
         // ignore
       }
@@ -778,6 +939,8 @@ export function createArenaWirelessHost(callbacks: {
     disconnectSlot(slot: PlayerSlot) {
       const existing = slotConns[slot];
       if (existing) {
+        allConns.delete(existing);
+        spectatorConns.delete(existing);
         try {
           existing.send({
             kind: 'rejected',
@@ -821,7 +984,8 @@ export function connectPhoneController(options: {
   onLobbyUpdate: (lobby: LobbySnapshot) => void;
   onFrame?: (frame: SpectatorStateSnapshot) => void;
   onTransfer?: (packet: HostTransferPacket) => void;
-  onEliminated?: (message: string) => void;
+  onEliminated?: (message: string, spectatorRoomCode?: string) => void;
+  onChampion?: (packet: HostChampionPacket) => void;
   onStateChange: (
     state: 'connecting' | 'lobby' | 'connected' | 'slot_taken' | 'disconnected',
     message?: string,
@@ -902,7 +1066,12 @@ export function connectPhoneController(options: {
       }
       if (raw.kind === 'eliminated') {
         lastPongAt = Date.now();
-        options.onEliminated?.(raw.message);
+        options.onEliminated?.(raw.message, raw.spectatorRoomCode);
+        return;
+      }
+      if (raw.kind === 'champion') {
+        lastPongAt = Date.now();
+        options.onChampion?.(raw);
         return;
       }
       if (raw.kind === 'accepted' && raw.slot) {
@@ -938,6 +1107,16 @@ export function connectPhoneController(options: {
         options.onStateChange('disconnected', err?.message || 'Connection error');
       }
     });
+  });
+
+  peer.on('disconnected', () => {
+    if (!closed) {
+      try {
+        peer.reconnect();
+      } catch {
+        // ignore
+      }
+    }
   });
 
   peer.on('error', (err) => {
@@ -1035,6 +1214,10 @@ export interface SpectatorClient {
 export function connectSpectatorClient(options: {
   roomCode: string;
   onFrame: (frame: SpectatorStateSnapshot) => void;
+  onTournamentMeta?: (meta: {
+    availableRooms: SpectatorRoomDirectoryItem[];
+    bracket: SpectatorBracketItem[];
+  }) => void;
   onTransfer?: (packet: HostSpectatorTransferPacket) => void;
   onStateChange: (
     state: 'connecting' | 'connected' | 'disconnected',
@@ -1096,6 +1279,11 @@ export function connectSpectatorClient(options: {
       lastDataAt = Date.now();
       if (raw.kind === 'spectator_frame') {
         options.onFrame(raw.frame);
+      } else if (raw.kind === 'tournament_meta') {
+        options.onTournamentMeta?.({
+          availableRooms: raw.availableRooms,
+          bracket: raw.bracket,
+        });
       } else if (raw.kind === 'spectator_transfer') {
         options.onTransfer?.(raw);
       }
@@ -1112,6 +1300,16 @@ export function connectSpectatorClient(options: {
         options.onStateChange('disconnected', err?.message || 'Spectator stream error');
       }
     });
+  });
+
+  peer.on('disconnected', () => {
+    if (!closed) {
+      try {
+        peer.reconnect();
+      } catch {
+        // ignore
+      }
+    }
   });
 
   peer.on('error', (err) => {

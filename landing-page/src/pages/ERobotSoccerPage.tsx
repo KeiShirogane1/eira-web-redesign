@@ -46,7 +46,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
     if (publicChoice === 'spectator') {
       return (
         <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
-          <SpectatorPage />
+          <SpectatorPage onBack={() => setPublicChoice('choose')} />
         </Suspense>
       );
     }
@@ -54,7 +54,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
     if (publicChoice === 'player') {
       return (
         <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
-          <PhoneControllerPage />
+          <PhoneControllerPage onBack={() => setPublicChoice('choose')} />
         </Suspense>
       );
     }
@@ -232,9 +232,11 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
         </div>
       </header>
 
-      {managerTab === 'tournament' ? (
+      {/* Keep TournamentHubPage always mounted so switching to Quick Match never destroys live rooms */}
+      <div className={managerTab === 'tournament' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
         <TournamentHubPage />
-      ) : (
+      </div>
+      {managerTab === 'quick' && (
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
           <Suspense fallback={<div className="h-[540px] w-full animate-pulse rounded-2xl bg-slate-900" />}>
             <SoccerBotArena darkMode />

@@ -29,10 +29,25 @@ interface RobotVisual {
   labelText: string;
   root: THREE.Group;
   labelSprite: THREE.Sprite;
+  labelCanvas: HTMLCanvasElement;
+  labelCtx: CanvasRenderingContext2D | null;
+  labelTexture: THREE.CanvasTexture;
   readySprite: THREE.Sprite;
+  ringMat: THREE.MeshBasicMaterial;
+  boostRing: THREE.Mesh;
+  boostRingMat: THREE.MeshBasicMaterial;
+  boostGlow: number;
+  prevWheelL: number;
+  prevWheelR: number;
   modelSlot: THREE.Group;
-  proceduralLeftWheel: THREE.Object3D | null;
-  proceduralRightWheel: THREE.Object3D | null;
+  bodyPlaMats: THREE.MeshStandardMaterial[];
+  armPlaMats: THREE.MeshStandardMaterial[];
+  proceduralChassisMat: THREE.MeshStandardMaterial | null;
+  proceduralScoopMat: THREE.MeshStandardMaterial | null;
+  proceduralRimMat: THREE.MeshStandardMaterial | null;
+  leftWheel: THREE.Object3D | null;
+  rightWheel: THREE.Object3D | null;
+  wheelSpinAxis: 'x' | 'z';
   hasGlb: boolean;
 }
 
@@ -41,6 +56,11 @@ interface GoalVisual {
   postMat: THREE.MeshStandardMaterial;
   netMat: THREE.MeshStandardMaterial;
   floorMat: THREE.MeshStandardMaterial;
+}
+
+interface PitchTextureController {
+  texture: THREE.CanvasTexture;
+  setGoalGlowMode: (mode: GameMode) => void;
 }
 
 function normalizeAngle(rad: number): number {
@@ -127,19 +147,33 @@ function createHalfOvalWallShape(
   return shape;
 }
 
-function createPitchTexture(): THREE.CanvasTexture {
+function createPitchTexture(): PitchTextureController {
   const w = 1200;
   const h = 800;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+
   if (!ctx) {
-    return new THREE.CanvasTexture(canvas);
+    return {
+      texture,
+      setGoalGlowMode: () => {},
+    };
   }
 
-  // Helper to paint all pitch markings + ERovoutika logo & text cleanly
-  const renderPitch = (logoImg?: HTMLImageElement) => {
+  let currentMode: GameMode = '1v1-cpu';
+  let loadedLogo: HTMLImageElement | undefined;
+
+  // Helper to paint all pitch markings + ERovoutika logo & dynamic team goal floor glows cleanly
+  const renderPitch = () => {
+    const is3v3 = currentMode === '3v3-cpu';
+    const leftRgb = is3v3 ? '56, 189, 248' : '240, 90, 26';
+    const rightRgb = is3v3 ? '240, 90, 26' : '56, 189, 248';
+
     // Deep indoor robotics arena blue-slate base
     const grad = ctx.createRadialGradient(w / 2, h / 2, 60, w / 2, h / 2, w * 0.65);
     grad.addColorStop(0, '#14335c');
@@ -164,26 +198,26 @@ function createPitchTexture(): THREE.CanvasTexture {
       ctx.stroke();
     }
 
-    // Subtle team-side floor glow accents near goals
+    // Dynamic team-side floor glow accents near goals (matches 1v1 Orange/Blue and 3v3 Blue/Orange)
     const leftGlow = ctx.createRadialGradient(40, h / 2, 10, 40, h / 2, 230);
-    leftGlow.addColorStop(0, 'rgba(240, 90, 26, 0.24)');
-    leftGlow.addColorStop(1, 'rgba(240, 90, 26, 0)');
+    leftGlow.addColorStop(0, `rgba(${leftRgb}, 0.25)`);
+    leftGlow.addColorStop(1, `rgba(${leftRgb}, 0)`);
     ctx.fillStyle = leftGlow;
     ctx.fillRect(0, 0, 290, h);
 
     const rightGlow = ctx.createRadialGradient(w - 40, h / 2, 10, w - 40, h / 2, 230);
-    rightGlow.addColorStop(0, 'rgba(56, 189, 248, 0.24)');
-    rightGlow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    rightGlow.addColorStop(0, `rgba(${rightRgb}, 0.25)`);
+    rightGlow.addColorStop(1, `rgba(${rightRgb}, 0)`);
     ctx.fillStyle = rightGlow;
     ctx.fillRect(w - 290, 0, 290, h);
 
     // Center-circle ERovoutika logo watermark (championship court style)
-    if (logoImg && logoImg.naturalWidth > 0 && logoImg.naturalHeight > 0) {
+    if (loadedLogo && loadedLogo.naturalWidth > 0 && loadedLogo.naturalHeight > 0) {
       const targetW = 164;
-      const targetH = (logoImg.naturalHeight / logoImg.naturalWidth) * targetW;
+      const targetH = (loadedLogo.naturalHeight / loadedLogo.naturalWidth) * targetW;
       ctx.save();
       ctx.globalAlpha = 0.24;
-      ctx.drawImage(logoImg, w / 2 - targetW / 2, h / 2 - targetH / 2 - 4, targetW, targetH);
+      ctx.drawImage(loadedLogo, w / 2 - targetW / 2, h / 2 - targetH / 2 - 4, targetW, targetH);
       ctx.restore();
     }
 
@@ -245,17 +279,17 @@ function createPitchTexture(): THREE.CanvasTexture {
     ctx.font = '700 18px ui-monospace, SFMono-Regular, Menlo, monospace';
     const subW = ctx.measureText(subText).width;
 
-    const hasLogo = Boolean(logoImg && logoImg.naturalWidth > 0 && logoImg.naturalHeight > 0);
+    const hasLogo = Boolean(loadedLogo && loadedLogo.naturalWidth > 0 && loadedLogo.naturalHeight > 0);
     const logoH = 44;
-    const logoW = hasLogo && logoImg ? (logoImg.naturalWidth / logoImg.naturalHeight) * logoH : 0;
+    const logoW = hasLogo && loadedLogo ? (loadedLogo.naturalWidth / loadedLogo.naturalHeight) * logoH : 0;
     const gap1 = hasLogo ? 14 : 0;
     const dotGap = 24;
     const totalW = logoW + gap1 + mainW + dotGap + subW;
     let curX = w / 2 - totalW / 2;
 
-    if (hasLogo && logoImg) {
+    if (hasLogo && loadedLogo) {
       ctx.globalAlpha = 0.88;
-      ctx.drawImage(logoImg, curX, brandY - logoH / 2 - 2, logoW, logoH);
+      ctx.drawImage(loadedLogo, curX, brandY - logoH / 2 - 2, logoW, logoH);
       curX += logoW + gap1;
     }
 
@@ -282,19 +316,23 @@ function createPitchTexture(): THREE.CanvasTexture {
 
   renderPitch();
 
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
-
   const logoImg = new Image();
   logoImg.crossOrigin = 'anonymous';
   logoImg.onload = () => {
-    renderPitch(logoImg);
+    loadedLogo = logoImg;
+    renderPitch();
     texture.needsUpdate = true;
   };
   logoImg.src = `${import.meta.env.BASE_URL}erovoutika-logo-white.png`;
 
-  return texture;
+  return {
+    texture,
+    setGoalGlowMode(mode: GameMode) {
+      currentMode = mode;
+      renderPitch();
+      texture.needsUpdate = true;
+    },
+  };
 }
 
 function createSoccerBallTexture(): THREE.CanvasTexture {
@@ -426,7 +464,13 @@ function buildGoalMesh(side: 'home' | 'away'): GoalVisual {
   return { group, postMat, netMat, floorMat };
 }
 
-function buildArenaBoard(): { board: THREE.Group; leftGoal: GoalVisual; rightGoal: GoalVisual } {
+function buildArenaBoard(): {
+  board: THREE.Group;
+  leftGoal: GoalVisual;
+  rightGoal: GoalVisual;
+  railMat: THREE.MeshStandardMaterial;
+  pitchTexCtrl: PitchTextureController;
+} {
   const board = new THREE.Group();
   const { pitchLength, pitchWidth, pitchHalfX, pitchHalfZ, cornerRadius, wallHeight, goalHalfZ } =
     ARENA_DIM;
@@ -444,9 +488,9 @@ function buildArenaBoard(): { board: THREE.Group; leftGoal: GoalVisual; rightGoa
   }
   floorGeo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
 
-  const pitchTex = createPitchTexture();
+  const pitchTexCtrl = createPitchTexture();
   const pitchMat = new THREE.MeshStandardMaterial({
-    map: pitchTex,
+    map: pitchTexCtrl.texture,
     roughness: 0.72,
     metalness: 0.08,
   });
@@ -579,7 +623,42 @@ function buildArenaBoard(): { board: THREE.Group; leftGoal: GoalVisual; rightGoa
   rightGoal.group.position.set(pitchHalfX, 0, 0);
   board.add(rightGoal.group);
 
-  return { board, leftGoal, rightGoal };
+  return { board, leftGoal, rightGoal, railMat, pitchTexCtrl };
+}
+
+function drawRobotLabelCanvas(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D | null,
+  label: string,
+  bodyColor: RobotColor,
+  armColor: RobotColor,
+): void {
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  // Dark rounded pill background
+  ctx.fillStyle = 'rgba(7, 13, 25, 0.86)';
+  ctx.strokeStyle = resolveRobotHex(bodyColor);
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.roundRect(12, 10, w - 24, h - 20, 24);
+  ctx.fill();
+  ctx.stroke();
+
+  // Small arm-color indicator dot on left
+  ctx.fillStyle = resolveRobotHex(armColor);
+  ctx.beginPath();
+  ctx.arc(46, h / 2, 10, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp bold player label
+  ctx.font = '800 32px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillText(label, w / 2 + 12, h / 2 + 1);
 }
 
 /** Procedural Erobot V1.5 SoccerBot fallback (front scoop faces +X) */
@@ -587,41 +666,24 @@ function createRobotLabelSprite(
   label: string,
   bodyColor: RobotColor,
   armColor: RobotColor,
-): THREE.Sprite {
+): {
+  sprite: THREE.Sprite;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D | null;
+  texture: THREE.CanvasTexture;
+} {
   const w = 256;
   const h = 72;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
-  if (ctx) {
-    // Dark rounded pill background
-    ctx.fillStyle = 'rgba(7, 13, 25, 0.86)';
-    ctx.strokeStyle = resolveRobotHex(bodyColor);
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.roundRect(12, 10, w - 24, h - 20, 24);
-    ctx.fill();
-    ctx.stroke();
+  drawRobotLabelCanvas(canvas, ctx, label, bodyColor, armColor);
 
-    // Small arm-color indicator dot on left
-    ctx.fillStyle = resolveRobotHex(armColor);
-    ctx.beginPath();
-    ctx.arc(46, h / 2, 10, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Crisp bold player label
-    ctx.font = '800 32px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillText(label, w / 2 + 12, h / 2 + 1);
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.SpriteMaterial({
-    map: tex,
+    map: texture,
     transparent: true,
     depthTest: false,
     depthWrite: false,
@@ -629,7 +691,7 @@ function createRobotLabelSprite(
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(0.56, 0.16, 1);
   sprite.renderOrder = 20;
-  return sprite;
+  return { sprite, canvas, ctx, texture };
 }
 
 function createReadyBadgeSprite(): THREE.Sprite {
@@ -719,6 +781,21 @@ function buildProceduralRobot(
   ring.position.y = 0.007;
   root.add(ring);
 
+  // Turbo boost underglow ring (revealed when |pwm| > 255 or high wheel speed)
+  const boostRingMat = new THREE.MeshBasicMaterial({
+    color: armHex,
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const boostRing = new THREE.Mesh(new THREE.RingGeometry(0.265, 0.365, 28), boostRingMat);
+  boostRing.rotation.x = -Math.PI / 2;
+  boostRing.position.y = 0.009;
+  boostRing.visible = false;
+  root.add(boostRing);
+
   const chassisMat = new THREE.MeshStandardMaterial({
     color: primaryColor,
     roughness: 0.38,
@@ -785,7 +862,7 @@ function buildProceduralRobot(
   const rightWheel = makeWheel(0.165);
   modelSlot.add(leftWheel, rightWheel);
 
-  const labelSprite = createRobotLabelSprite(labelText, color, armColor);
+  const label = createRobotLabelSprite(labelText, color, armColor);
   const readySprite = createReadyBadgeSprite();
 
   return {
@@ -793,11 +870,26 @@ function buildProceduralRobot(
     armColor,
     labelText,
     root,
-    labelSprite,
+    labelSprite: label.sprite,
+    labelCanvas: label.canvas,
+    labelCtx: label.ctx,
+    labelTexture: label.texture,
     readySprite,
+    ringMat,
+    boostRing,
+    boostRingMat,
+    boostGlow: 0,
+    prevWheelL: 0,
+    prevWheelR: 0,
     modelSlot,
-    proceduralLeftWheel: leftWheel,
-    proceduralRightWheel: rightWheel,
+    bodyPlaMats: [],
+    armPlaMats: [],
+    proceduralChassisMat: chassisMat,
+    proceduralScoopMat: scoopMat,
+    proceduralRimMat: rimMat,
+    leftWheel,
+    rightWheel,
+    wheelSpinAxis: 'z',
     hasGlb: false,
   };
 }
@@ -811,13 +903,24 @@ function isArmNode(obj: THREE.Object3D): boolean {
   return false;
 }
 
-/** Normalize loaded e-soccerbot-v1.glb to arena scale and tint Body (Chassis) & Arm (Front_Scoop) independently */
+interface PreparedGlbRobot {
+  wrapper: THREE.Group;
+  bodyPlaMats: THREE.MeshStandardMaterial[];
+  armPlaMats: THREE.MeshStandardMaterial[];
+  leftWheel: THREE.Object3D | null;
+  rightWheel: THREE.Object3D | null;
+}
+
+/**
+ * Normalize loaded e-soccerbot-v1.glb to arena scale and clone per-robot PLA body/arm materials
+ * so colors can be updated in-place via `.color.set(hex)` without sharing mutable materials
+ * or ever disposing shared GLB geometries/textures.
+ */
 function prepareGlbRobot(
   source: THREE.Group,
   bodyColor: RobotColor,
   armColor: RobotColor,
-  sharedTintCache: Map<string, THREE.Material>,
-): THREE.Group {
+): PreparedGlbRobot {
   const clone = source.clone(true);
 
   const toRemove: THREE.Object3D[] = [];
@@ -844,29 +947,42 @@ function prepareGlbRobot(
   // Orient the E-SoccerBot GLB so its front C-scoop prongs face +X (physics forward)
   wrapper.rotation.y = rawSize.z > rawSize.x * 1.08 ? -Math.PI / 2 : Math.PI;
 
+  const bodyMatByTemplate = new Map<string, THREE.MeshStandardMaterial>();
+  const armMatByTemplate = new Map<string, THREE.MeshStandardMaterial>();
+  const bodyHex = resolveRobotHex(bodyColor);
+  const armHex = resolveRobotHex(armColor);
+  let leftWheel: THREE.Object3D | null = null;
+  let rightWheel: THREE.Object3D | null = null;
+
   clone.traverse((obj) => {
+    if (!leftWheel && /^(wheel[_-]?l|left[_-]?wheel)/i.test(obj.name)) {
+      leftWheel = obj;
+    } else if (!rightWheel && /^(wheel[_-]?r|right[_-]?wheel)/i.test(obj.name)) {
+      rightWheel = obj;
+    }
+
     if (obj instanceof THREE.Mesh) {
       // Disable expensive per-mesh shadow passes (using 0-cost contact shadow discs instead)
       obj.castShadow = false;
       obj.receiveShadow = false;
 
-      const targetColor = isArmNode(obj) ? armColor : bodyColor;
+      const armNode = isArmNode(obj);
       if (obj.material) {
         const tintMaterial = (mat: THREE.Material): THREE.Material => {
-          // Only recolor the 3D-printed PLA body/arm material; keep PCB, motors, tires, switches & gold pins authentic!
+          // Only clone & recolor the 3D-printed PLA body/arm material; keep PCB, motors, tires, switches & gold pins shared!
           const isPlaMat = /erovoutika_orange_pla/i.test(mat.name);
           if (!isPlaMat) return mat;
 
-          const resolvedHex = resolveRobotHex(targetColor);
-          const cacheKey = `pla:${resolvedHex}:${mat.uuid}`;
-          const cached = sharedTintCache.get(cacheKey);
-          if (cached) return cached;
+          const perRobotMap = armNode ? armMatByTemplate : bodyMatByTemplate;
+          const existingMat = perRobotMap.get(mat.uuid);
+          if (existingMat) return existingMat;
 
           const clonedMat = mat.clone();
           if (clonedMat instanceof THREE.MeshStandardMaterial) {
-            clonedMat.color.set(resolvedHex);
+            clonedMat.color.set(armNode ? armHex : bodyHex);
+            perRobotMap.set(mat.uuid, clonedMat);
+            return clonedMat;
           }
-          sharedTintCache.set(cacheKey, clonedMat);
           return clonedMat;
         };
 
@@ -877,7 +993,13 @@ function prepareGlbRobot(
     }
   });
 
-  return wrapper;
+  return {
+    wrapper,
+    bodyPlaMats: Array.from(bodyMatByTemplate.values()),
+    armPlaMats: Array.from(armMatByTemplate.values()),
+    leftWheel,
+    rightWheel,
+  };
 }
 
 function disposeObject3D(root: THREE.Object3D): void {
@@ -908,6 +1030,8 @@ export function createSoccerArenaScene(
   let smoothChaseYaw = 0;
   let chaseYawOffset = 0;
   let chasePitchAngle = 0.56; // elevation angle in radians (~32 deg)
+  let needsChaseYawSeed = true;
+  let lastRobots: RobotState[] = [];
 
   const dpr = window.devicePixelRatio || 1;
   const isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
@@ -985,13 +1109,14 @@ export function createSoccerArenaScene(
   cameraP2.lookAt(camP2Target);
 
   // 1. 3D Oval Arena Board
-  const { board: arenaBoard, leftGoal, rightGoal } = buildArenaBoard();
+  const { board: arenaBoard, leftGoal, rightGoal, railMat, pitchTexCtrl } = buildArenaBoard();
   scene.add(arenaBoard);
   let lastGoalThemeMode: GameMode | null = null;
 
   const syncGoalTheme = (mode: GameMode) => {
     if (lastGoalThemeMode === mode) return;
     lastGoalThemeMode = mode;
+    pitchTexCtrl.setGoalGlowMode(mode);
     if (mode === '3v3-cpu') {
       // 3v3: Blue Body Team (Home/Left) vs Orange Body Team (Away/Right)
       leftGoal.postMat.color.setHex(0x38bdf8);
@@ -1011,7 +1136,7 @@ export function createSoccerArenaScene(
     }
   };
 
-  // 2. 3D Soccer Ball + contact shadow
+  // 2. 3D Soccer Ball + contact shadow + deadlock/idle warning ring
   const ballTex = createSoccerBallTexture();
   const ballMesh = new THREE.Mesh(
     new THREE.SphereGeometry(ARENA_DIM.ballRadius, 28, 20),
@@ -1038,45 +1163,90 @@ export function createSoccerArenaScene(
   ballShadow.position.set(0, 0.005, 0);
   scene.add(ballShadow);
 
-  // 3. Dynamic Robot Pool (supports 2 robots in 1v1 and 6 robots in 3v3 with shared materials)
+  const ballWarningMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const ballWarningRing = new THREE.Mesh(
+    new THREE.RingGeometry(ARENA_DIM.ballRadius * 1.25, ARENA_DIM.ballRadius * 1.78, 28),
+    ballWarningMat,
+  );
+  ballWarningRing.rotation.x = -Math.PI / 2;
+  ballWarningRing.position.set(0, 0.011, 0);
+  ballWarningRing.visible = false;
+  scene.add(ballWarningRing);
+
+  // 3. Dynamic Robot Pool (in-place color & nameplate updates — NEVER disposes shared GLB geometry/materials!)
   const robotVisuals = new Map<string, RobotVisual>();
-  const sharedTintCache = new Map<string, THREE.Material>();
   let loadedGlbSource: THREE.Group | null = null;
 
   const upgradeVisualWithGlb = (visual: RobotVisual) => {
     if (!loadedGlbSource || visual.hasGlb) return;
-    const glbClone = prepareGlbRobot(loadedGlbSource, visual.color, visual.armColor, sharedTintCache);
+    const prepared = prepareGlbRobot(loadedGlbSource, visual.color, visual.armColor);
+    // Safe: modelSlot currently holds only this robot's exclusive procedural meshes
     disposeObject3D(visual.modelSlot);
     visual.modelSlot.clear();
-    visual.modelSlot.add(glbClone);
-    visual.proceduralLeftWheel = null;
-    visual.proceduralRightWheel = null;
+    visual.modelSlot.add(prepared.wrapper);
+    visual.bodyPlaMats = prepared.bodyPlaMats;
+    visual.armPlaMats = prepared.armPlaMats;
+    visual.proceduralChassisMat = null;
+    visual.proceduralScoopMat = null;
+    visual.proceduralRimMat = null;
+    visual.leftWheel = prepared.leftWheel;
+    visual.rightWheel = prepared.rightWheel;
+    visual.wheelSpinAxis = 'x';
     visual.hasGlb = true;
   };
 
   const getOrCreateRobotVisual = (robot: RobotState, mode: GameMode): RobotVisual => {
     const labelText = getRobotLabel(robot, mode);
     const existing = robotVisuals.get(robot.id);
-    if (
-      existing &&
-      existing.color === robot.color &&
-      existing.armColor === robot.armColor &&
-      existing.labelText === labelText
-    ) {
+    if (existing) {
+      const colorChanged = existing.color !== robot.color;
+      const armColorChanged = existing.armColor !== robot.armColor;
+      const labelChanged = existing.labelText !== labelText;
+
+      if (colorChanged || armColorChanged) {
+        existing.color = robot.color;
+        existing.armColor = robot.armColor;
+        const bodyHex = resolveRobotHex(robot.color);
+        const armHex = resolveRobotHex(robot.armColor);
+
+        existing.ringMat.color.set(bodyHex);
+        existing.boostRingMat.color.set(armHex);
+        for (const m of existing.bodyPlaMats) {
+          m.color.set(bodyHex);
+        }
+        for (const m of existing.armPlaMats) {
+          m.color.set(armHex);
+        }
+        if (!existing.hasGlb) {
+          existing.proceduralChassisMat?.color.set(bodyHex);
+          existing.proceduralScoopMat?.color.set(armHex);
+          existing.proceduralRimMat?.color.set(armHex);
+        }
+      }
+
+      if (labelChanged || colorChanged || armColorChanged) {
+        existing.labelText = labelText;
+        drawRobotLabelCanvas(
+          existing.labelCanvas,
+          existing.labelCtx,
+          labelText,
+          robot.color,
+          robot.armColor,
+        );
+        existing.labelTexture.needsUpdate = true;
+      }
       return existing;
     }
-    if (existing) {
-      scene.remove(existing.root);
-      scene.remove(existing.labelSprite);
-      scene.remove(existing.readySprite);
-      existing.labelSprite.material.map?.dispose();
-      existing.labelSprite.material.dispose();
-      existing.readySprite.material.map?.dispose();
-      existing.readySprite.material.dispose();
-      disposeObject3D(existing.root);
-      robotVisuals.delete(robot.id);
-    }
+
     const created = buildProceduralRobot(robot.color, robot.armColor, labelText);
+    created.prevWheelL = robot.wheelAngleLeft;
+    created.prevWheelR = robot.wheelAngleRight;
     if (loadedGlbSource) {
       upgradeVisualWithGlb(created);
     }
@@ -1095,7 +1265,10 @@ export function createSoccerArenaScene(
   gltfLoader.load(
     `${import.meta.env.BASE_URL}robots/e-soccerbot-v1.glb`,
     (gltf) => {
-      if (disposed) return;
+      if (disposed) {
+        disposeObject3D(gltf.scene);
+        return;
+      }
       loadedGlbSource = gltf.scene;
       for (const visual of robotVisuals.values()) {
         upgradeVisualWithGlb(visual);
@@ -1110,13 +1283,21 @@ export function createSoccerArenaScene(
     },
   );
 
-  // Rolling ball state
+  // Rolling ball + visual juice state
   let lastBallX = 0;
   let lastBallZ = 0;
+  let prevGoalRespawnTimer = 0;
+  let ballPopTimer = 0;
+  let animClock = 0;
   const rollAxis = new THREE.Vector3();
   const rollQuat = new THREE.Quaternion();
 
-  const applyRobotVisual = (visual: RobotVisual, robot: RobotState, phase: MatchState['phase']) => {
+  const applyRobotVisual = (
+    visual: RobotVisual,
+    robot: RobotState,
+    phase: MatchState['phase'],
+    dt: number,
+  ) => {
     visual.root.position.set(robot.x, 0, robot.z);
     visual.root.rotation.y = robot.heading;
     const showReady = phase === 'READY' && Boolean(robot.isReady);
@@ -1139,11 +1320,65 @@ export function createSoccerArenaScene(
         visual.readySprite.scale.set(0.48, 0.14, 1);
       }
     }
-    if (visual.proceduralLeftWheel) {
-      visual.proceduralLeftWheel.rotation.z = -robot.wheelAngleLeft;
+
+    // Wheel rotation (works on both GLB Wheel_L/Wheel_R and procedural fallback)
+    if (visual.leftWheel) {
+      if (visual.wheelSpinAxis === 'x') {
+        visual.leftWheel.rotation.x = -robot.wheelAngleLeft;
+      } else {
+        visual.leftWheel.rotation.z = -robot.wheelAngleLeft;
+      }
     }
-    if (visual.proceduralRightWheel) {
-      visual.proceduralRightWheel.rotation.z = -robot.wheelAngleRight;
+    if (visual.rightWheel) {
+      if (visual.wheelSpinAxis === 'x') {
+        visual.rightWheel.rotation.x = -robot.wheelAngleRight;
+      } else {
+        visual.rightWheel.rotation.z = -robot.wheelAngleRight;
+      }
+    }
+
+    // Subtle boost underglow ring when robot is turbo boosting (|pwm| > 255, speed > 2.75, or high wheel rate)
+    const safeDt = Math.max(dt, 0.001);
+    const dWL = Math.abs(robot.wheelAngleLeft - visual.prevWheelL);
+    const dWR = Math.abs(robot.wheelAngleRight - visual.prevWheelR);
+    visual.prevWheelL = robot.wheelAngleLeft;
+    visual.prevWheelR = robot.wheelAngleRight;
+    const wheelRate = Math.max(dWL, dWR) < 12 ? Math.max(dWL, dWR) / safeDt : 0;
+
+    const isBoosting =
+      (phase === 'PLAYING' || phase === 'READY') &&
+      (Math.max(Math.abs(robot.pwmLeft), Math.abs(robot.pwmRight)) > 255 ||
+        Math.hypot(robot.vx, robot.vz) > 2.75 ||
+        wheelRate > 43.0);
+
+    const glowAlpha = 1 - Math.exp(-(isBoosting ? 18 : 10) * Math.min(dt, 0.05));
+    visual.boostGlow += ((isBoosting ? 1 : 0) - visual.boostGlow) * glowAlpha;
+    if (visual.boostGlow > 0.03) {
+      const pulse = 0.96 + 0.08 * Math.sin(animClock * 20);
+      visual.boostRing.visible = true;
+      visual.boostRing.scale.setScalar(pulse * (0.94 + 0.12 * visual.boostGlow));
+      visual.boostRingMat.opacity = visual.boostGlow * 0.62;
+    } else {
+      visual.boostRing.visible = false;
+      visual.boostRingMat.opacity = 0;
+    }
+  };
+
+  const seedChaseYawFromRobots = (robots: RobotState[]) => {
+    const target =
+      spectateTarget !== 'all'
+        ? (robots.find((r) => r.slot === spectateTarget && !r.hidden) ??
+          robots.find((r) => !r.hidden) ??
+          robots[0])
+        : (robots.find((r) => !r.hidden) ?? robots[0]);
+    if (target) {
+      smoothChaseYaw = target.heading;
+    }
+    if (robots[1]) {
+      smoothChaseYawP2 = robots[1].heading;
+    }
+    for (let i = 0; i < Math.min(6, robots.length); i++) {
+      sixCams[i].yaw = robots[i].heading;
     }
   };
 
@@ -1180,6 +1415,10 @@ export function createSoccerArenaScene(
           ? (state.robots.find((r) => r.slot === spectateTarget) ?? state.robots[0])
           : state.robots[0];
       if (!p) return;
+      if (needsChaseYawSeed) {
+        smoothChaseYaw = p.heading;
+        needsChaseYawSeed = false;
+      }
       const yawErr = normalizeAngle(p.heading - smoothChaseYaw);
       const yawAlpha = 1 - Math.exp(-9.5 * clampedDt);
       smoothChaseYaw = normalizeAngle(smoothChaseYaw + yawErr * yawAlpha);
@@ -1232,16 +1471,24 @@ export function createSoccerArenaScene(
       camP2Pos.lerp(desiredCamP2Pos, alpha);
       camP2Target.lerp(desiredCamP2Target, alpha);
     } else {
-      // Third-person chase split-screen: P1 on left, P2 on right
+      // Third-person chase split-screen: P1 on left, P2 on right (honoring chasePitchAngle)
+      if (needsChaseYawSeed) {
+        smoothChaseYaw = p1.heading;
+        smoothChaseYawP2 = p2.heading;
+        needsChaseYawSeed = false;
+      }
       const yawAlpha = 1 - Math.exp(-9.5 * clampedDt);
       const posAlpha = 1 - Math.exp(-12.0 * clampedDt);
+      const splitOrbit = 1.85;
+      const splitHoriz = Math.cos(chasePitchAngle) * splitOrbit;
+      const splitHeight = 0.24 + Math.sin(chasePitchAngle) * splitOrbit;
 
       smoothChaseYaw = normalizeAngle(
         smoothChaseYaw + normalizeAngle(p1.heading - smoothChaseYaw) * yawAlpha,
       );
       const fx1 = Math.cos(smoothChaseYaw + chaseYawOffset);
       const fz1 = -Math.sin(smoothChaseYaw + chaseYawOffset);
-      desiredCamPos.set(p1.x - fx1 * 1.65, 1.05, p1.z - fz1 * 1.65);
+      desiredCamPos.set(p1.x - fx1 * splitHoriz, splitHeight, p1.z - fz1 * splitHoriz);
       desiredCamTarget.set(p1.x + fx1 * 0.85, 0.15, p1.z + fz1 * 0.85);
       camPos.lerp(desiredCamPos, posAlpha);
       camTarget.lerp(desiredCamTarget, posAlpha);
@@ -1251,7 +1498,7 @@ export function createSoccerArenaScene(
       );
       const fx2 = Math.cos(smoothChaseYawP2);
       const fz2 = -Math.sin(smoothChaseYawP2);
-      desiredCamP2Pos.set(p2.x - fx2 * 1.65, 1.05, p2.z - fz2 * 1.65);
+      desiredCamP2Pos.set(p2.x - fx2 * splitHoriz, splitHeight, p2.z - fz2 * splitHoriz);
       desiredCamP2Target.set(p2.x + fx2 * 0.85, 0.15, p2.z + fz2 * 0.85);
       camP2Pos.lerp(desiredCamP2Pos, posAlpha);
       camP2Target.lerp(desiredCamP2Target, posAlpha);
@@ -1266,8 +1513,53 @@ export function createSoccerArenaScene(
   return {
     syncState(state: MatchState, dt: number) {
       if (disposed) return;
+      const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
+      animClock += clampedDt;
+      lastRobots = state.robots;
 
       syncGoalTheme(state.mode);
+
+      // Sync perimeter neon rail & goal glow juice (goal flash -> overtime gold -> default cyan)
+      if (state.goalBannerTimer > 1.2 && state.lastScorer) {
+        const is3v3 = state.mode === '3v3-cpu';
+        const scorerHex =
+          state.lastScorer === 'home'
+            ? is3v3
+              ? 0x38bdf8
+              : 0xf05a1a
+            : is3v3
+              ? 0xf05a1a
+              : 0x38bdf8;
+        const intensity = clamp((state.goalBannerTimer - 1.2) / 0.8, 0, 1);
+        const flash = 0.55 + 0.45 * Math.sin(animClock * 24);
+        railMat.color.setHex(scorerHex);
+        railMat.emissive.setHex(scorerHex);
+        railMat.emissiveIntensity = 0.35 + intensity * (0.95 + 0.45 * flash);
+
+        // Home scores in Right goal; Away scores in Left goal
+        const scoredGoal = state.lastScorer === 'home' ? rightGoal : leftGoal;
+        const otherGoal = state.lastScorer === 'home' ? leftGoal : rightGoal;
+        scoredGoal.postMat.emissive.setHex(scorerHex);
+        scoredGoal.postMat.emissiveIntensity = intensity * (0.85 + 0.45 * flash);
+        scoredGoal.netMat.opacity = 0.18 + intensity * 0.32;
+        otherGoal.postMat.emissiveIntensity = 0;
+        otherGoal.netMat.opacity = 0.18;
+      } else {
+        leftGoal.postMat.emissiveIntensity = 0;
+        leftGoal.netMat.opacity = 0.18;
+        rightGoal.postMat.emissiveIntensity = 0;
+        rightGoal.netMat.opacity = 0.18;
+        if (state.overtime && state.phase === 'PLAYING') {
+          const otPulse = 0.5 + 0.5 * Math.sin(animClock * 6.5);
+          railMat.color.setHex(0xf59e0b);
+          railMat.emissive.setHex(0xf59e0b);
+          railMat.emissiveIntensity = 0.32 + otPulse * 0.34;
+        } else {
+          railMat.color.setHex(0x38bdf8);
+          railMat.emissive.setHex(0x38bdf8);
+          railMat.emissiveIntensity = 0.3;
+        }
+      }
 
       // Sync active robots and hide any unused robot visuals from previous modes
       const activeIds = new Set<string>();
@@ -1277,13 +1569,14 @@ export function createSoccerArenaScene(
         const visual = getOrCreateRobotVisual(robot, state.mode);
         visual.root.visible = true;
         visual.labelSprite.visible = true;
-        applyRobotVisual(visual, robot, state.phase);
+        applyRobotVisual(visual, robot, state.phase, clampedDt);
       }
       for (const [id, visual] of robotVisuals.entries()) {
         if (!activeIds.has(id)) {
           visual.root.visible = false;
           visual.labelSprite.visible = false;
           visual.readySprite.visible = false;
+          visual.boostRing.visible = false;
         }
       }
 
@@ -1295,11 +1588,43 @@ export function createSoccerArenaScene(
         rollQuat.setFromAxisAngle(rollAxis, dist / state.ball.radius);
         ballMesh.quaternion.premultiply(rollQuat);
       }
+
+      // Smooth ball pop-in scale right after goal respawn (works on both Host and Spectator streams)
+      const respawnFinished = prevGoalRespawnTimer > 0 && state.goalRespawnTimer <= 0;
+      const jumpedToCenter =
+        dist > 1.2 && Math.hypot(state.ball.x, state.ball.z) < 1.65 && state.phase === 'PLAYING';
+      if (respawnFinished || jumpedToCenter) {
+        ballPopTimer = 0.28;
+      }
+      prevGoalRespawnTimer = state.goalRespawnTimer ?? 0;
       lastBallX = state.ball.x;
       lastBallZ = state.ball.z;
 
-      ballMesh.position.set(state.ball.x, state.ball.radius, state.ball.z);
+      let ballScale = 1;
+      if (ballPopTimer > 0) {
+        ballPopTimer = Math.max(0, ballPopTimer - clampedDt);
+        const t = 1 - ballPopTimer / 0.28;
+        ballScale = t < 0.7 ? 0.22 + (t / 0.7) * 0.9 : 1.12 - ((t - 0.7) / 0.3) * 0.12;
+      }
+      ballMesh.scale.setScalar(ballScale);
+      ballShadow.scale.setScalar(ballScale);
+      ballMesh.position.set(state.ball.x, state.ball.radius * ballScale, state.ball.z);
       ballShadow.position.set(state.ball.x, 0.005, state.ball.z);
+
+      // Pulsing amber/red warning ring around ball on deadlock or idle countdown
+      if (state.phase === 'PLAYING' && (state.deadlockCount !== null || state.idleCountdown !== null)) {
+        const isUrgent =
+          state.deadlockCount === 3 || (state.idleCountdown !== null && state.idleCountdown < 2.5);
+        const freq = state.deadlockCount !== null ? 14 : 7;
+        const wave = 0.5 + 0.5 * Math.sin(animClock * freq);
+        ballWarningRing.visible = true;
+        ballWarningRing.position.set(state.ball.x, 0.011, state.ball.z);
+        ballWarningRing.scale.setScalar(1.0 + wave * 0.24);
+        ballWarningMat.color.setHex(isUrgent ? 0xef4444 : 0xf59e0b);
+        ballWarningMat.opacity = 0.4 + wave * 0.45;
+      } else {
+        ballWarningRing.visible = false;
+      }
 
       const fullW = Math.max(container.clientWidth, 260);
       const fullH = Math.max(container.clientHeight, 220);
@@ -1319,9 +1644,17 @@ export function createSoccerArenaScene(
         state.robots.length >= 2;
 
       if (isSixScreenChase) {
-        const clampedDt = Math.min(dt, 0.05);
+        if (needsChaseYawSeed) {
+          for (let i = 0; i < 6; i++) {
+            sixCams[i].yaw = state.robots[i].heading;
+          }
+          needsChaseYawSeed = false;
+        }
         const yawAlpha = 1 - Math.exp(-9.5 * clampedDt);
         const posAlpha = 1 - Math.exp(-12.0 * clampedDt);
+        const sixOrbit = 1.75;
+        const sixHoriz = Math.cos(chasePitchAngle) * sixOrbit;
+        const sixHeight = 0.22 + Math.sin(chasePitchAngle) * sixOrbit;
         const cols = 3;
         const rows = 2;
         const cellW = Math.floor(fullW / cols);
@@ -1342,7 +1675,7 @@ export function createSoccerArenaScene(
           sc.yaw = normalizeAngle(sc.yaw + normalizeAngle(robot.heading - sc.yaw) * yawAlpha);
           const fx = Math.cos(sc.yaw);
           const fz = -Math.sin(sc.yaw);
-          sc.desiredPos.set(robot.x - fx * 1.55, 1.0, robot.z - fz * 1.55);
+          sc.desiredPos.set(robot.x - fx * sixHoriz, sixHeight, robot.z - fz * sixHoriz);
           sc.desiredTarget.set(robot.x + fx * 0.85, 0.15, robot.z + fz * 0.85);
           sc.pos.lerp(sc.desiredPos, posAlpha);
           sc.target.lerp(sc.desiredTarget, posAlpha);
@@ -1395,15 +1728,23 @@ export function createSoccerArenaScene(
     setCameraMode(mode: CameraMode) {
       cameraMode = mode;
       if (mode === 'chase') {
-        // Snap smoothly behind player's current heading on entering Chase mode
+        // Seed smoothChaseYaw immediately to the chased robot's heading so camera never whips from yaw 0
         chaseYawOffset = 0;
         chasePitchAngle = 0.56;
+        needsChaseYawSeed = true;
+        if (lastRobots.length > 0) {
+          seedChaseYawFromRobots(lastRobots);
+        }
       }
     },
 
     setSpectateTarget(target: PlayerSlot | 'all') {
       spectateTarget = target;
       chaseYawOffset = 0;
+      needsChaseYawSeed = true;
+      if (lastRobots.length > 0) {
+        seedChaseYawFromRobots(lastRobots);
+      }
     },
 
     rotateChasePov(deltaYaw: number, deltaPitch: number) {
@@ -1435,11 +1776,44 @@ export function createSoccerArenaScene(
       disposed = true;
       dracoLoader.dispose();
       envTarget.dispose();
-      for (const m of sharedTintCache.values()) {
-        m.dispose();
+
+      // Dispose per-robot owned resources without touching shared GLB geometries/non-PLA materials
+      for (const visual of robotVisuals.values()) {
+        scene.remove(visual.root);
+        scene.remove(visual.labelSprite);
+        scene.remove(visual.readySprite);
+        visual.labelTexture.dispose();
+        visual.labelSprite.material.dispose();
+        visual.readySprite.material.map?.dispose();
+        visual.readySprite.material.dispose();
+        for (const m of visual.bodyPlaMats) m.dispose();
+        for (const m of visual.armPlaMats) m.dispose();
+        if (!visual.hasGlb) {
+          disposeObject3D(visual.modelSlot);
+        } else {
+          visual.modelSlot.clear();
+        }
+        // Dispose ground shadow disc & ring geometries owned by visual.root
+        for (const child of visual.root.children) {
+          if (child === visual.modelSlot) continue;
+          if (child instanceof THREE.Mesh) {
+            child.geometry?.dispose();
+            const mats = Array.isArray(child.material) ? child.material : [child.material];
+            for (const m of mats) m?.dispose();
+          }
+        }
       }
-      sharedTintCache.clear();
-      disposeObject3D(scene);
+      robotVisuals.clear();
+
+      if (loadedGlbSource) {
+        disposeObject3D(loadedGlbSource);
+        loadedGlbSource = null;
+      }
+
+      disposeObject3D(arenaBoard);
+      disposeObject3D(ballMesh);
+      disposeObject3D(ballShadow);
+      disposeObject3D(ballWarningRing);
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);

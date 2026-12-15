@@ -46,6 +46,8 @@ export interface RoomRuntimeSummary {
   scoreHome: number;
   scoreAway: number;
   timeRemaining: number;
+  overtime?: boolean;
+  autoStartPending?: boolean;
   connectedCount: number;
   readyCount: number;
   maxSlots: number;
@@ -128,13 +130,19 @@ export function buildDynamicBracket(seedRooms: SeedRoomConfig[]): BracketMatch[]
           ? 'Grand Final'
           : `${shortRound} ${p + 1}`;
 
+      // Mixed-mode bracket protection: never downgrade a 3v3 winner into a 1v1 stage room
+      const stageMode: GameMode =
+        leftSrc.mode === '3v3-cpu' || rightSrc?.mode === '3v3-cpu'
+          ? '3v3-cpu'
+          : leftSrc.mode;
+
       const matchNode: BracketMatch = {
         id: matchId,
         roundIndex: r,
         roundTitle: title,
         roomId: stageRoomId,
         label: stageLabel,
-        mode: leftSrc.mode,
+        mode: stageMode,
         targetScore: leftSrc.targetScore,
         homeTeam: 'TBD',
         awayTeam: isBye ? 'BYE' : 'TBD',
