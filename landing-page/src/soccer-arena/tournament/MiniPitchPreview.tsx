@@ -63,8 +63,9 @@ export function MiniPitchPreview({ getState, active }: MiniPitchPreviewProps) {
 
       if (!state) return;
 
-      // Robots
+      // Robots (skip hidden TBD-side robots in Waiting Area)
       for (const r of state.robots) {
+        if (r.hidden) continue;
         const rx = mapX(r.x);
         const rz = mapZ(r.z);
         ctx.fillStyle = resolveRobotHex(r.color);

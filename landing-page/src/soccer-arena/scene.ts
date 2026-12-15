@@ -1272,6 +1272,7 @@ export function createSoccerArenaScene(
       // Sync active robots and hide any unused robot visuals from previous modes
       const activeIds = new Set<string>();
       for (const robot of state.robots) {
+        if (robot.hidden) continue;
         activeIds.add(robot.id);
         const visual = getOrCreateRobotVisual(robot, state.mode);
         visual.root.visible = true;

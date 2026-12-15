@@ -60,6 +60,8 @@ export interface RobotState {
   playerName?: string;
   /** True when player tapped READY during pre-match positioning (shows READY badge above robot) */
   isReady?: boolean;
+  /** True when this side is still TBD in a Waiting Room (empty side until opponent arrives) */
+  hidden?: boolean;
   controller: RobotController;
   role: RobotRole;
   homeX: number;

@@ -24,6 +24,7 @@ import {
   DEFAULT_SPEED_LEVEL,
   DEFAULT_TARGET_SCORE,
   resetFullMatch,
+  resetPositionsForKickoff,
   setMatchMode,
   setRobotColors,
   setTargetScore,
@@ -178,20 +179,22 @@ function buildSnapshot(
       vz: Number(s.ball.vz.toFixed(2)),
       radius: s.ball.radius,
     },
-    robots: s.robots.map((r) => ({
-      id: r.id,
-      slot: r.slot,
-      team: r.team,
-      color: r.color,
-      armColor: r.armColor,
-      playerName: r.playerName,
-      isReady: r.isReady,
-      x: Number(r.x.toFixed(3)),
-      z: Number(r.z.toFixed(3)),
-      heading: Number(r.heading.toFixed(3)),
-      wheelAngleLeft: Number(r.wheelAngleLeft.toFixed(2)),
-      wheelAngleRight: Number(r.wheelAngleRight.toFixed(2)),
-    })),
+    robots: s.robots
+      .filter((r) => !r.hidden)
+      .map((r) => ({
+        id: r.id,
+        slot: r.slot,
+        team: r.team,
+        color: r.color,
+        armColor: r.armColor,
+        playerName: r.playerName,
+        isReady: r.isReady,
+        x: Number(r.x.toFixed(3)),
+        z: Number(r.z.toFixed(3)),
+        heading: Number(r.heading.toFixed(3)),
+        wheelAngleLeft: Number(r.wheelAngleLeft.toFixed(2)),
+        wheelAngleRight: Number(r.wheelAngleRight.toFixed(2)),
+      })),
   };
 }
 
@@ -320,6 +323,7 @@ export function TournamentHubPage() {
       const waitingForOpponent = m.homeTeam === 'TBD' || m.awayTeam === 'TBD';
 
       if (existing) {
+        const enemyJustArrived = existing.waitingForOpponent && !waitingForOpponent;
         existing.matchId = m.id;
         existing.label = m.label;
         existing.isWaitingStage = isWaitingStage;
@@ -328,6 +332,21 @@ export function TournamentHubPage() {
         if (existing.match.mode !== m.mode) {
           setMatchMode(existing.match, m.mode);
           existing.match.phase = 'READY';
+        }
+        // Empty any TBD side while waiting; show both sides once enemy arrives!
+        for (const r of existing.match.robots) {
+          r.hidden =
+            (r.team === 'home' && m.homeTeam === 'TBD') ||
+            (r.team === 'away' && m.awayTeam === 'TBD');
+        }
+        // When the opposing winning team arrives, reset every robot cleanly back to its starting kickoff place!
+        if (enemyJustArrived) {
+          resetPositionsForKickoff(existing.match);
+          existing.match.phase = 'READY';
+          for (const r of existing.match.robots) {
+            r.isReady = false;
+          }
+          existing.host.resetReadyStates();
         }
         setTargetScore(existing.match, m.targetScore !== undefined ? m.targetScore : targetScoreRef.current);
         existing.host.updateLobbyMeta(existing.match.mode, existing.teamNames, existing.match.phase, {
@@ -340,6 +359,12 @@ export function TournamentHubPage() {
       const match = createInitialMatchState(m.mode, DEFAULT_SPEED_LEVEL);
       setTargetScore(match, m.targetScore !== undefined ? m.targetScore : targetScoreRef.current);
       match.phase = 'READY';
+      // Empty any TBD side on initial Waiting Room creation
+      for (const r of match.robots) {
+        r.hidden =
+          (r.team === 'home' && m.homeTeam === 'TBD') ||
+          (r.team === 'away' && m.awayTeam === 'TBD');
+      }
 
       const initTeams = { home: m.homeTeam, away: m.awayTeam };
       const rt: RoomRuntime = {

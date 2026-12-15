@@ -1008,7 +1008,7 @@ export function stepMatchPhysics(
     for (let step = 0; step < PHYSICS_SUBSTEPS; step++) {
       for (let i = 0; i < state.robots.length; i++) {
         const r = state.robots[i];
-        if (remoteInputs?.[r.slot]) {
+        if (!r.hidden && remoteInputs?.[r.slot]) {
           stepRobotKinematics(r, warmupPwms[i].pwmLeft, warmupPwms[i].pwmRight, subDt);
         } else {
           r.vx = 0;
@@ -1019,7 +1019,9 @@ export function stepMatchPhysics(
         }
       }
       for (let i = 0; i < state.robots.length; i++) {
+        if (state.robots[i].hidden) continue;
         for (let j = i + 1; j < state.robots.length; j++) {
+          if (state.robots[j].hidden) continue;
           resolveRobotVsRobot(state.robots[i], state.robots[j]);
         }
       }
