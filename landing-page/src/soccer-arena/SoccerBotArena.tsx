@@ -1839,10 +1839,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       </div>
                       <span className="font-mono text-[10px] text-slate-400">
                         {cpuDifficulty === 'easy'
-                          ? 'Relaxed speed & gentle aim — great for beginners'
+                          ? 'Relaxed pace & light bursts — great for beginners'
                           : cpuDifficulty === 'hard'
-                            ? 'Fast championship pace, shot burst & pass interception'
-                            : 'Balanced speed & smart role positioning'}
+                            ? 'Pro strategy, 340 PWM turbo boost shots, open-corner aim & saves'
+                            : 'Smart team rotation, tactical turbo boost & goal saves'}
                       </span>
                     </div>
                   )}
