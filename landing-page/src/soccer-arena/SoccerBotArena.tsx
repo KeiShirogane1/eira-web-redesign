@@ -12,6 +12,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  SlidersHorizontal,
   Smartphone,
   Unplug,
   Users,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { ColorWheelPicker } from './ColorWheelPicker';
+import { ErovoutikaSteerWing, ErovoutikaThrottleWing } from './ErovoutikaSideDock';
 import { MobileJoystick, type JoystickOutput } from './MobileJoystick';
 import {
   buildRoomJoinUrl,
@@ -133,6 +135,21 @@ interface HudSnapshot {
   speedPwm: number;
 }
 
+type TouchControlStyle = 'erovoutika' | 'joystick';
+const PRACTICE_CONTROL_STYLE_KEY = 'erovoutika-practice-control-style';
+
+function loadTouchControlStyle(): TouchControlStyle {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(PRACTICE_CONTROL_STYLE_KEY);
+      if (saved === 'erovoutika' || saved === 'joystick') return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'joystick';
+}
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -163,6 +180,21 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     if (typeof window === 'undefined') return false;
     return window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
   });
+  const [touchControlStyle, setTouchControlStyle] = useState<TouchControlStyle>(
+    loadTouchControlStyle,
+  );
+  const touchControlStyleRef = useRef<TouchControlStyle>(touchControlStyle);
+  touchControlStyleRef.current = touchControlStyle;
+  useEffect(() => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(PRACTICE_CONTROL_STYLE_KEY, touchControlStyle);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [touchControlStyle]);
+  const [joystickBoosting, setJoystickBoosting] = useState(false);
   const [modePicked, setModePicked] = useState(false);
   const [cpuDifficulty, setCpuDifficultyState] = useState<CpuDifficulty>(DEFAULT_CPU_DIFFICULTY);
   const [targetScoreState, setTargetScoreState] = useState<number | null>(DEFAULT_TARGET_SCORE);
@@ -232,6 +264,12 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const nativeFsEnteredRef = useRef(false);
   const joystickRef = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
   const joystickP2Ref = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
+  const erovoutikaInputRef = useRef<{
+    throttle: number;
+    throttleActive: boolean;
+    turn: number;
+    turnActive: boolean;
+  }>({ throttle: 0, throttleActive: false, turn: 0, turnActive: false });
   const joystickBoostRef = useRef(false);
   const remoteSlotsRef = useRef<
     Record<
@@ -472,7 +510,16 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     sceneRef.current?.setSpectateTarget(practiceSolo && hud.mode === '3v3-cpu' ? 'p1' : 'all');
   }, [practiceSolo, hud.mode, cameraMode]);
 
-  // Resize when toggling fullscreen or rotating into landscape
+  const erovoutikaDockVisible =
+    showJoystick &&
+    touchControlStyle === 'erovoutika' &&
+    hud.mode !== '2p-1v1' &&
+    hud.phase !== 'READY' &&
+    hud.phase !== 'MODE_SELECT' &&
+    hud.phase !== 'PAUSED' &&
+    hud.phase !== 'GAME_OVER';
+
+  // Resize when toggling fullscreen, rotating into landscape, or toggling Erovoutika side dock wings
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => {
       sceneRef.current?.resize();
@@ -484,7 +531,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       window.cancelAnimationFrame(raf);
       window.clearTimeout(t);
     };
-  }, [fullscreen, isCssRotatedLandscape, viewport.w, viewport.h]);
+  }, [fullscreen, isCssRotatedLandscape, viewport.w, viewport.h, erovoutikaDockVisible]);
 
   const enterFullscreen = useCallback(async () => {
     setFullscreen(true);
@@ -559,16 +606,39 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     }
   }, [fullscreen, enterFullscreen, exitFullscreen]);
 
+  const clearTouchDriveInputs = useCallback(() => {
+    joystickRef.current = { throttle: 0, turn: 0, active: false };
+    joystickP2Ref.current = { throttle: 0, turn: 0, active: false };
+    erovoutikaInputRef.current = { throttle: 0, throttleActive: false, turn: 0, turnActive: false };
+    joystickBoostRef.current = false;
+    setJoystickBoosting(false);
+  }, []);
+
+  // Clear held touch wing / joystick / boost states whenever leaving active play or switching control style
+  useEffect(() => {
+    if (
+      hud.phase === 'PAUSED' ||
+      hud.phase === 'GAME_OVER' ||
+      hud.phase === 'READY' ||
+      hud.phase === 'MODE_SELECT'
+    ) {
+      clearTouchDriveInputs();
+    }
+  }, [hud.phase, clearTouchDriveInputs]);
+
+  useEffect(() => {
+    clearTouchDriveInputs();
+  }, [touchControlStyle, showJoystick, clearTouchDriveInputs]);
+
   // Actions
   const handleOpenModeSelect = useCallback(() => {
     const s = matchRef.current;
     s.phase = 'MODE_SELECT';
     keysRef.current.clear();
-    joystickRef.current = { throttle: 0, turn: 0, active: false };
-    joystickBoostRef.current = false;
+    clearTouchDriveInputs();
     setArenaFocused(true);
     syncHudFromState();
-  }, [syncHudFromState]);
+  }, [clearTouchDriveInputs, syncHudFromState]);
 
   const handleSelectMode = useCallback(
     (mode: GameMode) => {
@@ -584,7 +654,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       // Do NOT auto-start yet — pause in READY so players can connect controllers / customize colors first!
       s.phase = 'READY';
       keysRef.current.clear();
-      joystickBoostRef.current = false;
+      clearTouchDriveInputs();
       smoothInputRef.current = { throttle: 0, turn: 0 };
       smoothP2InputRef.current = { throttle: 0, turn: 0 };
       setArenaFocused(true);
@@ -600,7 +670,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         }).then(setRoomQrDataUrl);
       }
     },
-    [syncHudFromState],
+    [clearTouchDriveInputs, syncHudFromState],
   );
 
   const handleTogglePlay = useCallback(() => {
@@ -640,8 +710,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
   const handleStopNow = useCallback(() => {
     keysRef.current.clear();
-    joystickRef.current = { throttle: 0, turn: 0, active: false };
-    joystickBoostRef.current = false;
+    clearTouchDriveInputs();
     smoothInputRef.current = { throttle: 0, turn: 0 };
     const p1 = matchRef.current.robots[0];
     if (p1) {
@@ -652,7 +721,24 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       p1.pwmRight = 0;
     }
     syncHudFromState();
-  }, [syncHudFromState]);
+  }, [clearTouchDriveInputs, syncHudFromState]);
+
+  const handleErovoutikaThrottle = useCallback((throttle: number, active: boolean) => {
+    erovoutikaInputRef.current.throttle = throttle;
+    erovoutikaInputRef.current.throttleActive = active;
+    if (active) setArenaFocused(true);
+  }, []);
+
+  const handleErovoutikaTurn = useCallback((turn: number, active: boolean) => {
+    erovoutikaInputRef.current.turn = turn;
+    erovoutikaInputRef.current.turnActive = active;
+    if (active) setArenaFocused(true);
+  }, []);
+
+  const handleTouchBoostChange = useCallback((boosting: boolean) => {
+    joystickBoostRef.current = boosting;
+    setJoystickBoosting(boosting);
+  }, []);
 
   const handleJoystickChange = useCallback(
     (output: JoystickOutput) => {
@@ -1045,6 +1131,13 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         p1Throttle = joystickRef.current.throttle;
         p1Turn = joystickRef.current.turn;
       }
+      const erovoutikaActive =
+        !isTwoPlayer &&
+        (erovoutikaInputRef.current.throttleActive || erovoutikaInputRef.current.turnActive);
+      if (erovoutikaActive) {
+        p1Throttle = erovoutikaInputRef.current.throttle;
+        p1Turn = erovoutikaInputRef.current.turn;
+      }
       if (remoteSlotsRef.current.p1.active) {
         p1Throttle = remoteSlotsRef.current.p1.throttle;
         p1Turn = remoteSlotsRef.current.p1.turn;
@@ -1055,7 +1148,18 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         (!isTwoPlayer && keys.has('ShiftRight')) ||
         joystickBoostRef.current;
       const p2Boost = isTwoPlayer && keys.has('ShiftRight');
-      if (p1Boost && p1Throttle === 0 && !joystickRef.current.active && !remoteSlotsRef.current.p1.active) {
+      const erovoutikaBoostOnly =
+        !isTwoPlayer &&
+        joystickBoostRef.current &&
+        touchControlStyleRef.current === 'erovoutika' &&
+        !erovoutikaInputRef.current.throttleActive;
+      if (
+        p1Boost &&
+        p1Throttle === 0 &&
+        !joystickRef.current.active &&
+        !erovoutikaInputRef.current.throttleActive &&
+        !remoteSlotsRef.current.p1.active
+      ) {
         p1Throttle = 1;
       }
       const resolvedKbMode: 'arcade' | 'car' =
@@ -1066,7 +1170,12 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           : kbDriveStyleRef.current;
       const steerSign = resolvedKbMode === 'car' && kbInvertSteerRef.current ? -1 : 1;
 
-      if (p1Turn !== 0 && !joystickRef.current.active && !remoteSlotsRef.current.p1.active) {
+      if (
+        p1Turn !== 0 &&
+        !joystickRef.current.active &&
+        !erovoutikaActive &&
+        !remoteSlotsRef.current.p1.active
+      ) {
         p1Turn *= steerSign;
       }
 
@@ -1183,7 +1292,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             ? cameraModeRef.current === 'chase'
               ? 'car'
               : remoteSlotsRef.current.p1.controlMode
-            : resolvedKbMode,
+            : erovoutikaActive || erovoutikaBoostOnly
+              ? 'car'
+              : resolvedKbMode,
         },
         p2Input,
         dt,
@@ -1593,7 +1704,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 e.stopPropagation();
                 setShowJoystick((v) => !v);
               }}
-              title="Toggle touch joystick overlay"
+              title="Toggle on-screen touch controls"
               className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors sm:px-2.5 sm:py-1.5 sm:text-xs ${
                 showJoystick
                   ? 'border-[#F05A1A]/50 bg-[#F05A1A]/15 text-[#F05A1A]'
@@ -1601,8 +1712,38 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               }`}
             >
               <Gamepad2 className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Joystick</span>
+              <span className="hidden md:inline">
+                {touchControlStyle === 'erovoutika' && hud.mode !== '2p-1v1' ? 'Touch Pad' : 'Joystick'}
+              </span>
             </button>
+
+            {showJoystick && hud.mode !== '2p-1v1' && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setTouchControlStyle((prev) => (prev === 'erovoutika' ? 'joystick' : 'erovoutika'));
+                }}
+                title="Switch touch control style (Erovoutika Dual-Slider Wings vs ML Floating Joystick)"
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] font-bold transition-colors sm:px-2.5 sm:py-1.5 sm:text-xs ${
+                  touchControlStyle === 'erovoutika'
+                    ? 'border-[#F05A1A]/60 bg-[#F05A1A]/20 text-[#F05A1A] hover:bg-[#F05A1A]/30'
+                    : 'border-sky-400/50 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
+                }`}
+              >
+                {touchControlStyle === 'erovoutika' ? (
+                  <>
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>Erovoutika</span>
+                  </>
+                ) : (
+                  <>
+                    <Gamepad2 className="h-3.5 w-3.5" />
+                    <span>Joystick</span>
+                  </>
+                )}
+              </button>
+            )}
 
             <button
               type="button"
@@ -1637,24 +1778,36 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           </div>
         </div>
 
-        {/* 3D WebGL Viewport */}
+        {/* 3D WebGL Viewport — True 3-Column Horizontal Cockpit when Erovoutika Side Dock is active */}
         <div
-          className={`relative w-full ${
+          className={`relative flex w-full overflow-hidden ${
             fullscreen ? 'flex-1 min-h-0' : 'h-[320px] sm:h-[480px] lg:h-[540px]'
           }`}
         >
-          <div
-            ref={canvasHostRef}
-            onPointerDown={handleCanvasPointerDown}
-            onPointerMove={handleCanvasPointerMove}
-            onPointerUp={handleCanvasPointerUp}
-            onPointerCancel={handleCanvasPointerUp}
-            onDoubleClick={() => {
-              if (cameraMode === 'chase') sceneRef.current?.resetChasePov();
-            }}
-            style={{ touchAction: cameraMode === 'chase' ? 'none' : 'auto' }}
-            className={`h-full w-full ${cameraMode === 'chase' ? 'cursor-grab active:cursor-grabbing' : ''}`}
-          />
+          {erovoutikaDockVisible && (
+            <ErovoutikaThrottleWing
+              speedLevel={speedLevel}
+              rotatedLandscape={isCssRotatedLandscape}
+              onThrottleChange={handleErovoutikaThrottle}
+              onSpeedChange={setSpeedLevel}
+              onStop={handleStopNow}
+            />
+          )}
+
+          {/* Center Unobstructed 3D Arena Stage */}
+          <div className="relative h-full min-w-0 flex-1">
+            <div
+              ref={canvasHostRef}
+              onPointerDown={handleCanvasPointerDown}
+              onPointerMove={handleCanvasPointerMove}
+              onPointerUp={handleCanvasPointerUp}
+              onPointerCancel={handleCanvasPointerUp}
+              onDoubleClick={() => {
+                if (cameraMode === 'chase') sceneRef.current?.resetChasePov();
+              }}
+              style={{ touchAction: cameraMode === 'chase' ? 'none' : 'auto' }}
+              className={`h-full w-full ${cameraMode === 'chase' ? 'cursor-grab active:cursor-grabbing' : ''}`}
+            />
 
           {/* Split-Screen Divider & P1/P2 Labels (2-Player 1v1 Chase view only) */}
           {cameraMode === 'chase' &&
@@ -1777,9 +1930,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
           {/* Start / Pre-Match Ready Overlay (hidden when Player Board is minimized for car positioning!) */}
           {hud.phase === 'READY' && !phoneModalOpen && !boardMinimized && (
-            <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-slate-950/35 p-4 text-center backdrop-blur-[1px]">
+            <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 overflow-y-auto bg-slate-950/35 p-3 text-center backdrop-blur-[1px] sm:p-4">
               {modePicked ? (
-                <div className="pointer-events-auto flex flex-col items-center gap-3 rounded-2xl border border-white/15 bg-slate-950/90 px-6 py-5 shadow-2xl backdrop-blur-md">
+                <div className="pointer-events-auto my-auto flex max-h-full flex-col items-center gap-2.5 overflow-y-auto rounded-2xl border border-white/15 bg-slate-950/90 px-5 py-4 shadow-2xl backdrop-blur-md sm:gap-3 sm:px-6 sm:py-5">
                   <p className="font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-amber-400">
                     {practiceSolo
                       ? hud.mode === '2p-1v1'
@@ -1844,6 +1997,58 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                             ? 'Pro strategy, 340 PWM turbo boost shots, open-corner aim & saves'
                             : 'Smart team rotation, tactical turbo boost & goal saves'}
                       </span>
+                    </div>
+                  )}
+
+                  {/* Touch Control Style Picker (1vCPU & 3v3: Erovoutika Dual-Slider Cockpit vs Mobile Legends Joystick) */}
+                  {hud.mode !== '2p-1v1' && (
+                    <div className="flex flex-col items-center gap-1.5">
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                        Controls
+                      </span>
+                      <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setTouchControlStyle('erovoutika');
+                            setShowJoystick(true);
+                          }}
+                          className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl border px-3 py-1.5 font-mono transition-colors ${
+                            touchControlStyle === 'erovoutika'
+                              ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-white shadow-sm shadow-[#F05A1A]/25'
+                              : 'border-white/15 bg-white/5 text-slate-300 hover:border-white/35 hover:text-white'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold">
+                            <SlidersHorizontal className="h-3.5 w-3.5 text-[#F05A1A]" />
+                            Erovoutika Pad
+                          </span>
+                          <span className="text-[9px] text-slate-400">
+                            Left Throttle · Right Steer
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setTouchControlStyle('joystick');
+                          }}
+                          className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl border px-3 py-1.5 font-mono transition-colors ${
+                            touchControlStyle === 'joystick'
+                              ? 'border-sky-400 bg-sky-500/20 text-white shadow-sm shadow-sky-400/25'
+                              : 'border-white/15 bg-white/5 text-slate-300 hover:border-white/35 hover:text-white'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold">
+                            <Gamepad2 className="h-3.5 w-3.5 text-sky-400" />
+                            ML Joystick
+                          </span>
+                          <span className="text-[9px] text-slate-400">
+                            360° Stick · Boost Arc
+                          </span>
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -2749,9 +2954,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
           {/* Mobile Legends-style Dynamic Floating Joystick Overlay (Dual P1+P2 in 2P 1v1!) */}
           {showJoystick &&
+            !erovoutikaDockVisible &&
             hud.phase !== 'READY' &&
             hud.phase !== 'MODE_SELECT' &&
-            hud.phase !== 'PAUSED' && (
+            hud.phase !== 'PAUSED' &&
+            hud.phase !== 'GAME_OVER' && (
             <MobileJoystick
               darkMode={darkMode || fullscreen}
               speedLevel={speedLevel}
@@ -2760,10 +2967,18 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               onChange={handleJoystickChange}
               onChangeP2={handleJoystickP2Change}
               onSpeedChange={setSpeedLevel}
-              onBoostChange={(b) => {
-                joystickBoostRef.current = b;
-              }}
+              onBoostChange={handleTouchBoostChange}
               onStop={handleStopNow}
+            />
+          )}
+          </div>
+
+          {erovoutikaDockVisible && (
+            <ErovoutikaSteerWing
+              rotatedLandscape={isCssRotatedLandscape}
+              boosting={joystickBoosting}
+              onTurnChange={handleErovoutikaTurn}
+              onBoostChange={handleTouchBoostChange}
             />
           )}
         </div>
