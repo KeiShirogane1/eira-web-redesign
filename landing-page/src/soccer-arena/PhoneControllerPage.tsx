@@ -122,9 +122,11 @@ export function PhoneControllerPage() {
   const [rightKnobDx, setRightKnobDx] = useState(0);
   const [rightActive, setRightActive] = useState(false);
 
-  // Single 360° Joystick visuals
+  // Single 360° Mobile Legends-style dynamic floating Joystick visuals
+  const [joyOrigin, setJoyOrigin] = useState<{ x: number; y: number } | null>(null);
   const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [joyActive, setJoyActive] = useState(false);
+  const joyOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const connStateRef = useRef<ConnState>(connState);
@@ -290,6 +292,7 @@ export function PhoneControllerPage() {
     setLeftActive(false);
     setRightActive(false);
     setJoyActive(false);
+    setJoyOrigin(null);
     setLeftKnobDy(0);
     setRightKnobDx(0);
     setJoyKnob({ x: 0, y: 0 });
@@ -746,17 +749,39 @@ export function PhoneControllerPage() {
     emitDrive(true);
   };
 
-  // --- 360° ANALOG JOYSTICK HANDLERS ---
+  // --- 360° MOBILE LEGENDS-STYLE DYNAMIC FLOATING JOYSTICK HANDLERS ---
+  const JOY_FOLLOW_THRESHOLD = 76;
+
   const updateJoystick = (clientX: number, clientY: number, force = false) => {
     const pad = joyPadRef.current;
     if (!pad) return;
     const rect = pad.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    const maxR = Math.min(JOY_MAX_RADIUS, Math.min(rect.width, rect.height) * 0.36);
+    const localX = clientX - rect.left;
+    const localY = clientY - rect.top;
+    const maxR = Math.min(JOY_MAX_RADIUS, Math.min(rect.width, rect.height) * 0.34);
 
-    let dx = clientX - cx;
-    let dy = clientY - cy;
+    let dx = localX - joyOriginRef.current.x;
+    let dy = localY - joyOriginRef.current.y;
+    const rawDist = Math.hypot(dx, dy);
+
+    // Mobile Legends-style soft follow when thumb drifts far past the rim
+    if (rawDist > JOY_FOLLOW_THRESHOLD && rawDist > 0.001) {
+      const pull = (rawDist - JOY_FOLLOW_THRESHOLD) * 0.55;
+      const margin = 52;
+      const nextX = Math.max(
+        margin,
+        Math.min(rect.width - margin, joyOriginRef.current.x + (dx / rawDist) * pull),
+      );
+      const nextY = Math.max(
+        margin,
+        Math.min(rect.height - margin, joyOriginRef.current.y + (dy / rawDist) * pull),
+      );
+      joyOriginRef.current = { x: nextX, y: nextY };
+      setJoyOrigin({ x: nextX, y: nextY });
+      dx = localX - nextX;
+      dy = localY - nextY;
+    }
+
     const dist = Math.hypot(dx, dy);
     if (dist > maxR && dist > 0) {
       dx = (dx / dist) * maxR;
@@ -784,10 +809,24 @@ export function PhoneControllerPage() {
 
   const handleJoyDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (connState !== 'connected' || joyPointerRef.current !== null) return;
+    const pad = joyPadRef.current;
+    if (!pad) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     joyPointerRef.current = e.pointerId;
+
+    // Spawn/center the joystick directly where the thumb touched (just like Mobile Legends!)
+    const rect = pad.getBoundingClientRect();
+    const margin = 56;
+    const clampedX = Math.max(margin, Math.min(rect.width - margin, e.clientX - rect.left));
+    const clampedY = Math.max(margin, Math.min(rect.height - margin, e.clientY - rect.top));
+    joyOriginRef.current = { x: clampedX, y: clampedY };
+    setJoyOrigin({ x: clampedX, y: clampedY });
+    setJoyKnob({ x: 0, y: 0 });
     setJoyActive(true);
-    updateJoystick(e.clientX, e.clientY, true);
+    driveRef.current.throttle = 0;
+    driveRef.current.turn = 0;
+    driveRef.current.joyHeld = true;
+    emitDrive(true);
   };
 
   const handleJoyMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -799,6 +838,7 @@ export function PhoneControllerPage() {
     if (joyPointerRef.current !== e.pointerId) return;
     joyPointerRef.current = null;
     setJoyActive(false);
+    setJoyOrigin(null);
     setJoyKnob({ x: 0, y: 0 });
     driveRef.current.throttle = 0;
     driveRef.current.turn = 0;
@@ -1541,18 +1581,26 @@ export function PhoneControllerPage() {
       ) : controlStyle === 'joystick' ? (
         /* 360° JOYSTICK CONTROLLER: Large Analog Stick Left + Controls Right */
         <div className="grid min-h-0 flex-1 grid-cols-12 gap-3 p-3 sm:gap-4 sm:p-4">
-          {/* LEFT 6 COLS: 360° Analog Joystick */}
+          {/* LEFT 6 COLS: 360° Mobile Legends-Style Dynamic Floating Joystick */}
           <div
             ref={joyPadRef}
             onPointerDown={handleJoyDown}
             onPointerMove={handleJoyMove}
             onPointerUp={handleJoyUp}
             onPointerCancel={handleJoyUp}
-            className="relative col-span-6 flex items-center justify-center overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 shadow-inner"
+            className="relative col-span-6 overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 shadow-inner"
             style={{ touchAction: 'none', borderColor: joyActive ? bodyHex : `${bodyHex}66` }}
           >
-            {/* Outer Joystick Ring */}
-            <div className="pointer-events-none relative flex h-44 w-44 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60 sm:h-52 sm:w-52">
+            {/* Outer Joystick Ring — snaps directly under thumb on touch, returns to center on release */}
+            <div
+              className="pointer-events-none absolute flex h-40 w-40 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60 sm:h-48 sm:w-48"
+              style={{
+                left: joyOrigin ? `${joyOrigin.x}px` : '50%',
+                top: joyOrigin ? `${joyOrigin.y}px` : '50%',
+                transform: 'translate(-50%, -50%)',
+                opacity: joyActive ? 1 : 0.78,
+              }}
+            >
               <span className="absolute top-2 font-mono text-[10px] font-bold text-slate-400">▲</span>
               <span className="absolute bottom-2 font-mono text-[10px] font-bold text-slate-400">▼</span>
               <span className="absolute left-2.5 font-mono text-[10px] font-bold text-slate-400">◀</span>
@@ -1560,13 +1608,13 @@ export function PhoneControllerPage() {
 
               {/* Movable Thumb Knob */}
               <div
-                className="flex h-20 w-20 items-center justify-center rounded-full border-2 border-white/85 text-white shadow-2xl sm:h-24 sm:w-24"
+                className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-white/85 text-white shadow-2xl sm:h-20 sm:w-20"
                 style={{
                   backgroundColor: bodyHex,
                   transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)`,
                 }}
               >
-                <Gamepad2 className="h-7 w-7 opacity-90" />
+                <Gamepad2 className="h-6 w-6 opacity-90" />
               </div>
             </div>
           </div>
