@@ -66,13 +66,6 @@ interface SlotDescriptor {
   arm: RobotColor;
 }
 
-const WIN_RULE_OPTIONS: ReadonlyArray<{ label: string; target: number | null }> = [
-  { label: 'First to 3', target: 3 },
-  { label: 'First to 5', target: 5 },
-  { label: 'First to 10', target: 10 },
-  { label: '3:00 Deathmatch', target: null },
-];
-
 function formatMatchClock(seconds: number): string {
   const s = Math.max(0, Math.ceil(seconds));
   const mins = Math.floor(s / 60);
@@ -154,6 +147,9 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   });
   const [modePicked, setModePicked] = useState(false);
   const [targetScoreState, setTargetScoreState] = useState<number | null>(DEFAULT_TARGET_SCORE);
+  const [customScoreInput, setCustomScoreInput] = useState<string>(
+    DEFAULT_TARGET_SCORE !== null ? String(DEFAULT_TARGET_SCORE) : '5',
+  );
   const [glbReady, setGlbReady] = useState<boolean | null>(null);
   const [phoneModalOpen, setPhoneModalOpen] = useState(false);
   const [boardMinimized, setBoardMinimized] = useState(false);
@@ -1535,32 +1531,62 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
                         : '1v1 VS CPU · READY'}
                   </p>
 
-                  {/* Win Condition Selector: First to 3 / 5 / 10 or 3:00 Deathmatch */}
+                  {/* Win Condition Selector: Custom Target Score Input or 3:00 Deathmatch */}
                   <div className="flex flex-col items-center gap-1.5">
                     <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
                       Win Condition
                     </span>
                     <div className="flex flex-wrap items-center justify-center gap-1.5">
-                      {WIN_RULE_OPTIONS.map((opt) => {
-                        const active = targetScoreState === opt.target;
-                        return (
-                          <button
-                            key={opt.label}
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleChangeTargetScore(opt.target);
-                            }}
-                            className={`cursor-pointer rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold transition-colors ${
-                              active
-                                ? 'border-amber-400 bg-amber-500/20 text-amber-300'
-                                : 'border-white/15 bg-white/5 text-slate-300 hover:border-white/35 hover:text-white'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
+                      <div
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[11px] font-bold transition-colors ${
+                          targetScoreState !== null
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                            : 'border-white/15 bg-white/5 text-slate-300'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const n = Math.max(1, Math.min(99, parseInt(customScoreInput, 10) || 5));
+                            setCustomScoreInput(String(n));
+                            handleChangeTargetScore(n);
+                          }}
+                          className="cursor-pointer"
+                        >
+                          First to
+                        </button>
+                        <input
+                          type="number"
+                          min={1}
+                          max={99}
+                          value={customScoreInput}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
+                            setCustomScoreInput(raw);
+                            const n = parseInt(raw, 10);
+                            if (!Number.isNaN(n) && n >= 1) {
+                              handleChangeTargetScore(Math.min(99, n));
+                            }
+                          }}
+                          className="w-12 rounded border border-amber-400/60 bg-slate-950 px-1 py-0.5 text-center font-mono text-xs font-extrabold text-white outline-none"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleChangeTargetScore(null);
+                        }}
+                        className={`cursor-pointer rounded-lg border px-3 py-1.5 font-mono text-[11px] font-bold transition-colors ${
+                          targetScoreState === null
+                            ? 'border-[#F05A1A] bg-[#F05A1A]/25 text-[#F05A1A]'
+                            : 'border-white/15 bg-white/5 text-slate-300 hover:border-white/35 hover:text-white'
+                        }`}
+                      >
+                        Deathmatch (3:00)
+                      </button>
                     </div>
                   </div>
 
@@ -2158,23 +2184,51 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
 
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {WIN_RULE_OPTIONS.map((opt) => {
-                      const active = targetScoreState === opt.target;
-                      return (
-                        <button
-                          key={opt.label}
-                          type="button"
-                          onClick={() => handleChangeTargetScore(opt.target)}
-                          className={`cursor-pointer rounded-lg border px-2.5 py-1 font-mono text-[10px] font-bold transition-colors ${
-                            active
-                              ? 'border-amber-400 bg-amber-500/20 text-amber-300'
-                              : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
+                    <div
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[10px] font-bold ${
+                        targetScoreState !== null
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                          : 'border-slate-700 bg-slate-950 text-slate-400'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const n = Math.max(1, Math.min(99, parseInt(customScoreInput, 10) || 5));
+                          setCustomScoreInput(String(n));
+                          handleChangeTargetScore(n);
+                        }}
+                        className="cursor-pointer"
+                      >
+                        First to
+                      </button>
+                      <input
+                        type="number"
+                        min={1}
+                        max={99}
+                        value={customScoreInput}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
+                          setCustomScoreInput(raw);
+                          const n = parseInt(raw, 10);
+                          if (!Number.isNaN(n) && n >= 1) {
+                            handleChangeTargetScore(Math.min(99, n));
+                          }
+                        }}
+                        className="w-11 rounded border border-amber-400/50 bg-slate-900 px-1 py-0.5 text-center font-mono text-xs font-extrabold text-white outline-none"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleChangeTargetScore(null)}
+                      className={`cursor-pointer rounded-lg border px-2.5 py-1.5 font-mono text-[10px] font-bold transition-colors ${
+                        targetScoreState === null
+                          ? 'border-[#F05A1A] bg-[#F05A1A]/25 text-[#F05A1A]'
+                          : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Deathmatch (3:00)
+                    </button>
                   </div>
                   <button
                     type="button"

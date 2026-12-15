@@ -5,6 +5,8 @@ export interface SeedRoomConfig {
   mode: GameMode;
   homeTeam: string;
   awayTeam: string;
+  /** null = 3:00 Deathmatch; positive integer = First to N points */
+  targetScore?: number | null;
 }
 
 export interface BracketMatch {
@@ -16,6 +18,8 @@ export interface BracketMatch {
   roomId: number | null;
   label: string;
   mode: GameMode;
+  /** null = 3:00 Deathmatch; positive integer = First to N points */
+  targetScore: number | null;
   homeTeam: string;
   awayTeam: string;
   scoreHome: number;
@@ -84,6 +88,7 @@ export function buildDynamicBracket(seedRooms: SeedRoomConfig[]): BracketMatch[]
     roomId: cfg.roomId,
     label: `Room ${cfg.roomId}`,
     mode: cfg.mode,
+    targetScore: cfg.targetScore !== undefined ? cfg.targetScore : 5,
     homeTeam: cfg.homeTeam || `TEAM ${idx * 2 + 1}`,
     awayTeam: cfg.awayTeam || `TEAM ${idx * 2 + 2}`,
     scoreHome: 0,
@@ -122,6 +127,7 @@ export function buildDynamicBracket(seedRooms: SeedRoomConfig[]): BracketMatch[]
         roomId: stageRoomId,
         label: stageLabel,
         mode: leftSrc.mode,
+        targetScore: leftSrc.targetScore,
         homeTeam: 'TBD',
         awayTeam: isBye ? 'BYE' : 'TBD',
         scoreHome: 0,

@@ -213,8 +213,13 @@ export function TournamentHubPage() {
   // Add New Room Modal state
   const [addRoomModalOpen, setAddRoomModalOpen] = useState(false);
   const [newRoomMode, setNewRoomMode] = useState<GameMode>('3v3-cpu');
+  const [newRoomRule, setNewRoomRule] = useState<'score' | 'deathmatch'>('score');
+  const [newRoomScoreInput, setNewRoomScoreInput] = useState<string>('5');
   const [newRoomHome, setNewRoomHome] = useState('');
   const [newRoomAway, setNewRoomAway] = useState('');
+  const [globalScoreInput, setGlobalScoreInput] = useState<string>(() =>
+    initialSaved.current.targetScore !== null ? String(initialSaved.current.targetScore) : '5',
+  );
 
   const [spotlightRoomId, setSpotlightRoomId] = useState<number>(1);
   const [cameraMode, setCameraMode] = useState<CameraMode>('overhead');
@@ -319,7 +324,7 @@ export function TournamentHubPage() {
           setMatchMode(existing.match, m.mode);
           existing.match.phase = 'READY';
         }
-        setTargetScore(existing.match, targetScoreRef.current);
+        setTargetScore(existing.match, m.targetScore !== undefined ? m.targetScore : targetScoreRef.current);
         existing.host.updateLobbyMeta(existing.match.mode, existing.teamNames, existing.match.phase, {
           waitingForOpponent,
           roomLabel: m.label,
@@ -328,7 +333,7 @@ export function TournamentHubPage() {
       }
 
       const match = createInitialMatchState(m.mode, DEFAULT_SPEED_LEVEL);
-      setTargetScore(match, targetScoreRef.current);
+      setTargetScore(match, m.targetScore !== undefined ? m.targetScore : targetScoreRef.current);
       match.phase = 'READY';
 
       const initTeams = { home: m.homeTeam, away: m.awayTeam };
@@ -715,6 +720,8 @@ export function TournamentHubPage() {
   const handleOpenAddRoomModal = () => {
     const nextNum = seedRooms.length + 1;
     setNewRoomMode('3v3-cpu');
+    setNewRoomRule(targetScoreState === null ? 'deathmatch' : 'score');
+    setNewRoomScoreInput(targetScoreState !== null ? String(targetScoreState) : globalScoreInput || '5');
     setNewRoomHome(`TEAM ${nextNum * 2 - 1}`);
     setNewRoomAway(`TEAM ${nextNum * 2}`);
     setAddRoomModalOpen(true);
@@ -722,11 +729,14 @@ export function TournamentHubPage() {
 
   const handleConfirmAddRoom = () => {
     const nextRoomId = seedRooms.length > 0 ? Math.max(...seedRooms.map((r) => r.roomId)) + 1 : 1;
+    const parsedScore = Math.max(1, Math.min(99, parseInt(newRoomScoreInput, 10) || 5));
+    const roomTarget: number | null = newRoomRule === 'deathmatch' ? null : parsedScore;
     const nextSeeds: SeedRoomConfig[] = [
       ...seedRooms,
       {
         roomId: nextRoomId,
         mode: newRoomMode,
+        targetScore: roomTarget,
         homeTeam: newRoomHome.trim().toUpperCase().slice(0, 14) || `TEAM ${nextRoomId * 2 - 1}`,
         awayTeam: newRoomAway.trim().toUpperCase().slice(0, 14) || `TEAM ${nextRoomId * 2}`,
       },
@@ -735,6 +745,12 @@ export function TournamentHubPage() {
     setBracket(buildDynamicBracket(nextSeeds));
     setSpotlightRoomId(nextRoomId);
     setAddRoomModalOpen(false);
+  };
+
+  const applyGlobalWinRule = (nextTarget: number | null) => {
+    setTargetScoreState(nextTarget);
+    setSeedRooms((prev) => prev.map((r) => ({ ...r, targetScore: nextTarget })));
+    setBracket((prev) => prev.map((m) => ({ ...m, targetScore: nextTarget })));
   };
 
   const handleRemoveSeedRoom = (roomId: number) => {
@@ -853,9 +869,14 @@ export function TournamentHubPage() {
               {m.label}
             </span>
             {!m.isBye && (
-              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#F05A1A]">
-                {modeShortLabel(m.mode)}
-              </span>
+              <>
+                <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#F05A1A]">
+                  {modeShortLabel(m.mode)}
+                </span>
+                <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-300">
+                  {m.targetScore === null ? 'DM 3:00' : `FT ${m.targetScore}`}
+                </span>
+              </>
             )}
           </div>
           <span
@@ -954,28 +975,50 @@ export function TournamentHubPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-          {/* Win Rule */}
-          <div className="flex rounded-lg border border-slate-700 bg-slate-950 p-0.5">
-            {(
-              [
-                { target: 3, label: 'FT3' },
-                { target: 5, label: 'FT5' },
-                { target: null, label: '3:00' },
-              ] as const
-            ).map((w) => (
-              <button
-                key={w.label}
-                type="button"
-                onClick={() => setTargetScoreState(w.target)}
-                className={`cursor-pointer rounded-md px-2 py-1 font-bold ${
-                  targetScoreState === w.target
-                    ? 'bg-amber-400 text-slate-950'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                {w.label}
-              </button>
-            ))}
+          {/* Custom Scoring Input OR Deathmatch (3:00) */}
+          <div className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 p-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                const n = Math.max(1, Math.min(99, parseInt(globalScoreInput, 10) || 5));
+                setGlobalScoreInput(String(n));
+                applyGlobalWinRule(n);
+              }}
+              className={`cursor-pointer rounded-md px-2 py-1 font-bold ${
+                targetScoreState !== null
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              First to
+            </button>
+            <input
+              type="number"
+              min={1}
+              max={99}
+              value={globalScoreInput}
+              onChange={(e) => {
+                const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
+                setGlobalScoreInput(raw);
+                const parsed = parseInt(raw, 10);
+                if (!Number.isNaN(parsed) && parsed >= 1) {
+                  applyGlobalWinRule(Math.min(99, parsed));
+                }
+              }}
+              aria-label="Custom target score"
+              className="w-11 rounded-md border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-center font-mono text-xs font-extrabold text-amber-300 outline-none focus:border-amber-400"
+            />
+            <button
+              type="button"
+              onClick={() => applyGlobalWinRule(null)}
+              className={`cursor-pointer rounded-md px-2 py-1 font-bold ${
+                targetScoreState === null
+                  ? 'bg-[#F05A1A] text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Deathmatch (3:00)
+            </button>
           </div>
 
           <button
@@ -1368,6 +1411,58 @@ export function TournamentHubPage() {
                   <span className="font-mono text-[10px] opacity-80">2 Players (1 vs 1)</span>
                 </button>
               </div>
+            </div>
+
+            {/* Scoring Mode: Custom Target Score Input OR Deathmatch (3:00) */}
+            <div className="flex flex-col gap-2">
+              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Win Rule &amp; Scoring
+              </span>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setNewRoomRule('score')}
+                  className={`flex cursor-pointer flex-col items-center gap-1 rounded-2xl border-2 p-3 transition-all ${
+                    newRoomRule === 'score'
+                      ? 'border-amber-400 bg-amber-500/15 text-white'
+                      : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500'
+                  }`}
+                >
+                  <span className="font-display text-sm font-extrabold">Target Score</span>
+                  <span className="font-mono text-[10px] opacity-80">Type exact points to win</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewRoomRule('deathmatch')}
+                  className={`flex cursor-pointer flex-col items-center gap-1 rounded-2xl border-2 p-3 transition-all ${
+                    newRoomRule === 'deathmatch'
+                      ? 'border-[#F05A1A] bg-[#F05A1A]/15 text-white'
+                      : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500'
+                  }`}
+                >
+                  <span className="font-display text-sm font-extrabold">Deathmatch</span>
+                  <span className="font-mono text-[10px] opacity-80">3:00 timer · highest wins</span>
+                </button>
+              </div>
+
+              {newRoomRule === 'score' && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-400/40 bg-slate-950 px-3.5 py-2.5">
+                  <label className="font-mono text-xs font-bold text-amber-300">
+                    Points to Win (First to):
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={newRoomScoreInput}
+                    onChange={(e) =>
+                      setNewRoomScoreInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
+                    }
+                    placeholder="5"
+                    className="w-20 rounded-lg border border-amber-400/60 bg-slate-900 px-2.5 py-1.5 text-center font-mono text-sm font-extrabold text-white outline-none focus:border-amber-300"
+                  />
+                </div>
+              )}
             </div>
 
             {/* Team Names */}
