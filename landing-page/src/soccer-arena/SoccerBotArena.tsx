@@ -166,6 +166,8 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
   const [teamNames, setTeamNames] = useState<{ home: string; away: string }>(() =>
     defaultTeamNamesForMode('1v1-cpu'),
   );
+  const teamNamesRef = useRef(teamNames);
+  teamNamesRef.current = teamNames;
   const [customColors, setCustomColors] = useState<
     Partial<Record<PlayerSlot, { body: RobotColor; arm: RobotColor; name?: string }>>
   >({});
@@ -929,6 +931,7 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
     let rafId = 0;
     let lastTime = performance.now();
     let hudTimer = 0;
+    let streamTimer = 0;
 
     const tick = (now: number) => {
       rafId = window.requestAnimationFrame(tick);
@@ -1098,6 +1101,48 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
       );
 
       sceneRef.current?.syncState(matchRef.current, dt);
+
+      // Stream live arena snapshot (~20Hz) to connected phone/laptop controllers & spectators
+      streamTimer += dt;
+      if (streamTimer >= 0.05 && phoneHostRef.current && phoneHostRef.current.getSpectatorCount() > 0) {
+        streamTimer = 0;
+        const s = matchRef.current;
+        phoneHostRef.current.broadcastSpectatorFrame({
+          roomCode: phoneHostRef.current.roomCode,
+          mode: s.mode,
+          phase: s.phase,
+          scoreHome: s.scoreHome,
+          scoreAway: s.scoreAway,
+          matchTimeRemaining: s.matchTimeRemaining,
+          targetScore: s.targetScore,
+          teamNames: { ...teamNamesRef.current },
+          lastScorer: s.lastScorer,
+          goalBannerTimer: s.goalBannerTimer,
+          countdownTimer: s.countdownTimer,
+          startFlashTimer: s.startFlashTimer,
+          ball: {
+            x: Number(s.ball.x.toFixed(3)),
+            z: Number(s.ball.z.toFixed(3)),
+            vx: Number(s.ball.vx.toFixed(2)),
+            vz: Number(s.ball.vz.toFixed(2)),
+            radius: s.ball.radius,
+          },
+          robots: s.robots.map((r) => ({
+            id: r.id,
+            slot: r.slot,
+            team: r.team,
+            color: r.color,
+            armColor: r.armColor,
+            playerName: r.playerName,
+            isReady: r.isReady,
+            x: Number(r.x.toFixed(3)),
+            z: Number(r.z.toFixed(3)),
+            heading: Number(r.heading.toFixed(3)),
+            wheelAngleLeft: Number(r.wheelAngleLeft.toFixed(2)),
+            wheelAngleRight: Number(r.wheelAngleRight.toFixed(2)),
+          })),
+        });
+      }
 
       // Throttle React HUD state updates to ~8Hz for smooth 60fps WebGL
       hudTimer += dt;

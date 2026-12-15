@@ -669,12 +669,12 @@ export function createArenaWirelessHost(callbacks: {
     },
     broadcastSpectatorFrame(frame) {
       latestSpectatorFrame = frame;
-      if (destroyed || spectatorConns.size === 0) return;
+      if (destroyed || allConns.size === 0) return;
       const pkt: HostSpectatorFramePacket = { kind: 'spectator_frame', frame };
-      for (const sc of spectatorConns) {
-        if (sc.open) {
+      for (const c of allConns) {
+        if (c.open) {
           try {
-            sc.send(pkt);
+            c.send(pkt);
           } catch {
             // ignore
           }
@@ -682,7 +682,7 @@ export function createArenaWirelessHost(callbacks: {
       }
     },
     getSpectatorCount() {
-      return spectatorConns.size;
+      return allConns.size;
     },
     transferSlot(slot, targetRoomCode, targetSlot, targetMode, bannerText) {
       const existing = slotConns[slot];
@@ -698,16 +698,7 @@ export function createArenaWirelessHost(callbacks: {
       } catch {
         // ignore
       }
-      window.setTimeout(() => {
-        if (slotConns[slot] === existing) {
-          try {
-            existing.close();
-          } catch {
-            // ignore
-          }
-          clearSlot(slot);
-        }
-      }, 450);
+      // Keep connection alive until player taps "Next Match" on their victory popup!
     },
     notifyEliminated(slot, message) {
       const existing = slotConns[slot];
@@ -769,6 +760,7 @@ export function createArenaWirelessHost(callbacks: {
 export function connectPhoneController(options: {
   roomCode: string;
   onLobbyUpdate: (lobby: LobbySnapshot) => void;
+  onFrame?: (frame: SpectatorStateSnapshot) => void;
   onTransfer?: (packet: HostTransferPacket) => void;
   onEliminated?: (message: string) => void;
   onStateChange: (
@@ -837,6 +829,11 @@ export function connectPhoneController(options: {
       if (raw.kind === 'lobby_state') {
         lastPongAt = Date.now();
         options.onLobbyUpdate(raw.lobby);
+        return;
+      }
+      if (raw.kind === 'spectator_frame') {
+        lastPongAt = Date.now();
+        options.onFrame?.(raw.frame);
         return;
       }
       if (raw.kind === 'transfer') {

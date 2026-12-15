@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -8,6 +15,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Eye,
   Gamepad2,
   Keyboard,
   Lock,
@@ -18,6 +26,7 @@ import {
   RefreshCw,
   Settings,
   SlidersHorizontal,
+  Trophy,
   User,
   Wifi,
   WifiOff,
@@ -25,14 +34,16 @@ import {
   Zap,
 } from 'lucide-react';
 import { ColorWheelPicker } from './ColorWheelPicker';
-import { BOOST_SPEED_LEVEL, SPEED_PWM_TABLE } from './physics';
+import { ARENA_DIM, BOOST_SPEED_LEVEL, SPEED_PWM_TABLE } from './physics';
 import { resolveRobotHex, type GameMode, type PlayerSlot, type RobotColor } from './types';
 import {
   connectPhoneController,
   sanitizeRoomCode,
   type ControllerAction,
+  type HostTransferPacket,
   type LobbySnapshot,
   type PhoneControllerClient,
+  type SpectatorStateSnapshot,
 } from './wirelessLink';
 
 type ConnState = 'idle' | 'connecting' | 'lobby' | 'connected' | 'disconnected';
@@ -73,6 +84,133 @@ function isHomeSlot(slot: PlayerSlot, mode: GameMode): boolean {
   return slot === 'p1';
 }
 
+function formatMiniClock(sec: number): string {
+  const s = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${r.toString().padStart(2, '0')}`;
+}
+
+/** Live on-screen Mini Arena Canvas so players can see & drive their car right on their controller screen! */
+function ControllerLivePitch({
+  frameRef,
+  mySlot,
+  scoreLabel,
+}: {
+  frameRef: MutableRefObject<SpectatorStateSnapshot | null>;
+  mySlot: PlayerSlot;
+  scoreLabel: string;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    const padX = 12;
+    const padY = 8;
+    const pitchW = w - padX * 2;
+    const pitchH = h - padY * 2;
+    const mapX = (x: number) => padX + ((x + ARENA_DIM.pitchHalfX) / ARENA_DIM.pitchLength) * pitchW;
+    const mapZ = (z: number) => padY + ((z + ARENA_DIM.pitchHalfZ) / ARENA_DIM.pitchWidth) * pitchH;
+
+    let rafId = 0;
+    const draw = () => {
+      rafId = window.requestAnimationFrame(draw);
+      const frame = frameRef.current;
+      ctx.clearRect(0, 0, w, h);
+
+      // Stadium oval floor
+      ctx.fillStyle = '#0c1f3d';
+      ctx.beginPath();
+      ctx.roundRect(padX, padY, pitchW, pitchH, 20);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Halfway line & center circle
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(w / 2, padY);
+      ctx.lineTo(w / 2, h - padY);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, 16, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Goals
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.55)';
+      ctx.fillRect(padX - 6, h / 2 - 16, 6, 32);
+      ctx.fillStyle = 'rgba(240, 90, 26, 0.65)';
+      ctx.fillRect(w - padX, h / 2 - 16, 6, 32);
+
+      if (!frame) return;
+
+      for (const r of frame.robots) {
+        const rx = mapX(r.x);
+        const rz = mapZ(r.z);
+        const isMe = r.slot === mySlot;
+
+        if (isMe) {
+          // Bright highlight ring around YOUR robot
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(rx, rz, 10, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        ctx.fillStyle = resolveRobotHex(r.color);
+        ctx.beginPath();
+        ctx.arc(rx, rz, 6.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Front arm heading notch
+        ctx.strokeStyle = resolveRobotHex(r.armColor);
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(rx, rz);
+        ctx.lineTo(rx + Math.cos(r.heading) * 8.5, rz - Math.sin(r.heading) * 8.5);
+        ctx.stroke();
+
+        if (frame.phase === 'READY' && r.isReady) {
+          ctx.strokeStyle = '#34d399';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(rx, rz, 12.5, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
+      // Soccer ball
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(mapX(frame.ball.x), mapZ(frame.ball.z), 4, 0, Math.PI * 2);
+      ctx.fill();
+    };
+
+    rafId = window.requestAnimationFrame(draw);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [frameRef, mySlot]);
+
+  return (
+    <div className="relative overflow-hidden rounded-xl border border-sky-500/35 bg-slate-950/90 p-1">
+      <div className="mb-0.5 flex items-center justify-between px-1 font-mono text-[8px] font-bold uppercase text-sky-300">
+        <span>Live Arena (You = White Ring)</span>
+        <span className="text-white">{scoreLabel}</span>
+      </div>
+      <canvas ref={canvasRef} width={220} height={110} className="h-[78px] w-full object-contain sm:h-[96px]" />
+    </div>
+  );
+}
+
 export function PhoneControllerPage() {
   const initial = useRef(getInitialQueryParams());
 
@@ -81,9 +219,13 @@ export function PhoneControllerPage() {
   const [setupStep, setSetupStep] = useState<SetupStep>('profile');
   const [statusMsg, setStatusMsg] = useState<string>('Connecting to arena room…');
   const [slotError, setSlotError] = useState<string | null>(null);
+  const [pendingTransfer, setPendingTransfer] = useState<HostTransferPacket | null>(null);
   const [transferBanner, setTransferBanner] = useState<string | null>(null);
   const [eliminatedMsg, setEliminatedMsg] = useState<string | null>(null);
+  const [showLivePitch, setShowLivePitch] = useState<boolean>(true);
+  const [liveScoreHud, setLiveScoreHud] = useState<string>('0 - 0 · 3:00');
   const [lobby, setLobby] = useState<LobbySnapshot | null>(null);
+  const liveFrameRef = useRef<SpectatorStateSnapshot | null>(null);
 
   // Player selection & customization on the phone
   const [selectedSlot, setSelectedSlot] = useState<PlayerSlot>('p1');
@@ -359,24 +501,21 @@ export function PhoneControllerPage() {
       resetAllPads();
       setSlotError(null);
       setEliminatedMsg(null);
+      setPendingTransfer(null);
       clientRef.current?.disconnect();
       clientRef.current = connectPhoneController({
         roomCode: code,
+        onFrame: (frame) => {
+          liveFrameRef.current = frame;
+          setLiveScoreHud(
+            `${frame.scoreHome} - ${frame.scoreAway} · ${formatMiniClock(frame.matchTimeRemaining)}`,
+          );
+        },
         onTransfer: (pkt) => {
-          // Winner automatically moves to the next Waiting Room — zero QR re-scan!
-          setTransferBanner(pkt.bannerText);
-          setRoomInput(pkt.targetRoomCode);
-          roomInputRef.current = pkt.targetRoomCode;
-          setSelectedSlot(pkt.targetSlot);
-          profileRef.current = { ...profileRef.current, slot: pkt.targetSlot };
-          joinedOnceRef.current = true;
+          // Popup Victory + NEXT MATCH button! Clicking it moves this player straight into the next Waiting Room!
+          resetAllPads();
+          setPendingTransfer(pkt);
           pulseVibrate(60);
-          window.setTimeout(() => {
-            handleConnectRoom(pkt.targetRoomCode, true);
-          }, 250);
-          window.setTimeout(() => {
-            setTransferBanner((cur) => (cur === pkt.bannerText ? null : cur));
-          }, 5000);
         },
         onEliminated: (msg) => {
           setEliminatedMsg(msg);
@@ -539,6 +678,23 @@ export function PhoneControllerPage() {
       bodyColor: resolveRobotHex(nextBody),
       armColor: resolveRobotHex(nextArm),
     });
+  };
+
+  const handleProceedNextMatch = () => {
+    if (!pendingTransfer) return;
+    const pkt = pendingTransfer;
+    setPendingTransfer(null);
+    setTransferBanner(pkt.bannerText);
+    setRoomInput(pkt.targetRoomCode);
+    roomInputRef.current = pkt.targetRoomCode;
+    setSelectedSlot(pkt.targetSlot);
+    profileRef.current = { ...profileRef.current, slot: pkt.targetSlot };
+    joinedOnceRef.current = true;
+    liveFrameRef.current = null;
+    handleConnectRoom(pkt.targetRoomCode, true);
+    window.setTimeout(() => {
+      setTransferBanner((cur) => (cur === pkt.bannerText ? null : cur));
+    }, 5000);
   };
 
   const handleToggleReady = useCallback(() => {
@@ -1309,6 +1465,18 @@ export function PhoneControllerPage() {
           </span>
           <button
             type="button"
+            onClick={() => setShowLivePitch((v) => !v)}
+            className={`inline-flex cursor-pointer items-center rounded border p-1 ${
+              showLivePitch
+                ? 'border-sky-400/60 bg-sky-500/20 text-sky-300'
+                : 'border-slate-700 bg-slate-900 text-slate-400'
+            }`}
+            title="Toggle Live Arena View on Screen"
+          >
+            <Eye className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
             onClick={() => setSettingsOpen(true)}
             className="inline-flex cursor-pointer items-center rounded border border-slate-700 bg-slate-900 p-1 text-slate-200 hover:bg-slate-800"
             title="Controller Settings"
@@ -1342,16 +1510,25 @@ export function PhoneControllerPage() {
         </div>
       )}
 
+      {/* Live On-Screen Arena View (Play & see your car directly on your phone/laptop screen!) */}
+      {showLivePitch && (
+        <ControllerLivePitch
+          frameRef={liveFrameRef}
+          mySlot={selectedSlot}
+          scoreLabel={liveScoreHud}
+        />
+      )}
+
       {/* PRE-MATCH POSITIONING READY / CANCEL READY BUTTON (Auto-starts match when everyone is Ready!) */}
       {matchPhase === 'READY' && (
         <div className="flex flex-col gap-1">
           {lobby?.waitingForOpponent ? (
-            <div className="rounded-xl border border-sky-400/50 bg-sky-500/15 px-2.5 py-2 text-center">
+            <div className="rounded-xl border border-sky-400/60 bg-sky-500/15 px-2.5 py-2 text-center">
               <p className="font-display text-[11px] font-extrabold uppercase tracking-wider text-sky-300">
-                Waiting for Opponent…
+                Waiting for Opponent · Please Standby
               </p>
-              <p className="mt-0.5 font-mono text-[9px] text-slate-300">
-                Drive your robot freely while waiting!
+              <p className="mt-0.5 font-mono text-[9px] text-slate-200">
+                Drive your car on screen while waiting!
               </p>
             </div>
           ) : (
@@ -1711,6 +1888,34 @@ export function PhoneControllerPage() {
           </div>
 
           {renderMiddleControls(true)}
+        </div>
+      )}
+
+      {/* VICTORY -> NEXT MATCH POPUP MODAL (Even 1 player clicking moves straight into the Waiting Room!) */}
+      {pendingTransfer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
+          <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-3xl border-2 border-emerald-400/70 bg-slate-900 p-6 text-center shadow-2xl">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400">
+              <Trophy className="h-8 w-8" />
+            </div>
+            <div>
+              <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-amber-300">
+                Match Victory
+              </p>
+              <h2 className="mt-1 font-display text-2xl font-extrabold text-white">You Won!</h2>
+              <p className="mt-1.5 font-mono text-xs text-slate-300">
+                {pendingTransfer.bannerText}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleProceedNextMatch}
+              className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3.5 font-display text-base font-extrabold text-slate-950 shadow-xl transition-transform hover:bg-emerald-400 active:scale-95"
+            >
+              Next Match
+              <ArrowRight className="h-5 w-5" />
+            </button>
+          </div>
         </div>
       )}
 
