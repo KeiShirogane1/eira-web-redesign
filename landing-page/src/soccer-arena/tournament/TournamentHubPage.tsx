@@ -9,8 +9,10 @@ import {
   Minimize2,
   Pause,
   Play,
+  Plus,
   QrCode,
   RotateCcw,
+  Trash2,
   Trophy,
   Users,
   X,
@@ -53,7 +55,7 @@ import {
 } from './tournamentTypes';
 
 const STORAGE_KEY = 'erovoutika-tournament-bracket-v1';
-const ROOM_INDICES = [1, 2, 3, 4, 5, 6] as const;
+const INITIAL_ROOM_IDS = [1, 2, 3, 4, 5, 6];
 const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
 
 interface RoomRuntime {
@@ -148,7 +150,10 @@ export function TournamentHubPage() {
     return createInitialBracket(8);
   });
 
+  const [roomIds, setRoomIds] = useState<number[]>(INITIAL_ROOM_IDS);
   const [spotlightRoom, setSpotlightRoom] = useState<number>(1);
+  const roomIdsRef = useRef<number[]>(roomIds);
+  roomIdsRef.current = roomIds;
   const [cameraMode, setCameraMode] = useState<CameraMode>('overhead');
   const [followTarget, setFollowTarget] = useState<PlayerSlot | 'all'>('all');
   const [specFullscreen, setSpecFullscreen] = useState(false);
@@ -269,10 +274,10 @@ export function TournamentHubPage() {
     rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, 'READY');
   }, []);
 
-  // Initialize all 6 headless rooms + independent PeerJS Room Hosts once
-  useEffect(() => {
-    const map = roomsRef.current;
-    for (const idx of ROOM_INDICES) {
+  const spawnRoom = useCallback(
+    (idx: number) => {
+      const map = roomsRef.current;
+      if (map.has(idx)) return;
       const match = createInitialMatchState(tournamentMode, DEFAULT_SPEED_LEVEL);
       setTargetScore(match, targetScoreState);
       match.phase = 'READY';
@@ -370,6 +375,41 @@ export function TournamentHubPage() {
       });
 
       map.set(idx, rt);
+    },
+    [startRoomMatch, targetScoreState, togglePauseRoom, tournamentMode],
+  );
+
+  const handleAddRoom = useCallback(() => {
+    setRoomIds((prev) => {
+      const nextId = prev.length > 0 ? Math.max(...prev) + 1 : 1;
+      spawnRoom(nextId);
+      setSpotlightRoom(nextId);
+      return [...prev, nextId];
+    });
+  }, [spawnRoom]);
+
+  const handleRemoveRoom = useCallback((idx: number) => {
+    setRoomIds((prev) => {
+      if (prev.length <= 1) return prev;
+      const rt = roomsRef.current.get(idx);
+      if (rt) {
+        if (rt.autoStartTimer !== null) window.clearTimeout(rt.autoStartTimer);
+        rt.host.destroy();
+        roomsRef.current.delete(idx);
+      }
+      const next = prev.filter((id) => id !== idx);
+      if (spotlightRoomRef.current === idx && next.length > 0) {
+        setSpotlightRoom(next[0]);
+      }
+      return next;
+    });
+  }, []);
+
+  // Initialize initial rooms + independent PeerJS Room Hosts once
+  useEffect(() => {
+    const map = roomsRef.current;
+    for (const idx of INITIAL_ROOM_IDS) {
+      spawnRoom(idx);
     }
 
     return () => {
@@ -382,9 +422,9 @@ export function TournamentHubPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync tournamentMode, targetScoreState, and bracket team names into all 6 rooms
+  // Sync tournamentMode, targetScoreState, and bracket team names into all active rooms
   useEffect(() => {
-    for (const idx of ROOM_INDICES) {
+    for (const idx of roomIds) {
       const rt = roomsRef.current.get(idx);
       if (!rt) continue;
       if (rt.match.mode !== tournamentMode) {
@@ -399,7 +439,7 @@ export function TournamentHubPage() {
       }
       rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase);
     }
-  }, [bracket, tournamentMode, targetScoreState]);
+  }, [bracket, roomIds, tournamentMode, targetScoreState]);
 
   // Mount SINGLE Three.js 3D Spectator Scene + unified 6-room physics loop
   useEffect(() => {
@@ -488,7 +528,7 @@ export function TournamentHubPage() {
       hudTimer += dt;
       if (hudTimer >= 0.16) {
         hudTimer = 0;
-        const summaries: RoomRuntimeSummary[] = ROOM_INDICES.map((idx) => {
+        const summaries: RoomRuntimeSummary[] = roomIdsRef.current.map((idx) => {
           const rt = roomsRef.current.get(idx);
           const avail = activeSlotsForMode(rt?.match.mode ?? '3v3-cpu');
           const connectedCount = rt
@@ -560,7 +600,7 @@ export function TournamentHubPage() {
     setBracketSize(nextSize);
     const fresh = createInitialBracket(nextSize);
     setBracket(fresh);
-    for (const idx of ROOM_INDICES) {
+    for (const idx of roomIdsRef.current) {
       resetRoomMatch(idx);
     }
   };
@@ -973,19 +1013,29 @@ export function TournamentHubPage() {
             </div>
           </section>
 
-          {/* BOTTOM-RIGHT: MANAGEMENT 6-ROOM GRID (Room 1 – Room 6) */}
+          {/* BOTTOM-RIGHT: MANAGEMENT ROOM GRID (Add / Remove Rooms dynamically!) */}
           <section className="flex flex-col gap-2.5 rounded-2xl border border-slate-800 bg-slate-950/75 p-3.5">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-              <h2 className="font-mono text-xs font-extrabold uppercase tracking-[0.2em] text-[#F05A1A]">
-                Management · Rooms 1 – 6
-              </h2>
-              <span className="font-mono text-[10px] text-slate-400">
-                Auto-Starts when all players READY · Manager can Start anytime
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+              <div className="flex items-center gap-2">
+                <h2 className="font-mono text-xs font-extrabold uppercase tracking-[0.2em] text-[#F05A1A]">
+                  Management · {roomIds.length} Rooms
+                </h2>
+                <span className="hidden font-mono text-[10px] text-slate-400 sm:inline">
+                  Auto-Starts when all READY · Manager can Start anytime
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleAddRoom}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-emerald-500 px-3 py-1.5 font-mono text-[11px] font-extrabold text-slate-950 shadow hover:bg-emerald-400"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add New Room
+              </button>
             </div>
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              {ROOM_INDICES.map((idx) => {
+              {roomIds.map((idx) => {
                 const summary = roomSummaries.find((r) => r.roomIndex === idx);
                 const isSpot = spotlightRoom === idx;
                 const isPlaying =
@@ -1004,13 +1054,25 @@ export function TournamentHubPage() {
                       <span className="font-display text-xs font-extrabold text-white">
                         Room {idx}
                       </span>
-                      <span className="inline-flex items-center gap-1 font-mono text-[10px] text-slate-300">
-                        <Users className="h-3 w-3 text-emerald-400" />
-                        {summary?.connectedCount ?? 0}/{summary?.maxSlots ?? 6}
-                        {summary && summary.phase === 'READY' && summary.connectedCount > 0 && (
-                          <span className="text-emerald-300">({summary.readyCount}✓)</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px] text-slate-300">
+                          <Users className="h-3 w-3 text-emerald-400" />
+                          {summary?.connectedCount ?? 0}/{summary?.maxSlots ?? 6}
+                          {summary && summary.phase === 'READY' && summary.connectedCount > 0 && (
+                            <span className="text-emerald-300">({summary.readyCount}✓)</span>
+                          )}
+                        </span>
+                        {roomIds.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveRoom(idx)}
+                            title={`Remove Room ${idx}`}
+                            className="cursor-pointer rounded p-0.5 text-slate-500 hover:bg-red-500/15 hover:text-red-400"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
                         )}
-                      </span>
+                      </div>
                     </div>
 
                     <div
