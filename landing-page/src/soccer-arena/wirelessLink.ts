@@ -1,6 +1,7 @@
 import Peer, { type DataConnection } from 'peerjs';
+import type { PlayerSlot, RobotColor } from './types';
 
-export type PlayerSlot = 'p1' | 'p2';
+export type { PlayerSlot };
 export type ControllerAction = 'pause' | 'kickoff' | 'camera' | 'start';
 
 export interface ControllerDrivePacket {
@@ -18,30 +19,40 @@ export interface ControllerActionPacket {
   action: ControllerAction;
 }
 
+export interface HostReplyPacket {
+  kind: 'accepted' | 'rejected';
+  slot: PlayerSlot;
+  reason?: 'SLOT_TAKEN' | 'HOST_DISCONNECTED';
+}
+
 export type PhonePacket = ControllerDrivePacket | ControllerActionPacket;
 
 export interface WirelessHostStatus {
   roomCode: string;
   hostReady: boolean;
-  p1Connected: boolean;
-  p2Connected: boolean;
+  connectedSlots: Record<PlayerSlot, boolean>;
   error: string | null;
 }
 
 export interface ArenaWirelessHost {
   roomCode: string;
+  disconnectSlot(slot: PlayerSlot): void;
   destroy(): void;
 }
 
 export interface PhoneControllerClient {
   sendDrive(throttle: number, turn: number, speedLevel: number, active: boolean): void;
   sendAction(action: ControllerAction): void;
-  setSlot(slot: PlayerSlot): void;
   disconnect(): void;
 }
 
+const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PEER_PREFIX = 'erovoutika-arena-';
+
+export function isPlayerSlot(v: unknown): v is PlayerSlot {
+  return typeof v === 'string' && (ALL_SLOTS as string[]).includes(v);
+}
 
 export function generateRoomCode(): string {
   let code = '';
@@ -55,21 +66,34 @@ export function sanitizeRoomCode(raw: string): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
 }
 
-export function buildControllerUrl(roomCode: string, slot: PlayerSlot): string {
+export function buildControllerUrl(
+  roomCode: string,
+  slot: PlayerSlot,
+  bodyColor: RobotColor,
+  armColor: RobotColor,
+): string {
   if (typeof window === 'undefined') return '';
   const base = `${window.location.origin}${import.meta.env.BASE_URL}`;
   const url = new URL(base);
   url.searchParams.set('view', 'controller');
   url.searchParams.set('room', sanitizeRoomCode(roomCode));
   url.searchParams.set('slot', slot);
+  url.searchParams.set('body', bodyColor);
+  url.searchParams.set('arm', armColor);
   return url.toString();
 }
 
 function isPhonePacket(data: unknown): data is PhonePacket {
   if (!data || typeof data !== 'object') return false;
   const obj = data as Record<string, unknown>;
-  if (obj.slot !== 'p1' && obj.slot !== 'p2') return false;
+  if (!isPlayerSlot(obj.slot)) return false;
   return obj.kind === 'drive' || obj.kind === 'action';
+}
+
+function isHostReplyPacket(data: unknown): data is HostReplyPacket {
+  if (!data || typeof data !== 'object') return false;
+  const obj = data as Record<string, unknown>;
+  return obj.kind === 'accepted' || obj.kind === 'rejected';
 }
 
 export function createArenaWirelessHost(callbacks: {
@@ -80,7 +104,14 @@ export function createArenaWirelessHost(callbacks: {
 }): ArenaWirelessHost {
   const roomCode = sanitizeRoomCode(callbacks.roomCode || generateRoomCode());
   const peerId = `${PEER_PREFIX}${roomCode}`;
-  const slotConns: Record<PlayerSlot, DataConnection | null> = { p1: null, p2: null };
+  const slotConns: Record<PlayerSlot, DataConnection | null> = {
+    p1: null,
+    p2: null,
+    p3: null,
+    p4: null,
+    p5: null,
+    p6: null,
+  };
 
   let hostReady = false;
   let errorMsg: string | null = null;
@@ -91,15 +122,32 @@ export function createArenaWirelessHost(callbacks: {
     callbacks.onStatus({
       roomCode,
       hostReady,
-      p1Connected: Boolean(slotConns.p1 && slotConns.p1.open),
-      p2Connected: Boolean(slotConns.p2 && slotConns.p2.open),
+      connectedSlots: {
+        p1: Boolean(slotConns.p1 && slotConns.p1.open),
+        p2: Boolean(slotConns.p2 && slotConns.p2.open),
+        p3: Boolean(slotConns.p3 && slotConns.p3.open),
+        p4: Boolean(slotConns.p4 && slotConns.p4.open),
+        p5: Boolean(slotConns.p5 && slotConns.p5.open),
+        p6: Boolean(slotConns.p6 && slotConns.p6.open),
+      },
       error: errorMsg,
     });
   };
 
-  const peer = new Peer(peerId, {
-    debug: 0,
-  });
+  const clearSlot = (slot: PlayerSlot) => {
+    slotConns[slot] = null;
+    callbacks.onDrive({
+      kind: 'drive',
+      slot,
+      throttle: 0,
+      turn: 0,
+      speedLevel: 6,
+      active: false,
+    });
+    emitStatus();
+  };
+
+  const peer = new Peer(peerId, { debug: 0 });
 
   peer.on('open', () => {
     hostReady = true;
@@ -108,38 +156,70 @@ export function createArenaWirelessHost(callbacks: {
   });
 
   peer.on('error', (err) => {
-    errorMsg = err?.message || 'Signaling error — try refreshing the room code.';
+    errorMsg = err?.message || 'Signaling error — try reopening Connect Controller.';
     emitStatus();
   });
 
   peer.on('connection', (conn) => {
-    let assignedSlot: PlayerSlot | null = null;
+    let lockedSlot: PlayerSlot | null = null;
+    let rejected = false;
 
-    const detachSlot = () => {
-      if (assignedSlot && slotConns[assignedSlot] === conn) {
-        slotConns[assignedSlot] = null;
-        callbacks.onDrive({
-          kind: 'drive',
-          slot: assignedSlot,
-          throttle: 0,
-          turn: 0,
-          speedLevel: 6,
-          active: false,
-        });
-        emitStatus();
+    const claimSlot = (requested: PlayerSlot): boolean => {
+      if (rejected) return false;
+      if (lockedSlot === requested) return true;
+      // STRICT 1-DEVICE-PER-SLOT RULE: Never allow a 2nd device if slot is already occupied!
+      const existing = slotConns[requested];
+      if (existing && existing.open && existing !== conn) {
+        rejected = true;
+        try {
+          conn.send({
+            kind: 'rejected',
+            slot: requested,
+            reason: 'SLOT_TAKEN',
+          } satisfies HostReplyPacket);
+        } catch {
+          // ignore
+        }
+        window.setTimeout(() => {
+          try {
+            conn.close();
+          } catch {
+            // ignore
+          }
+        }, 180);
+        return false;
       }
+
+      if (lockedSlot && slotConns[lockedSlot] === conn) {
+        clearSlot(lockedSlot);
+      }
+      lockedSlot = requested;
+      slotConns[requested] = conn;
+      try {
+        conn.send({ kind: 'accepted', slot: requested } satisfies HostReplyPacket);
+      } catch {
+        // ignore
+      }
+      emitStatus();
+      return true;
     };
 
-    conn.on('data', (raw) => {
-      if (!isPhonePacket(raw)) return;
-      if (assignedSlot !== raw.slot) {
-        if (assignedSlot && slotConns[assignedSlot] === conn) {
-          slotConns[assignedSlot] = null;
-        }
-        assignedSlot = raw.slot;
-        slotConns[assignedSlot] = conn;
-        emitStatus();
+    const meta = conn.metadata as { slot?: unknown } | undefined;
+    conn.on('open', () => {
+      if (meta && isPlayerSlot(meta.slot)) {
+        claimSlot(meta.slot);
       }
+    });
+
+    conn.on('data', (raw) => {
+      if (rejected || !isPhonePacket(raw)) return;
+      if (!lockedSlot) {
+        if (!claimSlot(raw.slot)) return;
+      } else if (raw.slot !== lockedSlot) {
+        // Ignore packets trying to spoof a different player's slot
+        return;
+      }
+
       if (raw.kind === 'drive') {
         callbacks.onDrive(raw);
       } else {
@@ -147,22 +227,53 @@ export function createArenaWirelessHost(callbacks: {
       }
     });
 
-    conn.on('close', detachSlot);
-    conn.on('error', detachSlot);
+    const onDrop = () => {
+      if (lockedSlot && slotConns[lockedSlot] === conn) {
+        clearSlot(lockedSlot);
+      }
+    };
+
+    conn.on('close', onDrop);
+    conn.on('error', onDrop);
   });
 
   emitStatus();
 
   return {
     roomCode,
+    disconnectSlot(slot: PlayerSlot) {
+      const existing = slotConns[slot];
+      if (existing) {
+        try {
+          existing.send({
+            kind: 'rejected',
+            slot,
+            reason: 'HOST_DISCONNECTED',
+          } satisfies HostReplyPacket);
+        } catch {
+          // ignore
+        }
+        try {
+          existing.close();
+        } catch {
+          // ignore
+        }
+        clearSlot(slot);
+      }
+    },
     destroy() {
       destroyed = true;
+      for (const s of ALL_SLOTS) {
+        try {
+          slotConns[s]?.close();
+        } catch {
+          // ignore
+        }
+      }
       try {
-        slotConns.p1?.close();
-        slotConns.p2?.close();
         peer.destroy();
       } catch {
-        // ignore teardown errors
+        // ignore
       }
     },
   };
@@ -172,12 +283,16 @@ export function connectPhoneController(options: {
   roomCode: string;
   slot: PlayerSlot;
   speedLevel: number;
-  onStateChange: (state: 'connecting' | 'connected' | 'disconnected', message?: string) => void;
+  onStateChange: (
+    state: 'connecting' | 'connected' | 'rejected' | 'disconnected',
+    message?: string,
+  ) => void;
 }): PhoneControllerClient {
   const cleanCode = sanitizeRoomCode(options.roomCode);
-  let currentSlot: PlayerSlot = options.slot;
+  const lockedSlot: PlayerSlot = options.slot;
   let conn: DataConnection | null = null;
   let closed = false;
+  let wasRejected = false;
 
   options.onStateChange('connecting', `Connecting to room ${cleanCode}…`);
 
@@ -187,14 +302,14 @@ export function connectPhoneController(options: {
     if (closed) return;
     conn = peer.connect(`${PEER_PREFIX}${cleanCode}`, {
       reliable: true,
+      metadata: { slot: lockedSlot },
     });
 
     conn.on('open', () => {
       if (closed) return;
-      options.onStateChange('connected', `Connected to ${cleanCode}`);
       conn?.send({
         kind: 'drive',
-        slot: currentSlot,
+        slot: lockedSlot,
         throttle: 0,
         turn: 0,
         speedLevel: options.speedLevel,
@@ -202,31 +317,50 @@ export function connectPhoneController(options: {
       } satisfies ControllerDrivePacket);
     });
 
+    conn.on('data', (raw) => {
+      if (closed || !isHostReplyPacket(raw)) return;
+      if (raw.kind === 'accepted') {
+        options.onStateChange('connected', `Connected · ${lockedSlot.toUpperCase()}`);
+      } else if (raw.kind === 'rejected') {
+        wasRejected = true;
+        const msg =
+          raw.reason === 'SLOT_TAKEN'
+            ? 'Slot already connected! Only 1 device allowed per player.'
+            : 'Disconnected by arena host.';
+        options.onStateChange('rejected', msg);
+        try {
+          conn?.close();
+        } catch {
+          // ignore
+        }
+      }
+    });
+
     conn.on('close', () => {
-      if (!closed) {
+      if (!closed && !wasRejected) {
         options.onStateChange('disconnected', 'Disconnected from arena');
       }
     });
 
     conn.on('error', (err) => {
-      if (!closed) {
+      if (!closed && !wasRejected) {
         options.onStateChange('disconnected', err?.message || 'Connection error');
       }
     });
   });
 
   peer.on('error', (err) => {
-    if (!closed) {
+    if (!closed && !wasRejected) {
       options.onStateChange('disconnected', err?.message || 'Could not reach room');
     }
   });
 
   return {
     sendDrive(throttle, turn, speedLevel, active) {
-      if (conn && conn.open) {
+      if (conn && conn.open && !wasRejected) {
         conn.send({
           kind: 'drive',
-          slot: currentSlot,
+          slot: lockedSlot,
           throttle,
           turn,
           speedLevel,
@@ -235,44 +369,21 @@ export function connectPhoneController(options: {
       }
     },
     sendAction(action) {
-      if (conn && conn.open) {
+      if (conn && conn.open && !wasRejected) {
         conn.send({
           kind: 'action',
-          slot: currentSlot,
+          slot: lockedSlot,
           action,
         } satisfies ControllerActionPacket);
-      }
-    },
-    setSlot(nextSlot) {
-      if (conn && conn.open && nextSlot !== currentSlot) {
-        conn.send({
-          kind: 'drive',
-          slot: currentSlot,
-          throttle: 0,
-          turn: 0,
-          speedLevel: options.speedLevel,
-          active: false,
-        } satisfies ControllerDrivePacket);
-      }
-      currentSlot = nextSlot;
-      if (conn && conn.open) {
-        conn.send({
-          kind: 'drive',
-          slot: currentSlot,
-          throttle: 0,
-          turn: 0,
-          speedLevel: options.speedLevel,
-          active: false,
-        } satisfies ControllerDrivePacket);
       }
     },
     disconnect() {
       closed = true;
       try {
-        if (conn && conn.open) {
+        if (conn && conn.open && !wasRejected) {
           conn.send({
             kind: 'drive',
-            slot: currentSlot,
+            slot: lockedSlot,
             throttle: 0,
             turn: 0,
             speedLevel: options.speedLevel,
@@ -282,7 +393,7 @@ export function connectPhoneController(options: {
         conn?.close();
         peer.destroy();
       } catch {
-        // ignore teardown errors
+        // ignore
       }
     },
   };

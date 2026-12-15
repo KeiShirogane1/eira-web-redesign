@@ -4,6 +4,7 @@ import type {
   DriveInput,
   GameMode,
   MatchState,
+  PlayerSlot,
   RobotColor,
   RobotController,
   RobotRole,
@@ -94,8 +95,10 @@ export function speedLevelToPwm(level: number): number {
 
 function createRobot(
   id: string,
+  slot: PlayerSlot,
   team: TeamSide,
   color: RobotColor,
+  armColor: RobotColor,
   controller: RobotController,
   role: RobotRole,
   x: number,
@@ -104,8 +107,10 @@ function createRobot(
 ): RobotState {
   return {
     id,
+    slot,
     team,
     color,
+    armColor,
     controller,
     role,
     homeX: x,
@@ -126,29 +131,31 @@ function createRobot(
 
 function createRobotsForMode(mode: GameMode): RobotState[] {
   if (mode === '2p-1v1') {
+    // 1v1 2-Player: Orange body + Orange arm vs Blue body + Blue arm
     return [
-      createRobot('p1', 'home', 'orange', 'player1', 'striker', -1.65, 0, 0),
-      createRobot('p2', 'away', 'blue', 'player2', 'striker', 1.65, 0, Math.PI),
+      createRobot('p1', 'p1', 'home', 'orange', 'orange', 'player1', 'striker', -1.65, 0, 0),
+      createRobot('p2', 'p2', 'away', 'blue', 'blue', 'player2', 'striker', 1.65, 0, Math.PI),
     ];
   }
 
   if (mode === '3v3-cpu') {
-    // Blue Team (Home, attacks right): 1 Player (Orange robot) + 2 Blue CPU teammates
-    // Red Team (Away, attacks left): 3 Red CPU enemies
+    // 3v3 Arena:
+    // Home (Blue Body Team): Orange arm, Red arm, Blue arm
+    // Away (Orange Body Team): Orange arm, Red arm, Blue arm
     return [
-      createRobot('p1', 'home', 'orange', 'player1', 'striker', -1.05, 0, 0),
-      createRobot('blue-wing', 'home', 'blue', 'cpu', 'wing', -1.7, -0.95, 0),
-      createRobot('blue-def', 'home', 'blue', 'cpu', 'defender', -2.25, 0.55, 0),
-      createRobot('red-striker', 'away', 'red', 'cpu', 'striker', 1.05, 0, Math.PI),
-      createRobot('red-wing', 'away', 'red', 'cpu', 'wing', 1.7, 0.95, Math.PI),
-      createRobot('red-def', 'away', 'red', 'cpu', 'defender', 2.25, -0.55, Math.PI),
+      createRobot('blue-orange-arm', 'p1', 'home', 'blue', 'orange', 'player1', 'striker', -1.05, 0, 0),
+      createRobot('blue-red-arm', 'p2', 'home', 'blue', 'red', 'cpu', 'wing', -1.7, -0.95, 0),
+      createRobot('blue-blue-arm', 'p3', 'home', 'blue', 'blue', 'cpu', 'defender', -2.25, 0.55, 0),
+      createRobot('orange-orange-arm', 'p4', 'away', 'orange', 'orange', 'cpu', 'striker', 1.05, 0, Math.PI),
+      createRobot('orange-red-arm', 'p5', 'away', 'orange', 'red', 'cpu', 'wing', 1.7, 0.95, Math.PI),
+      createRobot('orange-blue-arm', 'p6', 'away', 'orange', 'blue', 'cpu', 'defender', 2.25, -0.55, Math.PI),
     ];
   }
 
-  // Default: 1v1 vs CPU (Orange Player vs Blue CPU)
+  // Default: 1v1 vs CPU (Orange body + Orange arm vs Blue body + Blue arm)
   return [
-    createRobot('p1', 'home', 'orange', 'player1', 'striker', -1.65, 0, 0),
-    createRobot('cpu-1', 'away', 'blue', 'cpu', 'striker', 1.65, 0, Math.PI),
+    createRobot('p1', 'p1', 'home', 'orange', 'orange', 'player1', 'striker', -1.65, 0, 0),
+    createRobot('cpu-1', 'p2', 'away', 'blue', 'blue', 'cpu', 'striker', 1.65, 0, Math.PI),
   ];
 }
 
@@ -851,6 +858,7 @@ export function stepMatchPhysics(
   player1Input: DriveInput,
   player2Input: DriveInput | null,
   rawDt: number,
+  remoteInputs?: Partial<Record<PlayerSlot, DriveInput>>,
 ): void {
   const dt = clamp(rawDt, 0.001, 0.05);
   const speedPwm = speedLevelToPwm(player1Input.speedLevel);
@@ -898,6 +906,10 @@ export function stepMatchPhysics(
 
   // Compute wheel PWM for each robot once per frame
   const pwms = state.robots.map((robot, idx) => {
+    const remote = remoteInputs?.[robot.slot];
+    if (remote) {
+      return computePlayerPwm(robot, remote);
+    }
     if (robot.controller === 'player1') {
       return computePlayerPwm(robot, player1Input);
     }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   Camera,
+  Lock,
   Maximize2,
   Minimize2,
   Pause,
@@ -11,15 +12,16 @@ import {
   Zap,
 } from 'lucide-react';
 import { SPEED_PWM_TABLE } from './physics';
+import type { PlayerSlot, RobotColor } from './types';
 import {
   connectPhoneController,
+  isPlayerSlot,
   sanitizeRoomCode,
   type ControllerAction,
   type PhoneControllerClient,
-  type PlayerSlot,
 } from './wirelessLink';
 
-type ConnState = 'idle' | 'connecting' | 'connected' | 'disconnected';
+type ConnState = 'idle' | 'connecting' | 'connected' | 'rejected' | 'disconnected';
 type SpeedPreset = 'low' | 'med' | 'high';
 
 const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
@@ -31,20 +33,45 @@ const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
 const JOY_MAX_RADIUS = 56;
 const JOY_DEADZONE = 0.08;
 
-function getInitialQueryParams(): { room: string; slot: PlayerSlot } {
-  if (typeof window === 'undefined') return { room: '', slot: 'p1' };
+const COLOR_HEX: Record<RobotColor, string> = {
+  orange: '#F05A1A',
+  blue: '#38BDF8',
+  red: '#EF4444',
+};
+
+function parseColorParam(raw: string | null, fallback: RobotColor): RobotColor {
+  if (raw === 'orange' || raw === 'blue' || raw === 'red') return raw;
+  return fallback;
+}
+
+function getInitialQueryParams(): {
+  room: string;
+  slot: PlayerSlot;
+  body: RobotColor;
+  arm: RobotColor;
+} {
+  if (typeof window === 'undefined') {
+    return { room: '', slot: 'p1', body: 'orange', arm: 'orange' };
+  }
   const params = new URLSearchParams(window.location.search);
   const room = sanitizeRoomCode(params.get('room') || '');
-  const slot: PlayerSlot = params.get('slot') === 'p2' ? 'p2' : 'p1';
-  return { room, slot };
+  const rawSlot = params.get('slot');
+  const slot: PlayerSlot = isPlayerSlot(rawSlot) ? rawSlot : 'p1';
+  const defaultBody: RobotColor = slot === 'p2' ? 'blue' : 'orange';
+  const body = parseColorParam(params.get('body'), defaultBody);
+  const arm = parseColorParam(params.get('arm'), body);
+  return { room, slot, body, arm };
 }
 
 export function PhoneControllerPage() {
   const initial = useRef(getInitialQueryParams());
+  const lockedSlot = initial.current.slot;
+  const bodyColor = initial.current.body;
+  const armColor = initial.current.arm;
+
   const [roomInput, setRoomInput] = useState<string>(initial.current.room);
-  const [slot, setSlot] = useState<PlayerSlot>(initial.current.slot);
   const [connState, setConnState] = useState<ConnState>('idle');
-  const [statusMsg, setStatusMsg] = useState<string>('Enter room code or scan QR');
+  const [statusMsg, setStatusMsg] = useState<string>('Scan QR or enter room code');
   const [speedPreset, setSpeedPreset] = useState<SpeedPreset>('med');
   const [boostHeld, setBoostHeld] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -52,23 +79,18 @@ export function PhoneControllerPage() {
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
   );
 
-  // Floating joystick visual state
   const [joyVisual, setJoyVisual] = useState<{
     active: boolean;
     originX: number;
     originY: number;
     dx: number;
     dy: number;
-    throttle: number;
-    turn: number;
   }>({
     active: false,
     originX: 0,
     originY: 0,
     dx: 0,
     dy: 0,
-    throttle: 0,
-    turn: 0,
   });
 
   const clientRef = useRef<PhoneControllerClient | null>(null);
@@ -86,20 +108,13 @@ export function PhoneControllerPage() {
   const effectiveSpeedRef = useRef(effectiveSpeedLevel);
   effectiveSpeedRef.current = effectiveSpeedLevel;
 
-  const isP1 = slot === 'p1';
-  const accentHex = isP1 ? '#F05A1A' : '#38BDF8';
-  const accentBg = isP1 ? 'bg-[#F05A1A]' : 'bg-sky-500';
-  const accentBorder = isP1 ? 'border-[#F05A1A]/60' : 'border-sky-400/60';
-  const accentText = isP1 ? 'text-[#F05A1A]' : 'text-sky-400';
+  const bodyHex = COLOR_HEX[bodyColor];
+  const armHex = COLOR_HEX[armColor];
+  const playerLabel = `PLAYER ${lockedSlot.slice(1)}`;
 
-  // Track orientation & fullscreen
   useEffect(() => {
-    const onResize = () => {
-      setIsPortrait(window.innerHeight > window.innerWidth);
-    };
-    const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
-    };
+    const onResize = () => setIsPortrait(window.innerHeight > window.innerWidth);
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
     document.addEventListener('fullscreenchange', onFsChange);
@@ -116,7 +131,7 @@ export function PhoneControllerPage() {
         await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
       }
     } catch {
-      // iOS Safari may not support requestFullscreen
+      // ignore if unsupported
     }
     try {
       const orientation = screen.orientation as ScreenOrientation & {
@@ -126,7 +141,7 @@ export function PhoneControllerPage() {
         await orientation.lock('landscape');
       }
     } catch {
-      // Orientation lock not supported on all browsers
+      // ignore if unsupported
     }
   }, []);
 
@@ -143,9 +158,8 @@ export function PhoneControllerPage() {
   }, [requestLandscapeFullscreen]);
 
   const handleConnect = useCallback(
-    (codeOverride?: string, slotOverride?: PlayerSlot) => {
+    (codeOverride?: string) => {
       const code = sanitizeRoomCode(codeOverride ?? roomInput);
-      const targetSlot = slotOverride ?? slot;
       if (code.length < 4) {
         setStatusMsg('Enter 4-letter room code');
         return;
@@ -154,7 +168,7 @@ export function PhoneControllerPage() {
       clientRef.current?.disconnect();
       clientRef.current = connectPhoneController({
         roomCode: code,
-        slot: targetSlot,
+        slot: lockedSlot,
         speedLevel: effectiveSpeedRef.current,
         onStateChange: (state, msg) => {
           setConnState(state);
@@ -169,13 +183,12 @@ export function PhoneControllerPage() {
         },
       });
     },
-    [roomInput, slot],
+    [roomInput, lockedSlot],
   );
 
-  // Auto-connect if launched from QR code with ?room=XXXX
   useEffect(() => {
     if (initial.current.room.length >= 4) {
-      handleConnect(initial.current.room, initial.current.slot);
+      handleConnect(initial.current.room);
     }
     return () => {
       clientRef.current?.disconnect();
@@ -184,7 +197,6 @@ export function PhoneControllerPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Push speed changes immediately when connected
   useEffect(() => {
     if (connState === 'connected') {
       const d = driveRef.current;
@@ -192,13 +204,9 @@ export function PhoneControllerPage() {
     }
   }, [connState, effectiveSpeedLevel]);
 
-  const handleSwitchSlot = (nextSlot: PlayerSlot) => {
-    setSlot(nextSlot);
-    clientRef.current?.setSlot(nextSlot);
-  };
-
   const emitDrive = (throttle: number, turn: number, active: boolean, force = false) => {
     driveRef.current = { throttle, turn, active };
+    if (connState !== 'connected') return;
     const now = performance.now();
     if (force || now - lastSendAtRef.current >= 32) {
       lastSendAtRef.current = now;
@@ -207,6 +215,7 @@ export function PhoneControllerPage() {
   };
 
   const sendAction = (action: ControllerAction) => {
+    if (connState !== 'connected') return;
     if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
       try {
         navigator.vibrate(20);
@@ -217,9 +226,8 @@ export function PhoneControllerPage() {
     clientRef.current?.sendAction(action);
   };
 
-  // Floating Mobile-Legends-style Analog Joystick handlers
   const handleJoyDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (activePointerRef.current !== null) return;
+    if (connState !== 'connected' || activePointerRef.current !== null) return;
     const zone = joyZoneRef.current;
     if (!zone) return;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -230,15 +238,7 @@ export function PhoneControllerPage() {
     const oy = e.clientY - rect.top;
     joyOriginRef.current = { x: ox, y: oy };
 
-    setJoyVisual({
-      active: true,
-      originX: ox,
-      originY: oy,
-      dx: 0,
-      dy: 0,
-      throttle: 0,
-      turn: 0,
-    });
+    setJoyVisual({ active: true, originX: ox, originY: oy, dx: 0, dy: 0 });
     emitDrive(0, 0, true, true);
   };
 
@@ -248,10 +248,8 @@ export function PhoneControllerPage() {
     if (!zone) return;
 
     const rect = zone.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
-    let dx = px - joyOriginRef.current.x;
-    let dy = py - joyOriginRef.current.y;
+    let dx = e.clientX - rect.left - joyOriginRef.current.x;
+    let dy = e.clientY - rect.top - joyOriginRef.current.y;
     const dist = Math.hypot(dx, dy);
     if (dist > JOY_MAX_RADIUS) {
       const s = JOY_MAX_RADIUS / dist;
@@ -266,7 +264,6 @@ export function PhoneControllerPage() {
       const scaled = (normMag - JOY_DEADZONE) / (1 - JOY_DEADZONE);
       const ux = dx / (dist || 1);
       const uy = dy / (dist || 1);
-      // Up (-dy) = +throttle, Left (-dx) = +turn (matches SoccerBotArena physics)
       throttle = Number((-uy * scaled).toFixed(3));
       turn = Number((-ux * scaled).toFixed(3));
     }
@@ -277,8 +274,6 @@ export function PhoneControllerPage() {
       originY: joyOriginRef.current.y,
       dx,
       dy,
-      throttle,
-      turn,
     });
     emitDrive(throttle, turn, true, false);
   };
@@ -286,14 +281,7 @@ export function PhoneControllerPage() {
   const handleJoyUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (activePointerRef.current !== e.pointerId) return;
     activePointerRef.current = null;
-    setJoyVisual((prev) => ({
-      ...prev,
-      active: false,
-      dx: 0,
-      dy: 0,
-      throttle: 0,
-      turn: 0,
-    }));
+    setJoyVisual((prev) => ({ ...prev, active: false, dx: 0, dy: 0 }));
     emitDrive(0, 0, false, true);
   };
 
@@ -301,7 +289,23 @@ export function PhoneControllerPage() {
 
   return (
     <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] select-none flex-col overflow-hidden bg-[#060d19] text-slate-100 touch-none">
-      {/* Subtle Portrait Hint Strip */}
+      {/* Strict 1-Device-Per-Slot Rejection Overlay */}
+      {connState === 'rejected' && (
+        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-slate-950/95 p-6 text-center">
+          <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-red-500/50 bg-red-500/15 text-red-400">
+            <Lock className="h-7 w-7" />
+          </div>
+          <h2 className="font-display text-xl font-extrabold text-white">
+            {playerLabel} ALREADY CONNECTED
+          </h2>
+          <p className="max-w-sm font-mono text-xs text-red-300">{statusMsg}</p>
+          <p className="max-w-sm text-xs text-slate-400">
+            Only 1 phone is allowed per player slot. Ask the arena host to disconnect the current device or scan another player&apos;s QR code.
+          </p>
+        </div>
+      )}
+
+      {/* Portrait Hint Strip */}
       {isPortrait && (
         <div className="flex items-center justify-between gap-2 border-b border-amber-400/30 bg-amber-500/15 px-3 py-1.5 text-[11px] text-amber-200">
           <span className="flex items-center gap-1.5 font-medium">
@@ -327,19 +331,18 @@ export function PhoneControllerPage() {
           onPointerMove={handleJoyMove}
           onPointerUp={handleJoyUp}
           onPointerCancel={handleJoyUp}
-          className={`relative col-span-5 flex items-center justify-center overflow-hidden rounded-3xl border-2 bg-slate-900/75 shadow-inner ${accentBorder}`}
-          style={{ touchAction: 'none' }}
+          className="relative col-span-5 flex items-center justify-center overflow-hidden rounded-3xl border-2 bg-slate-900/75 shadow-inner"
+          style={{ touchAction: 'none', borderColor: `${bodyHex}99` }}
         >
-          {/* Resting guide ring */}
           {!joyVisual.active && (
-            <div className="pointer-events-none flex flex-col items-center gap-2 opacity-65">
+            <div className="pointer-events-none flex flex-col items-center gap-2 opacity-70">
               <div
                 className="flex h-28 w-28 items-center justify-center rounded-full border-2 border-dashed sm:h-36 sm:w-36"
-                style={{ borderColor: accentHex }}
+                style={{ borderColor: bodyHex }}
               >
                 <div
-                  className="h-12 w-12 rounded-full shadow-lg sm:h-14 sm:w-14"
-                  style={{ backgroundColor: accentHex }}
+                  className="h-12 w-12 rounded-full border-2 border-white/60 shadow-lg sm:h-14 sm:w-14"
+                  style={{ backgroundColor: armHex }}
                 />
               </div>
               <span className="font-mono text-[10px] uppercase tracking-widest text-slate-400">
@@ -348,7 +351,6 @@ export function PhoneControllerPage() {
             </div>
           )}
 
-          {/* Active floating joystick under thumb */}
           {joyVisual.active && (
             <div
               className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 bg-slate-950/60"
@@ -357,29 +359,35 @@ export function PhoneControllerPage() {
                 top: joyVisual.originY,
                 width: JOY_MAX_RADIUS * 2,
                 height: JOY_MAX_RADIUS * 2,
-                borderColor: accentHex,
+                borderColor: bodyHex,
               }}
             >
               <div
                 className="absolute left-1/2 top-1/2 h-14 w-14 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white/80 shadow-xl"
                 style={{
-                  backgroundColor: accentHex,
+                  backgroundColor: armHex,
                   transform: `translate(calc(-50% + ${joyVisual.dx}px), calc(-50% + ${joyVisual.dy}px))`,
                 }}
               />
             </div>
           )}
 
-          {/* Corner team badge */}
-          <div className="pointer-events-none absolute left-3 top-2.5 flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider">
-            <span className={`h-2 w-2 rounded-full ${accentBg}`} />
-            <span className={accentText}>{isP1 ? 'P1 ORANGE' : 'P2 BLUE'}</span>
+          {/* Robot Body + Arm Color Badge */}
+          <div className="pointer-events-none absolute left-3 top-2.5 flex items-center gap-2 font-mono text-[10px] font-bold uppercase tracking-wider">
+            <span className="text-white">{playerLabel}</span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-slate-950/80 px-2 py-0.5 text-[9px] text-slate-300">
+              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: bodyHex }} />
+              {bodyColor} body
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-slate-950/80 px-2 py-0.5 text-[9px] text-slate-300">
+              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: armHex }} />
+              {armColor} arm
+            </span>
           </div>
         </div>
 
-        {/* CENTER CONSOLE: Erovoutika OLED Telemetry & Pairing */}
+        {/* CENTER CONSOLE: Erovoutika OLED Telemetry (Locked to Scanned Slot) */}
         <div className="col-span-3 flex flex-col justify-between gap-2 rounded-2xl border border-slate-700/80 bg-[#040914] p-2.5 shadow-xl sm:p-3">
-          {/* OLED Header */}
           <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
             <span className="truncate font-mono text-[10px] font-bold tracking-wider text-sky-300">
               EROVOUTIKA
@@ -402,7 +410,6 @@ export function PhoneControllerPage() {
             </span>
           </div>
 
-          {/* Room Code Input + Connect */}
           <div className="flex flex-col gap-1.5">
             <label className="font-mono text-[9px] uppercase tracking-wider text-slate-400">
               Room Code
@@ -422,7 +429,8 @@ export function PhoneControllerPage() {
                   void requestLandscapeFullscreen();
                   handleConnect();
                 }}
-                className={`shrink-0 rounded-lg px-2 py-1 font-mono text-[10px] font-bold text-white ${accentBg}`}
+                style={{ backgroundColor: bodyHex }}
+                className="shrink-0 rounded-lg px-2 py-1 font-mono text-[10px] font-bold text-white"
               >
                 {connState === 'connected' ? 'OK' : 'GO'}
               </button>
@@ -432,33 +440,17 @@ export function PhoneControllerPage() {
             </p>
           </div>
 
-          {/* P1 / P2 Slot Switcher */}
-          <div className="grid grid-cols-2 gap-1">
-            <button
-              type="button"
-              onClick={() => handleSwitchSlot('p1')}
-              className={`rounded-lg border py-1 font-mono text-[10px] font-bold transition-colors ${
-                isP1
-                  ? 'border-[#F05A1A] bg-[#F05A1A]/25 text-[#F05A1A]'
-                  : 'border-slate-700 bg-slate-900 text-slate-400'
-              }`}
-            >
-              P1 ORG
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSwitchSlot('p2')}
-              className={`rounded-lg border py-1 font-mono text-[10px] font-bold transition-colors ${
-                !isP1
-                  ? 'border-sky-400 bg-sky-500/25 text-sky-300'
-                  : 'border-slate-700 bg-slate-900 text-slate-400'
-              }`}
-            >
-              P2 BLU
-            </button>
+          {/* Locked Player Identity Pill (1 Device Only) */}
+          <div className="flex flex-col items-center gap-1 rounded-xl border border-slate-800 bg-slate-900/70 px-2 py-1.5 text-center">
+            <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-white">
+              <Lock className="h-3 w-3 text-emerald-400" />
+              {playerLabel} LOCKED
+            </span>
+            <span className="font-mono text-[9px] uppercase text-slate-400">
+              {bodyColor} body · {armColor} arm
+            </span>
           </div>
 
-          {/* Live Telemetry + Fullscreen */}
           <div className="flex items-center justify-between border-t border-slate-800 pt-1.5 font-mono text-[9px] text-slate-400">
             <span>PWM:{pwmValue}</span>
             <button
@@ -474,7 +466,6 @@ export function PhoneControllerPage() {
 
         {/* RIGHT HALF: 3-Way Speed Switch + Ergonomic Action Buttons */}
         <div className="col-span-4 flex flex-col justify-between gap-2.5 rounded-3xl border border-slate-700/80 bg-slate-900/75 p-3">
-          {/* 3-Way Speed Switch (LOW / MED / HIGH) */}
           <div className="flex flex-col gap-1">
             <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
               3-Way Speed · {pwmValue} PWM
@@ -487,10 +478,9 @@ export function PhoneControllerPage() {
                     key={preset}
                     type="button"
                     onClick={() => setSpeedPreset(preset)}
+                    style={active ? { backgroundColor: bodyHex } : undefined}
                     className={`rounded-lg py-2 font-mono text-[11px] font-bold uppercase transition-colors ${
-                      active
-                        ? `${accentBg} text-white shadow`
-                        : 'text-slate-400 hover:text-slate-200'
+                      active ? 'text-white shadow' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
                     {preset}
@@ -500,7 +490,6 @@ export function PhoneControllerPage() {
             </div>
           </div>
 
-          {/* Primary Action Pad (BOOST + CAM / PAUSE / KICKOFF) */}
           <div className="grid flex-1 grid-cols-2 gap-2">
             <button
               type="button"

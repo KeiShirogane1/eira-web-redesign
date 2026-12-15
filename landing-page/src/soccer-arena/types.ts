@@ -2,6 +2,8 @@ export type TeamSide = 'home' | 'away';
 
 export type RobotColor = 'orange' | 'blue' | 'red';
 
+export type PlayerSlot = 'p1' | 'p2' | 'p3' | 'p4' | 'p5' | 'p6';
+
 export type GameMode = '1v1-cpu' | '2p-1v1' | '3v3-cpu';
 
 export type RobotController = 'player1' | 'player2' | 'cpu';
@@ -33,8 +35,12 @@ export interface DriveInput {
 
 export interface RobotState {
   id: string;
+  slot: PlayerSlot;
   team: TeamSide;
+  /** Body / chassis color */
   color: RobotColor;
+  /** Front C-arm / scoop hand color */
+  armColor: RobotColor;
   controller: RobotController;
   role: RobotRole;
   homeX: number;

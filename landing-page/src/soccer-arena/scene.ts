@@ -23,6 +23,7 @@ export interface SoccerArenaSceneController {
 
 interface RobotVisual {
   color: RobotColor;
+  armColor: RobotColor;
   root: THREE.Group;
   modelSlot: THREE.Group;
   proceduralLeftWheel: THREE.Object3D | null;
@@ -577,15 +578,17 @@ function buildArenaBoard(): { board: THREE.Group; leftGoal: GoalVisual; rightGoa
 }
 
 /** Procedural Erobot V1.5 SoccerBot fallback (front scoop faces +X) */
-function buildProceduralRobot(color: RobotColor): RobotVisual {
+function buildProceduralRobot(color: RobotColor, armColor: RobotColor): RobotVisual {
   const root = new THREE.Group();
   const modelSlot = new THREE.Group();
   root.add(modelSlot);
 
   const primaryColor =
     color === 'orange' ? 0xf05a1a : color === 'blue' ? 0x2563eb : 0xef4444;
+  const armHex =
+    armColor === 'orange' ? 0xf05a1a : armColor === 'blue' ? 0x2563eb : 0xef4444;
   const accentColor =
-    color === 'orange' ? 0xfbbf24 : color === 'blue' ? 0x38bdf8 : 0xfca5a5;
+    armColor === 'orange' ? 0xfbbf24 : armColor === 'blue' ? 0x38bdf8 : 0xfca5a5;
 
   // Soft ground contact shadow disc (0-cost alternative to expensive per-mesh shadow maps)
   const shadowDisc = new THREE.Mesh(
@@ -635,9 +638,9 @@ function buildProceduralRobot(color: RobotColor): RobotVisual {
   modelSlot.add(pcb);
 
   const scoopMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e8f0,
-    roughness: 0.32,
-    metalness: 0.55,
+    color: armHex,
+    roughness: 0.36,
+    metalness: 0.28,
   });
   const scoopBar = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.07, 0.34), scoopMat);
   scoopBar.position.set(0.175, 0.065, 0);
@@ -681,6 +684,7 @@ function buildProceduralRobot(color: RobotColor): RobotVisual {
 
   return {
     color,
+    armColor,
     root,
     modelSlot,
     proceduralLeftWheel: leftWheel,
@@ -689,10 +693,20 @@ function buildProceduralRobot(color: RobotColor): RobotVisual {
   };
 }
 
-/** Normalize loaded e-soccerbot-v1.glb to arena scale and tint for Orange / Blue / Red */
+function isArmNode(obj: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (/front_scoop|scoop|arm|claw|prong|hand/i.test(cur.name)) return true;
+    cur = cur.parent;
+  }
+  return false;
+}
+
+/** Normalize loaded e-soccerbot-v1.glb to arena scale and tint Body (Chassis) & Arm (Front_Scoop) independently */
 function prepareGlbRobot(
   source: THREE.Group,
-  color: RobotColor,
+  bodyColor: RobotColor,
+  armColor: RobotColor,
   sharedTintCache: Map<string, THREE.Material>,
 ): THREE.Group {
   const clone = source.clone(true);
@@ -727,9 +741,10 @@ function prepareGlbRobot(
       obj.castShadow = false;
       obj.receiveShadow = false;
 
-      if ((color === 'blue' || color === 'red') && obj.material) {
+      const targetColor = isArmNode(obj) ? armColor : bodyColor;
+      if ((targetColor === 'blue' || targetColor === 'red') && obj.material) {
         const tintMaterial = (mat: THREE.Material): THREE.Material => {
-          const cacheKey = `${color}:${mat.uuid}`;
+          const cacheKey = `${targetColor}:${mat.uuid}`;
           const cached = sharedTintCache.get(cacheKey);
           if (cached) return cached;
 
@@ -738,7 +753,7 @@ function prepareGlbRobot(
             const hsl = { h: 0, s: 0, l: 0 };
             clonedMat.color.getHSL(hsl);
             if (hsl.s > 0.35 && (hsl.h < 0.18 || hsl.h > 0.92)) {
-              if (color === 'blue') {
+              if (targetColor === 'blue') {
                 clonedMat.color.setHSL(0.58, Math.min(0.85, hsl.s), Math.max(0.38, hsl.l * 0.95));
               } else {
                 clonedMat.color.setHSL(0.99, Math.min(0.92, hsl.s + 0.08), Math.max(0.36, hsl.l * 0.85));
@@ -861,13 +876,13 @@ export function createSoccerArenaScene(
     if (lastGoalThemeMode === mode) return;
     lastGoalThemeMode = mode;
     if (mode === '3v3-cpu') {
-      // 3v3: Blue Team (Home/Left) vs Red Team (Away/Right)
+      // 3v3: Blue Body Team (Home/Left) vs Orange Body Team (Away/Right)
       leftGoal.postMat.color.setHex(0x38bdf8);
       leftGoal.netMat.color.setHex(0x38bdf8);
       leftGoal.floorMat.color.setHex(0x0f253a);
-      rightGoal.postMat.color.setHex(0xef4444);
-      rightGoal.netMat.color.setHex(0xef4444);
-      rightGoal.floorMat.color.setHex(0x331115);
+      rightGoal.postMat.color.setHex(0xf05a1a);
+      rightGoal.netMat.color.setHex(0xf05a1a);
+      rightGoal.floorMat.color.setHex(0x2b1710);
     } else {
       // 1v1: Orange (Home/Left) vs Blue (Away/Right)
       leftGoal.postMat.color.setHex(0xf05a1a);
@@ -913,7 +928,7 @@ export function createSoccerArenaScene(
 
   const upgradeVisualWithGlb = (visual: RobotVisual) => {
     if (!loadedGlbSource || visual.hasGlb) return;
-    const glbClone = prepareGlbRobot(loadedGlbSource, visual.color, sharedTintCache);
+    const glbClone = prepareGlbRobot(loadedGlbSource, visual.color, visual.armColor, sharedTintCache);
     disposeObject3D(visual.modelSlot);
     visual.modelSlot.clear();
     visual.modelSlot.add(glbClone);
@@ -924,7 +939,7 @@ export function createSoccerArenaScene(
 
   const getOrCreateRobotVisual = (robot: RobotState): RobotVisual => {
     const existing = robotVisuals.get(robot.id);
-    if (existing && existing.color === robot.color) {
+    if (existing && existing.color === robot.color && existing.armColor === robot.armColor) {
       return existing;
     }
     if (existing) {
@@ -932,7 +947,7 @@ export function createSoccerArenaScene(
       disposeObject3D(existing.root);
       robotVisuals.delete(robot.id);
     }
-    const created = buildProceduralRobot(robot.color);
+    const created = buildProceduralRobot(robot.color, robot.armColor);
     if (loadedGlbSource) {
       upgradeVisualWithGlb(created);
     }
