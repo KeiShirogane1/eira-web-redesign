@@ -4,6 +4,7 @@ import {
   Maximize2,
   Minimize2,
   Pause,
+  RefreshCw,
   RotateCcw,
   Smartphone,
   Wifi,
@@ -67,10 +68,19 @@ export function PhoneControllerPage() {
   const [statusMsg, setStatusMsg] = useState<string>('Scan QR or enter room code');
   const [speedPreset, setSpeedPreset] = useState<SpeedPreset>('med');
   const [boostHeld, setBoostHeld] = useState(false);
+  const [launchedFullscreen, setLaunchedFullscreen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 900 : false,
+  );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPortrait, setIsPortrait] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
   );
+
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+  const connStateRef = useRef<ConnState>(connState);
+  connStateRef.current = connState;
+  const roomInputRef = useRef(roomInput);
+  roomInputRef.current = roomInput;
 
   const [joyVisual, setJoyVisual] = useState<{
     active: boolean;
@@ -118,13 +128,28 @@ export function PhoneControllerPage() {
     };
   }, []);
 
+  const acquireWakeLock = useCallback(async () => {
+    try {
+      const nav = navigator as Navigator & {
+        wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+      };
+      if (nav.wakeLock) {
+        wakeLockRef.current = await nav.wakeLock.request('screen');
+      }
+    } catch {
+      // Wake Lock not supported or blocked
+    }
+  }, []);
+
   const requestLandscapeFullscreen = useCallback(async () => {
+    setLaunchedFullscreen(true);
+    void acquireWakeLock();
     try {
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
         await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
       }
     } catch {
-      // ignore if unsupported
+      // iOS Safari may not support requestFullscreen
     }
     try {
       const orientation = screen.orientation as ScreenOrientation & {
@@ -134,9 +159,9 @@ export function PhoneControllerPage() {
         await orientation.lock('landscape');
       }
     } catch {
-      // ignore if unsupported
+      // Orientation lock not supported on all browsers
     }
-  }, []);
+  }, [acquireWakeLock]);
 
   const toggleFullscreen = useCallback(async () => {
     if (document.fullscreenElement) {
@@ -150,14 +175,22 @@ export function PhoneControllerPage() {
     }
   }, [requestLandscapeFullscreen]);
 
+  const resetJoystickPointer = useCallback(() => {
+    activePointerRef.current = null;
+    setBoostHeld(false);
+    setJoyVisual((prev) => (prev.active ? { ...prev, active: false, dx: 0, dy: 0 } : prev));
+    driveRef.current = { throttle: 0, turn: 0, active: false };
+  }, []);
+
   const handleConnect = useCallback(
     (codeOverride?: string) => {
-      const code = sanitizeRoomCode(codeOverride ?? roomInput);
+      const code = sanitizeRoomCode(codeOverride ?? roomInputRef.current);
       if (code.length < 4) {
         setStatusMsg('Enter 4-letter room code');
         return;
       }
 
+      resetJoystickPointer();
       clientRef.current?.disconnect();
       clientRef.current = connectPhoneController({
         roomCode: code,
@@ -166,6 +199,9 @@ export function PhoneControllerPage() {
         onStateChange: (state, msg) => {
           setConnState(state);
           if (msg) setStatusMsg(msg);
+          if (state === 'disconnected' || state === 'rejected') {
+            resetJoystickPointer();
+          }
           if (state === 'connected' && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
             try {
               navigator.vibrate(40);
@@ -176,14 +212,46 @@ export function PhoneControllerPage() {
         },
       });
     },
-    [roomInput, lockedSlot],
+    [lockedSlot, resetJoystickPointer],
   );
 
+  // Auto-connect on load + automatic recovery when phone wakes from sleep/background
   useEffect(() => {
     if (initial.current.room.length >= 4) {
       handleConnect(initial.current.room);
     }
+
+    const handleWakeOrOnline = () => {
+      resetJoystickPointer();
+      if (document.visibilityState === 'hidden') return;
+      void acquireWakeLock();
+      // If connection dropped while phone was asleep/locked, auto-reconnect immediately without reloading page!
+      if (
+        (connStateRef.current === 'disconnected' || connStateRef.current === 'idle') &&
+        sanitizeRoomCode(roomInputRef.current).length >= 4
+      ) {
+        handleConnect(roomInputRef.current);
+      }
+    };
+
+    const handleBlurOrHide = () => {
+      resetJoystickPointer();
+      if (connStateRef.current === 'connected') {
+        clientRef.current?.sendDrive(0, 0, effectiveSpeedRef.current, false);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleWakeOrOnline);
+    window.addEventListener('pageshow', handleWakeOrOnline);
+    window.addEventListener('online', handleWakeOrOnline);
+    window.addEventListener('blur', handleBlurOrHide);
+
     return () => {
+      document.removeEventListener('visibilitychange', handleWakeOrOnline);
+      window.removeEventListener('pageshow', handleWakeOrOnline);
+      window.removeEventListener('online', handleWakeOrOnline);
+      window.removeEventListener('blur', handleBlurOrHide);
+      void wakeLockRef.current?.release();
       clientRef.current?.disconnect();
       clientRef.current = null;
     };
@@ -282,6 +350,67 @@ export function PhoneControllerPage() {
 
   return (
     <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] select-none flex-col overflow-hidden bg-[#060d19] text-slate-100 touch-none">
+      {/* 1-Tap Fullscreen + Auto-Landscape Launch Gate on Phones (satisfies browser user-gesture requirement) */}
+      {!launchedFullscreen && connState !== 'rejected' && (
+        <div
+          onClick={() => {
+            void requestLandscapeFullscreen();
+            if (connState === 'idle' || connState === 'disconnected') {
+              handleConnect();
+            }
+          }}
+          className="absolute inset-0 z-40 flex cursor-pointer flex-col items-center justify-center gap-4 bg-slate-950/92 p-6 text-center backdrop-blur-md"
+        >
+          <div
+            className="flex h-16 w-16 items-center justify-center rounded-2xl border-2 shadow-xl"
+            style={{ borderColor: bodyHex, backgroundColor: `${bodyHex}22` }}
+          >
+            <Smartphone className="h-8 w-8 rotate-90 text-white" />
+          </div>
+          <h2 className="font-display text-2xl font-extrabold text-white">
+            Tap to Launch {playerLabel}
+          </h2>
+          <p className="max-w-xs font-mono text-xs text-slate-300">
+            Enters <strong className="text-white">Fullscreen Landscape</strong> and keeps your screen awake while driving.
+          </p>
+          <button
+            type="button"
+            style={{ backgroundColor: bodyHex }}
+            className="inline-flex items-center gap-2 rounded-2xl px-6 py-3 font-display text-sm font-extrabold text-white shadow-xl"
+          >
+            <Maximize2 className="h-4 w-4" />
+            Enter Fullscreen Landscape
+          </button>
+        </div>
+      )}
+
+      {/* Clear Disconnected Overlay — Reconnect Without Reloading Page */}
+      {connState === 'disconnected' && (
+        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3.5 bg-slate-950/92 p-6 text-center backdrop-blur-md">
+          <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-400/50 bg-amber-500/15 text-amber-300">
+            <WifiOff className="h-7 w-7" />
+          </div>
+          <h2 className="font-display text-xl font-extrabold text-white sm:text-2xl">
+            You Are Disconnected
+          </h2>
+          <p className="max-w-sm font-mono text-xs text-amber-200">
+            You are not connected to the game anymore. Tap below to connect again — no need to reload the page!
+          </p>
+          <p className="max-w-sm font-mono text-[10px] text-slate-400">{statusMsg}</p>
+          <button
+            type="button"
+            onClick={() => {
+              void requestLandscapeFullscreen();
+              handleConnect();
+            }}
+            className="mt-1 inline-flex cursor-pointer items-center gap-2 rounded-2xl bg-emerald-500 px-6 py-3 font-display text-sm font-extrabold text-slate-950 shadow-xl hover:bg-emerald-400 active:scale-95"
+          >
+            <RefreshCw className="h-4 w-4" />
+            Connect Again
+          </button>
+        </div>
+      )}
+
       {/* Strict 1-Device-Per-Slot Rejection Overlay */}
       {connState === 'rejected' && (
         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-slate-950/95 p-6 text-center">
