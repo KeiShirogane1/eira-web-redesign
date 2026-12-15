@@ -240,7 +240,7 @@ export function StraightScrollLanding({
 
             <dl
               style={{ borderColor: hairline }}
-              className="mt-8 grid grid-cols-1 gap-5 border-t pt-6 text-left sm:grid-cols-3"
+              className="mt-8 grid grid-cols-1 gap-5 border-t pt-6 text-center sm:grid-cols-3 sm:text-left"
             >
               {MISSION_HIGHLIGHTS.map((item) => (
                 <div key={item.label}>
@@ -258,24 +258,28 @@ export function StraightScrollLanding({
             </dl>
           </ScrollReveal>
 
-          {/* Right: Layered Editorial Photo Pair (no awkward dead center gap) */}
-          <ScrollReveal delay={0.1} y={22} className="mx-auto w-full max-w-lg lg:col-span-5 lg:max-w-none">
-            <div className="relative">
+          {/* Right: Clean Non-Overlapping Editorial Photo Stack (responsive mobile / tablet / desktop) */}
+          <ScrollReveal
+            delay={0.1}
+            y={22}
+            className="mx-auto w-full max-w-2xl lg:col-span-5 lg:max-w-none"
+          >
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4 lg:grid-cols-1">
               <figure
                 style={{ borderColor: hairline, backgroundColor: cardBg }}
                 className="overflow-hidden rounded-2xl border shadow-[var(--sc-e2)]"
               >
-                <div className="relative aspect-[4/3] overflow-hidden">
+                <div className="relative aspect-[16/10] w-full overflow-hidden">
                   <SafeImage
                     src="https://eira.erovoutika.ph/hero/erovoutika-booth.jpg"
                     alt="Erovoutika robotics hardware lab and exhibition bench"
-                    className="h-full w-full object-cover transition-transform duration-500 hover:scale-[1.03]"
+                    className="h-full w-full object-cover object-center transition-transform duration-500 hover:scale-[1.03]"
                   />
                   <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/70 via-black/30 to-transparent"
+                    className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/75 via-black/30 to-transparent"
                   />
-                  <figcaption className="absolute inset-x-4 top-3 flex items-center justify-between gap-2 text-xs font-medium text-white/95">
+                  <figcaption className="absolute inset-x-3.5 top-2.5 flex items-center justify-between gap-2 text-xs font-medium text-white/95 sm:inset-x-4 sm:top-3">
                     <span>Erovoutika Hardware Labs</span>
                     <span className="font-mono text-[10px] text-white/80">Makati &amp; Nationwide</span>
                   </figcaption>
@@ -283,21 +287,22 @@ export function StraightScrollLanding({
               </figure>
 
               <figure
-                style={{ borderColor: hairline }}
-                className="relative z-10 -mt-10 ml-auto w-[66%] overflow-hidden rounded-xl border bg-[var(--sc-surface)] shadow-[var(--sc-e3)] ring-4 ring-[var(--sc-canvas)] sm:-mt-14 sm:w-[62%]"
+                style={{ borderColor: hairline, backgroundColor: cardBg }}
+                className="overflow-hidden rounded-2xl border shadow-[var(--sc-e2)]"
               >
-                <div className="relative aspect-[16/10] overflow-hidden">
+                <div className="relative aspect-[16/10] w-full overflow-hidden">
                   <SafeImage
                     src="https://eira.erovoutika.ph/hero/robotics-humanoid.jpg"
                     alt="Autonomous humanoid robotics systems at Erovoutika"
-                    className="h-full w-full object-cover transition-transform duration-500 hover:scale-[1.03]"
+                    className="h-full w-full object-cover object-center transition-transform duration-500 hover:scale-[1.03]"
                   />
                   <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/75 to-transparent"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/80 via-black/30 to-transparent"
                   />
-                  <figcaption className="absolute inset-x-3 bottom-2 text-[11px] font-medium text-white/95">
-                    Autonomous Humanoid Systems
+                  <figcaption className="absolute inset-x-3.5 bottom-2.5 flex items-center justify-between gap-2 text-xs font-medium text-white/95 sm:inset-x-4 sm:bottom-3">
+                    <span>Autonomous Humanoid Systems</span>
+                    <span className="font-mono text-[10px] text-white/75">AI &amp; Vision</span>
                   </figcaption>
                 </div>
               </figure>
