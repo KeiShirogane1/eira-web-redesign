@@ -67,6 +67,7 @@ function getInitialStage(): AppStage {
   if (
     view === 'soccer' ||
     view === 'tournament' ||
+    view === 'management' ||
     window.location.pathname.endsWith('/soccer.html')
   ) {
     return 'soccer';
