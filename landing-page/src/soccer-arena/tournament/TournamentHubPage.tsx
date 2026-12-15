@@ -45,6 +45,7 @@ import {
   buildSpectatorUrl,
   createArenaWirelessHost,
   type ArenaWirelessHost,
+  type SpectatorBracketItem,
   type SpectatorRoomDirectoryItem,
   type SpectatorStateSnapshot,
   type WirelessHostStatus,
@@ -155,12 +156,15 @@ function modeShortLabel(mode: GameMode): string {
 function buildSnapshot(
   rt: RoomRuntime,
   availableRooms?: SpectatorRoomDirectoryItem[],
+  bracketItems?: SpectatorBracketItem[],
 ): SpectatorStateSnapshot {
   const s = rt.match;
   return {
     roomCode: rt.host.roomCode,
     roomLabel: rt.label,
+    waitingForOpponent: rt.waitingForOpponent,
     availableRooms,
+    bracket: bracketItems,
     mode: s.mode,
     phase: s.phase,
     scoreHome: s.scoreHome,
@@ -588,6 +592,16 @@ export function TournamentHubPage() {
               banner,
             );
           });
+
+          // Automatically switch remote Spectators watching this finished room to the new Waiting Room after a brief celebration!
+          const nextCode = destRt.host.roomCode;
+          const nextLabel = destRt.label;
+          window.setTimeout(() => {
+            sourceRt.host.transferSpectators(nextCode, nextLabel);
+            if (spotlightRoomRef.current === roomId) {
+              setSpotlightRoomId(destRt.roomId);
+            }
+          }, 2600);
         }
       }
     },
@@ -669,11 +683,38 @@ export function TournamentHubPage() {
       return list;
     };
 
+    const buildBracketDirectory = (): SpectatorBracketItem[] =>
+      bracketRef.current.map((m) => {
+        const rt = m.roomId !== null ? roomsRef.current.get(m.roomId) : undefined;
+        return {
+          id: m.id,
+          roundIndex: m.roundIndex,
+          roundTitle: m.roundTitle,
+          label: m.label,
+          roomCode: rt ? rt.host.roomCode : null,
+          mode: m.mode,
+          targetScore: m.targetScore,
+          homeTeam: m.homeTeam,
+          awayTeam: m.awayTeam,
+          scoreHome: m.status === 'FINISHED' ? m.scoreHome : (rt?.match.scoreHome ?? m.scoreHome),
+          scoreAway: m.status === 'FINISHED' ? m.scoreAway : (rt?.match.scoreAway ?? m.scoreAway),
+          isBye: m.isBye,
+          status:
+            m.status === 'FINISHED'
+              ? 'FINISHED'
+              : rt?.match.phase === 'PLAYING'
+                ? 'LIVE'
+                : 'WAITING',
+          winner: m.winner,
+        };
+      });
+
     const stepAllRooms = (now: number, render3D: boolean) => {
       const dt = Math.min(Math.max((now - lastTime) / 1000, 0.001), 0.05);
       lastTime = now;
 
       let directoryCache: SpectatorRoomDirectoryItem[] | null = null;
+      let bracketCache: SpectatorBracketItem[] | null = null;
 
       for (const rt of roomsRef.current.values()) {
         const remoteInputs: Partial<Record<PlayerSlot, DriveInput>> = {};
@@ -722,7 +763,8 @@ export function TournamentHubPage() {
         if (rt.host.getSpectatorCount() > 0 && now - rt.lastBroadcastAt >= 36) {
           rt.lastBroadcastAt = now;
           if (!directoryCache) directoryCache = buildRoomDirectory();
-          rt.host.broadcastSpectatorFrame(buildSnapshot(rt, directoryCache));
+          if (!bracketCache) bracketCache = buildBracketDirectory();
+          rt.host.broadcastSpectatorFrame(buildSnapshot(rt, directoryCache, bracketCache));
         }
       }
 
@@ -1334,6 +1376,21 @@ export function TournamentHubPage() {
                   <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#F05A1A]/45 bg-[#26120b]/85 px-2.5 py-1 font-mono text-xs font-extrabold text-[#F05A1A] backdrop-blur-sm">
                     <span className="text-white">{spotSummary.scoreAway}</span>
                     <span>{spotSummary.teamAway}</span>
+                  </div>
+                </div>
+              )}
+
+              {/* BIG Waiting for the Next Opponents Banner (Built-in Spectator) */}
+              {spotSummary && spotSummary.waitingForOpponent && spotMatchState?.phase === 'READY' && (
+                <div className="pointer-events-none absolute inset-x-0 top-12 z-20 flex justify-center px-3">
+                  <div className="rounded-2xl border-2 border-amber-400/70 bg-slate-950/90 px-5 py-2.5 text-center shadow-2xl backdrop-blur-md">
+                    <p className="font-display text-base font-extrabold uppercase tracking-wider text-amber-300 sm:text-xl">
+                      Waiting for the Next Opponents
+                    </p>
+                    <p className="mt-0.5 font-mono text-[10px] text-slate-300">
+                      {spotSummary.teamHome !== 'TBD' ? spotSummary.teamHome : spotSummary.teamAway}{' '}
+                      is warming up · Please standby
+                    </p>
                   </div>
                 </div>
               )}

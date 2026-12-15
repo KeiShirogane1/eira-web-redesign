@@ -99,10 +99,29 @@ export interface SpectatorRoomDirectoryItem {
   phase: MatchPhase;
 }
 
+export interface SpectatorBracketItem {
+  id: string;
+  roundIndex: number;
+  roundTitle: string;
+  label: string;
+  roomCode: string | null;
+  mode: GameMode;
+  targetScore: number | null;
+  homeTeam: string;
+  awayTeam: string;
+  scoreHome: number;
+  scoreAway: number;
+  isBye: boolean;
+  status: 'WAITING' | 'POSITIONING' | 'LIVE' | 'FINISHED';
+  winner: 'home' | 'away' | null;
+}
+
 export interface SpectatorStateSnapshot {
   roomCode: string;
   roomLabel?: string;
+  waitingForOpponent?: boolean;
   availableRooms?: SpectatorRoomDirectoryItem[];
+  bracket?: SpectatorBracketItem[];
   mode: GameMode;
   phase: MatchPhase;
   scoreHome: number;
@@ -156,6 +175,12 @@ export interface HostEliminatedPacket {
   message: string;
 }
 
+export interface HostSpectatorTransferPacket {
+  kind: 'spectator_transfer';
+  targetRoomCode: string;
+  roomLabel: string;
+}
+
 export interface HostReplyPacket {
   kind: 'accepted' | 'rejected' | 'pong';
   slot?: PlayerSlot;
@@ -167,6 +192,7 @@ export type HostPacket =
   | HostSpectatorFramePacket
   | HostTransferPacket
   | HostEliminatedPacket
+  | HostSpectatorTransferPacket
   | HostReplyPacket;
 
 export interface WirelessHostStatus {
@@ -196,6 +222,7 @@ export interface ArenaWirelessHost {
     targetMode: GameMode,
     bannerText: string,
   ): void;
+  transferSpectators(targetRoomCode: string, roomLabel: string): void;
   notifyEliminated(slot: PlayerSlot, message: string): void;
   resetReadyStates(): void;
   disconnectSlot(slot: PlayerSlot): void;
@@ -305,6 +332,7 @@ function isHostPacket(data: unknown): data is HostPacket {
     obj.kind === 'spectator_frame' ||
     obj.kind === 'transfer' ||
     obj.kind === 'eliminated' ||
+    obj.kind === 'spectator_transfer' ||
     obj.kind === 'accepted' ||
     obj.kind === 'rejected' ||
     obj.kind === 'pong'
@@ -714,6 +742,23 @@ export function createArenaWirelessHost(callbacks: {
       }
       // Keep connection alive until player taps "Next Match" on their victory popup!
     },
+    transferSpectators(targetRoomCode, nextRoomLabel) {
+      if (destroyed || spectatorConns.size === 0) return;
+      const pkt: HostSpectatorTransferPacket = {
+        kind: 'spectator_transfer',
+        targetRoomCode: sanitizeRoomCode(targetRoomCode),
+        roomLabel: nextRoomLabel,
+      };
+      for (const sc of spectatorConns) {
+        if (sc.open) {
+          try {
+            sc.send(pkt);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    },
     notifyEliminated(slot, message) {
       const existing = slotConns[slot];
       if (!existing || !existing.open) return;
@@ -990,6 +1035,7 @@ export interface SpectatorClient {
 export function connectSpectatorClient(options: {
   roomCode: string;
   onFrame: (frame: SpectatorStateSnapshot) => void;
+  onTransfer?: (packet: HostSpectatorTransferPacket) => void;
   onStateChange: (
     state: 'connecting' | 'connected' | 'disconnected',
     message?: string,
@@ -1050,6 +1096,8 @@ export function connectSpectatorClient(options: {
       lastDataAt = Date.now();
       if (raw.kind === 'spectator_frame') {
         options.onFrame(raw.frame);
+      } else if (raw.kind === 'spectator_transfer') {
+        options.onTransfer?.(raw);
       }
     });
 

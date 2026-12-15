@@ -680,22 +680,34 @@ export function PhoneControllerPage() {
     });
   };
 
-  const handleProceedNextMatch = () => {
+  const handleProceedNextMatch = useCallback(() => {
+    setPendingTransfer((pkt) => {
+      if (!pkt) return null;
+      setTransferBanner(pkt.bannerText);
+      setRoomInput(pkt.targetRoomCode);
+      roomInputRef.current = pkt.targetRoomCode;
+      setSelectedSlot(pkt.targetSlot);
+      profileRef.current = { ...profileRef.current, slot: pkt.targetSlot };
+      joinedOnceRef.current = true;
+      liveFrameRef.current = null;
+      window.setTimeout(() => {
+        handleConnectRoom(pkt.targetRoomCode, true);
+      }, 40);
+      window.setTimeout(() => {
+        setTransferBanner((cur) => (cur === pkt.bannerText ? null : cur));
+      }, 5000);
+      return null;
+    });
+  }, [handleConnectRoom]);
+
+  // Auto-switch winning player to the next Waiting Room after 3.5s (or immediately when they press Next Match!)
+  useEffect(() => {
     if (!pendingTransfer) return;
-    const pkt = pendingTransfer;
-    setPendingTransfer(null);
-    setTransferBanner(pkt.bannerText);
-    setRoomInput(pkt.targetRoomCode);
-    roomInputRef.current = pkt.targetRoomCode;
-    setSelectedSlot(pkt.targetSlot);
-    profileRef.current = { ...profileRef.current, slot: pkt.targetSlot };
-    joinedOnceRef.current = true;
-    liveFrameRef.current = null;
-    handleConnectRoom(pkt.targetRoomCode, true);
-    window.setTimeout(() => {
-      setTransferBanner((cur) => (cur === pkt.bannerText ? null : cur));
-    }, 5000);
-  };
+    const t = window.setTimeout(() => {
+      handleProceedNextMatch();
+    }, 3500);
+    return () => window.clearTimeout(t);
+  }, [pendingTransfer, handleProceedNextMatch]);
 
   const handleToggleReady = useCallback(() => {
     if (connStateRef.current !== 'connected') return;
