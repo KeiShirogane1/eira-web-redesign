@@ -736,6 +736,14 @@ export function SoccerBotArena({ darkMode }: SoccerBotArenaProps) {
           profile.armColor,
           profile.playerName,
         );
+        const cleanGroup = profile.teamName?.trim().toUpperCase().slice(0, 14);
+        if (cleanGroup) {
+          const isHome =
+            matchRef.current.mode === '3v3-cpu'
+              ? profile.slot === 'p1' || profile.slot === 'p2' || profile.slot === 'p3'
+              : profile.slot === 'p1';
+          setTeamNames((prev) => (isHome ? { ...prev, home: cleanGroup } : { ...prev, away: cleanGroup }));
+        }
       },
       onDrive: (pkt) => {
         remoteSlotsRef.current[pkt.slot] = {

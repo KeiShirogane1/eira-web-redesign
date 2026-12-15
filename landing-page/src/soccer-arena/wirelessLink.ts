@@ -7,6 +7,7 @@ export type ControllerAction = 'pause' | 'camera' | 'start';
 export interface PlayerProfile {
   slot: PlayerSlot;
   playerName: string;
+  teamName?: string;
   bodyColor: RobotColor;
   armColor: RobotColor;
 }
@@ -33,6 +34,7 @@ export interface ControllerJoinPacket {
   kind: 'join';
   slot: PlayerSlot;
   playerName: string;
+  teamName?: string;
   bodyColor: RobotColor;
   armColor: RobotColor;
 }
@@ -41,6 +43,7 @@ export interface ControllerProfilePacket {
   kind: 'profile';
   slot: PlayerSlot;
   playerName: string;
+  teamName?: string;
   bodyColor: RobotColor;
   armColor: RobotColor;
 }
@@ -470,12 +473,28 @@ export function createArenaWirelessHost(callbacks: {
       }
     });
 
+    const applyTeamNameIfPresent = (slot: PlayerSlot, rawTeam?: string) => {
+      const cleaned = rawTeam?.trim().toUpperCase().slice(0, 14);
+      if (!cleaned) return;
+      const isHome =
+        currentMode === '3v3-cpu'
+          ? slot === 'p1' || slot === 'p2' || slot === 'p3'
+          : slot === 'p1';
+      if (isHome) {
+        teamNames = { ...teamNames, home: cleaned };
+      } else {
+        teamNames = { ...teamNames, away: cleaned };
+      }
+    };
+
     const claimSlot = (pkt: ControllerJoinPacket): boolean => {
       const requested = pkt.slot;
       if (lockedSlot === requested) {
+        applyTeamNameIfPresent(requested, pkt.teamName);
         profiles[requested] = {
           slot: requested,
           playerName: pkt.playerName.trim().slice(0, 12),
+          teamName: pkt.teamName?.trim().toUpperCase().slice(0, 14),
           bodyColor: pkt.bodyColor,
           armColor: pkt.armColor,
         };
@@ -523,9 +542,11 @@ export function createArenaWirelessHost(callbacks: {
       slotConns[requested] = conn;
       slotReady[requested] = false;
       slotLastSeen[requested] = Date.now();
+      applyTeamNameIfPresent(requested, pkt.teamName);
       profiles[requested] = {
         slot: requested,
         playerName: pkt.playerName.trim().slice(0, 12),
+        teamName: pkt.teamName?.trim().toUpperCase().slice(0, 14),
         bodyColor: pkt.bodyColor,
         armColor: pkt.armColor,
       };
@@ -581,9 +602,11 @@ export function createArenaWirelessHost(callbacks: {
       slotLastSeen[lockedSlot] = Date.now();
 
       if (raw.kind === 'profile') {
+        applyTeamNameIfPresent(lockedSlot, raw.teamName);
         profiles[lockedSlot] = {
           slot: lockedSlot,
           playerName: raw.playerName.trim().slice(0, 12),
+          teamName: raw.teamName?.trim().toUpperCase().slice(0, 14),
           bodyColor: raw.bodyColor,
           armColor: raw.armColor,
         };
@@ -875,6 +898,7 @@ export function connectPhoneController(options: {
           kind: 'join',
           slot: profile.slot,
           playerName: profile.playerName,
+          teamName: profile.teamName,
           bodyColor: profile.bodyColor,
           armColor: profile.armColor,
         } satisfies ControllerJoinPacket);
@@ -886,6 +910,7 @@ export function connectPhoneController(options: {
           kind: 'profile',
           slot: profile.slot,
           playerName: profile.playerName,
+          teamName: profile.teamName,
           bodyColor: profile.bodyColor,
           armColor: profile.armColor,
         } satisfies ControllerProfilePacket);

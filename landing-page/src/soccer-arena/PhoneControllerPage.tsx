@@ -88,6 +88,7 @@ export function PhoneControllerPage() {
   // Player selection & customization on the phone
   const [selectedSlot, setSelectedSlot] = useState<PlayerSlot>('p1');
   const [playerName, setPlayerName] = useState<string>('');
+  const [groupName, setGroupName] = useState<string>('');
   const [bodyColor, setBodyColor] = useState<RobotColor>('#F05A1A');
   const [armColor, setArmColor] = useState<RobotColor>('#F05A1A');
   const [activeWheel, setActiveWheel] = useState<'body' | 'arm' | null>(null);
@@ -141,13 +142,26 @@ export function PhoneControllerPage() {
   controlStyleRef.current = controlStyle;
   const activeModeRef = useRef<GameMode>(initial.current.mode);
 
-  const profileRef = useRef({
+  const profileRef = useRef<{
+    slot: PlayerSlot;
+    playerName: string;
+    teamName?: string;
+    bodyColor: RobotColor;
+    armColor: RobotColor;
+  }>({
     slot: selectedSlot,
     playerName,
+    teamName: groupName || undefined,
     bodyColor,
     armColor,
   });
-  profileRef.current = { slot: selectedSlot, playerName, bodyColor, armColor };
+  profileRef.current = {
+    slot: selectedSlot,
+    playerName,
+    teamName: groupName.trim().toUpperCase().slice(0, 14) || undefined,
+    bodyColor,
+    armColor,
+  };
 
   const clientRef = useRef<PhoneControllerClient | null>(null);
   const leftPadRef = useRef<HTMLDivElement>(null);
@@ -502,16 +516,23 @@ export function PhoneControllerPage() {
     clientRef.current?.joinSlot({
       slot: selectedSlot,
       playerName: playerName.trim().slice(0, 12),
+      teamName: groupName.trim().toUpperCase().slice(0, 14) || undefined,
       bodyColor: bodyHex,
       armColor: armHex,
     });
   };
 
-  const syncProfileLive = (nextName: string, nextBody: RobotColor, nextArm: RobotColor) => {
+  const syncProfileLive = (
+    nextName: string,
+    nextBody: RobotColor,
+    nextArm: RobotColor,
+    nextGroup = groupName,
+  ) => {
     if (connState !== 'connected') return;
     clientRef.current?.updateProfile({
       slot: selectedSlot,
       playerName: nextName.trim().slice(0, 12),
+      teamName: nextGroup.trim().toUpperCase().slice(0, 14) || undefined,
       bodyColor: resolveRobotHex(nextBody),
       armColor: resolveRobotHex(nextArm),
     });
@@ -875,20 +896,38 @@ export function PhoneControllerPage() {
                 )}
               </div>
 
-              {/* 1. Player Name Input */}
-              <div className="flex flex-col gap-1.5">
-                <label className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  <User className="h-3.5 w-3.5 text-sky-400" />
-                  Your Player Name (Shown Below Robot)
-                </label>
-                <input
-                  type="text"
-                  value={playerName}
-                  onChange={(e) => setPlayerName(e.target.value.slice(0, 12))}
-                  placeholder={`e.g. MARK (default: ${selectedSlot.toUpperCase()})`}
-                  maxLength={12}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 font-mono text-sm font-bold text-white outline-none focus:border-[#F05A1A]"
-                />
+              {/* 1. Player Name & Group / Team Name Inputs */}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="flex flex-col gap-1">
+                  <label className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    <User className="h-3.5 w-3.5 text-sky-400" />
+                    Player Name
+                  </label>
+                  <input
+                    type="text"
+                    value={playerName}
+                    onChange={(e) => setPlayerName(e.target.value.slice(0, 12))}
+                    placeholder={`e.g. MARK (${selectedSlot.toUpperCase()})`}
+                    maxLength={12}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 font-mono text-sm font-bold text-white outline-none focus:border-[#F05A1A]"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    <User className="h-3.5 w-3.5 text-emerald-400" />
+                    Group / Team Name
+                  </label>
+                  <input
+                    type="text"
+                    value={groupName}
+                    onChange={(e) => setGroupName(e.target.value.slice(0, 14))}
+                    placeholder={
+                      isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel
+                    }
+                    maxLength={14}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 font-mono text-sm font-bold uppercase text-white outline-none focus:border-emerald-400"
+                  />
+                </div>
               </div>
 
               {/* 2. Choose Team & Player Slot (P1-P3 vs P4-P6 in 3v3, strictly 1 device per slot) */}
@@ -1776,23 +1815,37 @@ export function PhoneControllerPage() {
               </button>
             </div>
 
-            {/* Live Player Name & Robot Colors */}
+            {/* Live Player Name, Group Name & Robot Colors */}
             <div className="flex flex-col gap-2 border-t border-slate-800 pt-2.5">
               <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Player Name &amp; Robot Colors (Live Sync)
+                Player Name, Group Name &amp; Colors (Live Sync)
               </span>
-              <input
-                type="text"
-                value={playerName}
-                onChange={(e) => {
-                  const next = e.target.value.slice(0, 12);
-                  setPlayerName(next);
-                  syncProfileLive(next, bodyColor, armColor);
-                }}
-                placeholder={`PLAYER ${selectedSlot.slice(1)}`}
-                maxLength={12}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold text-white outline-none focus:border-[#F05A1A]"
-              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={playerName}
+                  onChange={(e) => {
+                    const next = e.target.value.slice(0, 12);
+                    setPlayerName(next);
+                    syncProfileLive(next, bodyColor, armColor, groupName);
+                  }}
+                  placeholder={`PLAYER ${selectedSlot.slice(1)}`}
+                  maxLength={12}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold text-white outline-none focus:border-[#F05A1A]"
+                />
+                <input
+                  type="text"
+                  value={groupName}
+                  onChange={(e) => {
+                    const nextG = e.target.value.slice(0, 14);
+                    setGroupName(nextG);
+                    syncProfileLive(playerName, bodyColor, armColor, nextG);
+                  }}
+                  placeholder="GROUP NAME"
+                  maxLength={14}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold uppercase text-white outline-none focus:border-emerald-400"
+                />
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"

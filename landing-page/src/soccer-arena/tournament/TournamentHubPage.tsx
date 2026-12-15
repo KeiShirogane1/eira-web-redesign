@@ -410,6 +410,37 @@ export function TournamentHubPage() {
             profile.armColor,
             profile.playerName,
           );
+          const cleanGroup = profile.teamName?.trim().toUpperCase().slice(0, 14);
+          if (cleanGroup) {
+            const isHome =
+              rt.match.mode === '3v3-cpu'
+                ? profile.slot === 'p1' || profile.slot === 'p2' || profile.slot === 'p3'
+                : profile.slot === 'p1';
+            if (isHome) {
+              rt.teamNames = { ...rt.teamNames, home: cleanGroup };
+            } else {
+              rt.teamNames = { ...rt.teamNames, away: cleanGroup };
+            }
+            // Live-sync Group Name into Bracket & Seed Rooms so winners carry this Group Name to the next round!
+            setBracket((prev) =>
+              prev.map((bm) =>
+                bm.id === rt.matchId
+                  ? isHome
+                    ? { ...bm, homeTeam: cleanGroup }
+                    : { ...bm, awayTeam: cleanGroup }
+                  : bm,
+              ),
+            );
+            setSeedRooms((prev) =>
+              prev.map((sr) =>
+                sr.roomId === roomId
+                  ? isHome
+                    ? { ...sr, homeTeam: cleanGroup }
+                    : { ...sr, awayTeam: cleanGroup }
+                  : sr,
+              ),
+            );
+          }
         },
         onDrive: (pkt) => {
           rt.remoteSlots[pkt.slot] = {
