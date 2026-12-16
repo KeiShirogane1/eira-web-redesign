@@ -738,22 +738,40 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
       if (m) {
         if (liveMgmt && !progress?.waitingForOpponent) {
-          // Mirror Management's live match (both players' real positions, colors, names, ball & score!)
+          // 60fps smooth client-side interpolation of Management's live match (zero 20Hz stutter!)
+          const alpha = 1 - Math.exp(-22 * dt);
           m.phase = liveMgmt.phase;
           m.scoreHome = liveMgmt.scoreHome;
           m.scoreAway = liveMgmt.scoreAway;
           m.matchTimeRemaining = liveMgmt.matchTimeRemaining;
-          m.ball.x = liveMgmt.ball.x;
-          m.ball.z = liveMgmt.ball.z;
+          const bDist = Math.hypot(liveMgmt.ball.x - m.ball.x, liveMgmt.ball.z - m.ball.z);
+          if (bDist > 1.2) {
+            m.ball.x = liveMgmt.ball.x;
+            m.ball.z = liveMgmt.ball.z;
+          } else {
+            m.ball.x += (liveMgmt.ball.x - m.ball.x) * alpha;
+            m.ball.z += (liveMgmt.ball.z - m.ball.z) * alpha;
+          }
           m.ball.vx = liveMgmt.ball.vx;
           m.ball.vz = liveMgmt.ball.vz;
           liveMgmt.robots.forEach((sr, idx) => {
             const target = m.robots[idx];
             if (!target) return;
+            const wasHidden = target.hidden;
             target.hidden = false;
-            target.x = sr.x;
-            target.z = sr.z;
-            target.heading = sr.heading;
+            const rDist = Math.hypot(sr.x - target.x, sr.z - target.z);
+            if (wasHidden || rDist > 1.2) {
+              target.x = sr.x;
+              target.z = sr.z;
+              target.heading = sr.heading;
+            } else {
+              target.x += (sr.x - target.x) * alpha;
+              target.z += (sr.z - target.z) * alpha;
+              let dH = sr.heading - target.heading;
+              while (dH > Math.PI) dH -= Math.PI * 2;
+              while (dH < -Math.PI) dH += Math.PI * 2;
+              target.heading += dH * alpha;
+            }
             target.wheelAngleLeft = sr.wheelAngleLeft;
             target.wheelAngleRight = sr.wheelAngleRight;
             target.color = sr.color;
