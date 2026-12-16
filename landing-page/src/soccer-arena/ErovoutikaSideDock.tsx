@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Square, Zap } from 'lucide-react';
@@ -18,6 +19,8 @@ export interface ErovoutikaThrottleWingProps {
 export interface ErovoutikaSteerWingProps {
   rotatedLandscape?: boolean;
   boosting: boolean;
+  boostMode?: 'hold' | 'toggle';
+  invertSteer?: boolean;
   onTurnChange: (turn: number, active: boolean) => void;
   onBoostChange: (boosting: boolean) => void;
 }
@@ -28,6 +31,13 @@ const SPEED_TIERS = [
   { id: 'md', label: 'MD', level: 6 },
   { id: 'hi', label: 'HI', level: 9 },
 ] as const;
+
+const TOUCH_SURFACE_STYLE: CSSProperties = {
+  touchAction: 'none',
+  WebkitTouchCallout: 'none',
+  WebkitUserSelect: 'none',
+  userSelect: 'none',
+};
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -46,9 +56,19 @@ function activeTierIndex(speedLevel: number): number {
   return 2;
 }
 
+function findTouchById(list: TouchList, id: number): Touch | null {
+  for (let i = 0; i < list.length; i += 1) {
+    const t = list[i];
+    if (t && t.identifier === id) return t;
+  }
+  return null;
+}
+
 /**
  * Left hardware cockpit wing: 3-tier speed selector, machined vertical throttle track
  * (horizontal slider bar), and instant STOP brake button.
+ * Uses native non-passive TouchEvent listeners with independent Touch.identifier tracking
+ * so 3+ simultaneous fingers (Throttle + Steer + Boost/Speed/Stop) work reliably on iOS & Android.
  */
 export function ErovoutikaThrottleWing({
   speedLevel,
@@ -58,49 +78,35 @@ export function ErovoutikaThrottleWing({
   onStop,
 }: ErovoutikaThrottleWingProps) {
   const trackRef = useRef<HTMLDivElement>(null);
-  const activePointerIdRef = useRef<number | null>(null);
+  const stopBtnRef = useRef<HTMLButtonElement>(null);
+  const speedBtnRefs = useRef<Array<HTMLButtonElement | null>>([null, null, null]);
+
+  const activeTouchIdRef = useRef<number | null>(null);
+  const activeMousePointerIdRef = useRef<number | null>(null);
+  const lastStopTouchAtRef = useRef<number>(0);
+  const lastSpeedTouchAtRef = useRef<number>(0);
+
   const rotatedRef = useRef(rotatedLandscape);
   rotatedRef.current = rotatedLandscape;
   const onThrottleChangeRef = useRef(onThrottleChange);
   onThrottleChangeRef.current = onThrottleChange;
+  const onSpeedChangeRef = useRef(onSpeedChange);
+  onSpeedChangeRef.current = onSpeedChange;
+  const onStopRef = useRef(onStop);
+  onStopRef.current = onStop;
 
   const [dragging, setDragging] = useState(false);
   const [throttle, setThrottle] = useState(0);
 
-  const resetThrottle = useCallback(() => {
-    if (activePointerIdRef.current === null && !dragging && throttle === 0) return;
-    activePointerIdRef.current = null;
+  const releaseThrottle = useCallback(() => {
+    activeTouchIdRef.current = null;
+    activeMousePointerIdRef.current = null;
     setDragging(false);
     setThrottle(0);
     onThrottleChangeRef.current(0, false);
-  }, [dragging, throttle]);
-
-  // Safety cleanup: snap throttle to 0 on window blur, visibility hidden, or unmount
-  useEffect(() => {
-    const onBlur = () => {
-      if (activePointerIdRef.current !== null) {
-        activePointerIdRef.current = null;
-        setDragging(false);
-        setThrottle(0);
-        onThrottleChangeRef.current(0, false);
-      }
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') onBlur();
-    };
-    window.addEventListener('blur', onBlur);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      window.removeEventListener('blur', onBlur);
-      document.removeEventListener('visibilitychange', onVisibility);
-      if (activePointerIdRef.current !== null) {
-        activePointerIdRef.current = null;
-        onThrottleChangeRef.current(0, false);
-      }
-    };
   }, []);
 
-  const updateFromPointer = useCallback((clientX: number, clientY: number) => {
+  const updateFromClientCoords = useCallback((clientX: number, clientY: number) => {
     const track = trackRef.current;
     if (!track) return;
     const rect = track.getBoundingClientRect();
@@ -124,29 +130,143 @@ export function ErovoutikaThrottleWing({
     onThrottleChangeRef.current(next, true);
   }, []);
 
+  // Native non-passive multi-touch listeners for Throttle Track (independent Touch.identifier)
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+
+    const onTouchStart = (e: TouchEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (activeTouchIdRef.current !== null) return;
+      const touch = e.changedTouches[0];
+      if (!touch) return;
+      activeTouchIdRef.current = touch.identifier;
+      setDragging(true);
+      updateFromClientCoords(touch.clientX, touch.clientY);
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const id = activeTouchIdRef.current;
+      if (id === null) return;
+      const touch = findTouchById(e.touches, id) ?? findTouchById(e.changedTouches, id);
+      if (!touch) return;
+      updateFromClientCoords(touch.clientX, touch.clientY);
+    };
+
+    const onTouchEndOrCancel = (e: TouchEvent) => {
+      const id = activeTouchIdRef.current;
+      if (id === null) return;
+      const ended = Boolean(findTouchById(e.changedTouches, id)) || !findTouchById(e.touches, id);
+      if (!ended) return;
+      e.preventDefault();
+      e.stopPropagation();
+      activeTouchIdRef.current = null;
+      setDragging(false);
+      setThrottle(0);
+      onThrottleChangeRef.current(0, false);
+    };
+
+    track.addEventListener('touchstart', onTouchStart, { passive: false });
+    track.addEventListener('touchmove', onTouchMove, { passive: false });
+    track.addEventListener('touchend', onTouchEndOrCancel, { passive: false });
+    track.addEventListener('touchcancel', onTouchEndOrCancel, { passive: false });
+
+    return () => {
+      track.removeEventListener('touchstart', onTouchStart);
+      track.removeEventListener('touchmove', onTouchMove);
+      track.removeEventListener('touchend', onTouchEndOrCancel);
+      track.removeEventListener('touchcancel', onTouchEndOrCancel);
+    };
+  }, [updateFromClientCoords]);
+
+  // Native non-passive touchstart on LO/MD/HI speed pills and STOP so they fire cleanly even with 3+ fingers active
+  useEffect(() => {
+    const cleanups: Array<() => void> = [];
+
+    SPEED_TIERS.forEach((tier, idx) => {
+      const btn = speedBtnRefs.current[idx];
+      if (!btn) return;
+      const onTouchStart = (e: TouchEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        lastSpeedTouchAtRef.current = performance.now();
+        onSpeedChangeRef.current(tier.level);
+      };
+      btn.addEventListener('touchstart', onTouchStart, { passive: false });
+      cleanups.push(() => btn.removeEventListener('touchstart', onTouchStart));
+    });
+
+    const stopBtn = stopBtnRef.current;
+    if (stopBtn) {
+      const onStopTouchStart = (e: TouchEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        lastStopTouchAtRef.current = performance.now();
+        releaseThrottle();
+        onStopRef.current();
+      };
+      stopBtn.addEventListener('touchstart', onStopTouchStart, { passive: false });
+      cleanups.push(() => stopBtn.removeEventListener('touchstart', onStopTouchStart));
+    }
+
+    return () => {
+      cleanups.forEach((fn) => fn());
+    };
+  }, [releaseThrottle]);
+
+  // Safety cleanup: snap throttle to 0 on window blur, visibility hidden, or unmount
+  useEffect(() => {
+    const onBlur = () => {
+      if (activeTouchIdRef.current !== null || activeMousePointerIdRef.current !== null) {
+        releaseThrottle();
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') onBlur();
+    };
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (activeTouchIdRef.current !== null || activeMousePointerIdRef.current !== null) {
+        activeTouchIdRef.current = null;
+        activeMousePointerIdRef.current = null;
+        onThrottleChangeRef.current(0, false);
+      }
+    };
+  }, [releaseThrottle]);
+
+  // Non-touch (mouse/pen) pointer handlers — touch is handled exclusively by native non-passive TouchEvents above
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (activePointerIdRef.current !== null) return;
+    if (e.pointerType === 'touch') return;
+    if (activeMousePointerIdRef.current !== null) return;
     e.preventDefault();
     e.stopPropagation();
-    activePointerIdRef.current = e.pointerId;
+    activeMousePointerIdRef.current = e.pointerId;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // ignore synthetic pointer capture failure
     }
     setDragging(true);
-    updateFromPointer(e.clientX, e.clientY);
+    updateFromClientCoords(e.clientX, e.clientY);
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (activePointerIdRef.current !== e.pointerId) return;
+    if (e.pointerType === 'touch') return;
+    if (activeMousePointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
-    updateFromPointer(e.clientX, e.clientY);
+    updateFromClientCoords(e.clientX, e.clientY);
   };
 
   const handlePointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (activePointerIdRef.current !== e.pointerId) return;
+    if (e.pointerType === 'touch') return;
+    if (activeMousePointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
     try {
@@ -156,15 +276,16 @@ export function ErovoutikaThrottleWing({
     } catch {
       // ignore
     }
-    activePointerIdRef.current = null;
+    activeMousePointerIdRef.current = null;
     setDragging(false);
     setThrottle(0);
     onThrottleChangeRef.current(0, false);
   };
 
   const handleLostCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (activePointerIdRef.current !== e.pointerId) return;
-    activePointerIdRef.current = null;
+    if (e.pointerType === 'touch') return;
+    if (activeMousePointerIdRef.current !== e.pointerId) return;
+    activeMousePointerIdRef.current = null;
     setDragging(false);
     setThrottle(0);
     onThrottleChangeRef.current(0, false);
@@ -179,6 +300,7 @@ export function ErovoutikaThrottleWing({
   return (
     <aside
       aria-label="Erovoutika Throttle Wing"
+      style={TOUCH_SURFACE_STYLE}
       className="flex h-full w-[104px] shrink-0 select-none flex-col justify-between gap-1.5 border-r border-white/10 bg-slate-950/95 px-2 py-2 text-slate-100 shadow-[inset_-1px_0_0_rgba(255,255,255,0.06)] touch-none sm:w-[134px] sm:gap-2 sm:px-2.5 sm:py-2.5"
     >
       {/* Top Compact 3-Speed Segmented Pill */}
@@ -193,19 +315,20 @@ export function ErovoutikaThrottleWing({
             return (
               <button
                 key={tier.id}
+                ref={(el) => {
+                  speedBtnRefs.current[idx] = el;
+                }}
                 type="button"
+                style={TOUCH_SURFACE_STYLE}
                 onPointerDown={(e) => {
-                  e.preventDefault();
+                  if (e.pointerType === 'touch') return;
                   e.stopPropagation();
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (performance.now() - lastSpeedTouchAtRef.current < 450) return;
                   onSpeedChange(tier.level);
                 }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onSpeedChange(tier.level);
-                  }
-                }}
-                style={{ touchAction: 'none' }}
                 className={`cursor-pointer rounded-lg py-1 font-mono text-[9px] font-extrabold tracking-wider transition-all sm:text-[10px] ${
                   active
                     ? 'bg-[#F05A1A] text-white shadow-[0_0_10px_rgba(240,90,26,0.5)]'
@@ -233,7 +356,7 @@ export function ErovoutikaThrottleWing({
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
         onLostPointerCapture={handleLostCapture}
-        style={{ touchAction: 'none' }}
+        style={TOUCH_SURFACE_STYLE}
         className={`relative flex min-h-0 flex-1 cursor-grab flex-col items-center justify-between overflow-hidden rounded-2xl border py-2 transition-colors active:cursor-grabbing ${
           dragging
             ? 'border-[#F05A1A]/75 bg-gradient-to-b from-slate-900 via-[#0a1326] to-slate-900 shadow-[inset_0_2px_14px_rgba(0,0,0,0.9),0_0_16px_rgba(240,90,26,0.18)]'
@@ -252,10 +375,8 @@ export function ErovoutikaThrottleWing({
 
         {/* Recessed Vertical Slot + LED Graduated Ticks + Dynamic Fill Bar */}
         <div className="pointer-events-none absolute inset-y-7 left-1/2 w-5 -translate-x-1/2">
-          {/* Machined groove */}
           <div className="absolute inset-y-0 left-1/2 w-2.5 -translate-x-1/2 rounded-full border border-white/10 bg-slate-950 shadow-[inset_0_1px_5px_rgba(0,0,0,0.95)]" />
 
-          {/* Graduated LED tick marks */}
           {[-38, -25, -12, 0, 12, 25, 38].map((offset) => {
             const isCenter = offset === 0;
             return (
@@ -263,15 +384,12 @@ export function ErovoutikaThrottleWing({
                 key={offset}
                 style={{ top: `${50 + offset}%` }}
                 className={`absolute left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full ${
-                  isCenter
-                    ? 'h-[2px] w-7 bg-slate-300/65'
-                    : 'h-[1.5px] w-5 bg-slate-600/55'
+                  isCenter ? 'h-[2px] w-7 bg-slate-300/65' : 'h-[1.5px] w-5 bg-slate-600/55'
                 }`}
               />
             );
           })}
 
-          {/* Dynamic Directional Fill Bar from center */}
           {fwdActive && (
             <div
               style={{ bottom: '50%', height: `${fillPct}%` }}
@@ -286,7 +404,7 @@ export function ErovoutikaThrottleWing({
           )}
         </div>
 
-        {/* Chunky Tactile Horizontal Slider Handle (Machined Metal + Bright Orange LED Core) */}
+        {/* Chunky Tactile Horizontal Slider Handle */}
         <div
           aria-hidden="true"
           style={{
@@ -324,23 +442,21 @@ export function ErovoutikaThrottleWing({
         </div>
       </div>
 
-      {/* Bottom Compact STOP Pill — uses onPointerDown for multi-touch while steering/throttling */}
+      {/* Bottom Compact STOP Pill */}
       <button
+        ref={stopBtnRef}
         type="button"
+        style={TOUCH_SURFACE_STYLE}
         onPointerDown={(e) => {
-          e.preventDefault();
+          if (e.pointerType === 'touch') return;
           e.stopPropagation();
-          resetThrottle();
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (performance.now() - lastStopTouchAtRef.current < 450) return;
+          releaseThrottle();
           onStop();
         }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            resetThrottle();
-            onStop();
-          }
-        }}
-        style={{ touchAction: 'none' }}
         className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-red-500/45 bg-red-500/15 py-2 font-mono text-[10px] font-extrabold uppercase tracking-wider text-red-300 transition-colors hover:bg-red-500/25 active:scale-95 active:bg-red-500/35"
       >
         <Square className="h-3 w-3 fill-current" />
@@ -352,67 +468,61 @@ export function ErovoutikaThrottleWing({
 
 /**
  * Right hardware cockpit wing: directional steer telemetry header, machined horizontal
- * steering track (vertical slider bar), and blazing HOLD BOOST button.
+ * steering track (vertical slider bar), and blazing Hold/Toggle BOOST button.
+ * Uses native non-passive TouchEvent listeners with independent Touch.identifier tracking
+ * so holding Throttle (#1) + Steer (#2) + Boost (#3) works seamlessly on iOS & Android.
  */
 export function ErovoutikaSteerWing({
   rotatedLandscape = false,
   boosting,
+  boostMode = 'hold',
+  invertSteer = false,
   onTurnChange,
   onBoostChange,
 }: ErovoutikaSteerWingProps) {
   const trackRef = useRef<HTMLDivElement>(null);
-  const steerPointerIdRef = useRef<number | null>(null);
-  const boostPointerIdRef = useRef<number | null>(null);
+  const boostBtnRef = useRef<HTMLButtonElement>(null);
+
+  const steerTouchIdRef = useRef<number | null>(null);
+  const steerMousePointerIdRef = useRef<number | null>(null);
+  const boostTouchIdsRef = useRef<Set<number>>(new Set());
+  const boostMousePointerIdRef = useRef<number | null>(null);
+
   const rotatedRef = useRef(rotatedLandscape);
   rotatedRef.current = rotatedLandscape;
+  const boostingRef = useRef(boosting);
+  boostingRef.current = boosting;
+  const boostModeRef = useRef<'hold' | 'toggle'>(boostMode);
+  boostModeRef.current = boostMode;
+  const invertSteerRef = useRef(invertSteer);
+  invertSteerRef.current = invertSteer;
   const onTurnChangeRef = useRef(onTurnChange);
   onTurnChangeRef.current = onTurnChange;
   const onBoostChangeRef = useRef(onBoostChange);
   onBoostChangeRef.current = onBoostChange;
 
   const [steering, setSteering] = useState(false);
-  const [turn, setTurn] = useState(0);
+  const [visualTurn, setVisualTurn] = useState(0);
 
-  // Safety cleanup: release steer and boost cleanly on window blur, visibility hidden, or unmount
+  // If switching from 'toggle' back to 'hold' while no finger is pressing Boost, release cleanly
   useEffect(() => {
-    const releaseAll = () => {
-      if (steerPointerIdRef.current !== null) {
-        steerPointerIdRef.current = null;
-        setSteering(false);
-        setTurn(0);
-        onTurnChangeRef.current(0, false);
-      }
-      if (boostPointerIdRef.current !== null) {
-        boostPointerIdRef.current = null;
-        onBoostChangeRef.current(false);
-      }
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') releaseAll();
-    };
-    window.addEventListener('blur', releaseAll);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      window.removeEventListener('blur', releaseAll);
-      document.removeEventListener('visibilitychange', onVisibility);
-      if (steerPointerIdRef.current !== null) {
-        steerPointerIdRef.current = null;
-        onTurnChangeRef.current(0, false);
-      }
-      if (boostPointerIdRef.current !== null) {
-        boostPointerIdRef.current = null;
-        onBoostChangeRef.current(false);
-      }
-    };
-  }, []);
+    if (
+      boostMode === 'hold' &&
+      boostingRef.current &&
+      boostTouchIdsRef.current.size === 0 &&
+      boostMousePointerIdRef.current === null
+    ) {
+      onBoostChangeRef.current(false);
+    }
+  }, [boostMode]);
 
-  const updateSteerFromPointer = useCallback((clientX: number, clientY: number) => {
+  const updateSteerFromClientCoords = useCallback((clientX: number, clientY: number) => {
     const track = trackRef.current;
     if (!track) return;
     const rect = track.getBoundingClientRect();
 
     // Sign convention (matching physics.ts computeDifferentialPwm):
-    // Dragging visually LEFT => turn = +1, dragging visually RIGHT => turn = -1.
+    // Dragging visually LEFT => +1, dragging visually RIGHT => -1.
     // When stage is CSS-rotated 90deg CW: visual LEFT is rect.top, visual RIGHT is rect.bottom, visual width is rect.height.
     let raw: number;
     if (rotatedRef.current) {
@@ -425,34 +535,202 @@ export function ErovoutikaSteerWing({
       raw = (centerX - clientX) / halfSpan;
     }
 
-    const next = applyDeadzone(raw);
-    setTurn(next);
-    onTurnChangeRef.current(next, true);
+    const nextVisual = applyDeadzone(raw);
+    const nextOutput = invertSteerRef.current ? -nextVisual : nextVisual;
+    setVisualTurn(nextVisual);
+    onTurnChangeRef.current(nextOutput, true);
   }, []);
 
+  // Native non-passive multi-touch listeners for Steer Track (independent Touch.identifier)
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+
+    const onTouchStart = (e: TouchEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (steerTouchIdRef.current !== null) return;
+      const touch = e.changedTouches[0];
+      if (!touch) return;
+      steerTouchIdRef.current = touch.identifier;
+      setSteering(true);
+      updateSteerFromClientCoords(touch.clientX, touch.clientY);
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const id = steerTouchIdRef.current;
+      if (id === null) return;
+      const touch = findTouchById(e.touches, id) ?? findTouchById(e.changedTouches, id);
+      if (!touch) return;
+      updateSteerFromClientCoords(touch.clientX, touch.clientY);
+    };
+
+    const onTouchEndOrCancel = (e: TouchEvent) => {
+      const id = steerTouchIdRef.current;
+      if (id === null) return;
+      const ended = Boolean(findTouchById(e.changedTouches, id)) || !findTouchById(e.touches, id);
+      if (!ended) return;
+      e.preventDefault();
+      e.stopPropagation();
+      steerTouchIdRef.current = null;
+      setSteering(false);
+      setVisualTurn(0);
+      onTurnChangeRef.current(0, false);
+    };
+
+    track.addEventListener('touchstart', onTouchStart, { passive: false });
+    track.addEventListener('touchmove', onTouchMove, { passive: false });
+    track.addEventListener('touchend', onTouchEndOrCancel, { passive: false });
+    track.addEventListener('touchcancel', onTouchEndOrCancel, { passive: false });
+
+    return () => {
+      track.removeEventListener('touchstart', onTouchStart);
+      track.removeEventListener('touchmove', onTouchMove);
+      track.removeEventListener('touchend', onTouchEndOrCancel);
+      track.removeEventListener('touchcancel', onTouchEndOrCancel);
+    };
+  }, [updateSteerFromClientCoords]);
+
+  // Native non-passive multi-touch listeners for BOOST button (tracks Set<Touch.identifier> for true 3-finger play!)
+  useEffect(() => {
+    const btn = boostBtnRef.current;
+    if (!btn) return;
+
+    const onTouchStart = (e: TouchEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (boostModeRef.current === 'toggle') {
+        const next = !boostingRef.current;
+        boostingRef.current = next;
+        onBoostChangeRef.current(next);
+        return;
+      }
+      for (let i = 0; i < e.changedTouches.length; i += 1) {
+        const t = e.changedTouches[i];
+        if (t) boostTouchIdsRef.current.add(t.identifier);
+      }
+      if (!boostingRef.current) {
+        boostingRef.current = true;
+        onBoostChangeRef.current(true);
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    const onTouchEndOrCancel = (e: TouchEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (boostModeRef.current === 'toggle') return;
+      for (let i = 0; i < e.changedTouches.length; i += 1) {
+        const t = e.changedTouches[i];
+        if (t) boostTouchIdsRef.current.delete(t.identifier);
+      }
+      // Also prune any identifier no longer present in active touches
+      for (const id of Array.from(boostTouchIdsRef.current)) {
+        if (!findTouchById(e.touches, id)) {
+          boostTouchIdsRef.current.delete(id);
+        }
+      }
+      if (boostTouchIdsRef.current.size === 0 && boostMousePointerIdRef.current === null) {
+        if (boostingRef.current) {
+          boostingRef.current = false;
+          onBoostChangeRef.current(false);
+        }
+      }
+    };
+
+    btn.addEventListener('touchstart', onTouchStart, { passive: false });
+    btn.addEventListener('touchmove', onTouchMove, { passive: false });
+    btn.addEventListener('touchend', onTouchEndOrCancel, { passive: false });
+    btn.addEventListener('touchcancel', onTouchEndOrCancel, { passive: false });
+
+    return () => {
+      btn.removeEventListener('touchstart', onTouchStart);
+      btn.removeEventListener('touchmove', onTouchMove);
+      btn.removeEventListener('touchend', onTouchEndOrCancel);
+      btn.removeEventListener('touchcancel', onTouchEndOrCancel);
+    };
+  }, []);
+
+  // Safety cleanup: release steer and boost cleanly on window blur, visibility hidden, or unmount
+  useEffect(() => {
+    const releaseAll = () => {
+      if (steerTouchIdRef.current !== null || steerMousePointerIdRef.current !== null) {
+        steerTouchIdRef.current = null;
+        steerMousePointerIdRef.current = null;
+        setSteering(false);
+        setVisualTurn(0);
+        onTurnChangeRef.current(0, false);
+      }
+      if (
+        boostTouchIdsRef.current.size > 0 ||
+        boostMousePointerIdRef.current !== null ||
+        boostingRef.current
+      ) {
+        boostTouchIdsRef.current.clear();
+        boostMousePointerIdRef.current = null;
+        boostingRef.current = false;
+        onBoostChangeRef.current(false);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') releaseAll();
+    };
+    window.addEventListener('blur', releaseAll);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', releaseAll);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (steerTouchIdRef.current !== null || steerMousePointerIdRef.current !== null) {
+        steerTouchIdRef.current = null;
+        steerMousePointerIdRef.current = null;
+        onTurnChangeRef.current(0, false);
+      }
+      if (
+        boostTouchIdsRef.current.size > 0 ||
+        boostMousePointerIdRef.current !== null ||
+        boostingRef.current
+      ) {
+        boostTouchIdsRef.current.clear();
+        boostMousePointerIdRef.current = null;
+        boostingRef.current = false;
+        onBoostChangeRef.current(false);
+      }
+    };
+  }, []);
+
+  // Non-touch (mouse/pen) pointer handlers for Steer Track
   const handleSteerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (steerPointerIdRef.current !== null) return;
+    if (e.pointerType === 'touch') return;
+    if (steerMousePointerIdRef.current !== null) return;
     e.preventDefault();
     e.stopPropagation();
-    steerPointerIdRef.current = e.pointerId;
+    steerMousePointerIdRef.current = e.pointerId;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // ignore
     }
     setSteering(true);
-    updateSteerFromPointer(e.clientX, e.clientY);
+    updateSteerFromClientCoords(e.clientX, e.clientY);
   };
 
   const handleSteerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (steerPointerIdRef.current !== e.pointerId) return;
+    if (e.pointerType === 'touch') return;
+    if (steerMousePointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
-    updateSteerFromPointer(e.clientX, e.clientY);
+    updateSteerFromClientCoords(e.clientX, e.clientY);
   };
 
   const handleSteerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (steerPointerIdRef.current !== e.pointerId) return;
+    if (e.pointerType === 'touch') return;
+    if (steerMousePointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
     try {
@@ -462,35 +740,47 @@ export function ErovoutikaSteerWing({
     } catch {
       // ignore
     }
-    steerPointerIdRef.current = null;
+    steerMousePointerIdRef.current = null;
     setSteering(false);
-    setTurn(0);
+    setVisualTurn(0);
     onTurnChangeRef.current(0, false);
   };
 
   const handleSteerLostCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (steerPointerIdRef.current !== e.pointerId) return;
-    steerPointerIdRef.current = null;
+    if (e.pointerType === 'touch') return;
+    if (steerMousePointerIdRef.current !== e.pointerId) return;
+    steerMousePointerIdRef.current = null;
     setSteering(false);
-    setTurn(0);
+    setVisualTurn(0);
     onTurnChangeRef.current(0, false);
   };
 
+  // Non-touch (mouse/pen) pointer handlers for BOOST button
   const handleBoostDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
-    if (boostPointerIdRef.current !== null) return;
+    if (e.pointerType === 'touch') return;
     e.preventDefault();
     e.stopPropagation();
-    boostPointerIdRef.current = e.pointerId;
+    if (boostModeRef.current === 'toggle') {
+      const next = !boostingRef.current;
+      boostingRef.current = next;
+      onBoostChangeRef.current(next);
+      return;
+    }
+    if (boostMousePointerIdRef.current !== null) return;
+    boostMousePointerIdRef.current = e.pointerId;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // ignore
     }
+    boostingRef.current = true;
     onBoostChangeRef.current(true);
   };
 
   const handleBoostEnd = (e: ReactPointerEvent<HTMLButtonElement>) => {
-    if (boostPointerIdRef.current !== e.pointerId) return;
+    if (e.pointerType === 'touch') return;
+    if (boostModeRef.current === 'toggle') return;
+    if (boostMousePointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
     try {
@@ -500,25 +790,37 @@ export function ErovoutikaSteerWing({
     } catch {
       // ignore
     }
-    boostPointerIdRef.current = null;
-    onBoostChangeRef.current(false);
+    boostMousePointerIdRef.current = null;
+    if (boostTouchIdsRef.current.size === 0) {
+      boostingRef.current = false;
+      onBoostChangeRef.current(false);
+    }
   };
 
   const handleBoostLostCapture = (e: ReactPointerEvent<HTMLButtonElement>) => {
-    if (boostPointerIdRef.current !== e.pointerId) return;
-    boostPointerIdRef.current = null;
-    onBoostChangeRef.current(false);
+    if (e.pointerType === 'touch') return;
+    if (boostModeRef.current === 'toggle') return;
+    if (boostMousePointerIdRef.current !== e.pointerId) return;
+    boostMousePointerIdRef.current = null;
+    if (boostTouchIdsRef.current.size === 0) {
+      boostingRef.current = false;
+      onBoostChangeRef.current(false);
+    }
   };
 
-  const leftActive = turn > 0.05;
-  const rightActive = turn < -0.05;
-  const fillPct = Math.abs(turn) * 44;
-  // turn = +1 (LEFT) -> 16%, turn = 0 -> 50%, turn = -1 (RIGHT) -> 84%
-  const handleLeftPct = 50 - turn * 34;
+  const commandedTurn = invertSteer ? -visualTurn : visualTurn;
+  const visualLeftActive = visualTurn > 0.05;
+  const visualRightActive = visualTurn < -0.05;
+  const cmdLeftActive = commandedTurn > 0.05;
+  const cmdRightActive = commandedTurn < -0.05;
+  const fillPct = Math.abs(visualTurn) * 44;
+  // Handle stays directly under thumb: visualTurn = +1 (LEFT) -> 16%, 0 -> 50%, -1 (RIGHT) -> 84%
+  const handleLeftPct = 50 - visualTurn * 34;
 
   return (
     <aside
       aria-label="Erovoutika Steering Wing"
+      style={TOUCH_SURFACE_STYLE}
       className="flex h-full w-[104px] shrink-0 select-none flex-col justify-between gap-1.5 border-l border-white/10 bg-slate-950/95 px-2 py-2 text-slate-100 shadow-[inset_1px_0_0_rgba(255,255,255,0.06)] touch-none sm:w-[134px] sm:gap-2 sm:px-2.5 sm:py-2.5"
     >
       {/* Top Directional Telemetry Header */}
@@ -526,25 +828,25 @@ export function ErovoutikaSteerWing({
         <div className="flex w-full items-center justify-between font-mono text-[8px] font-extrabold uppercase tracking-wider sm:text-[9px]">
           <span
             className={`inline-flex items-center transition-colors ${
-              leftActive ? 'text-sky-300' : 'text-slate-400'
+              cmdLeftActive ? 'text-sky-300' : 'text-slate-400'
             }`}
           >
             <ChevronLeft className="h-3 w-3 -mr-0.5" />L
           </span>
-          <span className="text-slate-300">STEER</span>
+          <span className="text-slate-300">{invertSteer ? 'INV' : 'STEER'}</span>
           <span
             className={`inline-flex items-center transition-colors ${
-              rightActive ? 'text-[#F05A1A]' : 'text-slate-400'
+              cmdRightActive ? 'text-[#F05A1A]' : 'text-slate-400'
             }`}
           >
             R<ChevronRight className="h-3 w-3 -ml-0.5" />
           </span>
         </div>
         <span className="font-mono text-[8px] font-bold uppercase tracking-widest text-slate-400">
-          {leftActive
-            ? `LEFT ${Math.round(Math.abs(turn) * 100)}%`
-            : rightActive
-              ? `RIGHT ${Math.round(Math.abs(turn) * 100)}%`
+          {cmdLeftActive
+            ? `LEFT ${Math.round(Math.abs(commandedTurn) * 100)}%`
+            : cmdRightActive
+              ? `RIGHT ${Math.round(Math.abs(commandedTurn) * 100)}%`
               : 'CENTER'}
         </span>
       </div>
@@ -557,13 +859,13 @@ export function ErovoutikaSteerWing({
         aria-orientation="horizontal"
         aria-valuemin={-100}
         aria-valuemax={100}
-        aria-valuenow={Math.round(-turn * 100)}
+        aria-valuenow={Math.round(-commandedTurn * 100)}
         onPointerDown={handleSteerDown}
         onPointerMove={handleSteerMove}
         onPointerUp={handleSteerEnd}
         onPointerCancel={handleSteerEnd}
         onLostPointerCapture={handleSteerLostCapture}
-        style={{ touchAction: 'none' }}
+        style={TOUCH_SURFACE_STYLE}
         className={`relative flex min-h-0 flex-1 cursor-grab flex-col items-center justify-center overflow-hidden rounded-2xl border px-1.5 transition-colors active:cursor-grabbing ${
           steering
             ? 'border-sky-400/75 bg-gradient-to-r from-slate-900 via-[#0a1428] to-slate-900 shadow-[inset_0_2px_14px_rgba(0,0,0,0.9),0_0_16px_rgba(56,189,248,0.18)]'
@@ -572,16 +874,14 @@ export function ErovoutikaSteerWing({
       >
         {/* Subtle left/right directional arrows inside pad */}
         <div className="pointer-events-none absolute inset-x-2 top-2.5 flex items-center justify-between font-mono text-[8px] font-bold text-slate-500">
-          <span className={leftActive ? 'text-sky-300' : ''}>◄</span>
-          <span className={rightActive ? 'text-[#F05A1A]' : ''}>►</span>
+          <span className={visualLeftActive ? 'text-sky-300' : ''}>◄</span>
+          <span className={visualRightActive ? 'text-[#F05A1A]' : ''}>►</span>
         </div>
 
         {/* Recessed Horizontal Slot + Graduated Ticks + Dynamic Side Fill */}
         <div className="pointer-events-none relative h-16 w-full sm:h-20">
-          {/* Machined horizontal groove */}
           <div className="absolute inset-x-1.5 top-1/2 h-2.5 -translate-y-1/2 rounded-full border border-white/10 bg-slate-950 shadow-[inset_0_1px_5px_rgba(0,0,0,0.95)]" />
 
-          {/* Graduated vertical tick marks */}
           {[-34, -22, -11, 0, 11, 22, 34].map((offset) => {
             const isCenter = offset === 0;
             return (
@@ -589,29 +889,26 @@ export function ErovoutikaSteerWing({
                 key={offset}
                 style={{ left: `${50 + offset}%` }}
                 className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full ${
-                  isCenter
-                    ? 'h-8 w-[2px] bg-slate-300/65'
-                    : 'h-5 w-[1.5px] bg-slate-600/55'
+                  isCenter ? 'h-8 w-[2px] bg-slate-300/65' : 'h-5 w-[1.5px] bg-slate-600/55'
                 }`}
               />
             );
           })}
 
-          {/* Dynamic Side Fill Glow from Center */}
-          {leftActive && (
+          {visualLeftActive && (
             <div
               style={{ right: '50%', width: `${fillPct}%` }}
               className="absolute top-1/2 h-2 -translate-y-1/2 rounded-l-full bg-gradient-to-l from-sky-400 to-cyan-300 shadow-[0_0_10px_rgba(56,189,248,0.85)]"
             />
           )}
-          {rightActive && (
+          {visualRightActive && (
             <div
               style={{ left: '50%', width: `${fillPct}%` }}
               className="absolute top-1/2 h-2 -translate-y-1/2 rounded-r-full bg-gradient-to-r from-[#F05A1A] to-amber-300 shadow-[0_0_10px_rgba(240,90,26,0.85)]"
             />
           )}
 
-          {/* Chunky Tactile Vertical Slider Handle (Machined Metal + Bright Cyan/Orange LED Core) */}
+          {/* Chunky Tactile Vertical Slider Handle */}
           <div
             aria-hidden="true"
             style={{
@@ -621,7 +918,7 @@ export function ErovoutikaSteerWing({
             }}
             className={`absolute z-20 flex h-[60px] w-7 items-center justify-center gap-1 rounded-xl border bg-gradient-to-r from-slate-700 via-slate-900 to-slate-950 shadow-[0_6px_14px_rgba(0,0,0,0.85)] transition-shadow sm:h-[72px] sm:w-8 ${
               steering
-                ? rightActive
+                ? visualRightActive
                   ? 'border-[#F05A1A] shadow-[0_0_18px_rgba(240,90,26,0.55),0_6px_14px_rgba(0,0,0,0.9)]'
                   : 'border-sky-400 shadow-[0_0_18px_rgba(56,189,248,0.55),0_6px_14px_rgba(0,0,0,0.9)]'
                 : 'border-slate-500/70'
@@ -630,9 +927,9 @@ export function ErovoutikaSteerWing({
             <span className="h-7 w-[1.5px] rounded-full bg-white/25 sm:h-9" />
             <span
               className={`h-10 w-1.5 rounded-full transition-all sm:h-12 ${
-                rightActive
+                visualRightActive
                   ? 'bg-[#F05A1A] shadow-[0_0_12px_rgba(240,90,26,0.95)]'
-                  : leftActive
+                  : visualLeftActive
                     ? 'bg-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.95)]'
                     : 'bg-gradient-to-b from-sky-400 via-cyan-300 to-[#F05A1A]'
               }`}
@@ -642,14 +939,16 @@ export function ErovoutikaSteerWing({
         </div>
       </div>
 
-      {/* Bottom Prominent Hold BOOST Button with Fiery Glow */}
+      {/* Bottom Prominent Hold / Toggle BOOST Button with Fiery Glow */}
       <button
+        ref={boostBtnRef}
         type="button"
+        aria-pressed={boosting}
         onPointerDown={handleBoostDown}
         onPointerUp={handleBoostEnd}
         onPointerCancel={handleBoostEnd}
         onLostPointerCapture={handleBoostLostCapture}
-        style={{ touchAction: 'none' }}
+        style={TOUCH_SURFACE_STYLE}
         className={`relative flex w-full cursor-pointer flex-col items-center justify-center gap-0.5 overflow-hidden rounded-2xl border-2 py-2.5 font-display text-[11px] font-black uppercase tracking-wider transition-all sm:py-3 sm:text-xs ${
           boosting
             ? 'scale-[0.97] border-amber-200 bg-gradient-to-b from-amber-300 via-[#F05A1A] to-orange-700 text-slate-950 shadow-[0_0_24px_rgba(251,146,60,0.85),inset_0_1px_4px_rgba(255,255,255,0.7)]'
@@ -663,7 +962,9 @@ export function ErovoutikaSteerWing({
           />
         )}
         <Zap className={`relative z-10 h-4 w-4 ${boosting ? 'fill-slate-950' : 'fill-amber-300/30'}`} />
-        <span className="relative z-10">{boosting ? 'TURBO!' : 'BOOST'}</span>
+        <span className="relative z-10">
+          {boosting ? (boostMode === 'toggle' ? 'TURBO ON' : 'TURBO!') : 'BOOST'}
+        </span>
       </button>
     </aside>
   );

@@ -12,6 +12,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Settings,
   SlidersHorizontal,
   Smartphone,
   Unplug,
@@ -20,6 +21,7 @@ import {
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { ColorWheelPicker } from './ColorWheelPicker';
@@ -136,7 +138,10 @@ interface HudSnapshot {
 }
 
 type TouchControlStyle = 'erovoutika' | 'joystick';
+type PhoneBoostMode = 'hold' | 'toggle';
 const PRACTICE_CONTROL_STYLE_KEY = 'erovoutika-practice-control-style';
+const PHONE_BOOST_MODE_KEY = 'erovoutika-phone-boost-mode';
+const PHONE_INVERT_STEER_KEY = 'erovoutika-phone-invert-steer';
 
 function loadTouchControlStyle(): TouchControlStyle {
   try {
@@ -148,6 +153,35 @@ function loadTouchControlStyle(): TouchControlStyle {
     // ignore storage errors
   }
   return 'joystick';
+}
+
+function loadPhoneBoostMode(): PhoneBoostMode {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(PHONE_BOOST_MODE_KEY);
+      if (saved === 'hold' || saved === 'toggle') return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'hold';
+}
+
+function loadPhoneInvertSteer(): boolean {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(PHONE_INVERT_STEER_KEY) === 'true';
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return false;
+}
+
+function detectMobileViewport(w: number, h: number, coarse: boolean): boolean {
+  const minDim = Math.min(w, h);
+  const touchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0;
+  return coarse || (touchPoints > 0 && minDim < 1024) || minDim <= 500;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -172,19 +206,50 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const [fullscreen, setFullscreen] = useState(false);
   const [viewport, setViewport] = useState<{ w: number; h: number }>(() => {
     if (typeof window === 'undefined') return { w: 1280, h: 800 };
-    return { w: window.innerWidth, h: window.innerHeight };
+    const vv = window.visualViewport;
+    return {
+      w: Math.round(vv?.width ?? window.innerWidth),
+      h: Math.round(vv?.height ?? window.innerHeight),
+    };
   });
+  const [coarsePointer, setCoarsePointer] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(pointer: coarse)');
+    const onChange = () => setCoarsePointer(mq.matches);
+    onChange();
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+  const isMobileDevice = detectMobileViewport(viewport.w, viewport.h, coarsePointer);
+
   const [cameraMode, setCameraMode] = useState<CameraMode>('overhead');
   const [speedLevel, setSpeedLevel] = useState<number>(DEFAULT_SPEED_LEVEL);
-  const [showJoystick, setShowJoystick] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
-  });
+  const [showJoystick, setShowJoystick] = useState<boolean>(() => isMobileDevice);
   const [touchControlStyle, setTouchControlStyle] = useState<TouchControlStyle>(
     loadTouchControlStyle,
   );
+  const [phoneBoostMode, setPhoneBoostMode] = useState<PhoneBoostMode>(loadPhoneBoostMode);
+  const [phoneInvertSteer, setPhoneInvertSteer] = useState<boolean>(loadPhoneInvertSteer);
+  const [phoneSettingsOpen, setPhoneSettingsOpen] = useState(false);
+  const pausedByPhoneSettingsRef = useRef(false);
+
   const touchControlStyleRef = useRef<TouchControlStyle>(touchControlStyle);
   touchControlStyleRef.current = touchControlStyle;
+
+  useEffect(() => {
+    setShowJoystick(isMobileDevice);
+    if (isMobileDevice) {
+      setKbControlsOpen(false);
+    } else {
+      setPhoneSettingsOpen(false);
+    }
+  }, [isMobileDevice]);
+
   useEffect(() => {
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
@@ -194,6 +259,26 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       // ignore storage errors
     }
   }, [touchControlStyle]);
+
+  useEffect(() => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(PHONE_BOOST_MODE_KEY, phoneBoostMode);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [phoneBoostMode]);
+
+  useEffect(() => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(PHONE_INVERT_STEER_KEY, phoneInvertSteer ? 'true' : 'false');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [phoneInvertSteer]);
   const [joystickBoosting, setJoystickBoosting] = useState(false);
   const [modePicked, setModePicked] = useState(false);
   const [cpuDifficulty, setCpuDifficultyState] = useState<CpuDifficulty>(DEFAULT_CPU_DIFFICULTY);
@@ -402,7 +487,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     };
   }, []);
 
-  // Track viewport size & orientation for automatic fullscreen landscape rotation
+  // Track viewport size & orientation across iOS Safari, Android Chrome, Samsung Internet, Firefox, Brave & Edge
   useEffect(() => {
     const updateViewport = () => {
       const vv = window.visualViewport;
@@ -414,28 +499,44 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     window.addEventListener('resize', updateViewport);
     window.addEventListener('orientationchange', updateViewport);
     window.visualViewport?.addEventListener('resize', updateViewport);
+    window.visualViewport?.addEventListener('scroll', updateViewport);
     return () => {
       window.removeEventListener('resize', updateViewport);
       window.removeEventListener('orientationchange', updateViewport);
       window.visualViewport?.removeEventListener('resize', updateViewport);
+      window.visualViewport?.removeEventListener('scroll', updateViewport);
     };
   }, []);
 
-  // Keep React fullscreen state synced if user exits native browser fullscreen (Esc / Back gesture)
+  // Keep React fullscreen state synced if user exits native browser fullscreen (Esc / Back gesture / vendor prefixes)
   useEffect(() => {
     const onFsChange = () => {
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        mozFullScreenElement?: Element | null;
+        msFullscreenElement?: Element | null;
+      };
       const fsEl =
-        document.fullscreenElement ??
-        (document as Document & { webkitFullscreenElement?: Element | null })
-          .webkitFullscreenElement;
+        doc.fullscreenElement ??
+        doc.webkitFullscreenElement ??
+        doc.mozFullScreenElement ??
+        doc.msFullscreenElement;
       if (fsEl) {
         nativeFsEnteredRef.current = true;
       } else if (nativeFsEnteredRef.current) {
         nativeFsEnteredRef.current = false;
         setFullscreen(false);
         const orient = screen.orientation as { unlock?: () => void } | undefined;
+        const legacyScreen = screen as Screen & {
+          unlockOrientation?: () => boolean;
+          mozUnlockOrientation?: () => boolean;
+          msUnlockOrientation?: () => boolean;
+        };
         try {
           orient?.unlock?.();
+          legacyScreen.unlockOrientation?.();
+          legacyScreen.mozUnlockOrientation?.();
+          legacyScreen.msUnlockOrientation?.();
         } catch {
           // ignore
         }
@@ -443,23 +544,36 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     };
     document.addEventListener('fullscreenchange', onFsChange);
     document.addEventListener('webkitfullscreenchange', onFsChange);
+    document.addEventListener('mozfullscreenchange', onFsChange);
+    document.addEventListener('MSFullscreenChange', onFsChange);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
       document.removeEventListener('webkitfullscreenchange', onFsChange);
+      document.removeEventListener('mozfullscreenchange', onFsChange);
+      document.removeEventListener('MSFullscreenChange', onFsChange);
     };
   }, []);
 
-  const isPortraitMobile = viewport.h > viewport.w && viewport.w < 900;
-  const isCssRotatedLandscape = fullscreen && isPortraitMobile;
+  // Universal Always-Landscape Fullscreen: ANY portrait phone or tablet entering fullscreen rotates cleanly to landscape!
+  const isCssRotatedLandscape = fullscreen && viewport.h > viewport.w;
+  const effectiveW = isCssRotatedLandscape ? viewport.h : viewport.w;
+  const effectiveH = isCssRotatedLandscape ? viewport.w : viewport.h;
+  const isShortLandscape = effectiveH <= 480 && effectiveW > effectiveH;
 
-  // Lock body scroll and hide global navbar/chat widget in fullscreen mode
+  // Lock body scroll, prevent pull-to-refresh/overscroll bounce, and hide global navbar/chat widget in fullscreen mode
   useEffect(() => {
     if (!fullscreen) return;
     const prevOverflow = document.body.style.overflow;
+    const prevHtmlOverscroll = document.documentElement.style.overscrollBehavior;
+    const prevBodyOverscroll = document.body.style.overscrollBehavior;
     document.body.style.overflow = 'hidden';
+    document.documentElement.style.overscrollBehavior = 'none';
+    document.body.style.overscrollBehavior = 'none';
     document.body.classList.add('eira-lab-fullscreen');
     return () => {
       document.body.style.overflow = prevOverflow;
+      document.documentElement.style.overscrollBehavior = prevHtmlOverscroll;
+      document.body.style.overscrollBehavior = prevBodyOverscroll;
       document.body.classList.remove('eira-lab-fullscreen');
     };
   }, [fullscreen]);
@@ -511,6 +625,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   }, [practiceSolo, hud.mode, cameraMode]);
 
   const erovoutikaDockVisible =
+    isMobileDevice &&
     showJoystick &&
     touchControlStyle === 'erovoutika' &&
     hud.mode !== '2p-1v1' &&
@@ -518,6 +633,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     hud.phase !== 'MODE_SELECT' &&
     hud.phase !== 'PAUSED' &&
     hud.phase !== 'GAME_OVER';
+  const isCompactHud = fullscreen || isShortLandscape || effectiveW < 900 || erovoutikaDockVisible;
 
   // Resize when toggling fullscreen, rotating into landscape, or toggling Erovoutika side dock wings
   useEffect(() => {
@@ -535,63 +651,135 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
   const enterFullscreen = useCallback(async () => {
     setFullscreen(true);
-    const isTouchOrNarrow =
-      window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
-
-    if (isTouchOrNarrow) {
+    if (isMobileDevice) {
       setShowJoystick(true);
     }
 
-    // Request true browser fullscreen on <html> (hides browser search/address bar on desktop & Android)
+    // Request true browser fullscreen on <html> with full cross-browser vendor fallbacks (Chrome, Safari, Firefox, Edge, Samsung)
     const rootEl = document.documentElement as HTMLElement & {
       webkitRequestFullscreen?: () => Promise<void> | void;
+      mozRequestFullScreen?: () => Promise<void> | void;
+      msRequestFullscreen?: () => Promise<void> | void;
+    };
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      mozFullScreenElement?: Element | null;
+      msFullscreenElement?: Element | null;
     };
     const fsEl =
-      document.fullscreenElement ??
-      (document as Document & { webkitFullscreenElement?: Element | null })
-        .webkitFullscreenElement;
+      doc.fullscreenElement ??
+      doc.webkitFullscreenElement ??
+      doc.mozFullScreenElement ??
+      doc.msFullscreenElement;
 
     if (!fsEl) {
-      try {
-        if (rootEl.requestFullscreen) {
+      let entered = false;
+      if (rootEl.requestFullscreen) {
+        try {
           await rootEl.requestFullscreen({ navigationUI: 'hide' });
-          nativeFsEnteredRef.current = true;
-        } else if (rootEl.webkitRequestFullscreen) {
-          await rootEl.webkitRequestFullscreen();
-          nativeFsEnteredRef.current = true;
+          entered = true;
+        } catch {
+          try {
+            await rootEl.requestFullscreen();
+            entered = true;
+          } catch {
+            // fall through to vendor prefixes
+          }
         }
-      } catch {
-        // Fallback: CSS fullscreen overlay (e.g. iOS Safari where Fullscreen API is unavailable)
+      }
+      if (!entered && rootEl.webkitRequestFullscreen) {
+        try {
+          await rootEl.webkitRequestFullscreen();
+          entered = true;
+        } catch {
+          // ignore
+        }
+      }
+      if (!entered && rootEl.mozRequestFullScreen) {
+        try {
+          await rootEl.mozRequestFullScreen();
+          entered = true;
+        } catch {
+          // ignore
+        }
+      }
+      if (!entered && rootEl.msRequestFullscreen) {
+        try {
+          await rootEl.msRequestFullscreen();
+          entered = true;
+        } catch {
+          // ignore
+        }
+      }
+      if (entered) {
+        nativeFsEnteredRef.current = true;
       }
     }
 
-    // Separately lock to landscape on mobile/touch devices when supported
-    if (isTouchOrNarrow) {
-      try {
-        const orient = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
-        if (orient?.lock) {
+    // Lock to landscape across mobile browsers (falls back cleanly to isCssRotatedLandscape on iOS Safari!)
+    if (isMobileDevice) {
+      const orient = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
+      const legacyScreen = screen as Screen & {
+        lockOrientation?: (mode: string) => boolean;
+        mozLockOrientation?: (mode: string) => boolean;
+        msLockOrientation?: (mode: string) => boolean;
+      };
+      let locked = false;
+      if (orient?.lock) {
+        try {
           await orient.lock('landscape');
+          locked = true;
+        } catch {
+          try {
+            await orient.lock('landscape-primary');
+            locked = true;
+          } catch {
+            // ignore
+          }
         }
-      } catch {
-        // isCssRotatedLandscape automatically rotates stageRef 90deg into landscape
+      }
+      if (!locked) {
+        try {
+          legacyScreen.lockOrientation?.('landscape') ||
+            legacyScreen.mozLockOrientation?.('landscape') ||
+            legacyScreen.msLockOrientation?.('landscape');
+        } catch {
+          // isCssRotatedLandscape automatically rotates stageRef 90deg into landscape
+        }
       }
     }
-  }, []);
+  }, [isMobileDevice]);
 
   const exitFullscreen = useCallback(async () => {
     setFullscreen(false);
     nativeFsEnteredRef.current = false;
     try {
       const orient = screen.orientation as { unlock?: () => void } | undefined;
+      const legacyScreen = screen as Screen & {
+        unlockOrientation?: () => boolean;
+        mozUnlockOrientation?: () => boolean;
+        msUnlockOrientation?: () => boolean;
+      };
       orient?.unlock?.();
+      legacyScreen.unlockOrientation?.();
+      legacyScreen.mozUnlockOrientation?.();
+      legacyScreen.msUnlockOrientation?.();
       const doc = document as Document & {
         webkitFullscreenElement?: Element | null;
+        mozFullScreenElement?: Element | null;
+        msFullscreenElement?: Element | null;
         webkitExitFullscreen?: () => Promise<void> | void;
+        mozCancelFullScreen?: () => Promise<void> | void;
+        msExitFullscreen?: () => Promise<void> | void;
       };
       if (doc.fullscreenElement && doc.exitFullscreen) {
         await doc.exitFullscreen();
       } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
         await doc.webkitExitFullscreen();
+      } else if (doc.mozFullScreenElement && doc.mozCancelFullScreen) {
+        await doc.mozCancelFullScreen();
+      } else if (doc.msFullscreenElement && doc.msExitFullscreen) {
+        await doc.msExitFullscreen();
       }
     } catch {
       // ignore
@@ -993,9 +1181,35 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     setCpuDifficulty(matchRef.current, nextDiff);
   }, []);
 
+  const handleOpenPhoneSettings = useCallback(() => {
+    const s = matchRef.current;
+    if (s.phase === 'PLAYING' || s.phase === 'COUNTDOWN') {
+      s.phase = 'PAUSED';
+      pausedByPhoneSettingsRef.current = true;
+      syncHudFromState();
+    } else {
+      pausedByPhoneSettingsRef.current = false;
+    }
+    clearTouchDriveInputs();
+    setPhoneSettingsOpen(true);
+  }, [clearTouchDriveInputs, syncHudFromState]);
+
+  const handleClosePhoneSettings = useCallback(() => {
+    setPhoneSettingsOpen(false);
+    if (pausedByPhoneSettingsRef.current) {
+      pausedByPhoneSettingsRef.current = false;
+      const s = matchRef.current;
+      if (s.phase === 'PAUSED') {
+        s.phase = s.countdownTimer > 0 ? 'COUNTDOWN' : 'PLAYING';
+        syncHudFromState();
+      }
+    }
+  }, [syncHudFromState]);
+
   const handleStartGameFromHub = useCallback(() => {
     setActiveColorWheel(null);
     setPhoneModalOpen(false);
+    setPhoneSettingsOpen(false);
     setBoardMinimized(false);
     setTargetScore(matchRef.current, targetScoreState);
     setCpuDifficulty(matchRef.current, cpuDifficulty);
@@ -1015,9 +1229,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     phoneHostRef.current?.resetReadyStates();
     syncHudFromState();
 
-    const isTouchOrNarrow =
-      window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
-    if (isTouchOrNarrow) {
+    if (isMobileDevice) {
       setShowJoystick(true);
       setCameraMode('overhead');
       sceneRef.current?.setCameraMode('overhead');
@@ -1025,7 +1237,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         void enterFullscreen();
       }
     }
-  }, [cpuDifficulty, fullscreen, enterFullscreen, phoneHostStatus, syncHudFromState, targetScoreState]);
+  }, [cpuDifficulty, fullscreen, enterFullscreen, isMobileDevice, phoneHostStatus, syncHudFromState, targetScoreState]);
 
   // Keep connected phones synced with live matchPhase, mode, and teamNames
   useEffect(() => {
@@ -1447,9 +1659,6 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     hud.phase === 'COUNTDOWN' ||
     hud.phase === 'GOAL_CELEBRATION';
 
-  const isShortLandscape = viewport.h <= 480 && viewport.w > viewport.h;
-  const isCompactHud = fullscreen || isShortLandscape || viewport.w < 900 || erovoutikaDockVisible;
-
   return (
     <div ref={hostRef} className="mx-auto w-full max-w-6xl">
       {/* Section Header (hidden in standalone Practice Match so mobile phones get maximum arena height!) */}
@@ -1466,10 +1675,23 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               style={{ color: inkSecondary }}
               className="mt-2 max-w-2xl text-sm leading-relaxed sm:text-base"
             >
-              Drive the Erobot V1.5 SoccerBot on our 3D indoor pitch using{' '}
-              <span className="font-mono text-xs font-semibold text-[#F05A1A]">WASD</span> / Arrow
-              keys or the touch joystick. Trap the ball in the front scoop, outmaneuver the CPU bot,
-              and score.
+              {isMobileDevice ? (
+                <>
+                  Drive the Erobot V1.5 SoccerBot on our 3D indoor pitch using the{' '}
+                  <span className="font-mono text-xs font-semibold text-[#F05A1A]">
+                    Erovoutika Pad
+                  </span>{' '}
+                  or 360° touch joystick. Trap the ball in the front scoop, outmaneuver the CPU bot,
+                  and score.
+                </>
+              ) : (
+                <>
+                  Drive the Erobot V1.5 SoccerBot on our 3D indoor pitch using{' '}
+                  <span className="font-mono text-xs font-semibold text-[#F05A1A]">WASD</span> /
+                  Arrow keys and Shift Boost. Trap the ball in the front scoop, outmaneuver the CPU
+                  bot, and score.
+                </>
+              )}
             </p>
           </div>
 
@@ -1524,8 +1746,20 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 left: '50%',
                 transform: 'translate(-50%, -50%) rotate(90deg)',
                 transformOrigin: 'center center',
+                paddingTop: 'env(safe-area-inset-right, 0px)',
+                paddingRight: 'env(safe-area-inset-bottom, 0px)',
+                paddingBottom: 'env(safe-area-inset-left, 0px)',
+                paddingLeft: 'env(safe-area-inset-top, 0px)',
               }
-            : { borderColor: arenaFocused ? '#F05A1A' : hairline }
+            : fullscreen
+              ? {
+                  borderColor: arenaFocused ? '#F05A1A' : hairline,
+                  paddingTop: 'env(safe-area-inset-top, 0px)',
+                  paddingRight: 'env(safe-area-inset-right, 0px)',
+                  paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+                  paddingLeft: 'env(safe-area-inset-left, 0px)',
+                }
+              : { borderColor: arenaFocused ? '#F05A1A' : hairline }
         }
         className={
           fullscreen
@@ -1537,10 +1771,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               }`
         }
       >
-        {/* Top HUD Bar — zero-overflow single row on landscape/fullscreen, tidy 2 rows on portrait mobile */}
+        {/* Top HUD Bar — zero-overflow single row on landscape/fullscreen (matches iOS rotated & Android native 1:1!) */}
         <div
           className={`z-20 flex gap-1.5 border-b px-2 py-1 sm:px-3 sm:py-1.5 ${
-            fullscreen
+            fullscreen || isShortLandscape
               ? 'flex-row items-center justify-between'
               : 'flex-col sm:flex-row sm:items-center sm:justify-between'
           } ${
@@ -1659,14 +1893,15 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 e.stopPropagation();
                 setCameraMode((m) => (m === 'overhead' ? 'chase' : 'overhead'));
               }}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-2 py-1 font-mono text-[10px] transition-colors hover:bg-current/10 sm:text-[11px]"
+              title={cameraMode === 'overhead' ? 'Switch to Chase POV' : 'Switch to Overhead Camera'}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-1.5 py-1 font-mono text-[10px] transition-colors hover:bg-current/10 sm:px-2 sm:text-[11px]"
             >
               <Camera className="h-3.5 w-3.5" />
-              <span>{cameraMode === 'overhead' ? 'Overhead' : 'Chase'}</span>
+              {effectiveW >= 520 && <span>{cameraMode === 'overhead' ? 'Overhead' : 'Chase'}</span>}
             </button>
 
-            {/* Connect Phone Controller (Desktop Web: hidden in Solo Practice Match) */}
-            {!practiceSolo && (
+            {/* Connect Phone Controller (PC Desktop only: hidden in Solo Practice Match & on Phones) */}
+            {!isMobileDevice && !practiceSolo && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -1674,7 +1909,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   handleOpenPhoneHub();
                 }}
                 title="Connect Phone Controllers via QR Code (1 device per player)"
-                className={`hidden cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors lg:inline-flex ${
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors ${
                   phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean)
                     ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
                     : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
@@ -1689,26 +1924,28 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               </button>
             )}
 
-            {/* Desktop Keyboard Controls button — hidden on mobile/landscape phones */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setKbControlsOpen(true);
-              }}
-              title="PC / Laptop Keyboard Controls & Settings"
-              className={`hidden cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors lg:inline-flex ${
-                kbControlsOpen
-                  ? 'border-sky-400/60 bg-sky-500/20 text-sky-300'
-                  : 'border-current/15 opacity-85 hover:bg-current/10 hover:opacity-100'
-              }`}
-            >
-              <Keyboard className="h-3.5 w-3.5" />
-              <span>Controls</span>
-            </button>
+            {/* PC-Only Controls Button (NEVER rendered on Phone!) */}
+            {!isMobileDevice && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setKbControlsOpen(true);
+                }}
+                title="PC / Laptop Keyboard Controls & Settings"
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors ${
+                  kbControlsOpen
+                    ? 'border-sky-400/60 bg-sky-500/20 text-sky-300'
+                    : 'border-current/15 opacity-85 hover:bg-current/10 hover:opacity-100'
+                }`}
+              >
+                <Keyboard className="h-3.5 w-3.5" />
+                <span>PC Controls</span>
+              </button>
+            )}
 
-            {/* Single clean Touch Control Toggle / Switcher (no duplicate Joystick buttons!) */}
-            {showJoystick && hud.mode !== '2p-1v1' ? (
+            {/* Phone-Only Control Switcher & Settings (NEVER rendered on PC!) */}
+            {isMobileDevice && hud.mode !== '2p-1v1' && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -1725,46 +1962,34 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 {touchControlStyle === 'erovoutika' ? (
                   <>
                     <SlidersHorizontal className="h-3.5 w-3.5" />
-                    <span>Erovoutika</span>
+                    <span>{effectiveW < 420 ? 'Pad' : 'Erovoutika'}</span>
                   </>
                 ) : (
                   <>
                     <Gamepad2 className="h-3.5 w-3.5" />
-                    <span>Joystick</span>
+                    <span>{effectiveW < 420 ? 'Stick' : 'Joystick'}</span>
                   </>
                 )}
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setShowJoystick((v) => !v);
-                }}
-                title="Toggle on-screen touch controls"
-                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] transition-colors sm:text-[11px] ${
-                  showJoystick
-                    ? 'border-[#F05A1A]/50 bg-[#F05A1A]/15 text-[#F05A1A]'
-                    : 'border-current/15 opacity-75 hover:opacity-100'
-                }`}
-              >
-                <Gamepad2 className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Joystick</span>
-              </button>
             )}
 
-            {/* Desktop-only toggle to hide touch controls when active */}
-            {showJoystick && hud.mode !== '2p-1v1' && (
+            {isMobileDevice && (
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setShowJoystick(false);
+                  handleOpenPhoneSettings();
                 }}
-                title="Hide on-screen touch controls (Desktop)"
-                className="hidden cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-1.5 py-1 font-mono text-[10px] opacity-75 hover:bg-current/10 hover:opacity-100 lg:inline-flex"
+                title="Phone Touch Controls & Settings"
+                aria-label="Phone Touch Controls & Settings"
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] font-bold transition-colors sm:px-2 sm:text-[11px] ${
+                  phoneSettingsOpen
+                    ? 'border-sky-400/60 bg-sky-500/20 text-sky-300'
+                    : 'border-current/15 opacity-90 hover:bg-current/10 hover:opacity-100'
+                }`}
               >
-                <X className="h-3 w-3" />
+                <Settings className="h-3.5 w-3.5" />
+                {effectiveW >= 520 && <span>Settings</span>}
               </button>
             )}
 
@@ -1967,7 +2192,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 hud.mode === '2p-1v1' ? 'bottom-3 left-1/2 -translate-x-1/2' : 'right-3 top-3'
               }`}
             >
-              Drag or Q/E to rotate POV · Dbl-click/R to center
+              {isMobileDevice
+                ? 'Drag to rotate POV · Double-tap to center'
+                : 'Drag or Q/E to rotate POV · Dbl-click/R to center'}
             </div>
           )}
 
@@ -1996,10 +2223,12 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                           : '1v1 VS CPU · READY'}
                   </p>
 
-                  {/* On short landscape phones, place CPU Difficulty & Controls side-by-side so everything fits with ZERO scroll! */}
+                  {/* On short landscape phones, place CPU Difficulty & Phone Controls side-by-side so everything fits with ZERO scroll! */}
                   <div
                     className={`w-full ${
-                      isShortLandscape && (hud.mode === '1v1-cpu' || hud.mode === '3v3-cpu')
+                      isShortLandscape &&
+                      isMobileDevice &&
+                      (hud.mode === '1v1-cpu' || hud.mode === '3v3-cpu')
                         ? 'grid grid-cols-2 items-start gap-3'
                         : 'flex flex-col items-center gap-2.5'
                     }`}
@@ -2057,11 +2286,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     </div>
                   )}
 
-                  {/* Touch Control Style Picker (1vCPU & 3v3: Erovoutika Pad vs Joystick) */}
-                  {hud.mode !== '2p-1v1' && (
+                  {/* Phone-Only Control Style Picker (NEVER rendered on PC!) */}
+                  {isMobileDevice && hud.mode !== '2p-1v1' && (
                     <div className="flex w-full flex-col items-center gap-1">
                       <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
-                        Controls
+                        Phone Controls
                       </span>
                       <div className="grid w-full max-w-[320px] grid-cols-2 gap-1.5">
                         <button
@@ -2228,30 +2457,58 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                         ? `Start Game (First to ${targetScoreState})`
                         : 'Start Deathmatch (3:00)'}
                     </button>
-                    {!practiceSolo && (
+                    {!isMobileDevice && !practiceSolo && (
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleOpenPhoneHub();
                         }}
-                        className="hidden cursor-pointer items-center gap-2 rounded-full border border-[#F05A1A]/60 bg-[#F05A1A]/15 px-5 py-3 font-mono text-xs font-bold text-[#F05A1A] shadow-lg hover:bg-[#F05A1A]/25 lg:inline-flex"
+                        className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#F05A1A]/60 bg-[#F05A1A]/15 px-5 py-2.5 font-mono text-xs font-bold text-[#F05A1A] shadow-lg hover:bg-[#F05A1A]/25"
                       >
                         <Smartphone className="h-4 w-4" />
                         Connect Controller
                       </button>
                     )}
+                    {!isMobileDevice && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setKbControlsOpen(true);
+                        }}
+                        className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-sky-400/50 bg-sky-500/15 px-4 py-2.5 font-mono text-xs font-bold text-sky-300 shadow-lg hover:bg-sky-500/25"
+                      >
+                        <Keyboard className="h-4 w-4" />
+                        PC Controls &amp; Settings
+                      </button>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleOpenModeSelect();
-                    }}
-                    className="cursor-pointer font-mono text-[11px] text-slate-400 underline-offset-4 hover:text-white hover:underline"
-                  >
-                    Change Mode
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    {isMobileDevice && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenPhoneSettings();
+                        }}
+                        className="inline-flex cursor-pointer items-center gap-1 font-mono text-[11px] font-bold text-sky-300 underline-offset-4 hover:text-white hover:underline"
+                      >
+                        <Settings className="h-3.5 w-3.5" />
+                        Phone Settings
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenModeSelect();
+                      }}
+                      className="cursor-pointer font-mono text-[11px] text-slate-400 underline-offset-4 hover:text-white hover:underline"
+                    >
+                      Change Mode
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <>
@@ -2266,11 +2523,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     <Play className="h-4 w-4 fill-current" />
                     Start Match
                   </button>
-                  <p className="hidden rounded-full bg-slate-950/75 px-3.5 py-1 font-mono text-[11px] text-slate-200 lg:block">
-                    1v1 vs CPU · 2 Player (1v1) · 3v3 Arena (Web)
-                  </p>
-                  <p className="rounded-full bg-slate-950/75 px-3 py-1 font-mono text-[10px] text-slate-200 lg:hidden">
-                    1v1 vs CPU · 2 Player (1v1 Dual Joystick)
+                  <p className="rounded-full bg-slate-950/75 px-3.5 py-1 font-mono text-[11px] text-slate-200">
+                    {isMobileDevice
+                      ? '1vCPU · 1v1 Touch · 3v3 Solo Practice'
+                      : '1v1 vs CPU · 2 Player (1v1) · 3v3 Arena (PC)'}
                   </p>
                 </>
               )}
@@ -2334,8 +2590,16 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 </h3>
 
                 <div
-                  className={`mt-4 grid grid-cols-1 gap-2.5 sm:gap-3 ${
-                    practiceSolo ? 'sm:grid-cols-3' : 'sm:grid-cols-2 lg:grid-cols-3'
+                  className={`mt-4 grid gap-2.5 sm:gap-3 ${
+                    practiceSolo
+                      ? effectiveW >= 640
+                        ? 'grid-cols-3'
+                        : 'grid-cols-1'
+                      : effectiveW >= 1024
+                        ? 'grid-cols-3'
+                        : effectiveW >= 640
+                          ? 'grid-cols-2'
+                          : 'grid-cols-1'
                   }`}
                 >
                   {/* 1vCPU (Solo vs 1 CPU) */}
@@ -2369,11 +2633,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     <span className="mt-2 font-display text-sm font-semibold">
                       {practiceSolo ? '1v1' : '2 Player (1v1)'}
                     </span>
-                    <span className="mt-1 hidden font-mono text-[10px] text-slate-300 lg:inline">
-                      Orange (WASD) vs Blue (Arrows)
-                    </span>
-                    <span className="mt-1 font-mono text-[10px] text-slate-300 lg:hidden">
-                      2 Joysticks · Left Orange vs Right Blue
+                    <span className="mt-1 font-mono text-[10px] text-slate-300">
+                      {isMobileDevice
+                        ? '2 Joysticks · Left Orange vs Right Blue'
+                        : 'Orange (WASD) vs Blue (Arrows)'}
                     </span>
                   </button>
 
@@ -2552,10 +2815,14 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
           {/* 1 - 2 - 3 Stuck-Ball Countdown (Between Cars or Corner -> Pops to Center Line) */}
           {hud.deadlockCount !== null && hud.phase === 'PLAYING' && (
-            <div className="pointer-events-none absolute inset-x-0 top-4 z-20 flex justify-center px-4">
-              <div className="flex items-center gap-2.5 rounded-full border border-[#F05A1A]/70 bg-slate-950/90 px-4 py-1.5 font-mono text-xs font-bold tracking-wider text-white shadow-xl backdrop-blur-md">
+            <div
+              className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 ${
+                isCompactHud ? 'top-10' : 'top-16'
+              }`}
+            >
+              <div className="flex items-center gap-2 rounded-full border border-[#F05A1A]/70 bg-slate-950/90 px-3.5 py-1 font-mono text-[11px] font-bold tracking-wider text-white shadow-xl backdrop-blur-md sm:text-xs">
                 <span className="text-amber-300">BALL LOCKED</span>
-                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#F05A1A] font-display text-sm font-extrabold text-white">
+                <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#F05A1A] font-display text-xs font-extrabold text-white sm:h-6 sm:w-6 sm:text-sm">
                   {hud.deadlockCount}
                 </span>
               </div>
@@ -2880,31 +3147,293 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             </div>
           )}
 
-          {/* PC / Laptop Keyboard Controls & Settings Modal */}
-          {kbControlsOpen && (
+          {/* Dedicated Phone Settings Modal (Phone ONLY — ZERO PC/Keyboard mentions! Fits cleanly with zero scroll on portrait & landscape) */}
+          {isMobileDevice && phoneSettingsOpen && (
             <div
-              onClick={(e) => e.stopPropagation()}
-              className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-md sm:p-5"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleClosePhoneSettings();
+              }}
+              className={`pointer-events-auto ${
+                isCssRotatedLandscape ? 'absolute inset-0 z-40' : 'fixed inset-0 z-[80]'
+              } flex items-center justify-center bg-slate-950/85 p-2 backdrop-blur-md sm:p-3`}
             >
-              <div className="relative flex max-h-[90%] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-2xl border border-sky-400/40 bg-slate-900/95 p-5 text-slate-100 shadow-2xl">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className={`relative flex max-h-[94%] w-full flex-col overflow-y-auto rounded-2xl border border-sky-400/40 bg-slate-900/95 text-slate-100 shadow-2xl ${
+                  isShortLandscape ? 'max-w-[620px] gap-2 p-3' : 'max-w-md gap-2.5 p-3.5'
+                }`}
+              >
+                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                   <div className="flex items-center gap-2">
-                    <Keyboard className="h-5 w-5 text-sky-400" />
-                    <h3 className="font-display text-base font-extrabold text-white">
-                      PC / Laptop Keyboard Controls
+                    <Settings className="h-4 w-4 text-[#F05A1A]" />
+                    <h3 className="font-display text-sm font-extrabold text-white">
+                      Phone Controls &amp; Settings
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClosePhoneSettings}
+                    aria-label="Close Phone Settings"
+                    className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-300 hover:bg-slate-800"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div
+                  className={
+                    isShortLandscape
+                      ? 'grid grid-cols-2 items-start gap-2.5'
+                      : 'flex flex-col gap-2'
+                  }
+                >
+                  {/* Column 1: Control Style + Boost Mode */}
+                  <div className="flex flex-col gap-2">
+                    {hud.mode !== '2p-1v1' && (
+                      <div className="flex flex-col gap-1">
+                        <span className="font-mono text-[9.5px] font-bold uppercase tracking-wider text-slate-400">
+                          Control Style
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTouchControlStyle('erovoutika');
+                              setShowJoystick(true);
+                            }}
+                            className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl border px-2 py-1.5 text-center font-mono transition-colors ${
+                              touchControlStyle === 'erovoutika'
+                                ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-white'
+                                : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-extrabold">
+                              <SlidersHorizontal className="h-3 w-3 text-[#F05A1A]" />
+                              Erovoutika Pad
+                            </span>
+                            <span className="text-[9px] opacity-75">Throttle · Steer</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTouchControlStyle('joystick');
+                              setShowJoystick(true);
+                            }}
+                            className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl border px-2 py-1.5 text-center font-mono transition-colors ${
+                              touchControlStyle === 'joystick'
+                                ? 'border-sky-400 bg-sky-500/20 text-white'
+                                : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-extrabold">
+                              <Gamepad2 className="h-3 w-3 text-sky-400" />
+                              Joystick
+                            </span>
+                            <span className="text-[9px] opacity-75">360° Stick · Boost</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex flex-col gap-1">
+                      <span className="font-mono text-[9.5px] font-bold uppercase tracking-wider text-slate-400">
+                        Boost Mode
+                      </span>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPhoneBoostMode('hold');
+                            handleTouchBoostChange(false);
+                          }}
+                          className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl border px-2 py-1.5 text-center font-mono transition-colors ${
+                            phoneBoostMode === 'hold'
+                              ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                              : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold">
+                            <Zap className="h-3 w-3" />
+                            Hold Boost
+                          </span>
+                          <span className="text-[9px] opacity-80">3-finger / thumb hold</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPhoneBoostMode('toggle');
+                            handleTouchBoostChange(false);
+                          }}
+                          className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl border px-2 py-1.5 text-center font-mono transition-colors ${
+                            phoneBoostMode === 'toggle'
+                              ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                              : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold">
+                            <Zap className="h-3 w-3" />
+                            Tap Toggle
+                          </span>
+                          <span className="text-[9px] opacity-80">Tap once: Turbo ON/OFF</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Column 2: Motor Speed + Invert Steer + Sound FX */}
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-col gap-1.5 rounded-xl border border-slate-800 bg-slate-950/75 p-2.5">
+                      <div className="flex items-center justify-between font-mono text-[9.5px] font-bold uppercase text-slate-400">
+                        <span>Motor Speed</span>
+                        <span className="text-[#F05A1A]">
+                          Lv {speedLevel} · {hud.speedPwm} PWM
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5 font-mono text-[10.5px] font-extrabold">
+                        {(
+                          [
+                            { label: 'LO (3)', level: 3 },
+                            { label: 'MD (6)', level: 6 },
+                            { label: 'HI (9)', level: 9 },
+                          ] as const
+                        ).map((tier) => (
+                          <button
+                            key={tier.label}
+                            type="button"
+                            onClick={() => setSpeedLevel(tier.level)}
+                            className={`cursor-pointer rounded-lg border py-1 transition-colors ${
+                              speedLevel === tier.level
+                                ? 'border-[#F05A1A] bg-[#F05A1A]/25 text-white'
+                                : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                            }`}
+                          >
+                            {tier.label}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={9}
+                        step={1}
+                        value={speedLevel}
+                        aria-label="Phone motor speed level"
+                        onChange={(e) => setSpeedLevel(Number(e.target.value))}
+                        className="h-1.5 w-full cursor-pointer accent-[#F05A1A]"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPhoneInvertSteer((v) => !v)}
+                        className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border p-2 font-mono text-xs font-bold ${
+                          phoneInvertSteer
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        <span className="text-[10.5px]">Invert Steer</span>
+                        <span className="mt-0.5 text-[9.5px] opacity-80">
+                          Pad: {phoneInvertSteer ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleToggleMute}
+                        className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border p-2 font-mono text-xs font-bold ${
+                          !muted
+                            ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-300'
+                            : 'border-slate-800 bg-slate-950/75 text-slate-400 hover:border-slate-600'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1 text-[10.5px]">
+                          {muted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                          Sound FX
+                        </span>
+                        <span className="mt-0.5 text-[9.5px] opacity-80">{muted ? 'OFF' : 'ON'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Phone Touch Guide + Done action (side-by-side on short landscape so zero scroll; stacked on portrait) */}
+                <div
+                  className={
+                    isShortLandscape
+                      ? 'flex items-center gap-2.5'
+                      : 'flex flex-col gap-2'
+                  }
+                >
+                  <div className="flex-1 rounded-xl border border-slate-800 bg-slate-950/80 px-2.5 py-1.5 text-left font-mono text-[9.5px] leading-snug text-slate-300">
+                    <span className="font-bold uppercase tracking-wider text-sky-300">
+                      Phone Touch Guide:{' '}
+                    </span>
+                    {touchControlStyle === 'erovoutika' && hud.mode !== '2p-1v1' ? (
+                      <span>
+                        <strong className="text-white">Left Throttle</strong> drives,{' '}
+                        <strong className="text-white">Right Steer</strong> turns, and{' '}
+                        {phoneBoostMode === 'toggle' ? 'tap' : '3rd-finger hold'}{' '}
+                        <strong className="text-amber-300">BOOST ⚡</strong> for 340 PWM turbo.
+                      </span>
+                    ) : (
+                      <span>
+                        Drag <strong className="text-white">Left Zone</strong> for 360° drive,{' '}
+                        {phoneBoostMode === 'toggle' ? 'tap' : 'hold'}{' '}
+                        <strong className="text-amber-300">BOOST ⚡</strong>, tap{' '}
+                        <strong className="text-white">SPD</strong> /{' '}
+                        <strong className="text-white">STOP</strong> anytime.
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleClosePhoneSettings}
+                    className={`cursor-pointer rounded-xl bg-emerald-500 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400 ${
+                      isShortLandscape ? 'shrink-0 self-stretch px-6 py-2' : 'w-full py-2'
+                    }`}
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* PC / Laptop Keyboard Controls & Settings Modal (PC ONLY — NEVER rendered on Phone!) */}
+          {!isMobileDevice && kbControlsOpen && (
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                setKbControlsOpen(false);
+              }}
+              className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-md"
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="relative flex max-h-[96%] w-full max-w-lg flex-col gap-2.5 overflow-y-auto rounded-2xl border border-sky-400/40 bg-slate-900/95 p-4 text-slate-100 shadow-2xl"
+              >
+                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                  <div className="flex items-center gap-2">
+                    <Keyboard className="h-4 w-4 text-sky-400" />
+                    <h3 className="font-display text-sm font-extrabold text-white sm:text-base">
+                      PC Controls &amp; Settings
                     </h3>
                   </div>
                   <button
                     type="button"
                     onClick={() => setKbControlsOpen(false)}
-                    className="cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
+                    className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-300 hover:bg-slate-800"
                   >
                     <X className="h-4 w-4" />
                   </button>
                 </div>
 
                 {/* Keyboard Drive Style */}
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-1">
                   <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
                     Keyboard Steering Style
                   </span>
@@ -2920,22 +3449,22 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                         key={opt.id}
                         type="button"
                         onClick={() => setKbDriveStyle(opt.id)}
-                        className={`flex cursor-pointer flex-col items-center rounded-xl border p-2.5 text-center transition-colors ${
+                        className={`flex cursor-pointer flex-col items-center rounded-xl border p-2 text-center transition-colors ${
                           kbDriveStyle === opt.id
                             ? 'border-emerald-400 bg-emerald-500/15 text-emerald-300'
                             : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
                         }`}
                       >
                         <span className="font-mono text-xs font-bold">{opt.label}</span>
-                        <span className="mt-0.5 text-[10px] opacity-75">{opt.desc}</span>
+                        <span className="mt-0.5 text-[9.5px] opacity-75">{opt.desc}</span>
                       </button>
                     ))}
                   </div>
                 </div>
 
-                {/* Speed & Invert Steering */}
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="flex flex-col gap-1.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+                {/* Speed, Invert Steering & Sound FX */}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <div className="flex flex-col gap-1 rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 sm:col-span-3">
                     <div className="flex items-center justify-between font-mono text-[10px] font-bold uppercase text-slate-400">
                       <span>Motor Speed</span>
                       <span className="text-[#F05A1A]">
@@ -2949,66 +3478,85 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       step={1}
                       value={speedLevel}
                       onChange={(e) => setSpeedLevel(Number(e.target.value))}
-                      className="h-2 w-full cursor-pointer accent-[#F05A1A]"
+                      className="h-1.5 w-full cursor-pointer accent-[#F05A1A]"
                     />
                   </div>
 
                   <button
                     type="button"
                     onClick={() => setKbInvertSteer((v) => !v)}
-                    className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border p-3 font-mono text-xs font-bold ${
+                    className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border p-2 font-mono text-xs font-bold sm:col-span-2 ${
                       kbInvertSteer
                         ? 'border-amber-400 bg-amber-500/20 text-amber-300'
                         : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-600'
                     }`}
                   >
                     <span>Invert Car Steering</span>
-                    <span className="mt-0.5 text-[10px] opacity-80">
+                    <span className="mt-0.5 text-[9.5px] opacity-80">
                       {kbInvertSteer ? 'ENABLED' : 'OFF (Default)'}
                     </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleMute}
+                    className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border p-2 font-mono text-xs font-bold ${
+                      !muted
+                        ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-300'
+                        : 'border-slate-800 bg-slate-950/70 text-slate-400 hover:border-slate-600'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                      Sound FX
+                    </span>
+                    <span className="mt-0.5 text-[9.5px] opacity-80">{muted ? 'MUTED' : 'ON'}</span>
                   </button>
                 </div>
 
                 {/* Key Bindings Map */}
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3">
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-2.5">
                     <p className="font-mono text-[10px] font-bold uppercase text-[#F05A1A]">
                       Player 1 (Left / Orange)
                     </p>
-                    <ul className="mt-1.5 space-y-1 font-mono text-[11px] text-slate-300">
+                    <ul className="mt-1 space-y-0.5 font-mono text-[10.5px] text-slate-300">
                       <li>
                         <strong className="text-white">W / A / S / D</strong> — Drive &amp; Position
                       </li>
                       <li>
-                        <strong className="text-amber-300">Left Shift</strong> — Hold Boost (255 PWM)
+                        <strong className="text-amber-300">Left Shift</strong> — Boost (340 PWM)
                       </li>
                     </ul>
                   </div>
 
-                  <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3">
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-2.5">
                     <p className="font-mono text-[10px] font-bold uppercase text-sky-400">
                       Player 2 (2P 1v1)
                     </p>
-                    <ul className="mt-1.5 space-y-1 font-mono text-[11px] text-slate-300">
+                    <ul className="mt-1 space-y-0.5 font-mono text-[10.5px] text-slate-300">
                       <li>
                         <strong className="text-white">↑ / ↓ / ← / →</strong> — Drive &amp; Position
                       </li>
                       <li>
-                        <strong className="text-amber-300">Right Shift</strong> — Hold Boost (255 PWM)
+                        <strong className="text-amber-300">Right Shift</strong> — Boost (340 PWM)
                       </li>
                     </ul>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2 font-mono text-[10px] text-slate-300">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-1.5 font-mono text-[10px] text-slate-300">
                   <span>
-                    <strong className="text-white">1–9</strong> Speed
+                    <strong className="text-white">0–9</strong> Speed
                   </span>
                   <span>
                     <strong className="text-white">Space</strong> Pause
                   </span>
                   <span>
                     <strong className="text-white">Q / E</strong> Chase Orbit
+                  </span>
+                  <span>
+                    <strong className="text-white">R</strong> Center POV
                   </span>
                   <span>
                     <strong className="text-white">Esc</strong> Release Keys
@@ -3018,7 +3566,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 <button
                   type="button"
                   onClick={() => setKbControlsOpen(false)}
-                  className="w-full cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
+                  className="w-full cursor-pointer rounded-xl bg-emerald-500 py-2 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
                 >
                   Done
                 </button>
@@ -3028,15 +3576,20 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
           {/* Idle-Ball Auto-Reset Countdown */}
           {hud.deadlockCount === null && hud.idleCountdown !== null && hud.phase === 'PLAYING' && (
-            <div className="pointer-events-none absolute inset-x-0 top-4 z-20 flex justify-center px-4">
-              <div className="rounded-full border border-amber-400/50 bg-slate-950/85 px-4 py-1.5 font-mono text-xs font-semibold text-amber-300 shadow-lg backdrop-blur-md">
+            <div
+              className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 ${
+                isCompactHud ? 'top-10' : 'top-16'
+              }`}
+            >
+              <div className="rounded-full border border-amber-400/50 bg-slate-950/85 px-3.5 py-1 font-mono text-[11px] font-semibold text-amber-300 shadow-lg backdrop-blur-md sm:text-xs">
                 BALL IDLE — CENTER IN {hud.idleCountdown.toFixed(1)}s
               </div>
             </div>
           )}
 
-          {/* Mobile Legends-style Dynamic Floating Joystick Overlay (Dual P1+P2 in 2P 1v1!) */}
-          {showJoystick &&
+          {/* Mobile Legends-style Dynamic Floating Joystick Overlay (Phone ONLY; Dual P1+P2 in 2P 1v1!) */}
+          {isMobileDevice &&
+            showJoystick &&
             !erovoutikaDockVisible &&
             hud.phase !== 'READY' &&
             hud.phase !== 'MODE_SELECT' &&
@@ -3047,6 +3600,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               speedLevel={speedLevel}
               rotatedLandscape={isCssRotatedLandscape}
               dualMode={hud.mode === '2p-1v1'}
+              boostMode={phoneBoostMode}
+              boosting={joystickBoosting}
               onChange={handleJoystickChange}
               onChangeP2={handleJoystickP2Change}
               onSpeedChange={setSpeedLevel}
@@ -3060,63 +3615,69 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             <ErovoutikaSteerWing
               rotatedLandscape={isCssRotatedLandscape}
               boosting={joystickBoosting}
+              boostMode={phoneBoostMode}
+              invertSteer={phoneInvertSteer}
               onTurnChange={handleErovoutikaTurn}
               onBoostChange={handleTouchBoostChange}
             />
           )}
         </div>
 
-        {/* Bottom Controls Legend & Speed Selector (desktop lg+ only — hidden on mobile portrait/landscape phones!) */}
-        <div
-          className={`z-20 hidden flex-wrap items-center justify-between gap-3 border-t px-3 py-2 text-xs sm:px-4 ${
-            fullscreen && showJoystick ? '' : 'lg:flex'
-          } ${
-            darkMode || fullscreen
-              ? 'border-white/10 bg-slate-950/85 text-slate-300'
-              : 'border-slate-900/10 bg-white/90 text-slate-700'
-          }`}
-        >
-          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
-            {hud.mode === '2p-1v1' ? (
+        {/* Bottom Controls Legend & Speed Selector (PC ONLY — NEVER rendered on Phone!) */}
+        {!isMobileDevice && (
+          <div
+            className={`z-20 flex flex-wrap items-center justify-between gap-3 border-t px-3 py-2 text-xs sm:px-4 ${
+              darkMode || fullscreen
+                ? 'border-white/10 bg-slate-950/85 text-slate-300'
+                : 'border-slate-900/10 bg-white/90 text-slate-700'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+              {hud.mode === '2p-1v1' ? (
+                <span>
+                  <strong className="text-[#F05A1A]">P1: WASD</strong> ·{' '}
+                  <strong className="text-sky-400">P2: Arrow Keys</strong>
+                </span>
+              ) : (
+                <span>
+                  <strong className="text-[#F05A1A]">WASD</strong> / Arrows: Drive
+                </span>
+              )}
+              <span className="opacity-40">·</span>
               <span>
-                <strong className="text-[#F05A1A]">P1: WASD</strong> ·{' '}
-                <strong className="text-sky-400">P2: Arrow Keys</strong>
+                <strong className="text-amber-300">Shift</strong>: Boost
               </span>
-            ) : (
-              <span>
-                <strong className="text-[#F05A1A]">WASD</strong> / Arrows: Drive
+              <span className="hidden sm:inline opacity-40">·</span>
+              <span className="hidden sm:inline">
+                <strong>0–9</strong>: Speed
               </span>
-            )}
-            <span className="hidden sm:inline opacity-40">·</span>
-            <span className="hidden sm:inline">
-              <strong>0–9</strong>: Speed
-            </span>
-            <span className="hidden md:inline opacity-40">·</span>
-            <span className="hidden md:inline">
-              <strong>Space</strong>: Pause · <strong>Esc</strong>: Release keys
-            </span>
-            {glbReady === true && (
-              <span className="hidden lg:inline text-emerald-400">· E-SoccerBot GLB Active</span>
-            )}
-          </div>
+              <span className="hidden md:inline opacity-40">·</span>
+              <span className="hidden md:inline">
+                <strong>Space</strong>: Pause · <strong>Esc</strong>: Release keys
+              </span>
+              {glbReady === true && (
+                <span className="hidden lg:inline text-emerald-400">· E-SoccerBot GLB Active</span>
+              )}
+            </div>
 
-          <div className="flex items-center gap-2 font-mono text-[11px]">
-            <span className="opacity-75">Speed</span>
-            <input
-              type="range"
-              min={1}
-              max={9}
-              step={1}
-              value={speedLevel}
-              aria-label="Desktop motor speed level"
-              onChange={(e) => setSpeedLevel(Number(e.target.value))}
-              className="h-1.5 w-24 cursor-pointer accent-[#F05A1A]"
-            />
-            <span className="w-16 text-right text-[#F05A1A]">
-              {speedLevel} · {hud.speedPwm}
-            </span>
+            <div className="flex items-center gap-2 font-mono text-[11px]">
+              <span className="opacity-75">Speed</span>
+              <input
+                type="range"
+                min={1}
+                max={9}
+                step={1}
+                value={speedLevel}
+                aria-label="Desktop motor speed level"
+                onChange={(e) => setSpeedLevel(Number(e.target.value))}
+                className="h-1.5 w-24 cursor-pointer accent-[#F05A1A]"
+              />
+              <span className="w-16 text-right text-[#F05A1A]">
+                {speedLevel} · {hud.speedPwm}
+              </span>
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );
