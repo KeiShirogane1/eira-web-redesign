@@ -394,6 +394,9 @@ export function TournamentHubPage() {
   );
 
   const [spotlightRoomId, setSpotlightRoomId] = useState<number>(1);
+  const [bracketCategoryFilter, setBracketCategoryFilter] = useState<
+    'all' | '2p-1v1' | '2v2-cpu' | '3v3-cpu'
+  >('all');
   const [cameraMode, setCameraMode] = useState<CameraMode>('overhead');
   const [followTarget, setFollowTarget] = useState<PlayerSlot | 'all'>('all');
   const [specFullscreen, setSpecFullscreen] = useState(false);
@@ -1577,14 +1580,35 @@ export function TournamentHubPage() {
         : spotBracketMatch.awayTeam
       : null;
 
-  // Group bracket dynamically by roundIndex (works for 1, 2, 3, 4, 5, 6+ rooms!)
-  const maxRound = bracket.reduce((acc, m) => Math.max(acc, m.roundIndex), 0);
+  // Category counts for Bracket screening pills (All / 1v1 / 2v2 / 3v3)
+  const catCounts = {
+    all: seedRooms.length,
+    '2p-1v1': seedRooms.filter((r) => r.mode === '2p-1v1' || r.mode === '1v1-cpu').length,
+    '2v2-cpu': seedRooms.filter((r) => r.mode === '2v2-cpu').length,
+    '3v3-cpu': seedRooms.filter((r) => r.mode === '3v3-cpu').length,
+  };
+
+  const screenedBracket =
+    bracketCategoryFilter === 'all'
+      ? bracket
+      : bracket.filter((m) =>
+          bracketCategoryFilter === '2p-1v1'
+            ? m.mode === '2p-1v1' || m.mode === '1v1-cpu'
+            : m.mode === bracketCategoryFilter,
+        );
+
+  // Group screened bracket dynamically by roundIndex (only include non-empty rounds)
+  const maxRound = screenedBracket.reduce((acc, m) => Math.max(acc, m.roundIndex), 0);
   const rounds: BracketMatch[][] = [];
-  for (let r = 0; r <= maxRound; r++) {
-    rounds.push(bracket.filter((m) => m.roundIndex === r));
+  if (screenedBracket.length > 0) {
+    for (let r = 0; r <= maxRound; r++) {
+      const list = screenedBracket.filter((m) => m.roundIndex === r);
+      if (list.length > 0) rounds.push(list);
+    }
   }
 
-  const finalMatch = rounds[rounds.length - 1]?.[0];
+  const fullMaxRound = bracket.reduce((acc, m) => Math.max(acc, m.roundIndex), 0);
+  const finalMatch = bracket.find((m) => m.roundIndex === fullMaxRound && m.nextMatchId === null);
   const championName =
     finalMatch?.winner === 'home'
       ? finalMatch.homeTeam
@@ -1864,32 +1888,100 @@ export function TournamentHubPage() {
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-12">
         {/* LEFT PANEL (5 cols): DYNAMIC TOURNAMENT BRACKET */}
         <section className="flex flex-col gap-3 overflow-x-auto rounded-2xl border border-slate-800 bg-slate-950/75 p-3.5 xl:col-span-5">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
             <h2 className="font-mono text-xs font-extrabold uppercase tracking-[0.2em] text-sky-300">
               Tournament Bracket
             </h2>
-            <span className="font-mono text-[10px] text-slate-400">
-              Winners Auto-Transfer to Waiting Room
-            </span>
-          </div>
 
-          <div
-            className="grid flex-1 items-center gap-3"
-            style={{ gridTemplateColumns: `repeat(${Math.max(rounds.length, 1)}, minmax(168px, 1fr))` }}
-          >
-            {rounds.map((roundMatches, rIdx) => (
-              <div key={rIdx} className="flex flex-col justify-around gap-3">
-                <span
-                  className={`text-center font-mono text-[10px] font-bold uppercase ${
-                    rIdx === rounds.length - 1 ? 'text-amber-400' : 'text-slate-500'
+            {/* Category Screening Buttons: ALL / 1v1 / 2v2 / 3v3 */}
+            <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-800 bg-slate-900/90 p-0.5 font-mono text-[10px]">
+              {(
+                [
+                  { id: 'all', label: 'All', active: 'bg-slate-200 text-slate-950' },
+                  { id: '2p-1v1', label: '1v1', active: 'bg-sky-500 text-slate-950' },
+                  { id: '2v2-cpu', label: '2v2', active: 'bg-violet-500 text-white' },
+                  { id: '3v3-cpu', label: '3v3', active: 'bg-[#F05A1A] text-white' },
+                ] as const
+              ).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setBracketCategoryFilter(cat.id)}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 font-extrabold uppercase transition-colors ${
+                    bracketCategoryFilter === cat.id
+                      ? cat.active
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-white'
                   }`}
                 >
-                  {roundMatches[0]?.roundTitle ?? `Round ${rIdx + 1}`}
-                </span>
-                {roundMatches.map(renderBracketCard)}
-              </div>
-            ))}
+                  <span>{cat.label}</span>
+                  <span
+                    className={`rounded px-1 text-[9px] ${
+                      bracketCategoryFilter === cat.id
+                        ? 'bg-black/20'
+                        : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {catCounts[cat.id]}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
+
+          {rounds.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-6 text-center">
+              <p className="font-mono text-xs text-slate-400">
+                No{' '}
+                <strong className="text-white">
+                  {bracketCategoryFilter === '2p-1v1'
+                    ? '1v1'
+                    : bracketCategoryFilter === '2v2-cpu'
+                      ? '2v2'
+                      : '3v3'}
+                </strong>{' '}
+                bracket rooms yet.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  handleOpenAddRoomModal();
+                  if (bracketCategoryFilter !== 'all') {
+                    setNewRoomMode(bracketCategoryFilter);
+                  }
+                }}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 font-mono text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add{' '}
+                {bracketCategoryFilter === '2p-1v1'
+                  ? '1v1'
+                  : bracketCategoryFilter === '2v2-cpu'
+                    ? '2v2'
+                    : '3v3'}{' '}
+                Room
+              </button>
+            </div>
+          ) : (
+            <div
+              className="grid flex-1 items-center gap-3"
+              style={{
+                gridTemplateColumns: `repeat(${Math.max(rounds.length, 1)}, minmax(168px, 1fr))`,
+              }}
+            >
+              {rounds.map((roundMatches, rIdx) => (
+                <div key={rIdx} className="flex flex-col justify-around gap-3">
+                  <span
+                    className={`text-center font-mono text-[10px] font-bold uppercase ${
+                      rIdx === rounds.length - 1 ? 'text-amber-400' : 'text-slate-500'
+                    }`}
+                  >
+                    {roundMatches[0]?.roundTitle ?? `Round ${rIdx + 1}`}
+                  </span>
+                  {roundMatches.map(renderBracketCard)}
+                </div>
+              ))}
+            </div>
+          )}
         </section>
 
         {/* RIGHT COLUMN (7 cols): TOP SPECTATOR + BOTTOM MANAGEMENT */}
