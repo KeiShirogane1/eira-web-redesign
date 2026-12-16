@@ -3879,7 +3879,9 @@ export function PhoneControllerPage({
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-amber-300">
                 Match Victory
               </p>
-              <h2 className="mt-1 font-display text-2xl font-extrabold text-white">You Won!</h2>
+              <h2 className="mt-1 font-display text-3xl font-extrabold text-emerald-300">
+                YOU WIN!
+              </h2>
               <p className="mt-1.5 font-mono text-xs text-slate-300">
                 {pendingTransfer.bannerText}
               </p>
@@ -3913,9 +3915,9 @@ export function PhoneControllerPage({
             </div>
             <div>
               <p className="font-mono text-[10px] font-extrabold uppercase tracking-[0.26em] text-amber-300">
-                TOURNAMENT CHAMPION
+                YOU WIN! · TOURNAMENT CHAMPION
               </p>
-              <h2 className="mt-1 font-display text-2xl font-black uppercase text-white">
+              <h2 className="mt-1 font-display text-3xl font-black uppercase text-emerald-300">
                 {championPacket.championName}
               </h2>
               <p className="mt-1 font-mono text-lg font-extrabold text-amber-200">
@@ -3953,8 +3955,8 @@ export function PhoneControllerPage({
       {/* ===================================================================== */}
       {eliminatedInfo && !championPacket && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
-          <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border border-slate-700 bg-slate-900 p-6 text-center shadow-2xl">
-            <h2 className="font-display text-xl font-extrabold text-white">Match Finished</h2>
+          <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border-2 border-rose-500/70 bg-slate-900 p-6 text-center shadow-2xl shadow-rose-500/20">
+            <h2 className="font-display text-3xl font-extrabold text-rose-400">YOU LOSE</h2>
             <p className="font-mono text-xs text-slate-300">{eliminatedInfo.message}</p>
             <div className="flex w-full gap-2">
               <a

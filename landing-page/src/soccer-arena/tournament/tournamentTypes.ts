@@ -483,8 +483,9 @@ export function register1v1InstantMatch(opts: {
 
   let resolvedAway = opts.awayName?.trim().toUpperCase().slice(0, 14) || 'TBD';
 
-  if (opts.pickRandomOpponent && isPlaceholderTeamName(resolvedAway)) {
-    // 1. Check for other waiting 1v1 human players in the bracket (same win rule)
+  // Always auto-pair into an existing waiting 1v1 room (awayTeam === TBD, same win rule)
+  // so 2 PCs scanning their own QRs automatically become opponents in Room 1 instead of creating 2 separate rooms!
+  if (isPlaceholderTeamName(resolvedAway)) {
     const waitingCandidates = nextSeeds.filter(
       (r, idx) =>
         idx !== existingIdx &&
@@ -497,12 +498,12 @@ export function register1v1InstantMatch(opts: {
 
     if (waitingCandidates.length > 0) {
       const picked = waitingCandidates[Math.floor(Math.random() * waitingCandidates.length)];
-      resolvedAway = picked.homeTeam;
-      // Merge into picked's room and drop cleanHome's old waiting room if any
+      const existingHome = picked.homeTeam;
+      // Pair cleanHome into picked's open away slot (and drop any old solo waiting room for cleanHome)
       nextSeeds = nextSeeds
         .filter((_, idx) => idx !== existingIdx)
         .map((r) =>
-          r.roomId === picked.roomId ? { ...r, homeTeam: cleanHome, awayTeam: resolvedAway } : r,
+          r.roomId === picked.roomId ? { ...r, awayTeam: cleanHome } : r,
         );
       const freshBracket = buildDynamicBracket(nextSeeds);
       const nextState: SavedTournamentState = {
@@ -513,12 +514,13 @@ export function register1v1InstantMatch(opts: {
         lastRegisteredTeam: cleanHome,
       };
       saveAndBroadcastTournamentState(nextState);
-      return { roomId: picked.roomId, homeTeam: cleanHome, awayTeam: resolvedAway, state: nextState };
+      return { roomId: picked.roomId, homeTeam: existingHome, awayTeam: cleanHome, state: nextState };
     }
 
-    // 2. Otherwise pick a random challenger name from the roster
-    resolvedAway =
-      RANDOM_1V1_OPPONENTS[Math.floor(Math.random() * RANDOM_1V1_OPPONENTS.length)];
+    if (opts.pickRandomOpponent) {
+      resolvedAway =
+        RANDOM_1V1_OPPONENTS[Math.floor(Math.random() * RANDOM_1V1_OPPONENTS.length)];
+    }
   }
 
   let assignedRoomId: number;

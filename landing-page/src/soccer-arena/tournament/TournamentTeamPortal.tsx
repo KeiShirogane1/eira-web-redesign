@@ -2,20 +2,26 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
   Copy,
   Crown,
   Gamepad2,
+  Maximize2,
+  Minimize2,
   Monitor,
   Plus,
   QrCode,
+  Settings,
   Smartphone,
   Swords,
   Trash2,
   Trophy,
   Users,
+  Volume2,
+  VolumeX,
   Wifi,
   X,
 } from 'lucide-react';
@@ -27,7 +33,8 @@ import {
   stepMatchPhysics,
 } from '../physics';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from '../scene';
-import type { DriveInput, GameMode, MatchState, PlayerSlot } from '../types';
+import { isSoundMuted, setSoundMuted } from '../soundFx';
+import type { CameraMode, DriveInput, GameMode, MatchState, PlayerSlot } from '../types';
 import {
   buildRoomJoinUrl,
   connectToManagementHub,
@@ -184,6 +191,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const [duelP1Name, setDuelP1Name] = useState<string>('');
   const [duelP1Team, setDuelP1Team] = useState<string>('');
   const [duelArenaOpen, setDuelArenaOpen] = useState<boolean>(false);
+  const [duelCameraMode, setDuelCameraMode] = useState<CameraMode>('overhead');
+  const [duelMuted, setDuelMuted] = useState<boolean>(() => isSoundMuted());
+  const [duelFullscreen, setDuelFullscreen] = useState<boolean>(false);
+  const [duelSettingsOpen, setDuelSettingsOpen] = useState<boolean>(false);
   const duelRegisteredRef = useRef<{ p1: string }>({ p1: '' });
   const duelDriveRef = useRef<DriveInput>({
     throttle: 0,
@@ -192,6 +203,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     controlMode: 'car',
   });
   const duelMatchRef = useRef<MatchState | null>(null);
+  const duelArenaWrapRef = useRef<HTMLDivElement>(null);
   const duelCanvasRef = useRef<HTMLDivElement>(null);
   const duelSceneRef = useRef<SoccerArenaSceneController | null>(null);
 
@@ -512,6 +524,37 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       duelSceneRef.current = null;
     };
   }, [step, duelArenaOpen, progress?.waitingForOpponent]);
+
+  // Sync camera mode & fullscreen state for PC Live 3D Arena
+  useEffect(() => {
+    duelSceneRef.current?.setCameraMode(duelCameraMode);
+  }, [duelCameraMode]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setDuelFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const handleToggleDuelFullscreen = () => {
+    const el = duelArenaWrapRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.();
+    } else {
+      void el.requestFullscreen?.();
+    }
+  };
+
+  const handleToggleDuelMute = () => {
+    setDuelMuted((prev) => {
+      const next = !prev;
+      setSoundMuted(next);
+      return next;
+    });
+  };
 
   const handleSelectFormat = (mode: GameMode) => {
     setSelectedMode(mode);
@@ -1274,8 +1317,13 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
       {/* 1v1 LIVE 3D WAITING ARENA (Opens automatically right after phone connects!) */}
       {step === 'duel1v1' && duelArenaOpen && (
-        <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-3 px-4 py-3">
-          {/* Team & Player Identity Strip */}
+        <main
+          ref={duelArenaWrapRef}
+          className={`mx-auto flex w-full flex-1 flex-col gap-3 bg-[#060d19] ${
+            duelFullscreen ? 'h-[100dvh] max-w-none p-3' : 'max-w-6xl px-4 py-3'
+          }`}
+        >
+          {/* Team Identity + Camera / Sound / Settings / Fullscreen Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-400/40 bg-slate-900/90 px-4 py-2 font-mono text-xs">
             <div className="flex items-center gap-2.5">
               <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-400" />
@@ -1292,18 +1340,144 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="rounded-full border border-amber-400/50 bg-amber-500/15 px-3 py-1 text-[10.5px] font-extrabold uppercase text-amber-300">
                 {progress?.waitingForOpponent === false && progress.opponentName !== 'TBD'
                   ? `OPPONENT: ${progress.opponentName}`
                   : 'WAITING FOR OPPONENT'}
               </span>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setDuelCameraMode((m) => (m === 'overhead' ? 'chase' : 'overhead'))
+                }
+                title="Switch Camera POV (Overhead / Chase)"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-slate-800"
+              >
+                <Camera className="h-3.5 w-3.5 text-sky-400" />
+                {duelCameraMode === 'overhead' ? 'Overhead' : 'Chase'}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleDuelMute}
+                title={duelMuted ? 'Unmute Sound FX' : 'Mute Sound FX'}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-bold text-slate-200 hover:bg-slate-800"
+              >
+                {duelMuted ? (
+                  <VolumeX className="h-3.5 w-3.5 text-slate-400" />
+                ) : (
+                  <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDuelSettingsOpen(true)}
+                title="Arena Settings & Phone QR"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-slate-800"
+              >
+                <Settings className="h-3.5 w-3.5 text-[#F05A1A]" />
+                Settings
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleDuelFullscreen}
+                title={duelFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-sky-400/50 bg-sky-500/15 px-2.5 py-1 text-[11px] font-bold text-sky-300 hover:bg-sky-500/25"
+              >
+                {duelFullscreen ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+                {duelFullscreen ? 'Exit' : 'Fullscreen'}
+              </button>
             </div>
           </div>
 
           {/* Full Live 3D Arena (Empty opponent half while waiting for opponent!) */}
           <div className="relative flex min-h-[460px] flex-1 overflow-hidden rounded-3xl border border-sky-400/40 bg-slate-950 shadow-2xl">
             <div ref={duelCanvasRef} className="h-full w-full" />
+
+            {/* Arena Settings & Re-Scan QR Modal */}
+            {duelSettingsOpen && (
+              <div
+                onClick={() => setDuelSettingsOpen(false)}
+                className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="flex w-full max-w-md flex-col gap-4 rounded-3xl border border-sky-400/45 bg-slate-900 p-5 text-slate-100 shadow-2xl"
+                >
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                    <div className="flex items-center gap-2">
+                      <Settings className="h-4 w-4 text-[#F05A1A]" />
+                      <h3 className="font-display text-base font-extrabold text-white">
+                        Arena Settings &amp; Phone QR
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDuelSettingsOpen(false)}
+                      className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-300 hover:bg-slate-800"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 font-mono text-xs">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDuelCameraMode((m) => (m === 'overhead' ? 'chase' : 'overhead'))
+                      }
+                      className="flex cursor-pointer flex-col items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 p-3 hover:border-sky-400"
+                    >
+                      <Camera className="h-4 w-4 text-sky-400" />
+                      <span className="font-bold text-white">Camera POV</span>
+                      <span className="text-[10px] text-sky-300 uppercase">{duelCameraMode}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleDuelMute}
+                      className="flex cursor-pointer flex-col items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 p-3 hover:border-emerald-400"
+                    >
+                      {duelMuted ? (
+                        <VolumeX className="h-4 w-4 text-slate-400" />
+                      ) : (
+                        <Volume2 className="h-4 w-4 text-emerald-400" />
+                      )}
+                      <span className="font-bold text-white">Sound FX</span>
+                      <span className="text-[10px] text-emerald-300">
+                        {duelMuted ? 'MUTED' : 'ON'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {qrDataUrl && (
+                    <div className="flex flex-col items-center gap-2 rounded-2xl border border-slate-800 bg-slate-950/80 p-3">
+                      <span className="font-mono text-[10px] font-bold uppercase text-slate-400">
+                        Re-Scan Phone QR · Code {hostRef.current?.roomCode}
+                      </span>
+                      <div className="rounded-xl bg-white p-2">
+                        <img src={qrDataUrl} alt="Phone Controller QR" className="h-36 w-36" />
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setDuelSettingsOpen(false)}
+                    className="w-full cursor-pointer rounded-xl bg-emerald-500 py-2 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Floating YOU WIN / YOU LOSE or WAITING FOR OPPONENT banner */}
             {progress?.isChampion ||
