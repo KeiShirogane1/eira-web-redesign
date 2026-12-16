@@ -715,6 +715,12 @@ export function createArenaWirelessHost(callbacks: {
     callbacks.onProfileChange(profiles[requested]);
     sendToClient(clientId, { kind: 'accepted', slot: requested });
     emitStatus();
+    if (latestSpectatorFrame) {
+      sendToClient(clientId, {
+        kind: 'spectator_frame',
+        frame: stripMetaFromFrame(latestSpectatorFrame),
+      });
+    }
     return true;
   };
 
@@ -1443,6 +1449,7 @@ export type ManagementHubCommand =
       teamName: string;
       mode: GameMode;
       targetScore: number | null;
+      clientId?: string;
     }
   | {
       kind: 'register_1v1';
@@ -1450,6 +1457,7 @@ export type ManagementHubCommand =
       awayName?: string;
       targetScore: number | null;
       pickRandomOpponent?: boolean;
+      clientId?: string;
     }
   | {
       kind: 'sync_players';
@@ -1457,10 +1465,12 @@ export type ManagementHubCommand =
       mode: GameMode;
       targetScore: number | null;
       playerNames: string[];
+      clientId?: string;
     }
   | {
       kind: 'unregister_team';
       teamName: string;
+      clientId?: string;
     }
   | {
       kind: 'update_robot_profile';
@@ -1469,6 +1479,7 @@ export type ManagementHubCommand =
       bodyColor: string;
       armColor: string;
       playerName: string;
+      clientId?: string;
     }
   | {
       kind: 'relay_player_connect';
@@ -1478,6 +1489,7 @@ export type ManagementHubCommand =
       playerName?: string;
       bodyColor?: string;
       armColor?: string;
+      clientId?: string;
     }
   | {
       kind: 'relay_player_input';
@@ -1488,12 +1500,14 @@ export type ManagementHubCommand =
       speedLevel: number;
       active: boolean;
       controlMode?: ControlMode;
+      clientId?: string;
     }
   | {
       kind: 'relay_player_ready';
       teamName: string;
       slot: PlayerSlot;
       ready: boolean;
+      clientId?: string;
     };
 
 export interface ManagementHubServer {

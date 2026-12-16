@@ -97,9 +97,11 @@ function phonesPerTeam(mode: GameMode): number {
 function resolveTeamBracketProgress(
   bracket: BracketMatch[],
   teamName: string,
+  clientId?: string,
 ): {
   currentMatch: BracketMatch | null;
   mySide: 'home' | 'away' | null;
+  myTeamName: string;
   opponentName: string;
   waitingForOpponent: boolean;
   waitingOnMatch: BracketMatch | null;
@@ -107,18 +109,39 @@ function resolveTeamBracketProgress(
   isEliminated: boolean;
 } {
   const target = teamName.trim().toUpperCase();
-  const mine = bracket
-    .filter(
-      (m) =>
-        m.homeTeam.trim().toUpperCase() === target ||
-        m.awayTeam.trim().toUpperCase() === target,
-    )
-    .sort((a, b) => b.roundIndex - a.roundIndex);
+  const mineByCid = clientId
+    ? bracket
+        .filter((m) => m.homeClientId === clientId || m.awayClientId === clientId)
+        .sort((a, b) => b.roundIndex - a.roundIndex)
+    : [];
+  const mineByName = target
+    ? bracket
+        .filter((m) => {
+          const homeNameMatch =
+            m.homeTeam.trim().toUpperCase() === target &&
+            (!clientId || !m.homeClientId || m.homeClientId === clientId);
+          const awayNameMatch =
+            m.awayTeam.trim().toUpperCase() === target &&
+            (!clientId || !m.awayClientId || m.awayClientId === clientId);
+          return homeNameMatch || awayNameMatch;
+        })
+        .sort((a, b) => b.roundIndex - a.roundIndex)
+    : [];
+  // Prefer clientId match for Round 1 (unambiguous even when two PCs have similar names);
+  // pick higher-round teamName match once advancing to Semifinals / Grand Final!
+  const mine =
+    mineByName.length > 0 &&
+    (mineByCid.length === 0 || mineByName[0].roundIndex > mineByCid[0].roundIndex)
+      ? mineByName
+      : mineByCid.length > 0
+        ? mineByCid
+        : mineByName;
 
   if (mine.length === 0) {
     return {
       currentMatch: null,
       mySide: null,
+      myTeamName: target,
       opponentName: 'TBD',
       waitingForOpponent: true,
       waitingOnMatch: null,
@@ -130,7 +153,14 @@ function resolveTeamBracketProgress(
   // Prefer the highest-round non-BYE match (or the highest match overall)
   const currentMatch = mine.find((m) => !m.isBye) ?? mine[0];
   const mySide: 'home' | 'away' =
-    currentMatch.homeTeam.trim().toUpperCase() === target ? 'home' : 'away';
+    clientId && currentMatch.homeClientId === clientId
+      ? 'home'
+      : clientId && currentMatch.awayClientId === clientId
+        ? 'away'
+        : currentMatch.homeTeam.trim().toUpperCase() === target
+          ? 'home'
+          : 'away';
+  const myTeamName = mySide === 'home' ? currentMatch.homeTeam : currentMatch.awayTeam;
   const opponentName = mySide === 'home' ? currentMatch.awayTeam : currentMatch.homeTeam;
 
   const isGrandFinal = currentMatch.nextMatchId === null;
@@ -159,6 +189,7 @@ function resolveTeamBracketProgress(
   return {
     currentMatch,
     mySide,
+    myTeamName,
     opponentName,
     waitingForOpponent,
     waitingOnMatch,
@@ -197,6 +228,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const handedOffRoomKeyRef = useRef<string>('');
   const lastDriveRelayAtRef = useRef<number>(0);
   const activeTeamNameRef = useRef<string>('');
+  const portalClientIdRef = useRef<string>(
+    `pc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+  );
+  const mgmtLinkedRef = useRef<boolean>(false);
+  const mgmtStateSyncedRef = useRef<boolean>(false);
 
   // Create Team form state (rule is fixed from Step 2: Race to 7 or Team Deathmatch — no custom score input!)
   const [teamNameInput, setTeamNameInput] = useState('');
@@ -292,21 +328,29 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     };
   }, [tournamentId]);
 
-  // Cross-device live sync with Management (?view=management&tid=XXXXXX) via PeerJS WebRTC!
+  // Cross-device live sync with Management (?view=management) via Cloudflare Edge WebSocket!
   useEffect(() => {
     setMgmtLinked(false);
+    mgmtLinkedRef.current = false;
+    mgmtStateSyncedRef.current = false;
     const client = connectToManagementHub({
       tournamentId,
       onState: (raw) => {
         const incoming = raw as SavedTournamentState;
         if (incoming && Array.isArray(incoming.seedRooms)) {
+          mgmtStateSyncedRef.current = true;
           setTournamentState(incoming);
         }
       },
-      onConnectedChange: (ok) => setMgmtLinked(ok),
+      onConnectedChange: (ok) => {
+        mgmtLinkedRef.current = ok;
+        setMgmtLinked(ok);
+      },
     });
     mgmtClientRef.current = client;
     return () => {
+      mgmtLinkedRef.current = false;
+      mgmtStateSyncedRef.current = false;
       client.disconnect();
       mgmtClientRef.current = null;
     };
@@ -326,9 +370,28 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   // Resolve this team's current bracket match & auto-transfer state on the SAME screen
   const progress = useMemo(
     () =>
-      activeTeamName ? resolveTeamBracketProgress(formatBracket, activeTeamName) : null,
-    [formatBracket, activeTeamName],
+      activeTeamName || step === 'duel1v1'
+        ? resolveTeamBracketProgress(formatBracket, activeTeamName, portalClientIdRef.current)
+        : null,
+    [formatBracket, activeTeamName, step],
   );
+
+  // If Management auto-disambiguated duplicate team names (e.g. two "PLAYER 1" -> "PLAYER 2"), adopt it cleanly!
+  useEffect(() => {
+    const resolved = progress?.myTeamName?.trim().toUpperCase();
+    if (
+      resolved &&
+      !isPlaceholderTeamName(resolved) &&
+      activeTeamName &&
+      resolved !== activeTeamName.trim().toUpperCase()
+    ) {
+      setActiveTeamName(resolved);
+      activeTeamNameRef.current = resolved;
+      if (step === 'duel1v1') {
+        setDuelP1Team(resolved);
+      }
+    }
+  }, [progress?.myTeamName, activeTeamName, step]);
 
   // Detect automatic transfer to the next room when this team wins!
   useEffect(() => {
@@ -388,6 +451,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       mgmtClientRef.current?.sendCommand({
         kind: 'update_robot_profile',
         ...payload,
+        clientId: portalClientIdRef.current,
       });
       try {
         if (typeof BroadcastChannel !== 'undefined') {
@@ -405,6 +469,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const startLocalTeamHost = useCallback(
     (teamName: string, mode: GameMode, opponentName: string, side: 'home' | 'away') => {
       destroyHost();
+      handedOffRoomKeyRef.current = '';
       activeTeamNameRef.current = teamName;
       const teamNames =
         side === 'home'
@@ -428,6 +493,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               playerName: prof?.playerName,
               bodyColor: prof?.bodyColor,
               armColor: prof?.armColor,
+              clientId: portalClientIdRef.current,
             });
             if (status.connectedSlots[s]) {
               mgmtClientRef.current?.sendCommand({
@@ -435,6 +501,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 teamName,
                 slot: s,
                 ready: Boolean(status.readySlots[s]),
+                clientId: portalClientIdRef.current,
               });
             }
           }
@@ -462,6 +529,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             speedLevel: pkt.speedLevel,
             active: pkt.active,
             controlMode: pkt.controlMode,
+            clientId: portalClientIdRef.current,
           });
         },
         onAction: () => {},
@@ -488,6 +556,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const start1v1InstantQrHost = useCallback(
     (targetScore: number | null) => {
       destroyHost();
+      handedOffRoomKeyRef.current = '';
       setDuelP1Name('');
       setDuelP1Team('');
       setDuelArenaOpen(false);
@@ -542,23 +611,28 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               });
             }
             // Register into Management Bracket (waiting for opponent) & open the live 3D Arena!
+            // When connected to Cloudflare Management Hub, NEVER mutate local localStorage (Management is authoritative!).
             if (duelRegisteredRef.current.p1 !== rawTeam) {
               duelRegisteredRef.current = { p1: rawTeam };
-              const res = register1v1InstantMatch({
-                homeName: rawTeam,
-                targetScore,
-              });
-              setTournamentState(res.state);
+              if (!mgmtLinkedRef.current) {
+                const res = register1v1InstantMatch({
+                  homeName: rawTeam,
+                  targetScore,
+                  clientId: portalClientIdRef.current,
+                });
+                setTournamentState(res.state);
+              }
               mgmtClientRef.current?.sendCommand({
                 kind: 'register_1v1',
                 homeName: rawTeam,
                 targetScore,
+                clientId: portalClientIdRef.current,
               });
-              // Re-sync robot name, colors & connected flag after Management creates the room
+              // Re-sync robot name, colors & connected flag after Management creates/updates the room
               window.setTimeout(() => {
                 if (p1Prof) {
                   broadcastRobotProfileToManagement({
-                    teamName: rawTeam,
+                    teamName: activeTeamNameRef.current || rawTeam,
                     slot: 'p1',
                     bodyColor: p1Prof.bodyColor,
                     armColor: p1Prof.armColor,
@@ -567,30 +641,33 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 }
                 mgmtClientRef.current?.sendCommand({
                   kind: 'relay_player_connect',
-                  teamName: rawTeam,
+                  teamName: activeTeamNameRef.current || rawTeam,
                   slot: 'p1',
                   connected: true,
                   playerName: rawPlayer,
                   bodyColor: p1Prof?.bodyColor,
                   armColor: p1Prof?.armColor,
+                  clientId: portalClientIdRef.current,
                 });
               }, 650);
             }
             // Relay live connected + READY status straight to Management's authoritative room!
             mgmtClientRef.current?.sendCommand({
               kind: 'relay_player_connect',
-              teamName: rawTeam,
+              teamName: activeTeamNameRef.current || rawTeam,
               slot: 'p1',
               connected: true,
               playerName: rawPlayer,
               bodyColor: p1Prof?.bodyColor,
               armColor: p1Prof?.armColor,
+              clientId: portalClientIdRef.current,
             });
             mgmtClientRef.current?.sendCommand({
               kind: 'relay_player_ready',
-              teamName: rawTeam,
+              teamName: activeTeamNameRef.current || rawTeam,
               slot: 'p1',
               ready: Boolean(status.readySlots.p1),
+              clientId: portalClientIdRef.current,
             });
             setDuelArenaOpen(true);
           } else if (activeTeamNameRef.current && !handedOffRoomKeyRef.current) {
@@ -599,6 +676,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               teamName: activeTeamNameRef.current,
               slot: 'p1',
               connected: false,
+              clientId: portalClientIdRef.current,
             });
           }
         },
@@ -645,6 +723,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                   speedLevel: pkt.speedLevel,
                   active: pkt.active,
                   controlMode: pkt.controlMode,
+                  clientId: portalClientIdRef.current,
                 });
               }
             }
@@ -694,9 +773,15 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     const host = hostRef.current;
     if (!host) return;
     const mode = progress?.currentMatch?.mode ?? selectedMode;
-    const teamNames = progress?.currentMatch
-      ? { home: progress.currentMatch.homeTeam, away: progress.currentMatch.awayTeam }
-      : { home: activeTeamName || duelP1Team || '', away: 'TBD' };
+    const teamNames =
+      mode === '2p-1v1'
+        ? {
+            home: activeTeamName || duelP1Team || '',
+            away: progress?.opponentName || 'TBD',
+          }
+        : progress?.currentMatch
+          ? { home: progress.currentMatch.homeTeam, away: progress.currentMatch.awayTeam }
+          : { home: activeTeamName || duelP1Team || '', away: 'TBD' };
     const effectivePhase =
       tournamentState.tournamentStatus === 'STANDBY' ? 'READY' : liveDuelPhase;
     host.updateLobbyMeta(mode, teamNames, effectivePhase, {
@@ -727,6 +812,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     if (
       !host ||
       !mgmtLinked ||
+      !mgmtStateSyncedRef.current ||
       !managementRoomCode ||
       verifiedMgmtRoomCode !== managementRoomCode ||
       !progress?.mySide ||
@@ -818,27 +904,50 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     if (step === 'duel1v1' && !duelArenaOpen) {
       return;
     }
-    const client = connectSpectatorClient({
-      roomCode: managementRoomCode,
-      onFrame: (frame) => {
-        mgmtSpecFrameRef.current = frame;
-        if (frame.roomCode === managementRoomCode) {
-          setVerifiedMgmtRoomCode((prev) => (prev === managementRoomCode ? prev : managementRoomCode));
-        }
-        setLiveDuelPhase((prev) => (prev === frame.phase ? prev : frame.phase));
-        setLiveDuelCountdown(Math.ceil(frame.countdownTimer || 0));
-      },
-      onStateChange: (st) => {
-        if (st === 'connected') {
-          setVerifiedMgmtRoomCode((prev) => (prev === managementRoomCode ? prev : managementRoomCode));
-        } else if (st === 'disconnected') {
-          setVerifiedMgmtRoomCode('');
-        }
-      },
-    });
-    mgmtSpecClientRef.current = client;
+    let cancelled = false;
+    let retryTimer: number | null = null;
+
+    const connectStream = () => {
+      if (cancelled) return;
+      mgmtSpecClientRef.current?.disconnect();
+      const client = connectSpectatorClient({
+        roomCode: managementRoomCode,
+        onFrame: (frame) => {
+          if (cancelled) return;
+          mgmtSpecFrameRef.current = frame;
+          if (frame.roomCode === managementRoomCode) {
+            setVerifiedMgmtRoomCode((prev) =>
+              prev === managementRoomCode ? prev : managementRoomCode,
+            );
+          }
+          setLiveDuelPhase((prev) => (prev === frame.phase ? prev : frame.phase));
+          setLiveDuelCountdown(Math.ceil(frame.countdownTimer || 0));
+        },
+        onStateChange: (st) => {
+          if (cancelled) return;
+          if (st === 'connected') {
+            setVerifiedMgmtRoomCode((prev) =>
+              prev === managementRoomCode ? prev : managementRoomCode,
+            );
+          } else if (st === 'disconnected') {
+            setVerifiedMgmtRoomCode('');
+            if (retryTimer === null && !cancelled) {
+              retryTimer = window.setTimeout(() => {
+                retryTimer = null;
+                connectStream();
+              }, 1400);
+            }
+          }
+        },
+      });
+      mgmtSpecClientRef.current = client;
+    };
+
+    connectStream();
     return () => {
-      client.disconnect();
+      cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      mgmtSpecClientRef.current?.disconnect();
       mgmtSpecClientRef.current = null;
       mgmtSpecFrameRef.current = null;
       setVerifiedMgmtRoomCode('');
@@ -913,9 +1022,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           m.ball.vx = liveMgmt.ball.vx;
           m.ball.vz = liveMgmt.ball.vz;
           const activeSlotsInFrame = new Set(liveMgmt.robots.map((sr) => sr.slot));
-          for (const target of m.robots) {
-            if (!activeSlotsInFrame.has(target.slot)) {
-              target.hidden = true;
+          if (activeSlotsInFrame.size > 0) {
+            for (const target of m.robots) {
+              if (!activeSlotsInFrame.has(target.slot)) {
+                target.hidden = true;
+              }
             }
           }
           liveMgmt.robots.forEach((sr) => {
@@ -1026,10 +1137,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     };
   }, [step, duelArenaOpen]);
 
-  // Sync camera mode & fullscreen state for PC Live 3D Arena
+  // Sync camera mode, player chase target & fullscreen state for PC Live 3D Arena
   useEffect(() => {
+    duelSceneRef.current?.setSpectateTarget(progress?.mySide === 'away' ? 'p2' : 'p1');
     duelSceneRef.current?.setCameraMode(duelCameraMode);
-  }, [duelCameraMode]);
+  }, [duelCameraMode, progress?.mySide]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -1088,22 +1200,28 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
     const targetScore: number | null = ruleToTargetScore(selectedRule);
 
-    // Automatically register into Management Bracket & broadcast live (local + PeerJS WebRTC!)
-    const reg = registerTournamentTeamToManagement({
-      teamName: cleaned,
-      mode: selectedMode,
-      targetScore,
-    });
-    setTournamentState(reg.state);
+    // Automatically register into Management Bracket & broadcast live
+    if (!mgmtLinkedRef.current) {
+      const reg = registerTournamentTeamToManagement({
+        teamName: cleaned,
+        mode: selectedMode,
+        targetScore,
+        clientId: portalClientIdRef.current,
+      });
+      setTournamentState(reg.state);
+      startLocalTeamHost(cleaned, selectedMode, reg.opponentName, reg.assignedSide);
+    } else {
+      startLocalTeamHost(cleaned, selectedMode, 'TBD', 'home');
+    }
     mgmtClientRef.current?.sendCommand({
       kind: 'register_team',
       teamName: cleaned,
       mode: selectedMode,
       targetScore,
+      clientId: portalClientIdRef.current,
     });
     setActiveTeamName(cleaned);
     prevMatchIdRef.current = null;
-    startLocalTeamHost(cleaned, selectedMode, reg.opponentName, reg.assignedSide);
     setStep('screen');
   };
 
@@ -1135,13 +1253,19 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
   const handleDeleteActiveTeam = () => {
     if (activeTeamName) {
-      const updated = unregisterTournamentTeamFromManagement(activeTeamName);
-      setTournamentState(updated);
+      if (!mgmtLinkedRef.current) {
+        const updated = unregisterTournamentTeamFromManagement(activeTeamName, {
+          clientId: portalClientIdRef.current,
+        });
+        setTournamentState(updated);
+      }
       mgmtClientRef.current?.sendCommand({
         kind: 'unregister_team',
         teamName: activeTeamName,
+        clientId: portalClientIdRef.current,
       });
     }
+    handedOffRoomKeyRef.current = '';
     destroyHost();
     setLeaveConfirmOpen(false);
     setActiveTeamName('');
@@ -1191,19 +1315,22 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     const sig = `${activeTeamName}|${connectedNames.join(',')}`;
     if (sig === lastSyncedPlayersSigRef.current || connectedNames.length === 0) return;
     lastSyncedPlayersSigRef.current = sig;
-    const updated = syncTeamPlayersAndRandomEnemy({
-      teamName: activeTeamName,
-      mode: selectedMode,
-      targetScore: ruleToTargetScore(selectedRule),
-      playerNames: connectedNames,
-    });
-    setTournamentState(updated);
+    if (!mgmtLinkedRef.current) {
+      const updated = syncTeamPlayersAndRandomEnemy({
+        teamName: activeTeamName,
+        mode: selectedMode,
+        targetScore: ruleToTargetScore(selectedRule),
+        playerNames: connectedNames,
+      });
+      setTournamentState(updated);
+    }
     mgmtClientRef.current?.sendCommand({
       kind: 'sync_players',
       teamName: activeTeamName,
       mode: selectedMode,
       targetScore: ruleToTargetScore(selectedRule),
       playerNames: connectedNames,
+      clientId: portalClientIdRef.current,
     });
   }, [step, activeTeamName, hostStatus, mySlots, selectedMode, selectedRule]);
 

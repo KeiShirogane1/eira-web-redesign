@@ -646,7 +646,9 @@ export function PhoneControllerPage({
       ? savedPrefs.current.playerName.slice(0, 12)
       : '',
   );
-  const lockedTeam: TeamSide | null = initial.current.lockedTeam;
+  const [lockedTeam, setLockedTeam] = useState<TeamSide | null>(initial.current.lockedTeam);
+  const lockedTeamRef = useRef<TeamSide | null>(lockedTeam);
+  lockedTeamRef.current = lockedTeam;
   const [editingLockedTeamName, setEditingLockedTeamName] = useState<boolean>(false);
   const [groupName, setGroupName] = useState<string>(() =>
     initial.current.qrTeamName
@@ -1291,12 +1293,16 @@ export function PhoneControllerPage({
           if (pkt.silentDirectSwitch) {
             const fallbackCode = roomInputRef.current;
             const fallbackSlot = profileRef.current.slot;
+            const fallbackLockedTeam = lockedTeamRef.current;
+            const nextLockedSide: TeamSide = isHomeSlot(pkt.targetSlot, pkt.targetMode) ? 'home' : 'away';
             connectSessionIdRef.current += 1;
             clientRef.current?.disconnect();
             clientRef.current = null;
             setRoomInput(pkt.targetRoomCode);
             roomInputRef.current = pkt.targetRoomCode;
             setSelectedSlot(pkt.targetSlot);
+            setLockedTeam(nextLockedSide);
+            lockedTeamRef.current = nextLockedSide;
             activeModeRef.current = pkt.targetMode;
             profileRef.current = {
               ...profileRef.current,
@@ -1322,6 +1328,8 @@ export function PhoneControllerPage({
                   setRoomInput(fallbackCode);
                   roomInputRef.current = fallbackCode;
                   setSelectedSlot(fallbackSlot);
+                  setLockedTeam(fallbackLockedTeam);
+                  lockedTeamRef.current = fallbackLockedTeam;
                   profileRef.current = {
                     ...profileRef.current,
                     slot: fallbackSlot,
@@ -1422,9 +1430,12 @@ export function PhoneControllerPage({
           setIsReady(false);
 
           // Update target room/slot/mode while preserving custom name, team & robot colors
+          const nextTransferSide: TeamSide = isHomeSlot(pkt.targetSlot, pkt.targetMode) ? 'home' : 'away';
           setRoomInput(pkt.targetRoomCode);
           roomInputRef.current = pkt.targetRoomCode;
           setSelectedSlot(pkt.targetSlot);
+          setLockedTeam(nextTransferSide);
+          lockedTeamRef.current = nextTransferSide;
           activeModeRef.current = pkt.targetMode;
           profileRef.current = {
             ...profileRef.current,
@@ -1655,17 +1666,18 @@ export function PhoneControllerPage({
           lastLobbyModeRef.current = snap.mode;
 
           // Auto-select first open, non-TBD slot (strictly restricted to lockedTeam when scanned from Team QR!)
+          const curLockedTeam = lockedTeamRef.current;
           const allAvail = getAvailableSlotsForMode(snap.mode);
-          const avail = lockedTeam
+          const avail = curLockedTeam
             ? allAvail.filter((s) =>
-                lockedTeam === 'home' ? isHomeSlot(s, snap.mode) : !isHomeSlot(s, snap.mode),
+                curLockedTeam === 'home' ? isHomeSlot(s, snap.mode) : !isHomeSlot(s, snap.mode),
               )
             : allAvail;
 
           // Auto-populate Team Name from lobby when locked to a team if not already set
-          if (lockedTeam) {
+          if (curLockedTeam) {
             const lobbyTeamName = (
-              lockedTeam === 'home' ? snap.teamNames.home : snap.teamNames.away
+              curLockedTeam === 'home' ? snap.teamNames.home : snap.teamNames.away
             )
               ?.trim()
               .toUpperCase()

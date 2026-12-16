@@ -5,6 +5,9 @@ export interface SeedRoomConfig {
   mode: GameMode;
   homeTeam: string;
   awayTeam: string;
+  /** Unique PC portal session IDs so 2 PCs never overwrite or collide with each other */
+  homeClientId?: string;
+  awayClientId?: string;
   /** Live connected player names for each team (shown on Live Bracket) */
   homePlayers?: string[];
   awayPlayers?: string[];
@@ -25,6 +28,8 @@ export interface BracketMatch {
   targetScore: number | null;
   homeTeam: string;
   awayTeam: string;
+  homeClientId?: string;
+  awayClientId?: string;
   homePlayers?: string[];
   awayPlayers?: string[];
   scoreHome: number;
@@ -98,6 +103,8 @@ export function buildDynamicBracket(seedRooms: SeedRoomConfig[]): BracketMatch[]
     targetScore: cfg.targetScore !== undefined ? cfg.targetScore : 5,
     homeTeam: cfg.homeTeam || `TEAM ${idx * 2 + 1}`,
     awayTeam: cfg.awayTeam || `TEAM ${idx * 2 + 2}`,
+    homeClientId: cfg.homeClientId,
+    awayClientId: cfg.awayClientId,
     homePlayers: cfg.homePlayers,
     awayPlayers: cfg.awayPlayers,
     scoreHome: 0,
@@ -383,6 +390,8 @@ export function registerTournamentTeamToManagement(opts: {
   teamName: string;
   mode: GameMode;
   targetScore: number | null;
+  clientId?: string;
+  currentState?: SavedTournamentState;
 }): {
   assignedRoomId: number;
   assignedSide: 'home' | 'away';
@@ -390,7 +399,7 @@ export function registerTournamentTeamToManagement(opts: {
   state: SavedTournamentState;
 } {
   const cleanName = opts.teamName.trim().toUpperCase().slice(0, 14) || 'NEW TEAM';
-  const current = loadSavedTournamentState(opts.targetScore);
+  const current = opts.currentState ?? loadSavedTournamentState(opts.targetScore);
 
   const allAreDefaultPlaceholders = current.seedRooms.every(
     (r) => isPlaceholderTeamName(r.homeTeam) && isPlaceholderTeamName(r.awayTeam),
@@ -411,6 +420,7 @@ export function registerTournamentTeamToManagement(opts: {
         targetScore: opts.targetScore,
         homeTeam: cleanName,
         awayTeam: 'TBD',
+        homeClientId: opts.clientId,
       },
     ];
     assignedRoomId = 1;
@@ -430,7 +440,7 @@ export function registerTournamentTeamToManagement(opts: {
     if (openIndices.length > 0) {
       const openIdx = openIndices[Math.floor(Math.random() * openIndices.length)];
       nextSeeds = current.seedRooms.map((r, i) =>
-        i === openIdx ? { ...r, awayTeam: cleanName } : r,
+        i === openIdx ? { ...r, awayTeam: cleanName, awayClientId: opts.clientId } : r,
       );
       assignedRoomId = nextSeeds[openIdx].roomId;
       assignedSide = 'away';
@@ -448,6 +458,7 @@ export function registerTournamentTeamToManagement(opts: {
           targetScore: opts.targetScore,
           homeTeam: cleanName,
           awayTeam: 'TBD',
+          homeClientId: opts.clientId,
         },
       ];
       assignedRoomId = nextRoomId;
@@ -481,14 +492,22 @@ export function registerTournamentTeamToManagement(opts: {
  * Cleanly removes a team from the live Management Bracket when a player cancels/deletes their team
  * so it never leaves a hanging slot or empty room behind.
  */
-export function unregisterTournamentTeamFromManagement(teamName: string): SavedTournamentState {
+export function unregisterTournamentTeamFromManagement(
+  teamName: string,
+  opts?: { clientId?: string; currentState?: SavedTournamentState },
+): SavedTournamentState {
   const target = teamName.trim().toUpperCase();
-  const current = loadSavedTournamentState(5);
+  const cid = opts?.clientId;
+  const current = opts?.currentState ?? loadSavedTournamentState(5);
 
   const nextSeeds: SeedRoomConfig[] = [];
   for (const r of current.seedRooms) {
-    const homeMatch = r.homeTeam.trim().toUpperCase() === target;
-    const awayMatch = r.awayTeam.trim().toUpperCase() === target;
+    const homeMatch = cid
+      ? r.homeClientId === cid || (!r.homeClientId && r.homeTeam.trim().toUpperCase() === target)
+      : r.homeTeam.trim().toUpperCase() === target;
+    const awayMatch = cid
+      ? r.awayClientId === cid || (!r.awayClientId && r.awayTeam.trim().toUpperCase() === target)
+      : r.awayTeam.trim().toUpperCase() === target;
 
     if (!homeMatch && !awayMatch) {
       nextSeeds.push(r);
@@ -497,11 +516,15 @@ export function unregisterTournamentTeamFromManagement(teamName: string): SavedT
 
     let nextHome = homeMatch ? 'TBD' : r.homeTeam;
     let nextAway = awayMatch ? 'TBD' : r.awayTeam;
+    let nextHomeCid = homeMatch ? undefined : r.homeClientId;
+    let nextAwayCid = awayMatch ? undefined : r.awayClientId;
 
     // If home was removed and away is a real team, promote away to home so the room stays neat
     if (isPlaceholderTeamName(nextHome) && !isPlaceholderTeamName(nextAway)) {
       nextHome = nextAway;
+      nextHomeCid = nextAwayCid;
       nextAway = 'TBD';
+      nextAwayCid = undefined;
     }
 
     // Only keep the room if at least one real team remains (drop completely empty rooms!)
@@ -510,6 +533,8 @@ export function unregisterTournamentTeamFromManagement(teamName: string): SavedT
         ...r,
         homeTeam: nextHome,
         awayTeam: nextAway,
+        homeClientId: nextHomeCid,
+        awayClientId: nextAwayCid,
       });
     }
   }
@@ -549,6 +574,8 @@ export function register1v1InstantMatch(opts: {
   awayName?: string;
   targetScore: number | null;
   pickRandomOpponent?: boolean;
+  clientId?: string;
+  currentState?: SavedTournamentState;
 }): {
   roomId: number;
   homeTeam: string;
@@ -556,20 +583,93 @@ export function register1v1InstantMatch(opts: {
   state: SavedTournamentState;
 } {
   const cleanHome = opts.homeName.trim().toUpperCase().slice(0, 14) || 'PLAYER 1';
-  const current = loadSavedTournamentState(opts.targetScore);
+  const cid = opts.clientId;
+  const current = opts.currentState ?? loadSavedTournamentState(opts.targetScore);
 
   const allDefault = current.seedRooms.every(
     (r) => isPlaceholderTeamName(r.homeTeam) && isPlaceholderTeamName(r.awayTeam),
   );
   let nextSeeds: SeedRoomConfig[] = allDefault ? [] : [...current.seedRooms];
 
-  // Remove any previous waiting entry for cleanHome so we never duplicate
-  const existingIdx = nextSeeds.findIndex(
-    (r) =>
-      r.mode === '2p-1v1' &&
-      (r.homeTeam.trim().toUpperCase() === cleanHome ||
-        r.awayTeam.trim().toUpperCase() === cleanHome),
-  );
+  // Identify if THIS exact PC (by clientId) or team name is already registered in a 1v1 room!
+  // Using clientId guarantees 2 separate PCs NEVER collide even if both leave the default name "PLAYER 1".
+  const existingIdx = cid
+    ? nextSeeds.findIndex(
+        (r) => r.mode === '2p-1v1' && (r.homeClientId === cid || r.awayClientId === cid),
+      )
+    : nextSeeds.findIndex(
+        (r) =>
+          r.mode === '2p-1v1' &&
+          (r.homeTeam.trim().toUpperCase() === cleanHome ||
+            r.awayTeam.trim().toUpperCase() === cleanHome),
+      );
+
+  // If THIS player/PC is ALREADY registered in a 1v1 room, preserve their opponent and ONLY update their own side!
+  if (existingIdx >= 0) {
+    const existing = nextSeeds[existingIdx];
+    const isAlreadyAway = cid
+      ? existing.awayClientId === cid
+      : existing.awayTeam.trim().toUpperCase() === cleanHome;
+    if (isAlreadyAway) {
+      const safeAway =
+        cleanHome === existing.homeTeam.trim().toUpperCase()
+          ? cleanHome === 'PLAYER 1'
+            ? 'PLAYER 2'
+            : `${cleanHome.slice(0, 11)} 2`
+          : cleanHome;
+      nextSeeds[existingIdx] = {
+        ...existing,
+        awayTeam: safeAway,
+        awayClientId: cid ?? existing.awayClientId,
+      };
+      const freshBracket = buildDynamicBracket(nextSeeds);
+      const nextState: SavedTournamentState = {
+        tournamentId: current.tournamentId,
+        tournamentStatus: current.tournamentStatus,
+        tournamentCountdown: current.tournamentCountdown,
+        seedRooms: nextSeeds,
+        bracket: freshBracket,
+        targetScore: opts.targetScore,
+        roomCodesByMatchId: current.roomCodesByMatchId,
+        lastRegisteredTeam: safeAway,
+      };
+      saveAndBroadcastTournamentState(nextState);
+      return {
+        roomId: existing.roomId,
+        homeTeam: existing.homeTeam,
+        awayTeam: safeAway,
+        state: nextState,
+      };
+    }
+
+    // Already Home in this room: NEVER wipe an existing real awayTeam back to TBD!
+    const existingHasRealAway = !isPlaceholderTeamName(existing.awayTeam);
+    if (existingHasRealAway) {
+      nextSeeds[existingIdx] = {
+        ...existing,
+        homeTeam: cleanHome,
+        homeClientId: cid ?? existing.homeClientId,
+      };
+      const freshBracket = buildDynamicBracket(nextSeeds);
+      const nextState: SavedTournamentState = {
+        tournamentId: current.tournamentId,
+        tournamentStatus: current.tournamentStatus,
+        tournamentCountdown: current.tournamentCountdown,
+        seedRooms: nextSeeds,
+        bracket: freshBracket,
+        targetScore: opts.targetScore,
+        roomCodesByMatchId: current.roomCodesByMatchId,
+        lastRegisteredTeam: cleanHome,
+      };
+      saveAndBroadcastTournamentState(nextState);
+      return {
+        roomId: existing.roomId,
+        homeTeam: cleanHome,
+        awayTeam: existing.awayTeam,
+        state: nextState,
+      };
+    }
+  }
 
   let resolvedAway = opts.awayName?.trim().toUpperCase().slice(0, 14) || 'TBD';
 
@@ -583,17 +683,26 @@ export function register1v1InstantMatch(opts: {
         (r.targetScore ?? 7) === (opts.targetScore === null ? null : opts.targetScore) &&
         !isPlaceholderTeamName(r.homeTeam) &&
         isPlaceholderTeamName(r.awayTeam) &&
-        r.homeTeam.trim().toUpperCase() !== cleanHome,
+        (cid ? r.homeClientId !== cid : r.homeTeam.trim().toUpperCase() !== cleanHome),
     );
 
     if (waitingCandidates.length > 0) {
       const picked = waitingCandidates[Math.floor(Math.random() * waitingCandidates.length)];
       const existingHome = picked.homeTeam;
-      // Pair cleanHome into picked's open away slot (and drop any old solo waiting room for cleanHome)
+      // Auto-disambiguate if both players kept the exact same name (e.g. both "PLAYER 1")
+      const assignedAwayName =
+        cleanHome === existingHome.trim().toUpperCase()
+          ? cleanHome === 'PLAYER 1'
+            ? 'PLAYER 2'
+            : `${cleanHome.slice(0, 11)} 2`
+          : cleanHome;
+      // Pair into picked's open away slot (and drop any old solo waiting room for this PC)
       nextSeeds = nextSeeds
         .filter((_, idx) => idx !== existingIdx)
         .map((r) =>
-          r.roomId === picked.roomId ? { ...r, awayTeam: cleanHome } : r,
+          r.roomId === picked.roomId
+            ? { ...r, awayTeam: assignedAwayName, awayClientId: cid }
+            : r,
         );
       const freshBracket = buildDynamicBracket(nextSeeds);
       const nextState: SavedTournamentState = {
@@ -604,10 +713,15 @@ export function register1v1InstantMatch(opts: {
         bracket: freshBracket,
         targetScore: opts.targetScore,
         roomCodesByMatchId: current.roomCodesByMatchId,
-        lastRegisteredTeam: cleanHome,
+        lastRegisteredTeam: assignedAwayName,
       };
       saveAndBroadcastTournamentState(nextState);
-      return { roomId: picked.roomId, homeTeam: existingHome, awayTeam: cleanHome, state: nextState };
+      return {
+        roomId: picked.roomId,
+        homeTeam: existingHome,
+        awayTeam: assignedAwayName,
+        state: nextState,
+      };
     }
 
     if (opts.pickRandomOpponent) {
@@ -622,6 +736,7 @@ export function register1v1InstantMatch(opts: {
     nextSeeds[existingIdx] = {
       ...nextSeeds[existingIdx],
       homeTeam: cleanHome,
+      homeClientId: cid ?? nextSeeds[existingIdx].homeClientId,
       awayTeam: resolvedAway,
       targetScore: opts.targetScore,
     };
@@ -633,6 +748,7 @@ export function register1v1InstantMatch(opts: {
       mode: '2p-1v1',
       targetScore: opts.targetScore,
       homeTeam: cleanHome,
+      homeClientId: cid,
       awayTeam: resolvedAway,
     });
   }
@@ -661,12 +777,13 @@ export function syncTeamPlayersAndRandomEnemy(opts: {
   mode: GameMode;
   targetScore: number | null;
   playerNames: string[];
+  currentState?: SavedTournamentState;
 }): SavedTournamentState {
   const target = opts.teamName.trim().toUpperCase();
   const cleanPlayers = opts.playerNames
     .map((n) => n.trim().toUpperCase().slice(0, 12))
     .filter(Boolean);
-  const current = loadSavedTournamentState(opts.targetScore);
+  const current = opts.currentState ?? loadSavedTournamentState(opts.targetScore);
 
   let nextSeeds = current.seedRooms.map((r) => {
     if (r.homeTeam.trim().toUpperCase() === target) {
