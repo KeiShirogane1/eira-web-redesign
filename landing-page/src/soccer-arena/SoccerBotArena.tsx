@@ -4,6 +4,7 @@ import {
   Camera,
   Check,
   Copy,
+  FlipHorizontal2,
   Gamepad2,
   Keyboard,
   Lock,
@@ -404,6 +405,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   });
   const cameraModeRef = useRef<CameraMode>(cameraMode);
   cameraModeRef.current = cameraMode;
+  const [flippedOverhead, setFlippedOverhead] = useState(false);
+  const flippedOverheadRef = useRef(false);
+  flippedOverheadRef.current = flippedOverhead;
   const speedLevelRef = useRef(speedLevel);
   speedLevelRef.current = speedLevel;
 
@@ -640,13 +644,15 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     sceneRef.current?.setTheme(darkMode);
   }, [darkMode]);
 
-  // Sync camera mode to 3D scene AND connected Phone Controllers
+  // Sync camera mode & 180° Flipped Overhead POV to 3D scene AND connected Phone Controllers
   useEffect(() => {
     sceneRef.current?.setCameraMode(cameraMode);
+    sceneRef.current?.setFlippedOverhead(flippedOverhead);
     phoneHostRef.current?.updateLobbyMeta(matchRef.current.mode, teamNames, matchRef.current.phase, {
       cameraMode,
+      flippedOverhead,
     });
-  }, [cameraMode, teamNames]);
+  }, [cameraMode, flippedOverhead, teamNames]);
 
   // In Solo Practice 3v3, follow P1 full-screen in Chase POV instead of a 6-screen CPU grid
   useEffect(() => {
@@ -1271,6 +1277,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           setCameraMode((prev) => (prev === 'overhead' ? 'chase' : 'overhead'));
           return;
         }
+        if (pkt.action === 'flip_camera') {
+          setFlippedOverhead((prev) => !prev);
+          return;
+        }
         // Ignore remote 'pause' during READY, MODE_SELECT, or GAME_OVER so tapping Pause before kickoff never opens Mode Select!
         if (pkt.action === 'pause') {
           const phase = matchRef.current.phase;
@@ -1661,6 +1671,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       }
 
       const isChaseNow = cameraModeRef.current === 'chase';
+      const isFlippedNow = flippedOverheadRef.current;
       stepMatchPhysics(
         matchRef.current,
         {
@@ -1682,8 +1693,24 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         p2Input,
         dt,
         remoteInputs,
-        isChaseNow
-          ? { chaseSlots: { p1: true, p2: true, p3: true, p4: true, p5: true, p6: true } }
+        isChaseNow || isFlippedNow
+          ? {
+              ...(isChaseNow
+                ? { chaseSlots: { p1: true, p2: true, p3: true, p4: true, p5: true, p6: true } }
+                : {}),
+              ...(isFlippedNow
+                ? {
+                    flippedOverheadSlots: {
+                      p1: true,
+                      p2: true,
+                      p3: true,
+                      p4: true,
+                      p5: true,
+                      p6: true,
+                    },
+                  }
+                : {}),
+            }
           : undefined,
       );
 
@@ -2085,6 +2112,23 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             >
               <Camera className="h-3.5 w-3.5" />
               {effectiveW >= 520 && <span>{cameraMode === 'overhead' ? 'Overhead' : 'Chase'}</span>}
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setFlippedOverhead((f) => !f);
+              }}
+              title="Flip Overhead Camera Side (Mirror Left / Right)"
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] transition-colors sm:px-2 sm:text-[11px] ${
+                flippedOverhead
+                  ? 'border-sky-400/70 bg-sky-500/20 text-sky-300'
+                  : 'border-current/15 hover:bg-current/10'
+              }`}
+            >
+              <FlipHorizontal2 className="h-3.5 w-3.5" />
+              {effectiveW >= 640 && <span>Flip</span>}
             </button>
 
             {/* Connect Phone Controller via QR (PC Desktop only — available in Practice Match & Arena; NEVER rendered on Phones) */}

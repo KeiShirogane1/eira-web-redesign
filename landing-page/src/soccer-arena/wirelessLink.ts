@@ -7,7 +7,15 @@ export const CLOUDFLARE_RELAY_WS_BASE: string =
   'wss://erovoutika-relay.erovoutika-soccer.workers.dev';
 
 export type { PlayerSlot };
-export type ControllerAction = 'pause' | 'camera' | 'start' | 'restart' | 'queue_again' | 'queue_menu';
+export type ControllerAction =
+  | 'pause'
+  | 'camera'
+  | 'flip_camera'
+  | 'start'
+  | 'restart'
+  | 'queue_again'
+  | 'queue_menu'
+  | 'queue_transfer_p2';
 
 export interface RestartVoteInfo {
   agreed: number;
@@ -51,6 +59,9 @@ export interface LobbySnapshot {
   /** Active desktop camera mode (or per-slot for independent Host/Guest Queue screens) */
   cameraMode?: CameraMode;
   cameraModeBySlot?: Partial<Record<PlayerSlot, CameraMode>>;
+  /** 180° Flipped Overhead POV (puts Blue/Away on the Left so both players play Left -> Right!) */
+  flippedOverhead?: boolean;
+  flippedOverheadBySlot?: Partial<Record<PlayerSlot, boolean>>;
   /** Signal from Host to Guest PC when Guest's phone controller taps Queue Again or Main Menu */
   guestQueueSignal?: 'queue_again' | 'queue_menu' | null;
   slots: Record<PlayerSlot, LobbySlotInfo>;
@@ -88,6 +99,8 @@ export interface ControllerActionPacket {
   kind: 'action';
   slot: PlayerSlot;
   action: ControllerAction;
+  /** Optional string payload (e.g. Guest's new pre-queue room code for seamless Queue Again phone transfer) */
+  payload?: string;
 }
 
 export interface ControllerReadyPacket {
@@ -298,6 +311,8 @@ export interface ArenaWirelessHost {
       isQueueMatch?: boolean;
       cameraMode?: CameraMode;
       cameraModeBySlot?: Partial<Record<PlayerSlot, CameraMode>>;
+      flippedOverhead?: boolean;
+      flippedOverheadBySlot?: Partial<Record<PlayerSlot, boolean>>;
       guestQueueSignal?: 'queue_again' | 'queue_menu' | null;
     },
   ): void;
@@ -348,7 +363,7 @@ export interface PhoneControllerClient {
     active: boolean,
     controlMode?: ControlMode,
   ): void;
-  sendAction(action: ControllerAction): void;
+  sendAction(action: ControllerAction, payload?: string): void;
   disconnect(): void;
 }
 
@@ -507,6 +522,8 @@ export function createArenaWirelessHost(callbacks: {
   let isQueueMatch: boolean | undefined;
   let cameraMode: CameraMode | undefined;
   let cameraModeBySlot: Partial<Record<PlayerSlot, CameraMode>> | undefined;
+  let flippedOverhead: boolean | undefined;
+  let flippedOverheadBySlot: Partial<Record<PlayerSlot, boolean>> | undefined;
   let guestQueueSignal: 'queue_again' | 'queue_menu' | null = null;
   let teamNames = { ...callbacks.initialTeamNames };
   let profiles: Record<PlayerSlot, PlayerProfile> = defaultProfilesForMode(currentMode);
@@ -600,6 +617,8 @@ export function createArenaWirelessHost(callbacks: {
       isQueueMatch,
       cameraMode,
       cameraModeBySlot,
+      flippedOverhead,
+      flippedOverheadBySlot,
       guestQueueSignal,
       slots,
     };
@@ -967,6 +986,12 @@ export function createArenaWirelessHost(callbacks: {
       if (opts?.cameraModeBySlot !== undefined) {
         cameraModeBySlot = { ...opts.cameraModeBySlot };
       }
+      if (opts?.flippedOverhead !== undefined) {
+        flippedOverhead = opts.flippedOverhead;
+      }
+      if (opts?.flippedOverheadBySlot !== undefined) {
+        flippedOverheadBySlot = { ...opts.flippedOverheadBySlot };
+      }
       if (opts?.guestQueueSignal !== undefined) {
         guestQueueSignal = opts.guestQueueSignal;
       }
@@ -1324,12 +1349,13 @@ export function connectPhoneController(options: {
         });
       }
     },
-    sendAction(action) {
+    sendAction(action, payload) {
       if (joinedSlot) {
         sendPkt({
           kind: 'action',
           slot: joinedSlot,
           action,
+          ...(payload !== undefined ? { payload } : {}),
         });
       }
     },
@@ -1359,7 +1385,7 @@ export function connectPhoneController(options: {
 
 export interface SpectatorClient {
   updateSlotProfile(profile: PlayerProfile): void;
-  sendAction(slot: PlayerSlot, action: ControllerAction): void;
+  sendAction(slot: PlayerSlot, action: ControllerAction, payload?: string): void;
   disconnect(): void;
 }
 
@@ -1492,11 +1518,12 @@ export function connectSpectatorClient(options: {
         armColor: profile.armColor,
       });
     },
-    sendAction(slot, action) {
+    sendAction(slot, action, payload) {
       sendPkt({
         kind: 'action',
         slot,
         action,
+        ...(payload !== undefined ? { payload } : {}),
       });
     },
     disconnect() {

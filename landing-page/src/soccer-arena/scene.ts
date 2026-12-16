@@ -9,12 +9,14 @@ import type { CameraMode, GameMode, MatchState, PlayerSlot, RobotColor, RobotSta
 export interface SoccerArenaSceneOptions {
   darkMode: boolean;
   cameraMode?: CameraMode;
+  flippedOverhead?: boolean;
   onModelLoaded?: (loaded: boolean) => void;
 }
 
 export interface SoccerArenaSceneController {
   syncState(state: MatchState, dt: number): void;
   setCameraMode(mode: CameraMode): void;
+  setFlippedOverhead(flipped: boolean): void;
   setSpectateTarget(target: PlayerSlot | 'all'): void;
   rotateChasePov(deltaYaw: number, deltaPitch: number): void;
   resetChasePov(): void;
@@ -1024,6 +1026,7 @@ export function createSoccerArenaScene(
 ): SoccerArenaSceneController {
   let disposed = false;
   let cameraMode: CameraMode = options.cameraMode ?? 'overhead';
+  let flippedOverhead = Boolean(options.flippedOverhead);
   let spectateTarget: PlayerSlot | 'all' = 'all';
 
   // Smooth third-person rotating POV state
@@ -1082,8 +1085,9 @@ export function createSoccerArenaScene(
   const cameraP2 = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 40);
   renderer.setSize(initW, initH, false);
 
-  const camPos = new THREE.Vector3(0, 5.1, 3.7);
-  const camTarget = new THREE.Vector3(0, 0, 0.12);
+  const initZSign = flippedOverhead ? -1 : 1;
+  const camPos = new THREE.Vector3(0, 5.1, 3.7 * initZSign);
+  const camTarget = new THREE.Vector3(0, 0, 0.12 * initZSign);
   const desiredCamPos = new THREE.Vector3();
   const desiredCamTarget = new THREE.Vector3();
 
@@ -1358,13 +1362,14 @@ export function createSoccerArenaScene(
     const showReady = phase === 'READY' && Boolean(robot.isReady);
     visual.readySprite.visible = showReady;
 
-    // Place crisp name badge right below the robot in Overhead view (and cleanly above in Chase view)
+    // Place crisp name badge right below the robot in Overhead view (respecting 180° Flipped POV!)
     if (cameraMode === 'overhead') {
-      visual.labelSprite.position.set(robot.x, 0.06, robot.z + 0.38);
+      const zSign = flippedOverhead ? -1 : 1;
+      visual.labelSprite.position.set(robot.x, 0.06, robot.z + 0.38 * zSign);
       visual.labelSprite.scale.set(0.56, 0.16, 1);
       if (showReady) {
         // Floating READY badge right on top of the robot (disappears when match starts!)
-        visual.readySprite.position.set(robot.x, 0.28, robot.z - 0.34);
+        visual.readySprite.position.set(robot.x, 0.28, robot.z - 0.34 * zSign);
         visual.readySprite.scale.set(0.54, 0.16, 1);
       }
     } else {
@@ -1452,12 +1457,13 @@ export function createSoccerArenaScene(
       const useMobileTopView =
         isMobileDevice && state.phase !== 'READY' && state.phase !== 'MODE_SELECT';
 
+      const zSign = flippedOverhead ? -1 : 1;
       if (useMobileTopView) {
-        desiredCamPos.set(0, 6.25 * aspectBoost, 0.01);
+        desiredCamPos.set(0, 6.25 * aspectBoost, 0.01 * zSign);
         desiredCamTarget.set(0, 0, 0);
       } else {
-        desiredCamPos.set(0, 4.95 * aspectBoost, 3.65 * aspectBoost);
-        desiredCamTarget.set(0, 0, 0.14);
+        desiredCamPos.set(0, 4.95 * aspectBoost, 3.65 * aspectBoost * zSign);
+        desiredCamTarget.set(0, 0, 0.14 * zSign);
       }
 
       const lerpRate = state.phase === 'COUNTDOWN' ? 3.2 : 6.5;
@@ -1809,6 +1815,16 @@ export function createSoccerArenaScene(
         if (lastRobots.length > 0) {
           seedChaseYawFromRobots(lastRobots);
         }
+      }
+    },
+
+    setFlippedOverhead(flipped: boolean) {
+      if (flippedOverhead === flipped) return;
+      flippedOverhead = flipped;
+      // Instant clean 180° side-swap in Overhead so the camera never passes through the zenith gimbal singularity
+      if (cameraMode === 'overhead') {
+        camPos.z = -camPos.z;
+        camTarget.z = -camTarget.z;
       }
     },
 

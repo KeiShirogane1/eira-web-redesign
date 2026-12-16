@@ -8,6 +8,7 @@ import {
   Clock,
   Copy,
   Crown,
+  FlipHorizontal2,
   Gamepad2,
   Maximize2,
   Minimize2,
@@ -278,6 +279,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const [duelP1Team, setDuelP1Team] = useState<string>('');
   const [duelArenaOpen, setDuelArenaOpen] = useState<boolean>(false);
   const [duelCameraMode, setDuelCameraMode] = useState<CameraMode>('overhead');
+  const [duelFlippedOverhead, setDuelFlippedOverhead] = useState<boolean>(false);
+  const duelFlipAutoAppliedSideRef = useRef<'home' | 'away' | null>(null);
   const [duelMuted, setDuelMuted] = useState<boolean>(() => isSoundMuted());
   const [duelFullscreen, setDuelFullscreen] = useState<boolean>(false);
   const [duelSettingsOpen, setDuelSettingsOpen] = useState<boolean>(false);
@@ -825,6 +828,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         onAction: (pkt) => {
           if (pkt.action === 'camera') {
             setDuelCameraMode((prev) => (prev === 'overhead' ? 'chase' : 'overhead'));
+          } else if (pkt.action === 'flip_camera') {
+            setDuelFlippedOverhead((prev) => !prev);
           }
         },
       });
@@ -1241,10 +1246,20 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     };
   }, [step, duelArenaOpen]);
 
-  // Sync camera mode, player chase target & fullscreen state for PC Live 3D Arena
+  // Auto-flip Away/Blue POV in Tournament 1v1 so Away team sees themselves on the Left too!
+  useEffect(() => {
+    const side = progress?.mySide ?? null;
+    if (side && duelFlipAutoAppliedSideRef.current !== side) {
+      duelFlipAutoAppliedSideRef.current = side;
+      setDuelFlippedOverhead(side === 'away');
+    }
+  }, [progress?.mySide]);
+
+  // Sync camera mode, 180° Flipped Overhead POV, player chase target & fullscreen state for PC Live 3D Arena
   useEffect(() => {
     duelSceneRef.current?.setSpectateTarget(progress?.mySide === 'away' ? 'p2' : 'p1');
     duelSceneRef.current?.setCameraMode(duelCameraMode);
+    duelSceneRef.current?.setFlippedOverhead(duelFlippedOverhead);
     if (hostRef.current && stepRef.current === 'duel1v1') {
       hostRef.current.updateLobbyMeta(
         '2p-1v1',
@@ -1256,10 +1271,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               : 'TBD',
         },
         undefined,
-        { cameraMode: duelCameraMode },
+        { cameraMode: duelCameraMode, flippedOverhead: duelFlippedOverhead },
       );
     }
-  }, [duelCameraMode, progress?.mySide, progress?.opponentName, duelP1Team, duelP1Name]);
+  }, [duelCameraMode, duelFlippedOverhead, progress?.mySide, progress?.opponentName, duelP1Team, duelP1Name]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -2142,6 +2157,20 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               >
                 <Camera className="h-3.5 w-3.5 text-sky-400" />
                 {duelCameraMode === 'overhead' ? 'Overhead' : 'Chase'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDuelFlippedOverhead((f) => !f)}
+                title="Flip Overhead Camera Side (Put Your Team on the Left)"
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                  duelFlippedOverhead
+                    ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
+                    : 'border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800'
+                }`}
+              >
+                <FlipHorizontal2 className="h-3.5 w-3.5 text-sky-400" />
+                Flip
               </button>
 
               <button

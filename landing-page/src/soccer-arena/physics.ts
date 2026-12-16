@@ -473,6 +473,7 @@ function computePlayerPwm(
   robot: RobotState,
   input: DriveInput,
   isChaseView = false,
+  isFlippedOverhead = false,
 ): { pwmLeft: number; pwmRight: number; speedPwm: number } {
   const speedPwm = speedLevelToPwm(input.speedLevel);
   if (speedPwm === 0) {
@@ -508,8 +509,9 @@ function computePlayerPwm(
   }
 
   if (input.controlMode === 'arcade') {
-    const dirX = -input.turn; // +1 right (+X), -1 left (-X)
-    const dirUp = input.throttle; // +1 up (-Z), -1 down (+Z)
+    const flipSign = isFlippedOverhead ? -1 : 1;
+    const dirX = -input.turn * flipSign; // Normal: +1 right (+X); Flipped 180°: +1 right (-X)
+    const dirUp = input.throttle * flipSign; // Normal: +1 up (-Z); Flipped 180°: +1 up (+Z)
     const mag = Math.min(1, Math.hypot(dirX, dirUp));
     if (mag < 0.04) {
       return { pwmLeft: 0, pwmRight: 0, speedPwm };
@@ -1355,6 +1357,8 @@ export interface StepMatchPhysicsOptions {
   allowUnconnectedCpuFallback?: boolean;
   /** Per-slot Chase View flag: enables smooth Chase-Camera-relative steering (fixes Joystick Left/Right in Chase POV!) */
   chaseSlots?: Partial<Record<PlayerSlot, boolean>>;
+  /** Per-slot 180° Flipped Overhead POV flag: rotates 360° Arcade/Joystick screen directions so Blue/Away plays Left -> Right! */
+  flippedOverheadSlots?: Partial<Record<PlayerSlot, boolean>>;
 }
 
 /** Advance match physics by dt seconds using sub-stepping for all active robots */
@@ -1416,6 +1420,7 @@ export function stepMatchPhysics(
           robot,
           applyBoostGauge(robot, remote),
           Boolean(options?.chaseSlots?.[robot.slot]),
+          Boolean(options?.flippedOverheadSlots?.[robot.slot]),
         );
       }
       robot.boostEnergy = Math.min(100, (robot.boostEnergy ?? 100) + BOOST_RECHARGE_PER_SEC * dt);
@@ -1559,15 +1564,16 @@ export function stepMatchPhysics(
     }
     const remote = remoteInputs?.[robot.slot];
     const isChase = Boolean(options?.chaseSlots?.[robot.slot]);
+    const isFlipped = Boolean(options?.flippedOverheadSlots?.[robot.slot]);
     if (remote) {
-      return computePlayerPwm(robot, applyBoostGauge(robot, remote), isChase);
+      return computePlayerPwm(robot, applyBoostGauge(robot, remote), isChase, isFlipped);
     }
     if (!options?.allowUnconnectedCpuFallback) {
       if (robot.controller === 'player1') {
-        return computePlayerPwm(robot, applyBoostGauge(robot, player1Input), isChase);
+        return computePlayerPwm(robot, applyBoostGauge(robot, player1Input), isChase, isFlipped);
       }
       if (robot.controller === 'player2' && player2Input) {
-        return computePlayerPwm(robot, applyBoostGauge(robot, player2Input), isChase);
+        return computePlayerPwm(robot, applyBoostGauge(robot, player2Input), isChase, isFlipped);
       }
     }
     robot.boostEnergy = Math.min(100, (robot.boostEnergy ?? 100) + BOOST_RECHARGE_PER_SEC * dt);

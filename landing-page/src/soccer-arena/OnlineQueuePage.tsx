@@ -7,6 +7,7 @@ import {
   Clock,
   Copy,
   Crown,
+  FlipHorizontal2,
   Gamepad2,
   Keyboard,
   Loader2,
@@ -311,6 +312,14 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     p1: 'overhead',
     p2: 'overhead',
   });
+  const [flippedOverhead, setFlippedOverhead] = useState<boolean>(false);
+  const flippedOverheadRef = useRef<boolean>(false);
+  flippedOverheadRef.current = flippedOverhead;
+  // Auto-flip Away/Blue (p2) so Blue plays Left -> Right on their own screen while Orange plays Left -> Right on theirs!
+  const flippedOverheadBySlotRef = useRef<{ p1: boolean; p2: boolean }>({
+    p1: false,
+    p2: true,
+  });
   const guestSignalHandledRef = useRef<string | null>(null);
   const queueAgainActionRef = useRef<(() => void) | null>(null);
   const backToMenuActionRef = useRef<(() => void) | null>(null);
@@ -387,10 +396,13 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     });
   }, [playerName, bodyHex, armHex, hasCustomColor, controlMode, invertSteer, customKeybinds]);
 
-  // Compute active keyboard bindings for current side (Left Side = D Forward; Right Side = A Forward!)
+  // Compute active keyboard bindings for visual side (visually on LEFT => D Forward; visually on RIGHT => A Forward!)
   const getActiveBindings = useCallback((side: 'home' | 'away'): KeyboardBindings => {
     if (customKeybindsRef.current) return customKeybindsRef.current;
-    return side === 'away' ? RIGHT_SIDE_DEFAULT_BINDS : LEFT_SIDE_DEFAULT_BINDS;
+    const visuallyOnRight =
+      (side === 'away' && !flippedOverheadRef.current) ||
+      (side === 'home' && flippedOverheadRef.current);
+    return visuallyOnRight ? RIGHT_SIDE_DEFAULT_BINDS : LEFT_SIDE_DEFAULT_BINDS;
   }, []);
 
   const destroyPreQueueHost = useCallback(() => {
@@ -420,9 +432,12 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       hostSeenGuestRef.current = false;
       guestSeenOpponentRef.current = false;
       cameraModeBySlotRef.current = { p1: 'overhead', p2: 'overhead' };
+      flippedOverheadBySlotRef.current = { p1: false, p2: true };
       guestSignalHandledRef.current = null;
       setCameraMode('overhead');
       cameraModeRef.current = 'overhead';
+      setFlippedOverhead(false);
+      flippedOverheadRef.current = false;
       if (!preservePreQueue) {
         destroyPreQueueHost();
       }
@@ -468,18 +483,8 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     return () => window.removeEventListener('keydown', onCapture, true);
   }, [capturingAction]);
 
-  // ============================================================================
-  // PRE-QUEUE PHONE CONTROLLER PAIRING HOST (When "Phone Controller" selected in Setup)
-  // ============================================================================
-  useEffect(() => {
-    if (stage !== 'setup' || inputMode !== 'phone') {
-      if (stage === 'setup') {
-        destroyPreQueueHost();
-      }
-      return;
-    }
-    if (preQueueHostRef.current) return;
-
+  // Helper: spin up a Pre-Queue Phone Standby Host (used both in Setup AND for seamless zero-rescan Queue Again!)
+  const createStandbyPreQueueHost = useCallback(() => {
     const cleanName = playerNameRef.current.trim().toUpperCase().slice(0, 12) || 'PLAYER';
     const host = createArenaWirelessHost({
       initialMode: '2p-1v1',
@@ -531,6 +536,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       roomLabel: '1v1 Queue Standby',
       allowPlayerPause: false,
       tournamentStarted: false,
+      isQueueMatch: true,
     });
 
     const url = buildRoomJoinUrl(host.roomCode, '2p-1v1', {
@@ -542,7 +548,22 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       margin: 1,
       color: { dark: '#0f172a', light: '#ffffff' },
     }).then(setPreQueueQrUrl);
-  }, [stage, inputMode, destroyPreQueueHost]);
+    return host;
+  }, []);
+
+  // ============================================================================
+  // PRE-QUEUE PHONE CONTROLLER PAIRING HOST (When "Phone Controller" selected in Setup)
+  // ============================================================================
+  useEffect(() => {
+    if (stage !== 'setup' || inputMode !== 'phone') {
+      if (stage === 'setup') {
+        destroyPreQueueHost();
+      }
+      return;
+    }
+    if (preQueueHostRef.current) return;
+    createStandbyPreQueueHost();
+  }, [stage, inputMode, destroyPreQueueHost, createStandbyPreQueueHost]);
 
   // Helper: read current keyboard input as DriveInput (Side-Aware defaults + Custom Keybindings + Finite Boost!)
   const readLocalDriveInput = useCallback((): { drive: DriveInput; active: boolean } => {
@@ -565,20 +586,23 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       turn = (left ? 1 : 0) - (right ? 1 : 0);
     } else {
       // Car Steering:
-      // Left side default: D / ArrowRight = Forward, A / ArrowLeft = Reverse, W / ArrowUp = Steer Left, S / ArrowDown = Steer Right
-      // Right side default: A / ArrowLeft = Forward, D / ArrowRight = Reverse, S / ArrowDown = Steer Left, W / ArrowUp = Steer Right
+      // Visually on LEFT (Home normal OR Away flipped): D / ArrowRight = Forward, W / ArrowUp = Steer Left
+      // Visually on RIGHT (Away normal OR Home flipped): A / ArrowLeft = Forward, S / ArrowDown = Steer Left
+      const visuallyOnRight =
+        (side === 'away' && !flippedOverheadRef.current) ||
+        (side === 'home' && flippedOverheadRef.current);
       const fwd =
         keys.has(binds.forward) ||
-        (!hasCustom && (side === 'home' ? keys.has('ArrowRight') : keys.has('ArrowLeft')));
+        (!hasCustom && (visuallyOnRight ? keys.has('ArrowLeft') : keys.has('ArrowRight')));
       const rev =
         keys.has(binds.reverse) ||
-        (!hasCustom && (side === 'home' ? keys.has('ArrowLeft') : keys.has('ArrowRight')));
+        (!hasCustom && (visuallyOnRight ? keys.has('ArrowRight') : keys.has('ArrowLeft')));
       const sLeft =
         keys.has(binds.steerLeft) ||
-        (!hasCustom && (side === 'home' ? keys.has('ArrowUp') : keys.has('ArrowDown')));
+        (!hasCustom && (visuallyOnRight ? keys.has('ArrowDown') : keys.has('ArrowUp')));
       const sRight =
         keys.has(binds.steerRight) ||
-        (!hasCustom && (side === 'home' ? keys.has('ArrowDown') : keys.has('ArrowUp')));
+        (!hasCustom && (visuallyOnRight ? keys.has('ArrowUp') : keys.has('ArrowDown')));
 
       throttle = (fwd ? 1 : 0) - (rev ? 1 : 0);
       turn = (sLeft ? 1 : 0) - (sRight ? 1 : 0);
@@ -649,7 +673,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     };
   }, []);
 
-  // Helper: broadcast authoritative Queue Lobby metadata (including per-slot camera mode & isQueueMatch)
+  // Helper: broadcast authoritative Queue Lobby metadata (including per-slot camera mode, flipped POV & isQueueMatch)
   const syncHostLobbyMeta = useCallback(
     (phase: MatchPhase, guestQueueSignal?: 'queue_again' | 'queue_menu' | null) => {
       hostRef.current?.updateLobbyMeta('2p-1v1', hostTeamNamesRef.current, phase, {
@@ -660,6 +684,8 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         isQueueMatch: true,
         cameraMode: cameraModeBySlotRef.current.p1,
         cameraModeBySlot: { ...cameraModeBySlotRef.current },
+        flippedOverhead: flippedOverheadBySlotRef.current.p1,
+        flippedOverheadBySlot: { ...flippedOverheadBySlotRef.current },
         ...(guestQueueSignal !== undefined ? { guestQueueSignal } : {}),
       });
     },
@@ -778,6 +804,11 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             setBodyColor('#38BDF8');
             setArmColor('#38BDF8');
           }
+          // Auto-flip Away/Blue POV so Blue plays Left -> Right just like Orange plays Left -> Right!
+          const initFlipped = pkt.side === 'away';
+          flippedOverheadRef.current = initFlipped;
+          setFlippedOverhead(initFlipped);
+          flippedOverheadBySlotRef.current = { p1: false, p2: true };
           setMatchInfo(pkt);
           matchInfoRef.current = pkt;
           setVsCountdown(3);
@@ -988,6 +1019,27 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           syncHostLobbyMeta(hostMatchRef.current?.phase ?? 'READY');
           return;
         }
+        if (pkt.action === 'flip_camera') {
+          const targetSlot: 'p1' | 'p2' = pkt.slot === 'p2' ? 'p2' : 'p1';
+          const nextFlip = !flippedOverheadBySlotRef.current[targetSlot];
+          flippedOverheadBySlotRef.current = {
+            ...flippedOverheadBySlotRef.current,
+            [targetSlot]: nextFlip,
+          };
+          if (targetSlot === 'p1') {
+            setFlippedOverhead(nextFlip);
+            flippedOverheadRef.current = nextFlip;
+          }
+          syncHostLobbyMeta(hostMatchRef.current?.phase ?? 'READY');
+          return;
+        }
+        if (pkt.action === 'queue_transfer_p2' && pkt.payload) {
+          // Guest PC spun up a fresh standby Pre-Queue host -> silently transfer Guest's phone into it (zero re-scan!)
+          hostRef.current?.transferSlot('p2', pkt.payload, 'p1', '2p-1v1', 'Returning to Queue…', {
+            silentDirectSwitch: true,
+          });
+          return;
+        }
         if (pkt.action === 'queue_again') {
           if (pkt.slot === 'p2') {
             syncHostLobbyMeta(hostMatchRef.current?.phase ?? 'GAME_OVER', 'queue_again');
@@ -1076,6 +1128,11 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       if (nextP2Cam && nextP2Cam !== cameraModeRef.current) {
         cameraModeRef.current = nextP2Cam;
         setCameraMode(nextP2Cam);
+      }
+      const nextP2Flip = snap.flippedOverheadBySlot?.p2;
+      if (typeof nextP2Flip === 'boolean' && nextP2Flip !== flippedOverheadRef.current) {
+        flippedOverheadRef.current = nextP2Flip;
+        setFlippedOverhead(nextP2Flip);
       }
       const sig = snap.guestQueueSignal;
       if (sig && guestSignalHandledRef.current !== `${matchInfo.roomCode}:${sig}`) {
@@ -1332,7 +1389,8 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
     const controller = createSoccerArenaScene(container, {
       darkMode: true,
-      cameraMode: 'overhead',
+      cameraMode: cameraModeRef.current,
+      flippedOverhead: flippedOverheadRef.current,
     });
     controller.setSpectateTarget(mInfo.side === 'away' ? 'p2' : 'p1');
     sceneRef.current = controller;
@@ -1423,6 +1481,10 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           chaseSlots: {
             p1: cameraModeBySlotRef.current.p1 === 'chase',
             p2: cameraModeBySlotRef.current.p2 === 'chase',
+          },
+          flippedOverheadSlots: {
+            p1: flippedOverheadBySlotRef.current.p1,
+            p2: flippedOverheadBySlotRef.current.p2,
           },
         });
       }
@@ -1584,13 +1646,14 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     };
   }, [stage, matchInfo, readLocalDriveInput, buildHostSnapshot, syncHostLobbyMeta]);
 
-  // Camera sync
+  // Camera & 180° Flipped Overhead POV sync
   useEffect(() => {
     sceneRef.current?.setCameraMode(cameraMode);
+    sceneRef.current?.setFlippedOverhead(flippedOverhead);
     if (matchInfo) {
       sceneRef.current?.setSpectateTarget(matchInfo.side === 'away' ? 'p2' : 'p1');
     }
-  }, [cameraMode, matchInfo]);
+  }, [cameraMode, flippedOverhead, matchInfo]);
 
   // Fullscreen listener
   useEffect(() => {
@@ -1660,14 +1723,56 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     }
   }, [syncHostLobbyMeta]);
 
-  const handleQueueAgain = useCallback(() => {
-    cleanupNetwork(false);
-    if (inputModeRef.current === 'phone') {
-      setStage('setup');
-    } else {
-      startQueue(playerNameRef.current, false);
+  const handleToggleFlipCamera = useCallback(() => {
+    const mInfo = matchInfoRef.current;
+    const next = !flippedOverheadRef.current;
+    flippedOverheadRef.current = next;
+    setFlippedOverhead(next);
+    if (!mInfo) return;
+    if (mInfo.role === 'host') {
+      flippedOverheadBySlotRef.current = { ...flippedOverheadBySlotRef.current, p1: next };
+      syncHostLobbyMeta(hostMatchRef.current?.phase ?? 'READY');
+    } else if (guestCtrlRef.current) {
+      guestCtrlRef.current.sendAction('flip_camera');
+    } else if (guestSpecRef.current) {
+      guestSpecRef.current.sendAction('p2', 'flip_camera');
     }
-  }, [cleanupNetwork, startQueue]);
+  }, [syncHostLobbyMeta]);
+
+  const handleQueueAgain = useCallback(() => {
+    const mInfo = matchInfoRef.current;
+    const hasConnectedPhone =
+      inputModeRef.current === 'phone' ||
+      (mInfo?.role === 'host' && Boolean(hostStatusRef.current?.connectedSlots.p1)) ||
+      (mInfo?.role === 'guest' && Boolean(guestLobbyRef.current?.slots.p2?.connected));
+
+    if (!hasConnectedPhone || !mInfo) {
+      cleanupNetwork(false);
+      startQueue(playerNameRef.current, false);
+      return;
+    }
+
+    // Seamless Queue Again: keep the EXACT SAME connected phone controller (zero re-scan!)
+    setInputMode('phone');
+    inputModeRef.current = 'phone';
+    const newPreHost = createStandbyPreQueueHost();
+    preQueuePhoneConnectedRef.current = true;
+    setPreQueuePhoneConnected(true);
+
+    if (mInfo.role === 'host') {
+      hostRef.current?.transferSlot('p1', newPreHost.roomCode, 'p1', '2p-1v1', 'Returning to Queue…', {
+        silentDirectSwitch: true,
+      });
+    } else if (guestSpecRef.current) {
+      guestSpecRef.current.sendAction('p2', 'queue_transfer_p2', newPreHost.roomCode);
+    } else if (guestCtrlRef.current) {
+      guestCtrlRef.current.sendAction('queue_transfer_p2', newPreHost.roomCode);
+    }
+
+    window.setTimeout(() => {
+      startQueue(playerNameRef.current, true);
+    }, 300);
+  }, [cleanupNetwork, createStandbyPreQueueHost, startQueue]);
 
   const handleBackToMenu = useCallback(() => {
     cleanupNetwork(false);
@@ -2225,25 +2330,49 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           </span>
         </div>
 
-        {/* Center Scoreboard & Match Timer */}
+        {/* Center Scoreboard & Match Timer (Mirrors Left/Right automatically when Flipped POV is active!) */}
         <div className="flex items-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900/95 px-3 py-1 font-mono">
-          <span
-            className={`max-w-[90px] truncate text-xs font-extrabold sm:max-w-[130px] ${
-              mySide === 'home' ? 'text-[#F05A1A]' : 'text-slate-200'
-            }`}
-          >
-            {hud.homeName}
-          </span>
-          <span className="rounded-lg bg-slate-950 px-2.5 py-0.5 text-sm font-black text-white">
-            {hud.scoreHome} : {hud.scoreAway}
-          </span>
-          <span
-            className={`max-w-[90px] truncate text-xs font-extrabold sm:max-w-[130px] ${
-              mySide === 'away' ? 'text-sky-300' : 'text-slate-200'
-            }`}
-          >
-            {hud.awayName}
-          </span>
+          {flippedOverhead ? (
+            <>
+              <span
+                className={`max-w-[90px] truncate text-xs font-extrabold sm:max-w-[130px] ${
+                  mySide === 'away' ? 'text-sky-300' : 'text-slate-200'
+                }`}
+              >
+                {hud.awayName}
+              </span>
+              <span className="rounded-lg bg-slate-950 px-2.5 py-0.5 text-sm font-black text-white">
+                {hud.scoreAway} : {hud.scoreHome}
+              </span>
+              <span
+                className={`max-w-[90px] truncate text-xs font-extrabold sm:max-w-[130px] ${
+                  mySide === 'home' ? 'text-[#F05A1A]' : 'text-slate-200'
+                }`}
+              >
+                {hud.homeName}
+              </span>
+            </>
+          ) : (
+            <>
+              <span
+                className={`max-w-[90px] truncate text-xs font-extrabold sm:max-w-[130px] ${
+                  mySide === 'home' ? 'text-[#F05A1A]' : 'text-slate-200'
+                }`}
+              >
+                {hud.homeName}
+              </span>
+              <span className="rounded-lg bg-slate-950 px-2.5 py-0.5 text-sm font-black text-white">
+                {hud.scoreHome} : {hud.scoreAway}
+              </span>
+              <span
+                className={`max-w-[90px] truncate text-xs font-extrabold sm:max-w-[130px] ${
+                  mySide === 'away' ? 'text-sky-300' : 'text-slate-200'
+                }`}
+              >
+                {hud.awayName}
+              </span>
+            </>
+          )}
           <span
             className={`ml-1 rounded-md px-2 py-0.5 text-[11px] font-bold ${
               hud.overtime
@@ -2265,6 +2394,19 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           >
             <Camera className="h-3.5 w-3.5 text-sky-400" />
             <span className="hidden md:inline">{cameraMode === 'overhead' ? 'Overhead' : 'Chase'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleFlipCamera}
+            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1.5 font-mono text-[11px] font-bold transition-colors ${
+              flippedOverhead
+                ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
+                : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+            }`}
+            title="Flip Camera Side (Put Your Team on the Left)"
+          >
+            <FlipHorizontal2 className="h-3.5 w-3.5 text-sky-400" />
+            <span className="hidden md:inline">Flip</span>
           </button>
           <button
             type="button"

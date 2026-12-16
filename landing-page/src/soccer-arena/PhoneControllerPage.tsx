@@ -19,6 +19,7 @@ import {
   ChevronUp,
   Crown,
   Eye,
+  FlipHorizontal2,
   Gamepad2,
   Keyboard,
   Loader2,
@@ -294,6 +295,7 @@ function ControllerLivePitch({
   overtime,
   deadlockCount,
   idleCountdown,
+  flippedOverhead = false,
   layout = 'erovoutika-land',
 }: {
   frameRef: MutableRefObject<SpectatorStateSnapshot | null>;
@@ -303,11 +305,14 @@ function ControllerLivePitch({
   overtime: boolean;
   deadlockCount: 1 | 2 | 3 | null;
   idleCountdown: number | null;
+  flippedOverhead?: boolean;
   layout?: 'erovoutika-land' | 'side' | 'portrait-top';
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const modeRef = useRef<GameMode>(mode);
   modeRef.current = mode;
+  const flippedRef = useRef<boolean>(flippedOverhead);
+  flippedRef.current = flippedOverhead;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -323,8 +328,14 @@ function ControllerLivePitch({
     const padY = 8;
     const pitchW = w - padX * 2;
     const pitchH = h - padY * 2;
-    const mapX = (x: number) => padX + ((x + ARENA_DIM.pitchHalfX) / ARENA_DIM.pitchLength) * pitchW;
-    const mapZ = (z: number) => padY + ((z + ARENA_DIM.pitchHalfZ) / ARENA_DIM.pitchWidth) * pitchH;
+    const mapX = (x: number) => {
+      const f = flippedRef.current ? -1 : 1;
+      return padX + ((x * f + ARENA_DIM.pitchHalfX) / ARENA_DIM.pitchLength) * pitchW;
+    };
+    const mapZ = (z: number) => {
+      const f = flippedRef.current ? -1 : 1;
+      return padY + ((z * f + ARENA_DIM.pitchHalfZ) / ARENA_DIM.pitchWidth) * pitchH;
+    };
 
     const smooth: {
       roomCode: string | null;
@@ -377,12 +388,14 @@ function ControllerLivePitch({
       ctx.arc(w / 2, h / 2, 18, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Dynamic team-colored goals (1v1: Left=Orange / Right=Blue; 3v3: Left=Blue / Right=Orange)
+      // Dynamic team-colored goals (swaps Left/Right when Overhead POV is Flipped 180°!)
+      const leftGoalAccent = flippedRef.current ? awayAccent : homeAccent;
+      const rightGoalAccent = flippedRef.current ? homeAccent : awayAccent;
       ctx.fillStyle =
-        homeAccent === 'blue' ? 'rgba(56, 189, 248, 0.72)' : 'rgba(240, 90, 26, 0.78)';
+        leftGoalAccent === 'blue' ? 'rgba(56, 189, 248, 0.72)' : 'rgba(240, 90, 26, 0.78)';
       ctx.fillRect(padX - 7, h / 2 - 22, 7, 44);
       ctx.fillStyle =
-        awayAccent === 'blue' ? 'rgba(56, 189, 248, 0.72)' : 'rgba(240, 90, 26, 0.78)';
+        rightGoalAccent === 'blue' ? 'rgba(56, 189, 248, 0.72)' : 'rgba(240, 90, 26, 0.78)';
       ctx.fillRect(w - padX, h / 2 - 22, 7, 44);
 
       if (!frame) return;
@@ -471,12 +484,13 @@ function ControllerLivePitch({
         ctx.arc(rx, rz, 6.8, 0, Math.PI * 2);
         ctx.fill();
 
-        // Front arm heading notch
+        // Front arm heading notch (rotated 180° when Flipped Overhead POV is active!)
+        const drawHeading = flippedRef.current ? sr.heading + Math.PI : sr.heading;
         ctx.strokeStyle = resolveRobotHex(r.armColor);
         ctx.lineWidth = 2.6;
         ctx.beginPath();
         ctx.moveTo(rx, rz);
-        ctx.lineTo(rx + Math.cos(sr.heading) * 9.5, rz - Math.sin(sr.heading) * 9.5);
+        ctx.lineTo(rx + Math.cos(drawHeading) * 9.5, rz - Math.sin(drawHeading) * 9.5);
         ctx.stroke();
 
         if (frame.phase === 'READY' && r.isReady) {
@@ -3227,6 +3241,22 @@ export function PhoneControllerPage({
             </button>
             <button
               type="button"
+              onClick={() => {
+                unlockAudioOnce();
+                sendAction('flip_camera');
+              }}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-1 font-mono text-[9px] font-bold transition-colors ${
+                Boolean(lobby?.flippedOverheadBySlot?.[selectedSlot] ?? lobby?.flippedOverhead)
+                  ? 'border-sky-400/70 bg-sky-500/25 text-sky-200'
+                  : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+              }`}
+              title="Flip Desktop Overhead Camera (Mirror Left / Right)"
+            >
+              <FlipHorizontal2 className="h-3 w-3" />
+              <span className="hidden xs:inline">Flip</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShowLivePitch((v) => !v)}
               className={`inline-flex cursor-pointer items-center rounded border p-1 ${
                 showLivePitch
@@ -3311,6 +3341,9 @@ export function PhoneControllerPage({
             idleCountdown={
               effectiveMatchPhase === 'PLAYING' ? (frameHud?.idleCountdown ?? null) : null
             }
+            flippedOverhead={Boolean(
+              lobby?.flippedOverheadBySlot?.[selectedSlot] ?? lobby?.flippedOverhead,
+            )}
             layout={layout}
           />
         )}
@@ -3321,7 +3354,9 @@ export function PhoneControllerPage({
             <div className="flex items-center justify-between font-mono text-[8.5px] uppercase text-sky-300">
               <span className="truncate">
                 {lobby?.tournamentStarted === false
-                  ? 'Standby · Waiting for Management to Start'
+                  ? lobby?.roomLabel === '1v1 Queue Standby'
+                    ? 'In Queue · Waiting for Next Opponent'
+                    : 'Standby · Waiting for Management to Start'
                   : isReady
                     ? 'Ready! Waiting for others'
                     : 'Fix Setup & Position, Then Ready'}
@@ -3359,7 +3394,11 @@ export function PhoneControllerPage({
                     {lobby?.tournamentStarted === false ? (
                       <>
                         <Lock className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">STANDBY · WAIT FOR START</span>
+                        <span className="truncate">
+                          {lobby?.roomLabel === '1v1 Queue Standby'
+                            ? 'IN QUEUE · MATCHING…'
+                            : 'STANDBY · WAIT FOR START'}
+                        </span>
                       </>
                     ) : (
                       <>
@@ -4791,7 +4830,7 @@ export function PhoneControllerPage({
                 <Camera className="h-3 w-3 text-violet-400" />
                 Desktop Camera View
               </span>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 {(['overhead', 'chase'] as const).map((cam) => {
                   const activeCam =
                     lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead';
@@ -4804,17 +4843,32 @@ export function PhoneControllerPage({
                         unlockAudioOnce();
                         if (!isActive) sendAction('camera');
                       }}
-                      className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border py-2 font-mono text-xs font-bold transition-colors ${
+                      className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[11px] font-bold transition-colors ${
                         isActive
                           ? 'border-violet-400 bg-violet-500/20 text-violet-200'
                           : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
                       }`}
                     >
                       <Camera className="h-3.5 w-3.5" />
-                      {cam === 'overhead' ? 'Overhead View' : 'Chase View'}
+                      {cam === 'overhead' ? 'Overhead' : 'Chase'}
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockAudioOnce();
+                    sendAction('flip_camera');
+                  }}
+                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[11px] font-bold transition-colors ${
+                    Boolean(lobby?.flippedOverheadBySlot?.[selectedSlot] ?? lobby?.flippedOverhead)
+                      ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                      : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  <FlipHorizontal2 className="h-3.5 w-3.5" />
+                  Flip Side
+                </button>
               </div>
             </div>
 
