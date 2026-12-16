@@ -233,6 +233,17 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   );
   const mgmtLinkedRef = useRef<boolean>(false);
   const mgmtStateSyncedRef = useRef<boolean>(false);
+  const stepRef = useRef<PortalStep>(step);
+  stepRef.current = step;
+  const selectedModeRef = useRef<GameMode>(selectedMode);
+  selectedModeRef.current = selectedMode;
+  const selectedRuleRef = useRef<TournamentRule>(selectedRule);
+  selectedRuleRef.current = selectedRule;
+  const lastLocalP1ProfileRef = useRef<{
+    playerName: string;
+    bodyColor: string;
+    armColor: string;
+  } | null>(null);
 
   // Create Team form state (rule is fixed from Step 2: Race to 7 or Team Deathmatch — no custom score input!)
   const [teamNameInput, setTeamNameInput] = useState('');
@@ -345,6 +356,53 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       onConnectedChange: (ok) => {
         mgmtLinkedRef.current = ok;
         setMgmtLinked(ok);
+      },
+      onHostOnline: () => {
+        // Management just opened, refreshed, or moved to a new tab/laptop — automatically re-register THIS live PC so Management NEVER shows "0 Rooms"!
+        const team = activeTeamNameRef.current;
+        if (!team) return;
+        handedOffRoomKeyRef.current = '';
+        const targetScore = ruleToTargetScore(selectedRuleRef.current);
+        if (stepRef.current === 'duel1v1') {
+          client.sendCommand({
+            kind: 'register_1v1',
+            homeName: team,
+            targetScore,
+            clientId: portalClientIdRef.current,
+          });
+          const prof = lastLocalP1ProfileRef.current;
+          window.setTimeout(() => {
+            client.sendCommand({
+              kind: 'relay_player_connect',
+              teamName: activeTeamNameRef.current || team,
+              slot: 'p1',
+              connected: true,
+              playerName: prof?.playerName || team,
+              bodyColor: prof?.bodyColor,
+              armColor: prof?.armColor,
+              clientId: portalClientIdRef.current,
+            });
+            if (prof) {
+              client.sendCommand({
+                kind: 'update_robot_profile',
+                teamName: activeTeamNameRef.current || team,
+                slot: 'p1',
+                bodyColor: prof.bodyColor,
+                armColor: prof.armColor,
+                playerName: prof.playerName,
+                clientId: portalClientIdRef.current,
+              });
+            }
+          }, 300);
+        } else if (stepRef.current === 'screen') {
+          client.sendCommand({
+            kind: 'register_team',
+            teamName: team,
+            mode: selectedModeRef.current,
+            targetScore,
+            clientId: portalClientIdRef.current,
+          });
+        }
       },
     });
     mgmtClientRef.current = client;
@@ -595,6 +653,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             setActiveTeamName(rawTeam);
             activeTeamNameRef.current = rawTeam;
             if (duelMatchRef.current && p1Prof) {
+              lastLocalP1ProfileRef.current = {
+                playerName: rawPlayer,
+                bodyColor: p1Prof.bodyColor,
+                armColor: p1Prof.armColor,
+              };
               setRobotColors(
                 duelMatchRef.current,
                 'p1',
@@ -689,6 +752,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           setDuelP1Team(cleanTeam);
           setActiveTeamName(cleanTeam);
           activeTeamNameRef.current = cleanTeam;
+          lastLocalP1ProfileRef.current = {
+            playerName: cleanName,
+            bodyColor: prof.bodyColor,
+            armColor: prof.armColor,
+          };
           if (duelMatchRef.current) {
             setRobotColors(duelMatchRef.current, 'p1', prof.bodyColor, prof.armColor, cleanName);
           }

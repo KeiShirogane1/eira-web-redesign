@@ -742,6 +742,13 @@ export function TournamentHubPage() {
               rt.remoteSlots[resolvedSlot].controlMode = cmd.controlMode;
             }
           }
+          if (document.hidden) {
+            const now = performance.now();
+            if (now - lastBgDriveStepAtRef.current >= 22) {
+              lastBgDriveStepAtRef.current = now;
+              stepAllRoomsRef.current?.(now, false);
+            }
+          }
           return;
         }
         if (cmd.kind === 'relay_player_ready') {
@@ -945,6 +952,8 @@ export function TournamentHubPage() {
 
   const roomsRef = useRef<Map<number, RoomRuntime>>(new Map());
   const lastRoomCodesSigRef = useRef<string>('');
+  const stepAllRoomsRef = useRef<((now: number, render3D: boolean) => void) | null>(null);
+  const lastBgDriveStepAtRef = useRef<number>(0);
   const bracketRef = useRef<BracketMatch[]>(bracket);
   bracketRef.current = bracket;
   const spotlightRoomRef = useRef<number>(spotlightRoomId);
@@ -1396,6 +1405,15 @@ export function TournamentHubPage() {
             connected: true,
             controlMode: pkt.controlMode === 'arcade' ? 'arcade' : 'car',
           };
+          // WebSocket onmessage is NOT timer-throttled by Brave/Chrome in background tabs!
+          // Immediately tick physics & broadcast 30Hz frames on incoming drive packets whenever Management is hidden!
+          if (document.hidden) {
+            const now = performance.now();
+            if (now - lastBgDriveStepAtRef.current >= 22) {
+              lastBgDriveStepAtRef.current = now;
+              stepAllRoomsRef.current?.(now, false);
+            }
+          }
         },
         onAction: () => {
           // Only the Room Manager pauses/resumes tournament rooms (remote player pause disabled)
@@ -1728,8 +1746,12 @@ export function TournamentHubPage() {
     let hudTimer = 0;
 
     const stepAllRooms = (now: number, render3D: boolean) => {
-      const dt = Math.min(Math.max((now - lastTime) / 1000, 0.001), 0.05);
+      // Catch-up sub-stepping up to 0.45s so even if a browser tab throttles briefly, robots NEVER move in slow motion!
+      const rawDt = Math.min(Math.max((now - lastTime) / 1000, 0.001), 0.45);
       lastTime = now;
+      const dt = rawDt;
+      const subStepCount = rawDt > 0.04 ? Math.min(12, Math.ceil(rawDt / 0.025)) : 1;
+      const stepDt = rawDt / subStepCount;
 
       let directoryCache: SpectatorRoomDirectoryItem[] | null = null;
       let bracketCache: SpectatorBracketItem[] | null = null;
@@ -1787,9 +1809,11 @@ export function TournamentHubPage() {
               })
             : null;
 
-        stepMatchPhysics(rt.match, p1Fallback, p2Fallback, dt, remoteInputs, {
-          allowUnconnectedCpuFallback: true,
-        });
+        for (let k = 0; k < subStepCount; k++) {
+          stepMatchPhysics(rt.match, p1Fallback, p2Fallback, stepDt, remoteInputs, {
+            allowUnconnectedCpuFallback: true,
+          });
+        }
 
         // Push lobby metadata immediately on any phase transition (e.g. COUNTDOWN -> PLAYING, PLAYING -> GAME_OVER)
         if (rt.match.phase !== rt.lastLobbyPhase) {
@@ -1924,18 +1948,20 @@ export function TournamentHubPage() {
       }
     };
 
+    stepAllRoomsRef.current = stepAllRooms;
+
     const tick = (now: number) => {
       rafId = window.requestAnimationFrame(tick);
       if (document.hidden) return;
       stepAllRooms(now, true);
     };
 
-    // Unthrottled inline Web Worker ticker so all rooms keep running & streaming at ~30fps
-    // EVEN when the Management tab is in the background (e.g. while viewing Spectator in another tab!)
+    // Unthrottled inline Web Worker ticker + fallback interval so all rooms keep running & streaming
+    // EVEN when the Management tab is in the background!
     let bgWorker: Worker | null = null;
     let bgWorkerUrl: string | null = null;
     try {
-      const blob = new Blob(['setInterval(() => postMessage(0), 33);'], {
+      const blob = new Blob(['setInterval(() => postMessage(0), 25);'], {
         type: 'application/javascript',
       });
       bgWorkerUrl = URL.createObjectURL(blob);
@@ -1948,10 +1974,17 @@ export function TournamentHubPage() {
     } catch {
       // Fallback if Worker blocked
     }
+    const bgFallbackTimer = window.setInterval(() => {
+      if (document.hidden) {
+        stepAllRooms(performance.now(), false);
+      }
+    }, 100);
 
     rafId = window.requestAnimationFrame(tick);
     return () => {
+      stepAllRoomsRef.current = null;
       window.cancelAnimationFrame(rafId);
+      window.clearInterval(bgFallbackTimer);
       bgWorker?.terminate();
       if (bgWorkerUrl) URL.revokeObjectURL(bgWorkerUrl);
       ro.disconnect();

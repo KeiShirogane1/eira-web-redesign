@@ -1538,10 +1538,25 @@ export function createManagementHubServer(callbacks: {
     sock.onopen = () => {
       if (destroyed || ws !== sock) return;
       callbacks.onHubReady?.(hubPeerId);
-      try {
-        sock.send(JSON.stringify({ kind: 'mgmt_state', state: callbacks.getState() }));
-      } catch {
-        // ignore
+      const initial = callbacks.getState() as { seedRooms?: unknown[] } | null;
+      const hasRooms = Boolean(initial && Array.isArray(initial.seedRooms) && initial.seedRooms.length > 0);
+      if (hasRooms) {
+        try {
+          sock.send(JSON.stringify({ kind: 'mgmt_state', state: initial }));
+        } catch {
+          // ignore
+        }
+      } else {
+        // Give already-open PC Tournament Portals ~900ms to respond to `hub_host_online` and re-register their live rooms
+        // before broadcasting an empty 0-room state over MgmtHubDO!
+        window.setTimeout(() => {
+          if (destroyed || ws !== sock || sock.readyState !== WebSocket.OPEN) return;
+          try {
+            sock.send(JSON.stringify({ kind: 'mgmt_state', state: callbacks.getState() }));
+          } catch {
+            // ignore
+          }
+        }, 900);
       }
     };
 
@@ -1623,6 +1638,7 @@ export function connectToManagementHub(callbacks: {
   tournamentId?: string | null;
   onState: (state: unknown) => void;
   onConnectedChange?: (connected: boolean) => void;
+  onHostOnline?: () => void;
 }): ManagementHubClient {
   let closed = false;
   let ws: WebSocket | null = null;
@@ -1662,6 +1678,8 @@ export function connectToManagementHub(callbacks: {
       }
       if (msg.kind === 'mgmt_state' && msg.state) {
         callbacks.onState(msg.state);
+      } else if (msg.kind === 'hub_host_online') {
+        callbacks.onHostOnline?.();
       }
     };
 

@@ -1899,16 +1899,19 @@ export function PhoneControllerPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Stream continuous boost packets while HOLD BOOST is pressed so it never drops until released
+  // Stream continuous 30Hz drive packets while ANY pad, joystick, boost, or keyboard key is held
+  // (keeps movement silky-smooth & wakes backgrounded Management tabs over unthrottled WebSocket I/O!)
+  const isDrivingHeld =
+    boostHeld || leftActive || rightActive || joyActive || Object.values(pressedKeys).some(Boolean);
   useEffect(() => {
     if (connState !== 'connected') return;
     emitDrive(true);
-    if (!boostHeld) return;
+    if (!isDrivingHeld) return;
     const id = window.setInterval(() => {
       emitDrive(true);
-    }, 50);
+    }, 33);
     return () => window.clearInterval(id);
-  }, [connState, boostHeld, effectiveSpeedLevel, emitDrive]);
+  }, [connState, isDrivingHeld, effectiveSpeedLevel, emitDrive]);
 
   // Automatically clear pre-match "IT'S YOUR TURN" strip & Fix Setup drawer when countdown/match starts
   useEffect(() => {
