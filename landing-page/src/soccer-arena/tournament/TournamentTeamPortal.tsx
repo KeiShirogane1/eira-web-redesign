@@ -13,6 +13,7 @@ import {
   QrCode,
   Smartphone,
   Swords,
+  Trash2,
   Trophy,
   Users,
   Wifi,
@@ -32,6 +33,7 @@ import {
   registerTournamentTeamToManagement,
   TOURNAMENT_STORAGE_KEY,
   TOURNAMENT_SYNC_CHANNEL,
+  unregisterTournamentTeamFromManagement,
   type BracketMatch,
   type SavedTournamentState,
 } from './tournamentTypes';
@@ -156,6 +158,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const [activeTeamName, setActiveTeamName] = useState<string>('');
   const [transferBanner, setTransferBanner] = useState<string | null>(null);
   const [bracketModalOpen, setBracketModalOpen] = useState<boolean>(false);
+  const [leaveConfirmOpen, setLeaveConfirmOpen] = useState<boolean>(false);
   const prevMatchIdRef = useRef<string | null>(null);
 
   // WebRTC Host + QR state for the Team's Screen
@@ -360,6 +363,26 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     window.setTimeout(() => setCopiedLink(false), 1800);
   };
 
+  const handleDeleteActiveTeam = () => {
+    if (activeTeamName) {
+      const updated = unregisterTournamentTeamFromManagement(activeTeamName);
+      setTournamentState(updated);
+    }
+    destroyHost();
+    setLeaveConfirmOpen(false);
+    setActiveTeamName('');
+    setTeamNameInput('');
+    setTeamTab('create');
+    setStep('team');
+  };
+
+  const handleKeepAndLeaveScreen = () => {
+    destroyHost();
+    setLeaveConfirmOpen(false);
+    setActiveTeamName('');
+    setStep('team');
+  };
+
   const handleJoinRoomSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = joinCodeInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
@@ -388,9 +411,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           type="button"
           onClick={() => {
             if (step === 'screen') {
-              destroyHost();
-              setActiveTeamName('');
-              setStep('team');
+              setLeaveConfirmOpen(true);
             } else if (step === 'team') {
               setStep('format');
             } else {
@@ -401,7 +422,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800 hover:text-white"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          {step === 'screen' ? 'Switch Team' : step === 'team' ? 'Change Format' : 'Back'}
+          {step === 'screen' ? 'Back / Delete Team' : step === 'team' ? 'Change Format' : 'Back'}
         </button>
 
         <div className="flex items-center gap-2">
@@ -1145,23 +1166,77 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      destroyHost();
-                      setActiveTeamName('');
-                      setTeamNameInput('');
-                      setTeamTab('create');
-                      setStep('team');
-                    }}
-                    className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800"
+                    onClick={() => setLeaveConfirmOpen(true)}
+                    className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-2 font-mono text-xs font-bold text-rose-300 hover:bg-rose-500/25"
                   >
-                    <Plus className="h-3.5 w-3.5" />
-                    New Team
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete Team
                   </button>
                 </div>
               </div>
             </div>
           </div>
         </main>
+      )}
+
+      {/* LEAVE / DELETE TEAM CONFIRMATION MODAL (Prevents leaving hanging teams in the bracket!) */}
+      {leaveConfirmOpen && activeTeamName && (
+        <div
+          onClick={() => setLeaveConfirmOpen(false)}
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex w-full max-w-md flex-col gap-4 rounded-3xl border border-rose-500/40 bg-slate-900 p-5 text-slate-100 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Trash2 className="h-5 w-5 text-rose-400" />
+                <h2 className="font-display text-base font-extrabold text-white">
+                  Leave Team Screen?
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLeaveConfirmOpen(false)}
+                aria-label="Cancel"
+                className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="text-xs leading-relaxed text-slate-300">
+              Do you want to <strong className="text-rose-300">delete {activeTeamName}</strong> from
+              the live bracket so it won&apos;t stay hanging, or keep it registered and go back?
+            </p>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={handleDeleteActiveTeam}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-rose-500 py-2.5 font-display text-sm font-extrabold text-white shadow-lg hover:bg-rose-400"
+              >
+                <Trash2 className="h-4 w-4" />
+                Delete Team &amp; Remove from Bracket
+              </button>
+              <button
+                type="button"
+                onClick={handleKeepAndLeaveScreen}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-sky-400/45 bg-sky-500/15 py-2 font-mono text-xs font-bold text-sky-300 hover:bg-sky-500/25"
+              >
+                Keep Team in Bracket &amp; Go Back
+              </button>
+              <button
+                type="button"
+                onClick={() => setLeaveConfirmOpen(false)}
+                className="inline-flex w-full cursor-pointer items-center justify-center rounded-xl border border-slate-700 bg-slate-950 py-2 font-mono text-xs font-bold text-slate-300 hover:bg-slate-800"
+              >
+                Cancel (Stay Here)
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* READ-ONLY OPEN BRACKET MODAL (Players & Spectators NEVER enter Admin Management!) */}

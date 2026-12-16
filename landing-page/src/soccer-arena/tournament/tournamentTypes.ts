@@ -236,15 +236,16 @@ export function loadSavedTournamentState(defaultTargetScore: number | null = 5):
     const raw = localStorage.getItem(TOURNAMENT_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SavedTournamentState>;
-      if (Array.isArray(parsed.seedRooms) && parsed.seedRooms.length >= 1) {
+      if (Array.isArray(parsed.seedRooms)) {
         const bracket =
-          Array.isArray(parsed.bracket) && parsed.bracket.length >= 1
+          Array.isArray(parsed.bracket) && parsed.bracket.length === buildDynamicBracket(parsed.seedRooms).length
             ? parsed.bracket
             : buildDynamicBracket(parsed.seedRooms);
         return {
           seedRooms: parsed.seedRooms,
           bracket,
           targetScore: parsed.targetScore !== undefined ? parsed.targetScore : defaultTargetScore,
+          roomCodesByMatchId: parsed.roomCodesByMatchId,
           updatedAt: parsed.updatedAt,
           lastRegisteredTeam: parsed.lastRegisteredTeam,
         };
@@ -371,4 +372,52 @@ export function registerTournamentTeamToManagement(opts: {
     opponentName,
     state: nextState,
   };
+}
+
+/**
+ * Cleanly removes a team from the live Management Bracket when a player cancels/deletes their team
+ * so it never leaves a hanging slot or empty room behind.
+ */
+export function unregisterTournamentTeamFromManagement(teamName: string): SavedTournamentState {
+  const target = teamName.trim().toUpperCase();
+  const current = loadSavedTournamentState(5);
+
+  const nextSeeds: SeedRoomConfig[] = [];
+  for (const r of current.seedRooms) {
+    const homeMatch = r.homeTeam.trim().toUpperCase() === target;
+    const awayMatch = r.awayTeam.trim().toUpperCase() === target;
+
+    if (!homeMatch && !awayMatch) {
+      nextSeeds.push(r);
+      continue;
+    }
+
+    let nextHome = homeMatch ? 'TBD' : r.homeTeam;
+    let nextAway = awayMatch ? 'TBD' : r.awayTeam;
+
+    // If home was removed and away is a real team, promote away to home so the room stays neat
+    if (isPlaceholderTeamName(nextHome) && !isPlaceholderTeamName(nextAway)) {
+      nextHome = nextAway;
+      nextAway = 'TBD';
+    }
+
+    // Only keep the room if at least one real team remains (drop completely empty rooms!)
+    if (!isPlaceholderTeamName(nextHome) || !isPlaceholderTeamName(nextAway)) {
+      nextSeeds.push({
+        ...r,
+        homeTeam: nextHome,
+        awayTeam: nextAway,
+      });
+    }
+  }
+
+  const freshBracket = buildDynamicBracket(nextSeeds);
+  const nextState: SavedTournamentState = {
+    seedRooms: nextSeeds,
+    bracket: freshBracket,
+    targetScore: current.targetScore,
+    roomCodesByMatchId: current.roomCodesByMatchId,
+  };
+  saveAndBroadcastTournamentState(nextState);
+  return nextState;
 }

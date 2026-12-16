@@ -336,9 +336,9 @@ export function TournamentHubPage() {
   // Listen for live team creations from the PC Tournament Portal (cross-tab BroadcastChannel + storage event)
   useEffect(() => {
     const applyExternalState = (incoming: SavedTournamentState) => {
-      if (!Array.isArray(incoming.seedRooms) || incoming.seedRooms.length === 0) return;
+      if (!Array.isArray(incoming.seedRooms)) return;
       const nextBracket =
-        Array.isArray(incoming.bracket) && incoming.bracket.length > 0
+        Array.isArray(incoming.bracket)
           ? incoming.bracket
           : buildDynamicBracket(incoming.seedRooms);
       skipNextBroadcastRef.current = true;
