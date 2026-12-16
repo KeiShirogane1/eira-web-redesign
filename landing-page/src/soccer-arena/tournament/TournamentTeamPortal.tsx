@@ -294,8 +294,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     if (prevMatchIdRef.current && prevMatchIdRef.current !== curId) {
               setTransferBanner(
         progress.waitingForOpponent
-          ? `VICTORY! Auto-transferred to ${progress.currentMatch.label} (${progress.currentMatch.roundTitle}) — Waiting for next opponent…`
-          : `VICTORY! Auto-transferred to ${progress.currentMatch.label} — Mystery opponent locked in!`,
+          ? `YOU WIN! Auto-transferred to ${progress.currentMatch.label} (${progress.currentMatch.roundTitle}) — Waiting for next opponent…`
+          : `YOU WIN! Auto-transferred to ${progress.currentMatch.label} — Mystery opponent locked in!`,
       );
     }
     prevMatchIdRef.current = curId;
@@ -1305,8 +1305,35 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           <div className="relative flex min-h-[460px] flex-1 overflow-hidden rounded-3xl border border-sky-400/40 bg-slate-950 shadow-2xl">
             <div ref={duelCanvasRef} className="h-full w-full" />
 
-            {/* Floating WAITING FOR OPPONENT banner */}
-            {(progress?.waitingForOpponent ?? true) && (
+            {/* Floating YOU WIN / YOU LOSE or WAITING FOR OPPONENT banner */}
+            {progress?.isChampion ||
+            (progress?.currentMatch?.status === 'FINISHED' &&
+              progress.currentMatch.winner === progress.mySide) ? (
+              <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
+                <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-emerald-400/80 bg-slate-900/95 px-10 py-7 text-center shadow-2xl shadow-emerald-500/20">
+                  <Crown className="h-12 w-12 text-amber-400" />
+                  <h2 className="font-display text-4xl font-extrabold tracking-tight text-emerald-300 sm:text-5xl">
+                    YOU WIN!
+                  </h2>
+                  <p className="font-mono text-sm font-bold text-white">
+                    {progress?.currentMatch?.homeTeam} {progress?.currentMatch?.scoreHome} –{' '}
+                    {progress?.currentMatch?.scoreAway} {progress?.currentMatch?.awayTeam}
+                  </p>
+                </div>
+              </div>
+            ) : progress?.isEliminated ? (
+              <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+                <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-rose-500/80 bg-slate-900/95 px-10 py-7 text-center shadow-2xl shadow-rose-500/20">
+                  <h2 className="font-display text-4xl font-extrabold tracking-tight text-rose-400 sm:text-5xl">
+                    YOU LOSE
+                  </h2>
+                  <p className="font-mono text-sm font-bold text-slate-200">
+                    {progress.currentMatch?.homeTeam} {progress.currentMatch?.scoreHome} –{' '}
+                    {progress.currentMatch?.scoreAway} {progress.currentMatch?.awayTeam}
+                  </p>
+                </div>
+              </div>
+            ) : (progress?.waitingForOpponent ?? true) ? (
               <div className="pointer-events-none absolute inset-x-0 top-5 z-20 flex justify-center px-4">
                 <div className="flex flex-col items-center gap-1 rounded-2xl border-2 border-amber-400/70 bg-slate-950/90 px-6 py-3 text-center shadow-2xl backdrop-blur-md">
                   <span className="animate-pulse font-display text-xl font-extrabold tracking-wider text-amber-300 sm:text-2xl">
@@ -1318,7 +1345,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                   </span>
                 </div>
               </div>
-            )}
+            ) : null}
           </div>
         </main>
       )}
@@ -1347,29 +1374,30 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
           {/* BIG STATUS HERO: CHAMPION / ELIMINATED / WAITING FOR NEXT OPPONENT / LIVE MATCHUP */}
           {progress.isChampion ? (
-            <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-amber-400/70 bg-gradient-to-br from-amber-500/20 via-slate-900 to-[#F05A1A]/15 p-6 text-center shadow-2xl">
+            <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-emerald-400/80 bg-gradient-to-br from-emerald-500/20 via-slate-900 to-amber-500/15 p-6 text-center shadow-2xl">
               <Crown className="h-12 w-12 text-amber-400" />
               <p className="font-mono text-xs font-bold uppercase tracking-[0.25em] text-amber-300">
                 Tournament Champion
               </p>
-              <h1 className="font-display text-3xl font-extrabold text-white sm:text-4xl">
-                {activeTeamName} WINS THE TOURNAMENT!
+              <h1 className="font-display text-4xl font-extrabold text-emerald-300 sm:text-5xl">
+                YOU WIN!
               </h1>
-              <p className="font-mono text-xs text-slate-300">
-                Final Score: {progress.currentMatch?.homeTeam} {progress.currentMatch?.scoreHome} –{' '}
-                {progress.currentMatch?.scoreAway} {progress.currentMatch?.awayTeam}
+              <p className="font-mono text-sm font-bold text-white">
+                {activeTeamName} · {progress.currentMatch?.homeTeam}{' '}
+                {progress.currentMatch?.scoreHome} – {progress.currentMatch?.scoreAway}{' '}
+                {progress.currentMatch?.awayTeam}
               </p>
             </div>
           ) : progress.isEliminated ? (
-            <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-rose-500/50 bg-rose-950/30 p-6 text-center shadow-2xl">
-              <p className="font-mono text-xs font-bold uppercase tracking-[0.22em] text-rose-400">
-                Match Complete · Eliminated
+            <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-rose-500/70 bg-rose-950/35 p-6 text-center shadow-2xl">
+              <p className="font-mono text-xs font-bold uppercase tracking-[0.22em] text-rose-300">
+                Match Complete
               </p>
-              <h1 className="font-display text-2xl font-extrabold text-white sm:text-3xl">
-                {activeTeamName} — Thank You for Playing!
+              <h1 className="font-display text-4xl font-extrabold text-rose-400 sm:text-5xl">
+                YOU LOSE
               </h1>
-              <p className="font-mono text-xs text-slate-300">
-                {progress.currentMatch?.label}: {progress.currentMatch?.homeTeam}{' '}
+              <p className="font-mono text-sm font-bold text-slate-200">
+                {activeTeamName} · {progress.currentMatch?.homeTeam}{' '}
                 {progress.currentMatch?.scoreHome} – {progress.currentMatch?.scoreAway}{' '}
                 {progress.currentMatch?.awayTeam}
               </p>

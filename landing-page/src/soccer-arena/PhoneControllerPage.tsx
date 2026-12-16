@@ -3247,9 +3247,9 @@ export function PhoneControllerPage({
   const standaloneOppScore = myTeamSide === 'home' ? standaloneScoreAway : standaloneScoreHome;
   const standaloneOutcome =
     standaloneMyScore > standaloneOppScore
-      ? 'VICTORY!'
+      ? 'YOU WIN!'
       : standaloneMyScore < standaloneOppScore
-        ? 'MATCH COMPLETE'
+        ? 'YOU LOSE'
         : 'FULL TIME · DRAW';
 
   // ============================================================================
@@ -3989,15 +3989,39 @@ export function PhoneControllerPage({
         !eliminatedInfo &&
         !championPacket && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
-            <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-3xl border-2 border-sky-400/50 bg-slate-900 p-6 text-center shadow-2xl">
-              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-500/20 text-amber-300">
+            <div
+              className={`flex w-full max-w-sm flex-col items-center gap-4 rounded-3xl border-2 bg-slate-900 p-6 text-center shadow-2xl ${
+                standaloneMyScore > standaloneOppScore
+                  ? 'border-emerald-400/70 shadow-emerald-500/20'
+                  : standaloneMyScore < standaloneOppScore
+                    ? 'border-rose-500/70 shadow-rose-500/20'
+                    : 'border-sky-400/50'
+              }`}
+            >
+              <div
+                className={`flex h-14 w-14 items-center justify-center rounded-2xl ${
+                  standaloneMyScore > standaloneOppScore
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : standaloneMyScore < standaloneOppScore
+                      ? 'bg-rose-500/20 text-rose-400'
+                      : 'bg-sky-500/20 text-amber-300'
+                }`}
+              >
                 <Trophy className="h-8 w-8" />
               </div>
               <div>
-                <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-sky-300">
+                <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-slate-400">
                   Final Score
                 </p>
-                <h2 className="mt-1 font-display text-2xl font-extrabold text-white">
+                <h2
+                  className={`mt-1 font-display text-3xl font-extrabold tracking-tight ${
+                    standaloneMyScore > standaloneOppScore
+                      ? 'text-emerald-300'
+                      : standaloneMyScore < standaloneOppScore
+                        ? 'text-rose-400'
+                        : 'text-white'
+                  }`}
+                >
                   {standaloneOutcome}
                 </h2>
                 <p className="mt-1.5 font-mono text-sm font-bold text-slate-200">
