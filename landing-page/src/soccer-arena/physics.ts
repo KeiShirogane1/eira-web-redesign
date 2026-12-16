@@ -1417,6 +1417,16 @@ export function stepMatchPhysics(
   }
 
   if (state.phase === 'COUNTDOWN') {
+    // Strictly freeze ALL robots and the ball during 3 · 2 · 1 countdown (zero movement!)
+    for (const r of state.robots) {
+      r.vx = 0;
+      r.vz = 0;
+      r.omega = 0;
+      r.pwmLeft = 0;
+      r.pwmRight = 0;
+    }
+    state.ball.vx = 0;
+    state.ball.vz = 0;
     state.countdownTimer -= dt;
     state.telemetry.pwmLeft = 0;
     state.telemetry.pwmRight = 0;

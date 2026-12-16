@@ -58,6 +58,7 @@ import {
   type BracketMatch,
   type SavedTournamentState,
 } from './tournamentTypes';
+import { TournamentOutcomeBracketModal } from './TournamentOutcomeBracketModal';
 
 export interface TournamentTeamPortalProps {
   onBack: () => void;
@@ -179,6 +180,20 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   );
   const [liveDuelPhase, setLiveDuelPhase] = useState<MatchPhase>('READY');
   const [liveDuelCountdown, setLiveDuelCountdown] = useState<number>(0);
+  const [pcOutcomeModal, setPcOutcomeModal] = useState<{
+    matchId: string;
+    outcome: 'win' | 'lose' | 'champion';
+    homeTeam: string;
+    awayTeam: string;
+    scoreHome: number;
+    scoreAway: number;
+    matchLabel: string;
+    nextRoomLabel?: string;
+    destMatchId?: string;
+    opponentAlreadyHere?: boolean;
+  } | null>(null);
+  const shownOutcomeMatchIdsRef = useRef<Set<string>>(new Set());
+  const handedOffRoomKeyRef = useRef<string>('');
   const lastDriveRelayAtRef = useRef<number>(0);
   const activeTeamNameRef = useRef<string>('');
 
@@ -491,15 +506,16 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
       const host = createArenaWirelessHost({
         initialMode: '2p-1v1',
-        initialTeamNames: { home: 'PLAYER 1', away: 'TBD' },
+        initialTeamNames: { home: '', away: 'TBD' },
         initialMatchPhase: 'READY',
         onStatus: (status) => {
           setHostStatus(status);
           const p1Conn = Boolean(status.connectedSlots.p1);
           const p1Prof = status.profiles.p1;
           const rawPlayer = p1Prof?.playerName?.trim().toUpperCase().slice(0, 12) || (p1Conn ? 'PLAYER 1' : '');
+          const candidateTeam = p1Prof?.teamName?.trim().toUpperCase().slice(0, 14) || '';
           const rawTeam =
-            p1Prof?.teamName?.trim().toUpperCase().slice(0, 14) ||
+            (candidateTeam && candidateTeam !== 'PLAYER 1' ? candidateTeam : '') ||
             rawPlayer ||
             (p1Conn ? 'PLAYER 1' : '');
 
@@ -576,7 +592,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               ready: Boolean(status.readySlots.p1),
             });
             setDuelArenaOpen(true);
-          } else if (activeTeamNameRef.current) {
+          } else if (activeTeamNameRef.current && !handedOffRoomKeyRef.current) {
             mgmtClientRef.current?.sendCommand({
               kind: 'relay_player_connect',
               teamName: activeTeamNameRef.current,
@@ -588,7 +604,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         onProfileChange: (prof) => {
           if (prof.slot !== 'p1') return;
           const cleanName = prof.playerName?.trim().toUpperCase().slice(0, 12) || 'PLAYER 1';
-          const cleanTeam = prof.teamName?.trim().toUpperCase().slice(0, 14) || cleanName;
+          const candTeam = prof.teamName?.trim().toUpperCase().slice(0, 14) || '';
+          const cleanTeam = (candTeam && candTeam !== 'PLAYER 1' ? candTeam : '') || cleanName;
           setDuelP1Name(cleanName);
           setDuelP1Team(cleanTeam);
           setActiveTeamName(cleanTeam);
@@ -616,7 +633,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             if (teamForRelay) {
               const now = performance.now();
               const isStop = pkt.throttle === 0 && pkt.turn === 0;
-              if (isStop || now - lastDriveRelayAtRef.current >= 28) {
+              if (isStop || now - lastDriveRelayAtRef.current >= 16) {
                 lastDriveRelayAtRef.current = now;
                 mgmtClientRef.current?.sendCommand({
                   kind: 'relay_player_input',
@@ -635,7 +652,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         onAction: () => {},
       });
       hostRef.current = host;
-      host.updateLobbyMeta('2p-1v1', { home: 'PLAYER 1', away: 'TBD' }, 'READY', {
+      host.updateLobbyMeta('2p-1v1', { home: '', away: 'TBD' }, 'READY', {
         tournamentStarted: tournamentState.tournamentStatus === 'STARTED',
         tournamentCountdown: tournamentState.tournamentCountdown ?? null,
       });
@@ -678,7 +695,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     const mode = progress?.currentMatch?.mode ?? selectedMode;
     const teamNames = progress?.currentMatch
       ? { home: progress.currentMatch.homeTeam, away: progress.currentMatch.awayTeam }
-      : { home: activeTeamName || duelP1Team || 'PLAYER 1', away: 'TBD' };
+      : { home: activeTeamName || duelP1Team || '', away: 'TBD' };
     const effectivePhase =
       tournamentState.tournamentStatus === 'STANDBY' ? 'READY' : liveDuelPhase;
     host.updateLobbyMeta(mode, teamNames, effectivePhase, {
@@ -702,17 +719,80 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     duelP1Team,
   ]);
 
-  // Subscribe to Management's live match stream once both opponents are matched so you see your friend's REAL car, color & movement!
+  // Direct 1-Hop Phone -> Management Cloudflare Room handoff (slashes input/render delay by >50%!)
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host || !managementRoomCode || !progress?.mySide || !hostStatus) return;
+    if (managementRoomCode === host.roomCode) return;
+    const mode = progress.currentMatch?.mode ?? selectedMode;
+    const isAway = progress.mySide === 'away';
+    const localSlots: PlayerSlot[] =
+      mode === '2p-1v1' ? ['p1'] : mode === '2v2-cpu' ? ['p1', 'p2'] : ['p1', 'p2', 'p3'];
+
+    for (const s of localSlots) {
+      if (!hostStatus.connectedSlots[s]) continue;
+      const handoffKey = `${managementRoomCode}:${s}:${isAway ? 'away' : 'home'}`;
+      if (handedOffRoomKeyRef.current === handoffKey) continue;
+      handedOffRoomKeyRef.current = handoffKey;
+      let dstSlot: PlayerSlot = s;
+      if (isAway) {
+        if (mode === '2p-1v1' && s === 'p1') dstSlot = 'p2';
+        else if (mode === '2v2-cpu' && s === 'p1') dstSlot = 'p3';
+        else if (mode === '2v2-cpu' && s === 'p2') dstSlot = 'p4';
+        else if (mode === '3v3-cpu' && s === 'p1') dstSlot = 'p4';
+        else if (mode === '3v3-cpu' && s === 'p2') dstSlot = 'p5';
+        else if (mode === '3v3-cpu' && s === 'p3') dstSlot = 'p6';
+      }
+      host.transferSlot(s, managementRoomCode, dstSlot, mode, '', {
+        silentDirectSwitch: true,
+      });
+    }
+  }, [managementRoomCode, progress?.mySide, progress?.currentMatch?.mode, selectedMode, hostStatus]);
+
+  // Automatically pop up the unified WIN / LOSE + Live Bracket (Green Win / Red X Lose) modal right on the PC screen!
+  useEffect(() => {
+    if ((step !== 'duel1v1' && step !== 'screen') || !activeTeamName) return;
+    const cleanTeam = activeTeamName.trim().toUpperCase();
+    const myFinished = formatBracket.filter(
+      (m) =>
+        m.status === 'FINISHED' &&
+        !m.isBye &&
+        (m.homeTeam.trim().toUpperCase() === cleanTeam ||
+          m.awayTeam.trim().toUpperCase() === cleanTeam),
+    );
+    if (myFinished.length === 0) return;
+    const latest = myFinished[myFinished.length - 1];
+    if (shownOutcomeMatchIdsRef.current.has(latest.id)) return;
+    shownOutcomeMatchIdsRef.current.add(latest.id);
+
+    const mySide: 'home' | 'away' =
+      latest.homeTeam.trim().toUpperCase() === cleanTeam ? 'home' : 'away';
+    const didWin = latest.winner === mySide;
+    const isChamp = didWin && latest.nextMatchId === null;
+    const destMatch = progress?.currentMatch && progress.currentMatch.id !== latest.id
+      ? progress.currentMatch
+      : undefined;
+
+    setPcOutcomeModal({
+      matchId: latest.id,
+      outcome: isChamp ? 'champion' : didWin ? 'win' : 'lose',
+      homeTeam: latest.homeTeam,
+      awayTeam: latest.awayTeam,
+      scoreHome: latest.scoreHome,
+      scoreAway: latest.scoreAway,
+      matchLabel: latest.label,
+      nextRoomLabel: destMatch?.label,
+      destMatchId: destMatch?.id,
+      opponentAlreadyHere: destMatch ? !progress?.waitingForOpponent : false,
+    });
+  }, [step, activeTeamName, formatBracket, progress?.currentMatch, progress?.waitingForOpponent]);
+
+  // Subscribe to Management's live match stream immediately once Management creates this room so PC renders authoritative 30Hz->60fps 3D!
   useEffect(() => {
     mgmtSpecClientRef.current?.disconnect();
     mgmtSpecClientRef.current = null;
     mgmtSpecFrameRef.current = null;
-    if (
-      step !== 'duel1v1' ||
-      !duelArenaOpen ||
-      !managementRoomCode ||
-      progress?.waitingForOpponent
-    ) {
+    if (step !== 'duel1v1' || !duelArenaOpen || !managementRoomCode) {
       return;
     }
     const client = connectSpectatorClient({
@@ -730,7 +810,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       mgmtSpecClientRef.current = null;
       mgmtSpecFrameRef.current = null;
     };
-  }, [step, duelArenaOpen, managementRoomCode, progress?.waitingForOpponent]);
+  }, [step, duelArenaOpen, managementRoomCode]);
 
   // Mount & run the live 3D Waiting Arena on PC as soon as 1v1 phone clicks Join & Drive!
   useEffect(() => {
@@ -759,9 +839,9 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       const liveMgmt = mgmtSpecFrameRef.current;
 
       if (m) {
-        if (liveMgmt && !progress?.waitingForOpponent) {
+        if (liveMgmt) {
           // 60fps smooth client-side interpolation of Management's live match (zero 20Hz stutter!)
-          const alpha = 1 - Math.exp(-22 * dt);
+          const alpha = 1 - Math.exp(-24 * dt);
           m.phase = liveMgmt.phase;
           m.scoreHome = liveMgmt.scoreHome;
           m.scoreAway = liveMgmt.scoreAway;
@@ -776,8 +856,14 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           }
           m.ball.vx = liveMgmt.ball.vx;
           m.ball.vz = liveMgmt.ball.vz;
-          liveMgmt.robots.forEach((sr, idx) => {
-            const target = m.robots[idx];
+          const activeSlotsInFrame = new Set(liveMgmt.robots.map((sr) => sr.slot));
+          for (const target of m.robots) {
+            if (!activeSlotsInFrame.has(target.slot)) {
+              target.hidden = true;
+            }
+          }
+          liveMgmt.robots.forEach((sr) => {
+            const target = m.robots.find((r) => r.slot === sr.slot);
             if (!target) return;
             const wasHidden = target.hidden;
             target.hidden = false;
@@ -802,7 +888,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             target.isReady = sr.isReady;
           });
           controller.syncState(m, dt);
-          if (now - lastPhoneFrameAt >= 50) {
+          if (now - lastPhoneFrameAt >= 33) {
             lastPhoneFrameAt = now;
             hostRef.current?.broadcastSpectatorFrame(liveMgmt);
           }
@@ -2476,6 +2562,44 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             })()}
           </div>
         </div>
+      )}
+      {/* ==================================================================== */}
+      {/* UNIFIED WIN / LOSE + LIVE BRACKET POPUP ON PC (Green Win / Red X)    */}
+      {/* ==================================================================== */}
+      {pcOutcomeModal && (
+        <TournamentOutcomeBracketModal
+          outcome={pcOutcomeModal.outcome}
+          myTeamName={activeTeamName}
+          homeTeam={pcOutcomeModal.homeTeam}
+          awayTeam={pcOutcomeModal.awayTeam}
+          scoreHome={pcOutcomeModal.scoreHome}
+          scoreAway={pcOutcomeModal.scoreAway}
+          matchLabel={pcOutcomeModal.matchLabel}
+          nextRoomLabel={pcOutcomeModal.nextRoomLabel}
+          opponentAlreadyHere={pcOutcomeModal.opponentAlreadyHere}
+          bracket={formatBracket}
+          highlightMatchId={pcOutcomeModal.matchId}
+          destMatchId={pcOutcomeModal.destMatchId}
+          onEnterNextRoom={
+            pcOutcomeModal.outcome === 'win'
+              ? () => setPcOutcomeModal(null)
+              : undefined
+          }
+          onDismiss={
+            pcOutcomeModal.outcome !== 'win'
+              ? () => setPcOutcomeModal(null)
+              : undefined
+          }
+          onExit={
+            pcOutcomeModal.outcome !== 'win'
+              ? () => {
+                  setPcOutcomeModal(null);
+                  destroyHost();
+                  onBack();
+                }
+              : undefined
+          }
+        />
       )}
     </div>
   );

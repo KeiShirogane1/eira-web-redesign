@@ -63,6 +63,10 @@ import {
   type YourTurnNotice,
 } from './tournament/PlayerBracketHub';
 import {
+  TournamentOutcomeBracketModal,
+  type OutcomeBracketNode,
+} from './tournament/TournamentOutcomeBracketModal';
+import {
   resolveRobotHex,
   type ControlMode,
   type GameMode,
@@ -564,6 +568,21 @@ export function PhoneControllerPage({
   );
   const [slotError, setSlotError] = useState<string | null>(null);
   const [pendingTransfer, setPendingTransfer] = useState<HostTransferPacket | null>(null);
+  const [outcomeModal, setOutcomeModal] = useState<{
+    outcome: 'win' | 'lose' | 'champion';
+    myTeamName?: string;
+    homeTeam?: string;
+    awayTeam?: string;
+    scoreHome?: number;
+    scoreAway?: number;
+    matchLabel?: string;
+    nextRoomLabel?: string;
+    opponentAlreadyHere?: boolean;
+    subtitle?: string;
+    highlightMatchId?: string;
+    destMatchId?: string;
+    bracket: OutcomeBracketNode[];
+  } | null>(null);
   const [transferCountdown, setTransferCountdown] = useState<number | null>(null);
   const [transferringInfo, setTransferringInfo] = useState<{
     targetRoomCode: string;
@@ -1014,8 +1033,18 @@ export function PhoneControllerPage({
   const emitDrive = useCallback((force = false) => {
     if (connStateRef.current !== 'connected') return;
     const now = performance.now();
-    if (force || now - lastSendAtRef.current >= 30) {
+    if (force || now - lastSendAtRef.current >= 20) {
       lastSendAtRef.current = now;
+      // Strictly freeze robot during 3 · 2 · 1 countdown (both Tournament Start & Match Kickoff)!
+      const inCountdown =
+        effectiveMatchPhaseRef.current === 'COUNTDOWN' ||
+        (lobbyRef.current?.tournamentCountdown !== null &&
+          lobbyRef.current?.tournamentCountdown !== undefined &&
+          lobbyRef.current.tournamentCountdown > 0);
+      if (inCountdown) {
+        clientRef.current?.sendDrive(0, 0, effectiveSpeedRef.current, false, 'car');
+        return;
+      }
       const d = driveRef.current;
       const boosting = boostHeldRef.current && boostEnergyRef.current > 0.5;
       const isJoystick = controlStyleRef.current === 'joystick';
@@ -1258,7 +1287,33 @@ export function PhoneControllerPage({
         },
         onTransfer: (pkt) => {
           if (sessionId !== connectSessionIdRef.current) return;
-          // Invalidate old finished-room session immediately so stale close/frame events cannot fire during the 350ms switch
+          // Silent 1-hop handoff from local PC QR host directly onto Management's authoritative Cloudflare room!
+          if (pkt.silentDirectSwitch) {
+            connectSessionIdRef.current += 1;
+            clientRef.current?.disconnect();
+            clientRef.current = null;
+            setRoomInput(pkt.targetRoomCode);
+            roomInputRef.current = pkt.targetRoomCode;
+            setSelectedSlot(pkt.targetSlot);
+            activeModeRef.current = pkt.targetMode;
+            profileRef.current = {
+              ...profileRef.current,
+              slot: pkt.targetSlot,
+            };
+            joinedOnceRef.current = true;
+            reconnectAttemptRef.current = 0;
+            window.setTimeout(() => {
+              handleConnectRoom(pkt.targetRoomCode, true, {
+                isTransfer: true,
+                targetMode: pkt.targetMode,
+                preserveOverlay: false,
+                silentBracketBg: false,
+              });
+            }, 60);
+            return;
+          }
+
+          // Invalidate old finished-room session immediately so stale close/frame events cannot fire during the switch
           connectSessionIdRef.current += 1;
           clientRef.current?.disconnect();
           clientRef.current = null;
@@ -1270,6 +1325,8 @@ export function PhoneControllerPage({
           clearBracketTimers();
           resetAllPads();
 
+          const liveBracket =
+            pkt.bracket && pkt.bracket.length > 0 ? pkt.bracket : bracketItemsRef.current;
           if (pkt.bracket && pkt.bracket.length > 0) {
             setBracketItems(pkt.bracket);
           }
@@ -1278,7 +1335,10 @@ export function PhoneControllerPage({
           }
 
           const destMatchFromBracket = pkt.destMatchId
-            ? (pkt.bracket ?? bracketItemsRef.current).find((b) => b.id === pkt.destMatchId)
+            ? liveBracket.find((b) => b.id === pkt.destMatchId)
+            : undefined;
+          const srcMatchFromBracket = pkt.sourceMatchId
+            ? liveBracket.find((b) => b.id === pkt.sourceMatchId)
             : undefined;
           const destRoomLabel = destMatchFromBracket?.label || pkt.bannerText;
 
@@ -1300,13 +1360,28 @@ export function PhoneControllerPage({
             opponentAlreadyHere: Boolean(pkt.opponentAlreadyHere),
           };
 
-          // Enter animated Bracket POV immediately (no static victory popup!)
+          // Show unified YOU WIN! + Live Bracket (Green winner / Red X loser) modal cleanly on phone!
           yourTurnTriggeredRef.current = false;
           bracketRevealUntilRef.current = Date.now() + 2700;
           bracketHubContextRef.current = nextCtx;
           setBracketHubContext(nextCtx);
-          showBracketHubRef.current = true;
-          setShowBracketHub(true);
+          showBracketHubRef.current = false;
+          setShowBracketHub(false);
+          setOutcomeModal({
+            outcome: 'win',
+            myTeamName: pkt.winnerName,
+            homeTeam: srcMatchFromBracket?.homeTeam || pkt.winnerName,
+            awayTeam: srcMatchFromBracket?.awayTeam || pkt.loserName,
+            scoreHome: pkt.scoreHome,
+            scoreAway: pkt.scoreAway,
+            matchLabel: srcMatchFromBracket?.label,
+            nextRoomLabel: destMatchFromBracket?.label || 'Next Room',
+            opponentAlreadyHere: Boolean(pkt.opponentAlreadyHere),
+            subtitle: pkt.bannerText,
+            highlightMatchId: pkt.sourceMatchId,
+            destMatchId: pkt.destMatchId,
+            bracket: liveBracket,
+          });
           yourTurnNoticeRef.current = null;
           setYourTurnNotice(null);
           pendingTransferRef.current = null;
@@ -1333,59 +1408,17 @@ export function PhoneControllerPage({
           joinedOnceRef.current = true;
           reconnectAttemptRef.current = 0;
 
-          // Silently connect to the destination Waiting Room in the background so slot is claimed while watching the bracket
-          silentBracketBgRef.current = true;
+          // Connect immediately to the next room in the background so READY button is live the instant they tap Enter Next Room!
+          silentBracketBgRef.current = false;
           silentBracketTransferTimerRef.current = window.setTimeout(() => {
             silentBracketTransferTimerRef.current = null;
             handleConnectRoom(pkt.targetRoomCode, true, {
               isTransfer: true,
               targetMode: pkt.targetMode,
               preserveOverlay: true,
-              silentBracketBg: showBracketHubRef.current,
+              silentBracketBg: false,
             });
-          }, 350);
-
-          // If the opponent is ALREADY waiting in the destination room, let the winner enjoy the Red X + advance animation (~2.8s), then fire "IT'S YOUR TURN!"
-          if (pkt.opponentAlreadyHere) {
-            opponentAlreadyHereTimerRef.current = window.setTimeout(() => {
-              opponentAlreadyHereTimerRef.current = null;
-              const curCtx = bracketHubContextRef.current;
-              if (!curCtx || curCtx.mode !== 'winner_waiting' || yourTurnTriggeredRef.current) {
-                return;
-              }
-              yourTurnTriggeredRef.current = true;
-              const latestDest = curCtx.destMatchId
-                ? bracketItemsRef.current.find((b) => b.id === curCtx.destMatchId)
-                : undefined;
-              const liveHome =
-                lobbyRef.current?.teamNames.home && !isTeamTbd(lobbyRef.current.teamNames.home)
-                  ? lobbyRef.current.teamNames.home
-                  : undefined;
-              const liveAway =
-                lobbyRef.current?.teamNames.away && !isTeamTbd(lobbyRef.current.teamNames.away)
-                  ? lobbyRef.current.teamNames.away
-                  : undefined;
-              const homeTeam =
-                liveHome ||
-                (latestDest && !isTeamTbd(latestDest.homeTeam) ? latestDest.homeTeam : undefined) ||
-                pkt.winnerName ||
-                'HOME';
-              const awayTeam =
-                liveAway ||
-                (latestDest && !isTeamTbd(latestDest.awayTeam) ? latestDest.awayTeam : undefined) ||
-                pkt.opponentName ||
-                'AWAY';
-              const notice: YourTurnNotice = {
-                roomLabel:
-                  lobbyRef.current?.roomLabel || curCtx.destRoomLabel || 'Next Match',
-                homeTeam,
-                awayTeam,
-                myTeamName: curCtx.myTeamName,
-              };
-              yourTurnNoticeRef.current = notice;
-              setYourTurnNotice(notice);
-            }, 2800);
-          }
+          }, 220);
 
           fireHaptic('goal');
         },
@@ -1412,30 +1445,44 @@ export function PhoneControllerPage({
             setAvailableRooms(pkt.availableRooms);
           }
 
-          if (elimBracket.length > 0) {
-            const elimCtx: PlayerBracketHubContext = {
-              mode: 'eliminated',
-              sourceMatchId: pkt?.sourceMatchId,
-              loserSide: pkt?.loserSide,
-              winnerSide: pkt?.loserSide ? (pkt.loserSide === 'home' ? 'away' : 'home') : undefined,
-              winnerName: pkt?.winnerName,
-              loserName: pkt?.loserName,
-              scoreHome: pkt?.scoreHome,
-              scoreAway: pkt?.scoreAway,
-              myTeamName: pkt?.loserName,
-              bannerMessage: msg,
-            };
-            bracketHubContextRef.current = elimCtx;
-            setBracketHubContext(elimCtx);
-            showBracketHubRef.current = true;
-            setShowBracketHub(true);
-            yourTurnNoticeRef.current = null;
-            setYourTurnNotice(null);
-            setEliminatedInfo(null);
-          } else {
+          const srcMatch = pkt?.sourceMatchId
+            ? elimBracket.find((b) => b.id === pkt.sourceMatchId)
+            : undefined;
+          const elimCtx: PlayerBracketHubContext = {
+            mode: 'eliminated',
+            sourceMatchId: pkt?.sourceMatchId,
+            loserSide: pkt?.loserSide,
+            winnerSide: pkt?.loserSide ? (pkt.loserSide === 'home' ? 'away' : 'home') : undefined,
+            winnerName: pkt?.winnerName,
+            loserName: pkt?.loserName,
+            scoreHome: pkt?.scoreHome,
+            scoreAway: pkt?.scoreAway,
+            myTeamName: pkt?.loserName,
+            bannerMessage: msg,
+          };
+          bracketHubContextRef.current = elimCtx;
+          setBracketHubContext(elimCtx);
+          showBracketHubRef.current = false;
+          setShowBracketHub(false);
+          yourTurnNoticeRef.current = null;
+          setYourTurnNotice(null);
+          setEliminatedInfo(null);
+          setOutcomeModal({
+            outcome: 'lose',
+            myTeamName: pkt?.loserName,
+            homeTeam: srcMatch?.homeTeam || pkt?.winnerName,
+            awayTeam: srcMatch?.awayTeam || pkt?.loserName,
+            scoreHome: pkt?.scoreHome,
+            scoreAway: pkt?.scoreAway,
+            matchLabel: srcMatch?.label,
+            subtitle: msg,
+            highlightMatchId: pkt?.sourceMatchId,
+            bracket: elimBracket,
+          });
+          if (spectatorRoomCode) {
             setEliminatedInfo({ message: msg, spectatorRoomCode });
-            fireHaptic('tap');
           }
+          fireHaptic('tap');
         },
         onChampion: (pkt) => {
           if (sessionId !== connectSessionIdRef.current) return;
@@ -1457,6 +1504,14 @@ export function PhoneControllerPage({
           setFixSetupOpen(false);
           resetAllPads();
           setChampionPacket(pkt);
+          setOutcomeModal({
+            outcome: 'champion',
+            myTeamName: pkt.championName,
+            scoreHome: pkt.scoreHome,
+            scoreAway: pkt.scoreAway,
+            subtitle: pkt.message,
+            bracket: bracketItemsRef.current,
+          });
           playChampionFanfare();
           fireHaptic('champion');
         },
@@ -3967,9 +4022,58 @@ export function PhoneControllerPage({
       )}
 
       {/* ===================================================================== */}
+      {/* UNIFIED TOURNAMENT WIN / LOSE + LIVE BRACKET MODAL (Green Win / Red X) */}
+      {/* ===================================================================== */}
+      {outcomeModal && (
+        <TournamentOutcomeBracketModal
+          outcome={outcomeModal.outcome}
+          myTeamName={outcomeModal.myTeamName}
+          homeTeam={outcomeModal.homeTeam}
+          awayTeam={outcomeModal.awayTeam}
+          scoreHome={outcomeModal.scoreHome}
+          scoreAway={outcomeModal.scoreAway}
+          matchLabel={outcomeModal.matchLabel}
+          nextRoomLabel={outcomeModal.nextRoomLabel}
+          opponentAlreadyHere={outcomeModal.opponentAlreadyHere}
+          subtitle={outcomeModal.subtitle}
+          bracket={bracketItems.length > 0 ? bracketItems : outcomeModal.bracket}
+          highlightMatchId={outcomeModal.highlightMatchId}
+          destMatchId={outcomeModal.destMatchId}
+          onEnterNextRoom={
+            outcomeModal.outcome === 'win'
+              ? () => {
+                  setOutcomeModal(null);
+                  setJustEnteredTurnRoom(true);
+                }
+              : undefined
+          }
+          onWatchLive={
+            outcomeModal.outcome === 'lose' && bracketHubContext
+              ? () => {
+                  setOutcomeModal(null);
+                  showBracketHubRef.current = true;
+                  setShowBracketHub(true);
+                }
+              : undefined
+          }
+          onExit={
+            outcomeModal.outcome !== 'win'
+              ? () => {
+                  setOutcomeModal(null);
+                  setChampionPacket(null);
+                  setEliminatedInfo(null);
+                  handleLeaveToSetup();
+                  if (onBack) onBack();
+                }
+              : undefined
+          }
+        />
+      )}
+
+      {/* ===================================================================== */}
       {/* VICTORY -> NEXT MATCH POPUP MODAL (Live 3...2...1... Auto-Countdown)  */}
       {/* ===================================================================== */}
-      {pendingTransfer && (
+      {pendingTransfer && !outcomeModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
           <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-3xl border-2 border-emerald-400/70 bg-slate-900 p-6 text-center shadow-2xl">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400">
@@ -4007,7 +4111,7 @@ export function PhoneControllerPage({
       {/* ===================================================================== */}
       {/* GRAND FINAL CHAMPION CELEBRATION MODAL (onChampion)                   */}
       {/* ===================================================================== */}
-      {championPacket && (
+      {championPacket && !outcomeModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-md">
           <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-3xl border-2 border-amber-400/80 bg-gradient-to-b from-slate-900 via-slate-900 to-amber-950/40 p-6 text-center shadow-2xl shadow-amber-500/25">
             <div className="flex h-16 w-16 animate-bounce items-center justify-center rounded-2xl border border-amber-300/60 bg-amber-400/20 text-amber-300 shadow-lg shadow-amber-400/30">
@@ -4053,7 +4157,7 @@ export function PhoneControllerPage({
       {/* ===================================================================== */}
       {/* ELIMINATED / WATCH NEXT MATCH MODAL (Routes to spectatorRoomCode!)    */}
       {/* ===================================================================== */}
-      {eliminatedInfo && !championPacket && (
+      {eliminatedInfo && !championPacket && !outcomeModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
           <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border-2 border-rose-500/70 bg-slate-900 p-6 text-center shadow-2xl shadow-rose-500/20">
             <h2 className="font-display text-3xl font-extrabold text-rose-400">YOU LOSE</h2>
@@ -4086,6 +4190,7 @@ export function PhoneControllerPage({
       {/* STANDALONE QUICK MATCH GAME_OVER SUMMARY CARD                         */}
       {/* ===================================================================== */}
       {showStandaloneSummary &&
+        !outcomeModal &&
         !pendingTransfer &&
         !transferringInfo &&
         !eliminatedInfo &&

@@ -188,6 +188,8 @@ export interface HostSpectatorFramePacket {
 }
 
 export interface TransferSlotMeta {
+  /** Silent 1-hop handoff from local PC QR room directly to Management's authoritative Cloudflare room (no Win popup!) */
+  silentDirectSwitch?: boolean;
   sourceMatchId?: string;
   destMatchId?: string;
   winnerSide?: 'home' | 'away';
@@ -457,7 +459,7 @@ function isHostPacket(data: unknown): data is HostPacket {
 }
 
 const BACKPRESSURE_LIMIT_BYTES = 65536;
-const PLAYER_FRAME_MIN_INTERVAL_MS = 55; // ~18Hz smooth mini-pitch updates for controller phones
+const PLAYER_FRAME_MIN_INTERVAL_MS = 33; // ~30Hz silky-smooth mini-pitch updates for controller phones
 
 function isWsBackpressured(ws: WebSocket | null): boolean {
   return !ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > BACKPRESSURE_LIMIT_BYTES;

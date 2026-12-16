@@ -365,6 +365,8 @@ export function TournamentHubPage() {
     return null;
   });
   const [hubOnline, setHubOnline] = useState(false);
+  const [hubReplaced, setHubReplaced] = useState(false);
+  const [hubReconnectEpoch, setHubReconnectEpoch] = useState(0);
   const [copiedTournamentLink, setCopiedTournamentLink] = useState(false);
 
   const initialSaved = useRef(loadSavedTournamentState(DEFAULT_TARGET_SCORE, tournamentId));
@@ -598,13 +600,22 @@ export function TournamentHubPage() {
     [],
   );
 
-  // PeerJS Cross-Device Management Hub Server: keyed by unique tournamentId (?tid=XXXXXX)!
+  // Cloudflare Edge Management Hub Server: single canonical hub connecting all PC Tournament Portals!
   useEffect(() => {
+    setHubReplaced(false);
     const server = createManagementHubServer({
       tournamentId,
       getState: () => buildCurrentSavedState(),
-      onHubReady: () => setHubOnline(true),
-      onHubError: () => setHubOnline(false),
+      onHubReady: () => {
+        setHubOnline(true);
+        setHubReplaced(false);
+      },
+      onHubError: (err) => {
+        setHubOnline(false);
+        if (err === 'hub_host_replaced') {
+          setHubReplaced(true);
+        }
+      },
       onCommand: (cmd: ManagementHubCommand) => {
         if (cmd.kind === 'update_robot_profile') {
           applyRobotProfileToManagement(cmd);
@@ -750,7 +761,7 @@ export function TournamentHubPage() {
       server.destroy();
       mgmtHubServerRef.current = null;
     };
-  }, [applyRobotProfileToManagement, buildCurrentSavedState, tournamentId]);
+  }, [applyRobotProfileToManagement, buildCurrentSavedState, tournamentId, hubReconnectEpoch]);
 
   // Listen for live team creations from the PC Tournament Portal (cross-tab BroadcastChannel + storage event)
   useEffect(() => {
@@ -1421,6 +1432,20 @@ export function TournamentHubPage() {
 
       // If there is a next Waiting Room (including after passing a BYE!), auto-transfer ALL winning players!
       if (updatedDest && destSide && destRt) {
+        // Ensure destination room is cleanly in READY warmup with unlocked READY buttons for the next match!
+        destRt.match.phase = 'READY';
+        destRt.lastLobbyPhase = 'READY';
+        for (const s of ALL_SLOTS) destRt.relayedReadySlots[s] = false;
+        for (const r of destRt.match.robots) r.isReady = false;
+        destRt.host.resetReadyStates();
+        destRt.host.updateLobbyMeta(destRt.match.mode, destRt.teamNames, 'READY', {
+          waitingForOpponent: destRt.waitingForOpponent,
+          roomLabel: destRt.label,
+          allowPlayerPause: false,
+          tournamentStarted: tournamentStatusRef.current === 'STARTED',
+          tournamentCountdown: tournamentCountdownRef.current,
+        });
+
         const opponentNameRaw = destSide === 'home' ? updatedDest.awayTeam : updatedDest.homeTeam;
         const opponentAlreadyHere = opponentNameRaw !== 'TBD';
         const banner =
@@ -1580,18 +1605,39 @@ export function TournamentHubPage() {
       let bracketById = new Map(bracketRef.current.map((bm) => [bm.id, bm]));
 
       for (const rt of roomsRef.current.values()) {
+        const freezeForCountdown =
+          tournamentStatusRef.current === 'COUNTDOWN' || rt.match.phase === 'COUNTDOWN';
         const remoteInputs: Partial<Record<PlayerSlot, DriveInput>> = {};
         for (const s of ALL_SLOTS) {
           const rs = rt.remoteSlots[s];
           if (rs.connected) {
-            remoteInputs[s] = {
-              throttle: rs.throttle,
-              turn: rs.turn,
-              speedLevel: rs.speedLevel,
-              // Always preserve remote controller's chosen controlMode (never overridden by organizer Chase POV!)
-              controlMode: rs.controlMode,
-            };
+            remoteInputs[s] = freezeForCountdown
+              ? {
+                  throttle: 0,
+                  turn: 0,
+                  speedLevel: DEFAULT_SPEED_LEVEL,
+                  controlMode: rs.controlMode,
+                }
+              : {
+                  throttle: rs.throttle,
+                  turn: rs.turn,
+                  speedLevel: rs.speedLevel,
+                  // Always preserve remote controller's chosen controlMode (never overridden by organizer Chase POV!)
+                  controlMode: rs.controlMode,
+                };
           }
+        }
+
+        if (freezeForCountdown) {
+          for (const r of rt.match.robots) {
+            r.vx = 0;
+            r.vz = 0;
+            r.omega = 0;
+            r.pwmLeft = 0;
+            r.pwmRight = 0;
+          }
+          rt.match.ball.vx = 0;
+          rt.match.ball.vz = 0;
         }
 
         const p1Fallback: DriveInput = remoteInputs.p1 ?? {
@@ -1624,6 +1670,8 @@ export function TournamentHubPage() {
             waitingForOpponent: rt.waitingForOpponent,
             roomLabel: rt.label,
             allowPlayerPause: false,
+            tournamentStarted: tournamentStatusRef.current === 'STARTED',
+            tournamentCountdown: tournamentCountdownRef.current,
           });
         }
 
@@ -1635,8 +1683,8 @@ export function TournamentHubPage() {
           bracketById = new Map(bracketRef.current.map((bm) => [bm.id, bm]));
         }
 
-        // Send lean 28Hz frame whenever ANY player phone OR spectator is connected
-        if (rt.host.getTotalConnectionCount() > 0 && now - rt.lastBroadcastAt >= 36) {
+        // Send lean 30Hz frame whenever ANY player phone OR spectator is connected
+        if (rt.host.getTotalConnectionCount() > 0 && now - rt.lastBroadcastAt >= 32) {
           rt.lastBroadcastAt = now;
           const matchNode =
             bracketById.get(rt.matchId) ?? bracketRef.current.find((bm) => bm.id === rt.matchId);
@@ -2268,21 +2316,33 @@ export function TournamentHubPage() {
             Online Tournament · {seedRooms.length} Rooms
           </span>
 
-          {/* Single Unified Management Hub Status + Copy Tournament Link */}
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-extrabold ${
-              hubOnline
-                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                : 'border-amber-500/50 bg-amber-500/15 text-amber-300'
-            }`}
-          >
+          {/* Single Unified Management Hub Status + Take Over / Copy Tournament Link */}
+          {hubReplaced ? (
+            <button
+              type="button"
+              onClick={() => setHubReconnectEpoch((n) => n + 1)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-amber-400/70 bg-amber-500/20 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200 hover:bg-amber-500/30"
+              title="Another Management tab took over — click to take control here"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+              ANOTHER TAB ACTIVE · TAKE OVER
+            </button>
+          ) : (
             <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                hubOnline ? 'bg-emerald-400' : 'animate-pulse bg-amber-400'
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-extrabold ${
+                hubOnline
+                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                  : 'border-amber-500/50 bg-amber-500/15 text-amber-300'
               }`}
-            />
-            {hubOnline ? 'HUB ONLINE' : 'CONNECTING…'}
-          </span>
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  hubOnline ? 'bg-emerald-400' : 'animate-pulse bg-amber-400'
+                }`}
+              />
+              {hubOnline ? 'HUB ONLINE' : 'CONNECTING…'}
+            </span>
+          )}
 
           <button
             type="button"

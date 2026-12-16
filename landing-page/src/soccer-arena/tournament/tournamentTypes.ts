@@ -254,7 +254,11 @@ export function getTournamentIdFromUrl(): string | null {
 
 export function getManagementHubPeerId(tournamentId?: string | null): string {
   const clean = sanitizeTournamentId(tournamentId);
-  return clean ? `erovoutika-mgmt-hub-${clean.toLowerCase()}` : 'erovoutika-mgmt-hub-v1';
+  if (clean) return `erovoutika-mgmt-hub-${clean.toLowerCase()}`;
+  const isLocal =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+  return isLocal ? 'erovoutika-mgmt-hub-local' : 'erovoutika-mgmt-hub-v1';
 }
 
 export function getTournamentStorageKey(tournamentId?: string | null): string {
