@@ -485,7 +485,7 @@ function isHostPacket(data: unknown): data is HostPacket {
 }
 
 const BACKPRESSURE_LIMIT_BYTES = 65536;
-const PLAYER_FRAME_MIN_INTERVAL_MS = 33; // ~30Hz silky-smooth mini-pitch updates for controller phones
+const PLAYER_FRAME_MIN_INTERVAL_MS = 66; // ~15Hz mini-pitch updates (60fps client interpolation keeps it silky smooth)
 
 function isWsBackpressured(ws: WebSocket | null): boolean {
   return !ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > BACKPRESSURE_LIMIT_BYTES;
@@ -536,8 +536,11 @@ export function createArenaWirelessHost(callbacks: {
     availableRooms: SpectatorRoomDirectoryItem[];
     bracket: SpectatorBracketItem[];
   } | null = null;
+  let lastSpectatorFrameAt = 0;
   let lastPlayerFrameAt = 0;
+  let lastFrameMotionSig = '';
   let lastPlayerEventSig = '';
+  let reconnectAttempt = 0;
   const slotClients: Record<PlayerSlot, string | null> = {
     p1: null,
     p2: null,
@@ -892,6 +895,7 @@ export function createArenaWirelessHost(callbacks: {
       if (destroyed || ws !== sock) return;
       hostReady = true;
       errorMsg = null;
+      reconnectAttempt = 0;
       emitStatus();
     };
 
@@ -939,10 +943,12 @@ export function createArenaWirelessHost(callbacks: {
       // Do NOT infinite-loop reconnect if a newer host explicitly took over this room
       if (ev.reason === 'host_replaced') return;
       if (reconnectTimer === null) {
+        const delayMs = Math.min(10000, 1500 * Math.pow(2, Math.min(reconnectAttempt, 3)));
+        reconnectAttempt += 1;
         reconnectTimer = window.setTimeout(() => {
           reconnectTimer = null;
           openSocket();
-        }, 1200);
+        }, delayMs);
       }
     };
   };
@@ -1018,8 +1024,29 @@ export function createArenaWirelessHost(callbacks: {
       latestSpectatorFrame = frame;
       if (destroyed || allClients.size === 0) return;
 
-      // 1. Single edge-fanned message to all spectators (~25-30Hz)
-      if (spectatorClients.size > 0) {
+      const now = Date.now();
+      const eventSig = `${frame.phase}|${frame.scoreHome}:${frame.scoreAway}|${frame.overtime ? 1 : 0}|${frame.deadlockCount ?? ''}|${frame.lastScorer ?? ''}|${Math.ceil(frame.countdownTimer)}|${Math.ceil(frame.matchTimeRemaining)}`;
+      const motionSig =
+        `${eventSig}|${Math.round(frame.ball.x * 200)},${Math.round(frame.ball.z * 200)}|` +
+        frame.robots
+          .map(
+            (r) =>
+              `${r.slot}:${Math.round(r.x * 200)},${Math.round(r.z * 200)},${Math.round(r.heading * 100)},${r.color},${r.armColor},${r.isReady ? 1 : 0}`,
+          )
+          .join(';');
+      const urgentEvent = eventSig !== lastPlayerEventSig;
+      const stateChanged = motionSig !== lastFrameMotionSig;
+
+      // Skip redundant frames when stationary (idle READY, PAUSED, GAME_OVER) — keep 1Hz keepalive only!
+      const spectatorInterval = stateChanged ? 42 : 1200;
+      const playerInterval = stateChanged ? PLAYER_FRAME_MIN_INTERVAL_MS : 1500;
+
+      // 1. Single edge-fanned message to all spectators (~24Hz active, ~0.8Hz idle)
+      if (
+        spectatorClients.size > 0 &&
+        (urgentEvent || now - lastSpectatorFrameAt >= spectatorInterval)
+      ) {
+        lastSpectatorFrameAt = now;
         const spectatorFrame = latestTournamentMeta ? stripMetaFromFrame(frame) : frame;
         broadcastToTag('spectators', {
           kind: 'spectator_frame',
@@ -1027,18 +1054,21 @@ export function createArenaWirelessHost(callbacks: {
         });
       }
 
-      // 2. Single edge-fanned lean mini-pitch message to all controller phones (~18Hz)
-      const now = Date.now();
-      const eventSig = `${frame.phase}|${frame.scoreHome}:${frame.scoreAway}|${frame.overtime ? 1 : 0}|${frame.deadlockCount ?? ''}|${frame.lastScorer ?? ''}|${Math.ceil(frame.countdownTimer)}`;
-      const urgentEvent = eventSig !== lastPlayerEventSig;
-      if (urgentEvent || now - lastPlayerFrameAt >= PLAYER_FRAME_MIN_INTERVAL_MS) {
+      // 2. Single edge-fanned lean mini-pitch message to controller phones ONLY when phones are connected (~15Hz active, ~0.7Hz idle)
+      const hasPlayerClients = allClients.size > spectatorClients.size;
+      if (
+        hasPlayerClients &&
+        (urgentEvent || now - lastPlayerFrameAt >= playerInterval)
+      ) {
         lastPlayerFrameAt = now;
-        lastPlayerEventSig = eventSig;
         broadcastToTag('players', {
           kind: 'spectator_frame',
           frame: stripMetaFromFrame(frame),
         });
       }
+
+      if (urgentEvent) lastPlayerEventSig = eventSig;
+      if (stateChanged) lastFrameMotionSig = motionSig;
     },
     getSpectatorCount() {
       return spectatorClients.size;
@@ -1178,7 +1208,7 @@ export function connectPhoneController(options: {
       }
       sendPkt({ kind: 'ping', slot: joinedSlot });
     }
-  }, 2000);
+  }, 4500);
 
   const connectTimeout = window.setTimeout(() => {
     if (!closed && !hostOnline) {
@@ -1424,7 +1454,7 @@ export function connectSpectatorClient(options: {
   const heartbeatTimer = window.setInterval(() => {
     if (closed) return;
     if (ws && ws.readyState === WebSocket.OPEN && hostOnline) {
-      if (lastDataAt > 0 && Date.now() - lastDataAt > 7500) {
+      if (lastDataAt > 0 && Date.now() - lastDataAt > 12000) {
         options.onStateChange('disconnected', 'Spectator stream timed out — tap Reconnect.');
         try {
           ws.close();
@@ -1435,7 +1465,7 @@ export function connectSpectatorClient(options: {
       }
       sendPkt({ kind: 'ping', slot: null });
     }
-  }, 2000);
+  }, 4500);
 
   const connectTimeout = window.setTimeout(() => {
     if (!closed && !hostOnline) {
