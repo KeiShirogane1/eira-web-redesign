@@ -812,9 +812,26 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     };
   }, [step, duelArenaOpen, managementRoomCode]);
 
-  // Mount & run the live 3D Waiting Arena on PC as soon as 1v1 phone clicks Join & Drive!
+  // Keep volatile duel metadata in a ref so the Three.js 3D scene mounts ONCE (never disposes/reloads the GLB robot!)
+  const duelMetaRef = useRef({
+    waitingForOpponent: true,
+    opponentName: 'TBD',
+    selectedRule: selectedRule,
+    duelP1Team: '',
+    duelP1Name: '',
+  });
+  duelMetaRef.current = {
+    waitingForOpponent: Boolean(progress?.waitingForOpponent ?? true),
+    opponentName: progress?.opponentName || 'TBD',
+    selectedRule,
+    duelP1Team,
+    duelP1Name,
+  };
+
+  // Mount & run the live 3D Waiting Arena on PC ONCE as soon as 1v1 phone clicks Join & Drive!
   useEffect(() => {
-    if (step !== 'duel1v1' || !duelArenaOpen || !duelCanvasRef.current) return;
+    const container = duelCanvasRef.current;
+    if (step !== 'duel1v1' || !duelArenaOpen || !container) return;
     if (!duelMatchRef.current) {
       const m = createInitialMatchState('2p-1v1', DEFAULT_SPEED_LEVEL);
       m.phase = 'READY';
@@ -822,12 +839,18 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       duelMatchRef.current = m;
     }
 
-    const controller = createSoccerArenaScene(duelCanvasRef.current, {
+    const controller = createSoccerArenaScene(container, {
       darkMode: true,
     });
     controller.setCameraMode('overhead');
+    controller.resize();
     controller.syncState(duelMatchRef.current, 0.016);
     duelSceneRef.current = controller;
+
+    // Keep 3D arena centered & unclipped on layout settle, window resize, and fullscreen toggle!
+    const ro = new ResizeObserver(() => controller.resize());
+    ro.observe(container);
+    const resizeTimer = window.setTimeout(() => controller.resize(), 120);
 
     let rafId = 0;
     let lastT = performance.now();
@@ -894,11 +917,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           }
         } else {
           // Local 1v1 warmup arena: keep opponent hidden while TBD, and ALWAYS show friend's real name (never "P2") once matched!
+          const meta = duelMetaRef.current;
           if (m.robots[1]) {
-            const isWaiting = Boolean(progress?.waitingForOpponent ?? true);
+            const isWaiting = meta.waitingForOpponent;
             m.robots[1].hidden = isWaiting;
-            if (!isWaiting && progress?.opponentName && !isPlaceholderTeamName(progress.opponentName)) {
-              m.robots[1].playerName = progress.opponentName;
+            if (!isWaiting && meta.opponentName && !isPlaceholderTeamName(meta.opponentName)) {
+              m.robots[1].playerName = meta.opponentName;
             }
           }
           stepMatchPhysics(
@@ -911,7 +935,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           controller.syncState(m, dt);
 
           // Stream live arena frames to the connected phone so the Phone Controller's Live Arena shows your robot & ball!
-          if (now - lastPhoneFrameAt >= 50 && hostRef.current) {
+          if (now - lastPhoneFrameAt >= 33 && hostRef.current) {
             lastPhoneFrameAt = now;
             hostRef.current.broadcastSpectatorFrame({
               roomCode: hostRef.current.roomCode,
@@ -921,12 +945,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               scoreAway: m.scoreAway,
               matchTimeRemaining: m.matchTimeRemaining,
               overtime: m.overtime,
-              targetScore: ruleToTargetScore(selectedRule),
+              targetScore: ruleToTargetScore(meta.selectedRule),
               teamNames: {
-                home: duelP1Team || duelP1Name || 'PLAYER 1',
+                home: meta.duelP1Team || meta.duelP1Name || 'PLAYER 1',
                 away:
-                  progress?.opponentName && !isPlaceholderTeamName(progress.opponentName)
-                    ? progress.opponentName
+                  meta.opponentName && !isPlaceholderTeamName(meta.opponentName)
+                    ? meta.opponentName
                     : 'TBD',
               },
               lastScorer: m.lastScorer,
@@ -961,11 +985,13 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     rafId = window.requestAnimationFrame(tick);
 
     return () => {
+      window.clearTimeout(resizeTimer);
+      ro.disconnect();
       window.cancelAnimationFrame(rafId);
       controller.dispose();
       duelSceneRef.current = null;
     };
-  }, [step, duelArenaOpen, progress?.waitingForOpponent, progress?.opponentName, selectedRule, duelP1Team, duelP1Name]);
+  }, [step, duelArenaOpen]);
 
   // Sync camera mode & fullscreen state for PC Live 3D Arena
   useEffect(() => {
@@ -975,6 +1001,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   useEffect(() => {
     const onFsChange = () => {
       setDuelFullscreen(Boolean(document.fullscreenElement));
+      window.setTimeout(() => duelSceneRef.current?.resize(), 60);
     };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
