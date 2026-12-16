@@ -860,11 +860,13 @@ export function createArenaWirelessHost(callbacks: {
       }
     };
 
-    sock.onclose = () => {
+    sock.onclose = (ev) => {
       if (ws === sock) ws = null;
       if (destroyed) return;
       hostReady = false;
       emitStatus();
+      // Do NOT infinite-loop reconnect if a newer host explicitly took over this room
+      if (ev.reason === 'host_replaced') return;
       if (reconnectTimer === null) {
         reconnectTimer = window.setTimeout(() => {
           reconnectTimer = null;
@@ -1548,10 +1550,12 @@ export function createManagementHubServer(callbacks: {
       if (!destroyed) callbacks.onHubError?.('hub_ws_error');
     };
 
-    sock.onclose = () => {
+    sock.onclose = (ev) => {
       if (ws === sock) ws = null;
       if (destroyed) return;
-      callbacks.onHubError?.('hub_ws_closed');
+      callbacks.onHubError?.(ev.reason === 'hub_host_replaced' ? 'hub_host_replaced' : 'hub_ws_closed');
+      // Never ping-pong fight a newer Management tab that took ownership of the hub!
+      if (ev.reason === 'hub_host_replaced') return;
       if (reconnectTimer === null) {
         reconnectTimer = window.setTimeout(() => {
           reconnectTimer = null;

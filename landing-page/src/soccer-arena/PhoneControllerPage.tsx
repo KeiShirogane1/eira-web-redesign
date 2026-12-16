@@ -497,24 +497,18 @@ function ControllerLivePitch({
     return () => window.cancelAnimationFrame(rafId);
   }, [frameRef, mySlot]);
 
-  const wrapperMinH =
-    layout === 'side'
-      ? 'min-h-[168px]'
-      : layout === 'portrait-top'
-        ? 'min-h-[175px]'
-        : 'min-h-[138px]';
   const canvasSizeClass =
     layout === 'side'
-      ? 'mx-auto aspect-[3/2] h-full w-full max-h-[260px] max-w-[420px] object-contain'
+      ? 'mx-auto aspect-[3/2] max-h-full max-w-full object-contain'
       : layout === 'portrait-top'
-        ? 'mx-auto aspect-[3/2] w-full max-h-[230px] max-w-[380px] object-contain'
-        : 'mx-auto aspect-[3/2] h-full w-full max-h-[195px] max-w-[320px] object-contain';
+        ? 'mx-auto aspect-[3/2] max-h-full max-w-full object-contain'
+        : 'mx-auto aspect-[3/2] max-h-full max-w-full object-contain';
 
   return (
     <div
-      className={`relative flex flex-1 ${wrapperMinH} flex-col overflow-hidden rounded-xl border border-sky-500/45 bg-slate-950/95 p-1 shadow-inner`}
+      className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-sky-500/45 bg-slate-950/95 p-1 shadow-inner"
     >
-      <div className="mb-1 flex shrink-0 items-center justify-between gap-1.5 rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-sky-300">
+      <div className="mb-0.5 flex shrink-0 items-center justify-between gap-1.5 rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[8.5px] font-bold uppercase text-sky-300">
         <span className="inline-flex items-center gap-1 truncate">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
           Live Arena
@@ -822,9 +816,18 @@ export function PhoneControllerPage({
 
   const activeMode: GameMode = lobby?.mode ?? activeModeRef.current;
   activeModeRef.current = activeMode;
-  const effectiveMatchPhase: MatchPhase = frameHud?.phase ?? lobby?.matchPhase ?? 'READY';
+  const effectiveMatchPhase: MatchPhase =
+    lobby?.tournamentStarted === false
+      ? 'READY'
+      : frameHud?.phase ?? lobby?.matchPhase ?? 'READY';
   const effectiveMatchPhaseRef = useRef<MatchPhase>(effectiveMatchPhase);
   effectiveMatchPhaseRef.current = effectiveMatchPhase;
+
+  useEffect(() => {
+    if (lobby?.tournamentStarted === false) {
+      setIsReady(false);
+    }
+  }, [lobby?.tournamentStarted]);
 
   const canPlayerPause = lobby?.allowPlayerPause !== false;
   const canPlayerPauseRef = useRef<boolean>(canPlayerPause);
@@ -3023,17 +3026,17 @@ export function PhoneControllerPage({
   const renderMiddleControls = (layout: 'erovoutika-land' | 'side' | 'portrait-top', hideBoost = false) => {
     const colClass =
       layout === 'portrait-top'
-        ? 'w-full'
+        ? 'w-full max-h-[54%] shrink-0'
         : layout === 'side'
-          ? 'col-span-7'
-          : 'min-w-0';
+          ? 'col-span-7 h-full'
+          : 'min-w-0 h-full';
 
     return (
       <div
-        className={`flex min-h-0 flex-col justify-between gap-1.5 overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#040914] p-2 shadow-xl sm:gap-2 sm:p-3 ${colClass}`}
+        className={`flex min-h-0 flex-col justify-between gap-1 overflow-hidden rounded-2xl border border-slate-700/80 bg-[#040914] p-1.5 shadow-xl sm:gap-1.5 sm:p-2 ${colClass}`}
       >
         {/* Top Bar: Player + LIVE + MiniPitch Toggle + Settings + Sleek Fullscreen Pill */}
-        <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1.5">
+        <div className="flex shrink-0 items-center justify-between gap-1 border-b border-slate-800 pb-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: bodyHex }} />
             <span
@@ -3095,7 +3098,7 @@ export function PhoneControllerPage({
         </div>
 
         {/* Team & Slot Badge */}
-        <div className="flex items-center justify-between rounded-lg bg-slate-900/90 px-2.5 py-1 font-mono text-[9px] uppercase text-slate-300">
+        <div className="flex shrink-0 items-center justify-between rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[8.5px] uppercase text-slate-300">
           <span className="truncate">
             {lobby?.roomLabel ? `${lobby.roomLabel} · ` : ''}
             {isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel}
@@ -3145,10 +3148,10 @@ export function PhoneControllerPage({
           />
         )}
 
-        {/* PRE-MATCH POSITIONING READY / FIX SETUP BUTTONS (Phone stays pure controller — no opponent-waiting screen!) */}
-        {effectiveMatchPhase === 'READY' && (
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center justify-between font-mono text-[9px] uppercase text-sky-300">
+        {/* PRE-MATCH POSITIONING READY / FIX SETUP BUTTONS (Always pops up in READY or Standby!) */}
+        {(effectiveMatchPhase === 'READY' || lobby?.tournamentStarted === false) && (
+          <div className="flex shrink-0 flex-col gap-0.5">
+            <div className="flex items-center justify-between font-mono text-[8.5px] uppercase text-sky-300">
               <span className="truncate">
                 {lobby?.tournamentStarted === false
                   ? 'Standby · Waiting for Management to Start'
@@ -3160,7 +3163,7 @@ export function PhoneControllerPage({
                 {readyCount}/{Math.max(connectedCount, 1)} Ready
               </span>
             </div>
-            <div className="flex items-stretch gap-1.5">
+            <div className="flex items-stretch gap-1">
               <button
                 type="button"
                 onClick={() => {
@@ -3168,17 +3171,17 @@ export function PhoneControllerPage({
                       setActiveWheel(null);
                       setFixSetupOpen(true);
                     }}
-                    className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-xl border border-sky-400/60 bg-sky-500/15 px-2.5 py-2 font-mono text-[10px] font-extrabold text-sky-200 transition-colors hover:bg-sky-500/25 active:scale-95"
+                    className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-xl border border-sky-400/60 bg-sky-500/15 px-2 py-1.5 font-mono text-[9.5px] font-extrabold text-sky-200 transition-colors hover:bg-sky-500/25 active:scale-95"
                     title="Customize name, team, colors & controller before kickoff"
                   >
-                    <Palette className="h-3.5 w-3.5" />
+                    <Palette className="h-3 w-3" />
                     <span>Fix Setup</span>
                   </button>
                   <button
                     type="button"
                     disabled={lobby?.tournamentStarted === false}
                     onClick={handleToggleReady}
-                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-all ${
+                    className={`flex flex-1 items-center justify-center gap-1 rounded-xl border-2 py-1.5 font-display text-[11px] font-extrabold tracking-wider transition-all ${
                       lobby?.tournamentStarted === false
                         ? 'cursor-not-allowed border-amber-500/50 bg-amber-500/15 text-amber-200 opacity-90'
                         : isReady
@@ -3188,12 +3191,12 @@ export function PhoneControllerPage({
                   >
                     {lobby?.tournamentStarted === false ? (
                       <>
-                        <Lock className="h-3.5 w-3.5" />
-                        <span>STANDBY · WAIT FOR START</span>
+                        <Lock className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">STANDBY · WAIT FOR START</span>
                       </>
                     ) : (
                       <>
-                        {isReady ? <X className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+                        {isReady ? <X className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
                         {isReady ? 'CANCEL READY' : justEnteredTurnRoom ? 'TAP WHEN READY' : 'READY'}
                       </>
                     )}
@@ -3203,14 +3206,14 @@ export function PhoneControllerPage({
         )}
 
         {/* 3-Way Speed Selector (High-Contrast Text on Bright Custom Colors!) */}
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-wider text-slate-400">
+        <div className="flex shrink-0 flex-col gap-0.5">
+          <div className="flex items-center justify-between font-mono text-[8.5px] uppercase tracking-wider text-slate-400">
             <span>Speed</span>
             <span className={boostHeld ? 'font-bold text-amber-300' : 'text-slate-200'}>
               {boostHeld ? `BOOST · ${pwmValue} PWM` : `${pwmValue} PWM`}
             </span>
           </div>
-          <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950 p-1">
+          <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950 p-0.5">
             {(['low', 'med', 'high'] as const).map((preset) => {
               const active = speedPreset === preset && !boostHeld;
               return (
@@ -3226,7 +3229,7 @@ export function PhoneControllerPage({
                     }
                   }}
                   style={active ? { backgroundColor: bodyHex, color: bodyInk } : undefined}
-                  className={`cursor-pointer rounded-lg py-1.5 font-mono text-[10px] font-bold uppercase transition-colors ${
+                  className={`cursor-pointer rounded-lg py-1 font-mono text-[9.5px] font-bold uppercase transition-colors ${
                     active ? 'shadow' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
@@ -3237,7 +3240,7 @@ export function PhoneControllerPage({
           </div>
         </div>
 
-        {/* HOLD BOOST + Live Boost Energy Bar (drains on use, recharges slowly when idle, usable even if not full!) */}
+        {/* HOLD BOOST + Live Boost Energy Bar (ALWAYS visible in-view — zero scroll!) */}
         {!hideBoost && (
           <button
             type="button"
@@ -3246,7 +3249,7 @@ export function PhoneControllerPage({
             onPointerCancel={handleBoostPointerUp}
             onLostPointerCapture={(e) => releaseBoost(e.pointerId)}
             style={{ touchAction: 'none' }}
-            className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 px-2 py-2 font-display text-xs font-extrabold tracking-wider transition-colors ${
+            className={`flex shrink-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 px-2 py-1.5 font-display text-[11px] font-extrabold tracking-wider transition-colors ${
               boostHeld && boostEnergy > 0
                 ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/40'
                 : 'border-amber-400/50 bg-amber-500/15 text-amber-300'
@@ -3565,14 +3568,32 @@ export function PhoneControllerPage({
                 onPointerCancel={handleBoostPointerUp}
                 onLostPointerCapture={(e) => releaseBoost(e.pointerId)}
                 style={{ touchAction: 'none' }}
-                className={`col-span-4 flex cursor-pointer flex-col items-center justify-center gap-2 rounded-[1.75rem] border-2 font-display text-sm font-extrabold tracking-wider transition-colors ${
-                  boostHeld
+                className={`col-span-4 flex cursor-pointer flex-col items-center justify-center gap-2 rounded-[1.75rem] border-2 px-3 font-display text-sm font-extrabold tracking-wider transition-colors ${
+                  boostHeld && boostEnergy > 0
                     ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-xl shadow-amber-500/40'
                     : 'border-amber-400/55 bg-amber-500/15 text-amber-300'
                 }`}
               >
                 <Zap className="h-7 w-7" />
-                <span>{boostHeld ? 'BOOST!' : 'BOOST'}</span>
+                <span>
+                  {boostEnergy <= 0
+                    ? 'EMPTY'
+                    : boostHeld
+                      ? 'BOOST!'
+                      : `BOOST ${boostEnergy}%`}
+                </span>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-950/80">
+                  <div
+                    className={`h-full rounded-full transition-[width] duration-75 ${
+                      boostEnergy <= 15
+                        ? 'bg-rose-500'
+                        : boostHeld
+                          ? 'bg-white'
+                          : 'bg-gradient-to-r from-amber-400 to-emerald-400'
+                    }`}
+                    style={{ width: `${Math.max(0, Math.min(100, boostEnergy))}%` }}
+                  />
+                </div>
               </button>
             </div>
           </div>
@@ -3626,8 +3647,8 @@ export function PhoneControllerPage({
         <div
           className={
             isPortrait
-              ? 'flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-2.5'
-              : 'grid min-h-0 flex-1 grid-cols-12 gap-3 p-3 sm:gap-4 sm:p-4'
+              ? 'flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2'
+              : 'grid min-h-0 flex-1 grid-cols-12 gap-2.5 overflow-hidden p-2.5 sm:gap-3 sm:p-3'
           }
         >
           {isPortrait && renderMiddleControls('portrait-top')}

@@ -502,9 +502,26 @@ export function TournamentHubPage() {
         window.clearTimeout(rt.autoStartTimer);
         rt.autoStartTimer = null;
       }
+      resetFullMatch(rt.match);
+      rt.match.phase = 'READY';
+      rt.finishedReported = false;
+      rt.lastLobbyPhase = 'READY';
+      for (const r of rt.match.robots) {
+        r.isReady = false;
+        r.hidden =
+          (r.team === 'home' && rt.teamNames.home === 'TBD') ||
+          (r.team === 'away' && rt.teamNames.away === 'TBD');
+      }
       rt.host.resetReadyStates();
       for (const s of ALL_SLOTS) rt.relayedReadySlots[s] = false;
-      for (const r of rt.match.robots) r.isReady = false;
+      // Push immediate READY spectator frame so all connected PCs & Phone Controllers pop back to READY/Standby!
+      const matchNode = bracketRef.current.find((bm) => bm.id === rt.matchId);
+      rt.host.broadcastSpectatorFrame(buildSnapshot(rt, matchNode));
+    }
+    if (seedRoomsRef.current.length > 0) {
+      const freshBracket = buildDynamicBracket(seedRoomsRef.current);
+      bracketRef.current = freshBracket;
+      setBracket(freshBracket);
     }
     tournamentStatusRef.current = 'STANDBY';
     tournamentCountdownRef.current = null;
@@ -522,6 +539,13 @@ export function TournamentHubPage() {
     syncTournamentGateToAllRooms,
     tournamentId,
   ]);
+
+  // Auto-reset tournament back to STANDBY whenever there are 0 rooms in the bracket!
+  useEffect(() => {
+    if (seedRooms.length === 0 && tournamentStatusRef.current !== 'STANDBY') {
+      handleResetStandby();
+    }
+  }, [seedRooms.length, handleResetStandby]);
 
   useEffect(() => () => clearTournamentCountdownTimers(), [clearTournamentCountdownTimers]);
 

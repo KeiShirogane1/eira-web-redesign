@@ -314,8 +314,8 @@ export function loadSavedTournamentState(
             : buildDynamicBracket(cleanSeeds);
         return {
           tournamentId: parsed.tournamentId ?? tid ?? undefined,
-          tournamentStatus: parsed.tournamentStatus ?? 'STANDBY',
-          tournamentCountdown: parsed.tournamentCountdown ?? null,
+          tournamentStatus: cleanSeeds.length === 0 ? 'STANDBY' : (parsed.tournamentStatus ?? 'STANDBY'),
+          tournamentCountdown: cleanSeeds.length === 0 ? null : (parsed.tournamentCountdown ?? null),
           seedRooms: cleanSeeds,
           bracket,
           targetScore: parsed.targetScore !== undefined ? parsed.targetScore : defaultTargetScore,

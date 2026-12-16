@@ -651,6 +651,26 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     [destroyHost],
   );
 
+  // Reset local PC phase & phone ready states ONLY on an actual transition back into STANDBY!
+  const prevTournamentStatusRef = useRef(tournamentState.tournamentStatus);
+  useEffect(() => {
+    const prev = prevTournamentStatusRef.current;
+    prevTournamentStatusRef.current = tournamentState.tournamentStatus;
+    if (
+      tournamentState.tournamentStatus === 'STANDBY' &&
+      prev &&
+      prev !== 'STANDBY'
+    ) {
+      setLiveDuelPhase('READY');
+      setLiveDuelCountdown(0);
+      if (duelMatchRef.current) {
+        duelMatchRef.current.phase = 'READY';
+        for (const r of duelMatchRef.current.robots) r.isReady = false;
+      }
+      hostRef.current?.resetReadyStates();
+    }
+  }, [tournamentState.tournamentStatus]);
+
   // Keep connected Phone Controller(s) synced with Management's STANDBY / 3..2..1 / TOURNAMENT STARTED gate & live match phase!
   useEffect(() => {
     const host = hostRef.current;
@@ -659,7 +679,9 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     const teamNames = progress?.currentMatch
       ? { home: progress.currentMatch.homeTeam, away: progress.currentMatch.awayTeam }
       : { home: activeTeamName || duelP1Team || 'PLAYER 1', away: 'TBD' };
-    host.updateLobbyMeta(mode, teamNames, liveDuelPhase, {
+    const effectivePhase =
+      tournamentState.tournamentStatus === 'STANDBY' ? 'READY' : liveDuelPhase;
+    host.updateLobbyMeta(mode, teamNames, effectivePhase, {
       waitingForOpponent: Boolean(progress?.waitingForOpponent),
       roomLabel: progress?.currentMatch?.label,
       allowPlayerPause: false,
