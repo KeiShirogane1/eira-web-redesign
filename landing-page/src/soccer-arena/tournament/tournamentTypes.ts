@@ -200,3 +200,171 @@ export function resolveDestinationAfterWin(
 
   return { passedByeIds, destMatch: null, destSide: null };
 }
+
+// ============================================================================
+// SHARED TOURNAMENT STORAGE & LIVE MANAGEMENT SYNC
+// ============================================================================
+
+export const TOURNAMENT_STORAGE_KEY = 'erovoutika-tournament-state-v2';
+export const TOURNAMENT_SYNC_CHANNEL = 'erovoutika-tournament-sync';
+
+export const DEFAULT_SEED_ROOMS: SeedRoomConfig[] = [
+  { roomId: 1, mode: '3v3-cpu', homeTeam: 'TEAM 1', awayTeam: 'TEAM 2' },
+  { roomId: 2, mode: '3v3-cpu', homeTeam: 'TEAM 3', awayTeam: 'TEAM 4' },
+  { roomId: 3, mode: '3v3-cpu', homeTeam: 'TEAM 5', awayTeam: 'TEAM 6' },
+];
+
+export interface SavedTournamentState {
+  seedRooms: SeedRoomConfig[];
+  bracket: BracketMatch[];
+  targetScore: number | null;
+  updatedAt?: number;
+  lastRegisteredTeam?: string;
+}
+
+export function isPlaceholderTeamName(name: string): boolean {
+  const n = name.trim().toUpperCase();
+  return !n || n === 'TBD' || n === 'WAITING' || /^TEAM\s+\d+$/.test(n);
+}
+
+export function loadSavedTournamentState(defaultTargetScore: number | null = 5): SavedTournamentState {
+  try {
+    const raw = localStorage.getItem(TOURNAMENT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SavedTournamentState>;
+      if (Array.isArray(parsed.seedRooms) && parsed.seedRooms.length >= 1) {
+        const bracket =
+          Array.isArray(parsed.bracket) && parsed.bracket.length >= 1
+            ? parsed.bracket
+            : buildDynamicBracket(parsed.seedRooms);
+        return {
+          seedRooms: parsed.seedRooms,
+          bracket,
+          targetScore: parsed.targetScore !== undefined ? parsed.targetScore : defaultTargetScore,
+          updatedAt: parsed.updatedAt,
+          lastRegisteredTeam: parsed.lastRegisteredTeam,
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    seedRooms: DEFAULT_SEED_ROOMS,
+    bracket: buildDynamicBracket(DEFAULT_SEED_ROOMS),
+    targetScore: defaultTargetScore,
+  };
+}
+
+export function saveAndBroadcastTournamentState(state: SavedTournamentState): void {
+  const payload: SavedTournamentState = {
+    ...state,
+    updatedAt: Date.now(),
+  };
+  try {
+    localStorage.setItem(TOURNAMENT_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(TOURNAMENT_SYNC_CHANNEL);
+      ch.postMessage({ type: 'TOURNAMENT_STATE_SYNC', payload });
+      ch.close();
+    }
+  } catch {
+    // ignore broadcast errors
+  }
+}
+
+/**
+ * Registers a newly created team from the PC Tournament portal directly into
+ * the Management Bracket:
+ * - If all existing rooms are untouched default placeholders (TEAM 1..6), starts a clean bracket with Room 1.
+ * - Otherwise pairs into the first open TBD/placeholder slot of the same mode, or creates a new Round-1 room.
+ * - Rebuilds the dynamic bracket (including BYEs & waiting rounds), saves to localStorage, and broadcasts live to Management.
+ */
+export function registerTournamentTeamToManagement(opts: {
+  teamName: string;
+  mode: GameMode;
+  targetScore: number | null;
+}): {
+  assignedRoomId: number;
+  assignedSide: 'home' | 'away';
+  opponentName: string;
+  state: SavedTournamentState;
+} {
+  const cleanName = opts.teamName.trim().toUpperCase().slice(0, 14) || 'NEW TEAM';
+  const current = loadSavedTournamentState(opts.targetScore);
+
+  const allAreDefaultPlaceholders = current.seedRooms.every(
+    (r) => isPlaceholderTeamName(r.homeTeam) && isPlaceholderTeamName(r.awayTeam),
+  );
+
+  let nextSeeds: SeedRoomConfig[];
+  let assignedRoomId = 1;
+  let assignedSide: 'home' | 'away' = 'home';
+  let opponentName = 'TBD';
+
+  if (allAreDefaultPlaceholders) {
+    nextSeeds = [
+      {
+        roomId: 1,
+        mode: opts.mode,
+        targetScore: opts.targetScore,
+        homeTeam: cleanName,
+        awayTeam: 'TBD',
+      },
+    ];
+    assignedRoomId = 1;
+    assignedSide = 'home';
+    opponentName = 'TBD';
+  } else {
+    // Look for an open away slot (TBD / placeholder) in a room with matching mode
+    const openIdx = current.seedRooms.findIndex(
+      (r) => r.mode === opts.mode && isPlaceholderTeamName(r.awayTeam),
+    );
+    if (openIdx >= 0) {
+      nextSeeds = current.seedRooms.map((r, i) =>
+        i === openIdx ? { ...r, awayTeam: cleanName } : r,
+      );
+      assignedRoomId = nextSeeds[openIdx].roomId;
+      assignedSide = 'away';
+      opponentName = nextSeeds[openIdx].homeTeam;
+    } else {
+      const nextRoomId =
+        current.seedRooms.length > 0
+          ? Math.max(...current.seedRooms.map((r) => r.roomId)) + 1
+          : 1;
+      nextSeeds = [
+        ...current.seedRooms,
+        {
+          roomId: nextRoomId,
+          mode: opts.mode,
+          targetScore: opts.targetScore,
+          homeTeam: cleanName,
+          awayTeam: 'TBD',
+        },
+      ];
+      assignedRoomId = nextRoomId;
+      assignedSide = 'home';
+      opponentName = 'TBD';
+    }
+  }
+
+  const freshBracket = buildDynamicBracket(nextSeeds);
+  const nextState: SavedTournamentState = {
+    seedRooms: nextSeeds,
+    bracket: freshBracket,
+    targetScore: opts.targetScore,
+    lastRegisteredTeam: cleanName,
+  };
+  saveAndBroadcastTournamentState(nextState);
+
+  return {
+    assignedRoomId,
+    assignedSide,
+    opponentName,
+    state: nextState,
+  };
+}

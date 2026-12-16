@@ -13,21 +13,50 @@ const SpectatorPage = lazy(() =>
 const SoccerBotArena = lazy(() =>
   import('../soccer-arena/SoccerBotArena').then((m) => ({ default: m.SoccerBotArena })),
 );
+const TournamentTeamPortal = lazy(() =>
+  import('../soccer-arena/tournament/TournamentTeamPortal').then((m) => ({
+    default: m.TournamentTeamPortal,
+  })),
+);
+
+function detectIsMobileDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const hoverNone = window.matchMedia?.('(hover: none)').matches ?? false;
+  const maxTouch = navigator.maxTouchPoints ?? 0;
+  const uaMobile = /Android|iPhone|iPad|iPod|Mobile|webOS|BlackBerry|IEMobile|Opera Mini/i.test(
+    navigator.userAgent,
+  );
+  const shortSide = Math.min(window.innerWidth, window.innerHeight);
+  return uaMobile || ((coarsePointer || hoverNone) && maxTouch > 0 && shortSide <= 1024);
+}
 
 export interface ERobotSoccerPageProps {
-  /** 'public' = Spectator or Player chooser only; 'management' = Organizer Tournament & Room Management (?view=management) */
+  /** 'public' = Role chooser (PC: Tournament/Spectator/Practice; Mobile: Player/Spectator/Practice); 'management' = Organizer Tournament & Room Management (?view=management) */
   access?: 'public' | 'management';
 }
 
-type PublicChoice = 'choose' | 'spectator' | 'player' | 'quick';
+type PublicChoice = 'choose' | 'tournament' | 'spectator' | 'player' | 'quick';
 type ManagerTab = 'tournament' | 'quick';
 
 export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   const [publicChoice, setPublicChoice] = useState<PublicChoice>('choose');
+  const [joinRoomCode, setJoinRoomCode] = useState<string>('');
+  const [isMobileDevice, setIsMobileDevice] = useState<boolean>(() => detectIsMobileDevice());
   const [managerTab, setManagerTab] = useState<ManagerTab>('tournament');
   const [mgmtQrOpen, setMgmtQrOpen] = useState(false);
   const [mgmtQrDataUrl, setMgmtQrDataUrl] = useState('');
   const [copiedMgmt, setCopiedMgmt] = useState(false);
+
+  useEffect(() => {
+    const update = () => setIsMobileDevice(detectIsMobileDevice());
+    window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
+    };
+  }, []);
 
   useEffect(() => {
     if (!mgmtQrOpen) return;
@@ -51,10 +80,30 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
       );
     }
 
+    if (publicChoice === 'tournament' && !isMobileDevice) {
+      return (
+        <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
+          <TournamentTeamPortal
+            onBack={() => setPublicChoice('choose')}
+            onJoinRoomCode={(code) => {
+              setJoinRoomCode(code);
+              setPublicChoice('player');
+            }}
+          />
+        </Suspense>
+      );
+    }
+
     if (publicChoice === 'player') {
       return (
         <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
-          <PhoneControllerPage onBack={() => setPublicChoice('choose')} />
+          <PhoneControllerPage
+            initialRoomCode={joinRoomCode || undefined}
+            onBack={() => {
+              setJoinRoomCode('');
+              setPublicChoice(isMobileDevice ? 'choose' : 'tournament');
+            }}
+          />
         </Suspense>
       );
     }
@@ -113,31 +162,61 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               Choose Your Role
             </h1>
             <p className="mt-2 text-sm text-slate-400">
-              Join a live room as a <strong className="text-white">Player</strong>, watch as a{' '}
-              <strong className="text-white">Spectator</strong>, or jump straight into a solo{' '}
-              <strong className="text-white">Practice Match</strong>.
+              {!isMobileDevice ? (
+                <>
+                  Create or join a <strong className="text-white">Tournament</strong> team, watch as
+                  a <strong className="text-white">Spectator</strong>, or jump into{' '}
+                  <strong className="text-white">Practice</strong>.
+                </>
+              ) : (
+                <>
+                  Join a live room as a <strong className="text-white">Player</strong>, watch as a{' '}
+                  <strong className="text-white">Spectator</strong>, or jump straight into{' '}
+                  <strong className="text-white">Practice</strong>.
+                </>
+              )}
             </p>
           </div>
 
           <div className="grid w-full grid-cols-1 gap-4 sm:grid-cols-3">
-            {/* PLAYER CARD */}
-            <button
-              type="button"
-              onClick={() => setPublicChoice('player')}
-              className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-[#F05A1A]/50 bg-slate-900/90 p-6 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-[#F05A1A] hover:bg-[#F05A1A]/10 active:scale-[0.98]"
-            >
-              <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#F05A1A]/20 text-[#F05A1A] transition-transform group-hover:scale-110">
-                <Gamepad2 className="h-8 w-8" />
-              </div>
-              <h2 className="font-display text-2xl font-extrabold text-white">Player</h2>
-              <p className="flex-1 text-xs leading-relaxed text-slate-300">
-                Enter Room Code, pick your Team, Robot Colors &amp; Controller (Erovoutika,
-                Joystick, or Keyboard), position your car, and tap READY.
-              </p>
-              <span className="mt-2 inline-flex items-center rounded-full bg-[#F05A1A] px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-white">
-                Join as Player
-              </span>
-            </button>
+            {/* PC-EXCLUSIVE TOURNAMENT CARD (Mobile phones keep Player controller entry) */}
+            {!isMobileDevice ? (
+              <button
+                type="button"
+                onClick={() => setPublicChoice('tournament')}
+                className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-[#F05A1A]/50 bg-slate-900/90 p-6 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-[#F05A1A] hover:bg-[#F05A1A]/10 active:scale-[0.98]"
+              >
+                <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#F05A1A]/20 text-[#F05A1A] transition-transform group-hover:scale-110">
+                  <Trophy className="h-8 w-8" />
+                </div>
+                <h2 className="font-display text-2xl font-extrabold text-white">Tournament</h2>
+                <p className="flex-1 text-xs leading-relaxed text-slate-300">
+                  Create a Team or join a Tournament Room on PC. Scan QR to connect mobile phone
+                  controls — teams automatically build the Management Bracket.
+                </p>
+                <span className="mt-2 inline-flex items-center rounded-full bg-[#F05A1A] px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-white">
+                  Enter Tournament
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setPublicChoice('player')}
+                className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-[#F05A1A]/50 bg-slate-900/90 p-6 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-[#F05A1A] hover:bg-[#F05A1A]/10 active:scale-[0.98]"
+              >
+                <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#F05A1A]/20 text-[#F05A1A] transition-transform group-hover:scale-110">
+                  <Gamepad2 className="h-8 w-8" />
+                </div>
+                <h2 className="font-display text-2xl font-extrabold text-white">Player</h2>
+                <p className="flex-1 text-xs leading-relaxed text-slate-300">
+                  Enter Room Code, pick your Team, Robot Colors &amp; Controller (Erovoutika Pad or
+                  Joystick), position your car, and tap READY.
+                </p>
+                <span className="mt-2 inline-flex items-center rounded-full bg-[#F05A1A] px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-white">
+                  Join as Player
+                </span>
+              </button>
+            )}
 
             {/* SPECTATOR CARD */}
             <button
@@ -158,7 +237,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               </span>
             </button>
 
-            {/* PRACTICE MATCH CARD (Solo: 1vCPU, 1v1, 3v3 Solo Player) */}
+            {/* PRACTICE CARD (Solo: 1vCPU, 1v1, 3v3 Solo Player) */}
             <button
               type="button"
               onClick={() => setPublicChoice('quick')}
@@ -167,7 +246,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400 transition-transform group-hover:scale-110">
                 <Swords className="h-8 w-8" />
               </div>
-              <h2 className="font-display text-2xl font-extrabold text-white">Practice Match</h2>
+              <h2 className="font-display text-2xl font-extrabold text-white">Practice</h2>
               <p className="flex-1 text-xs leading-relaxed text-slate-300">
                 Play solo locally — <strong className="text-white">1vCPU</strong>,{' '}
                 <strong className="text-white">1v1</strong>, or{' '}

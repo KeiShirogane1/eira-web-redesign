@@ -496,15 +496,22 @@ function ControllerLivePitch({
   );
 }
 
-export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
+export function PhoneControllerPage({
+  onBack,
+  initialRoomCode,
+}: {
+  onBack?: () => void;
+  initialRoomCode?: string;
+} = {}) {
   const initial = useRef(getInitialQueryParams());
+  const startRoom = (initialRoomCode || initial.current.room || '').trim().toUpperCase();
   const savedPrefs = useRef<StoredControllerPrefs>(loadStoredPrefs());
 
-  const [roomInput, setRoomInput] = useState<string>(initial.current.room);
+  const [roomInput, setRoomInput] = useState<string>(startRoom);
   const [connectedRoomCode, setConnectedRoomCode] = useState<string>('');
   const [connState, setConnState] = useState<ConnState>('idle');
   const [statusMsg, setStatusMsg] = useState<string>(
-    initial.current.room ? `Connecting to room ${initial.current.room}…` : 'Enter 4-letter room code to join',
+    startRoom ? `Connecting to room ${startRoom}…` : 'Enter 4-letter room code to join',
   );
   const [slotError, setSlotError] = useState<string | null>(null);
   const [pendingTransfer, setPendingTransfer] = useState<HostTransferPacket | null>(null);
@@ -1652,8 +1659,8 @@ export function PhoneControllerPage({ onBack }: { onBack?: () => void } = {}) {
 
   // Auto-connect to room lobby on load + automatic wake-from-sleep recovery
   useEffect(() => {
-    if (initial.current.room.length >= 4) {
-      handleConnectRoom(initial.current.room, false);
+    if (startRoom.length >= 4) {
+      handleConnectRoom(startRoom, false);
     }
 
     const handleWakeOrOnline = () => {
