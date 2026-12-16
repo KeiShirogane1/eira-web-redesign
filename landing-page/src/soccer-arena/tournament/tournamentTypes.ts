@@ -267,11 +267,7 @@ export function getTournamentSyncChannel(tournamentId?: string | null): string {
   return clean ? `${TOURNAMENT_SYNC_CHANNEL}-${clean}` : TOURNAMENT_SYNC_CHANNEL;
 }
 
-export const DEFAULT_SEED_ROOMS: SeedRoomConfig[] = [
-  { roomId: 1, mode: '3v3-cpu', homeTeam: 'TEAM 1', awayTeam: 'TEAM 2' },
-  { roomId: 2, mode: '3v3-cpu', homeTeam: 'TEAM 3', awayTeam: 'TEAM 4' },
-  { roomId: 3, mode: '3v3-cpu', homeTeam: 'TEAM 5', awayTeam: 'TEAM 6' },
-];
+export const DEFAULT_SEED_ROOMS: SeedRoomConfig[] = [];
 
 export interface SavedTournamentState {
   tournamentId?: string;

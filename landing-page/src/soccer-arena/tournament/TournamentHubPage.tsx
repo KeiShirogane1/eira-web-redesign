@@ -2418,15 +2418,24 @@ export function TournamentHubPage() {
           {rounds.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-6 text-center">
               <p className="font-mono text-xs text-slate-400">
-                No{' '}
-                <strong className="text-white">
-                  {bracketCategoryFilter === '2p-1v1'
-                    ? '1v1'
-                    : bracketCategoryFilter === '2v2-cpu'
-                      ? '2v2'
-                      : '3v3'}
-                </strong>{' '}
-                bracket rooms yet.
+                {bracketCategoryFilter === 'all' ? (
+                  <>
+                    No teams created yet. Share the <strong className="text-sky-300">Online Link</strong>{' '}
+                    for players to join, or add a room manually.
+                  </>
+                ) : (
+                  <>
+                    No{' '}
+                    <strong className="text-white">
+                      {bracketCategoryFilter === '2p-1v1'
+                        ? '1v1'
+                        : bracketCategoryFilter === '2v2-cpu'
+                          ? '2v2'
+                          : '3v3'}
+                    </strong>{' '}
+                    bracket rooms yet.
+                  </>
+                )}
               </p>
               <button
                 type="button"
@@ -2439,13 +2448,15 @@ export function TournamentHubPage() {
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 font-mono text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
               >
                 <Plus className="h-3.5 w-3.5" />
-                Add{' '}
-                {bracketCategoryFilter === '2p-1v1'
-                  ? '1v1'
-                  : bracketCategoryFilter === '2v2-cpu'
-                    ? '2v2'
-                    : '3v3'}{' '}
-                Room
+                {bracketCategoryFilter === 'all'
+                  ? 'Add Room'
+                  : `Add ${
+                      bracketCategoryFilter === '2p-1v1'
+                        ? '1v1'
+                        : bracketCategoryFilter === '2v2-cpu'
+                          ? '2v2'
+                          : '3v3'
+                    } Room`}
               </button>
             </div>
           ) : (
