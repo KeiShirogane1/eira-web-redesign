@@ -21,6 +21,8 @@ export interface ErovoutikaSteerWingProps {
   boosting: boolean;
   boostMode?: 'hold' | 'toggle';
   invertSteer?: boolean;
+  /** Boost energy level in [0, 100] */
+  boostEnergy?: number;
   onTurnChange: (turn: number, active: boolean) => void;
   onBoostChange: (boosting: boolean) => void;
 }
@@ -477,6 +479,7 @@ export function ErovoutikaSteerWing({
   boosting,
   boostMode = 'hold',
   invertSteer = false,
+  boostEnergy = 100,
   onTurnChange,
   onBoostChange,
 }: ErovoutikaSteerWingProps) {
@@ -963,8 +966,27 @@ export function ErovoutikaSteerWing({
         )}
         <Zap className={`relative z-10 h-4 w-4 ${boosting ? 'fill-slate-950' : 'fill-amber-300/30'}`} />
         <span className="relative z-10">
-          {boosting ? (boostMode === 'toggle' ? 'TURBO ON' : 'TURBO!') : 'BOOST'}
+          {boostEnergy <= 0.5
+            ? 'EMPTY'
+            : boosting
+              ? boostMode === 'toggle'
+                ? 'TURBO ON'
+                : 'TURBO!'
+              : 'BOOST'}
         </span>
+        {/* Live Boost Energy Bar (drains on use, recharges slowly when idle) */}
+        <div className="relative z-10 mt-0.5 h-1.5 w-[86%] overflow-hidden rounded-full bg-slate-950/75">
+          <div
+            className={`h-full rounded-full transition-[width] duration-75 ${
+              boostEnergy <= 15
+                ? 'bg-rose-500'
+                : boosting
+                  ? 'bg-white'
+                  : 'bg-gradient-to-r from-amber-400 to-emerald-400'
+            }`}
+            style={{ width: `${Math.max(0, Math.min(100, Math.round(boostEnergy)))}%` }}
+          />
+        </div>
       </button>
     </aside>
   );

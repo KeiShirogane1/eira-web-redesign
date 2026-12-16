@@ -32,6 +32,10 @@ export const ARENA_DIM: ArenaDimensions = {
 export const SPEED_PWM_TABLE = [0, 75, 98, 120, 142, 163, 186, 209, 232, 255, 340] as const;
 export const DEFAULT_SPEED_LEVEL = 6;
 export const BOOST_SPEED_LEVEL = 10;
+/** Boost energy drain rate (% per second while holding boost — ~2.6s full burst) */
+export const BOOST_DRAIN_PER_SEC = 38;
+/** Boost energy slow recharge rate (% per second when not boosting — ~6.2s empty to full) */
+export const BOOST_RECHARGE_PER_SEC = 16;
 export const MATCH_DURATION_SECONDS = 180; // 3-minute match timer
 export const DEFAULT_TARGET_SCORE: number | null = 5; // default: first to 5 points wins
 export const DEFAULT_CPU_DIFFICULTY: CpuDifficulty = 'medium';
@@ -132,6 +136,7 @@ function createRobot(
     pwmRight: 0,
     wheelAngleLeft: 0,
     wheelAngleRight: 0,
+    boostEnergy: 100,
   };
 }
 
@@ -1479,6 +1484,22 @@ export function stepMatchPhysics(
     }
   }
 
+  // Helper: drain boost energy while boosting, slowly recharge while not boosting.
+  // Players can still activate boost even when the bar is not full (> 0.5%).
+  const applyBoostGauge = (robot: RobotState, input: DriveInput): DriveInput => {
+    const curEnergy = robot.boostEnergy ?? 100;
+    const wantsBoost = input.speedLevel >= BOOST_SPEED_LEVEL;
+    if (wantsBoost) {
+      if (curEnergy > 0.5) {
+        robot.boostEnergy = Math.max(0, curEnergy - BOOST_DRAIN_PER_SEC * dt);
+        return input;
+      }
+      return { ...input, speedLevel: DEFAULT_SPEED_LEVEL };
+    }
+    robot.boostEnergy = Math.min(100, curEnergy + BOOST_RECHARGE_PER_SEC * dt);
+    return input;
+  };
+
   // Compute wheel PWM for each active robot once per frame
   const pwms = state.robots.map((robot, idx) => {
     if (robot.hidden) {
@@ -1486,16 +1507,17 @@ export function stepMatchPhysics(
     }
     const remote = remoteInputs?.[robot.slot];
     if (remote) {
-      return computePlayerPwm(robot, remote);
+      return computePlayerPwm(robot, applyBoostGauge(robot, remote));
     }
     if (!options?.allowUnconnectedCpuFallback) {
       if (robot.controller === 'player1') {
-        return computePlayerPwm(robot, player1Input);
+        return computePlayerPwm(robot, applyBoostGauge(robot, player1Input));
       }
       if (robot.controller === 'player2' && player2Input) {
-        return computePlayerPwm(robot, player2Input);
+        return computePlayerPwm(robot, applyBoostGauge(robot, player2Input));
       }
     }
+    robot.boostEnergy = Math.min(100, (robot.boostEnergy ?? 100) + BOOST_RECHARGE_PER_SEC * dt);
     const cpuIn = computeCpuInput(robot, state, idx);
     return computeDifferentialPwm(cpuIn.throttle, cpuIn.turn, cpuIn.speedLevel, false);
   });

@@ -29,6 +29,8 @@ export interface MobileJoystickProps {
   boostMode?: 'hold' | 'toggle';
   /** Optional controlled boost state sync (keeps UI synced when parent clears boost on pause/stop) */
   boosting?: boolean;
+  /** Boost energy level in [0, 100] */
+  boostEnergy?: number;
   onChange: (output: JoystickOutput) => void;
   onChangeP2?: (output: JoystickOutput) => void;
   onSpeedChange: (level: number) => void;
@@ -513,6 +515,7 @@ export function MobileJoystick({
   dualMode = false,
   boostMode = 'hold',
   boosting: boostingProp,
+  boostEnergy = 100,
   onChange,
   onChangeP2,
   onSpeedChange,
@@ -893,11 +896,27 @@ export function MobileJoystick({
               </span>
             )}
             <Zap
-              className={`relative z-10 h-6 w-6 ${
+              className={`relative z-10 h-5 w-5 ${
                 isBoosting ? 'fill-slate-950 text-slate-950' : 'fill-amber-300/30 text-amber-300'
               }`}
             />
-            <span className="relative z-10 mt-0.5 font-display text-[10px] font-black uppercase leading-none tracking-wider">
+            <span className="relative z-10 font-mono text-[8.5px] font-black uppercase">
+              {boostEnergy <= 0.5 ? 'EMPTY' : `${Math.round(boostEnergy)}%`}
+            </span>
+            {/* Live Boost Energy Bar */}
+            <div className="relative z-10 mt-0.5 h-1.5 w-[52px] overflow-hidden rounded-full bg-slate-950/80">
+              <div
+                className={`h-full rounded-full transition-[width] duration-75 ${
+                  boostEnergy <= 15
+                    ? 'bg-rose-500'
+                    : isBoosting
+                      ? 'bg-white'
+                      : 'bg-gradient-to-r from-amber-400 to-emerald-400'
+                }`}
+                style={{ width: `${Math.max(0, Math.min(100, Math.round(boostEnergy)))}%` }}
+              />
+            </div>
+            <span className="relative z-10 mt-0.5 font-display text-[9px] font-black uppercase leading-none tracking-wider">
               {isBoosting && boostMode === 'toggle' ? 'TURBO' : 'BOOST'}
             </span>
           </button>

@@ -2,7 +2,14 @@ import Peer, { type DataConnection } from 'peerjs';
 import type { ControlMode, GameMode, MatchPhase, PlayerSlot, RobotColor, TeamSide } from './types';
 
 export type { PlayerSlot };
-export type ControllerAction = 'pause' | 'camera' | 'start';
+export type ControllerAction = 'pause' | 'camera' | 'start' | 'restart';
+
+export interface RestartVoteInfo {
+  agreed: number;
+  total: number;
+  secondsLeft: number;
+  votedSlots: PlayerSlot[];
+}
 
 export interface PlayerProfile {
   slot: PlayerSlot;
@@ -28,6 +35,8 @@ export interface LobbySnapshot {
   waitingForOpponent?: boolean;
   roomLabel?: string;
   allowPlayerPause?: boolean;
+  /** Live post-match multi-player restart vote (e.g. 5/6 agreed · 8s left) */
+  restartVote?: RestartVoteInfo | null;
   slots: Record<PlayerSlot, LobbySlotInfo>;
 }
 
@@ -261,7 +270,12 @@ export interface ArenaWirelessHost {
     mode: GameMode,
     teamNames: { home: string; away: string },
     matchPhase?: MatchPhase,
-    options?: { waitingForOpponent?: boolean; roomLabel?: string; allowPlayerPause?: boolean },
+    options?: {
+      waitingForOpponent?: boolean;
+      roomLabel?: string;
+      allowPlayerPause?: boolean;
+      restartVote?: RestartVoteInfo | null;
+    },
   ): void;
   updateHostProfile(profile: PlayerProfile): void;
   broadcastSpectatorFrame(frame: SpectatorStateSnapshot): void;
@@ -466,6 +480,7 @@ export function createArenaWirelessHost(callbacks: {
   let waitingForOpponent = false;
   let roomLabel: string | undefined;
   let allowPlayerPause: boolean | undefined;
+  let restartVote: RestartVoteInfo | null = null;
   let teamNames = { ...callbacks.initialTeamNames };
   let profiles: Record<PlayerSlot, PlayerProfile> = defaultProfilesForMode(currentMode);
 
@@ -527,6 +542,7 @@ export function createArenaWirelessHost(callbacks: {
       waitingForOpponent,
       roomLabel,
       allowPlayerPause,
+      restartVote,
       slots,
     };
   };
@@ -852,6 +868,9 @@ export function createArenaWirelessHost(callbacks: {
       }
       if (opts?.allowPlayerPause !== undefined) {
         allowPlayerPause = opts.allowPlayerPause;
+      }
+      if (opts?.restartVote !== undefined) {
+        restartVote = opts.restartVote;
       }
       if (modeChanged) {
         profiles = defaultProfilesForMode(mode);

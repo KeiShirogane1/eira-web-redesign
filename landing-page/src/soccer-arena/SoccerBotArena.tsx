@@ -32,6 +32,7 @@ import {
   buildRoomJoinUrl,
   createArenaWirelessHost,
   type ArenaWirelessHost,
+  type RestartVoteInfo,
   type WirelessHostStatus,
 } from './wirelessLink';
 import {
@@ -144,6 +145,7 @@ interface HudSnapshot {
   pwmLeft: number;
   pwmRight: number;
   speedPwm: number;
+  boostEnergy: number;
 }
 
 type TouchControlStyle = 'erovoutika' | 'joystick';
@@ -331,6 +333,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const kbInvertSteerRef = useRef<boolean>(kbInvertSteer);
   kbInvertSteerRef.current = kbInvertSteer;
   const [phoneHostStatus, setPhoneHostStatus] = useState<WirelessHostStatus | null>(null);
+  const [restartVoteUi, setRestartVoteUi] = useState<RestartVoteInfo | null>(null);
+  const restartVoteSlotsRef = useRef<Set<PlayerSlot>>(new Set());
+  const restartVoteSecondsRef = useRef<number | null>(null);
+  const restartVoteTimerRef = useRef<number | null>(null);
+  const everConnectedPhoneRef = useRef<Set<PlayerSlot>>(new Set());
   const [roomQrDataUrl, setRoomQrDataUrl] = useState<string>('');
   const [copiedJoinLink, setCopiedJoinLink] = useState(false);
   const [teamNames, setTeamNames] = useState<{ home: string; away: string }>(() =>
@@ -341,6 +348,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const [customColors, setCustomColors] = useState<
     Partial<Record<PlayerSlot, { body: RobotColor; arm: RobotColor; name?: string }>>
   >({});
+  const customColorsRef = useRef(customColors);
+  customColorsRef.current = customColors;
   const [activeColorWheel, setActiveColorWheel] = useState<{
     slot: PlayerSlot;
     part: 'body' | 'arm';
@@ -413,6 +422,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     pwmLeft: 0,
     pwmRight: 0,
     speedPwm: speedLevelToPwm(DEFAULT_SPEED_LEVEL),
+    boostEnergy: 100,
   }));
 
   const syncHudFromState = useCallback(() => {
@@ -421,6 +431,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       const nextIdle = s.idleCountdown !== null ? Number(s.idleCountdown.toFixed(1)) : null;
       const nextClock = Math.ceil(s.matchTimeRemaining);
       const nextGoalBanner = s.goalBannerTimer > 0 && s.lastScorer !== null;
+      const nextBoostEnergy = Math.round(s.robots[0]?.boostEnergy ?? 100);
       let nextCountdown: '3' | '2' | '1' | 'START!' | null = null;
       if (s.phase === 'COUNTDOWN') {
         const n = Math.ceil(s.countdownTimer);
@@ -443,7 +454,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         prev.idleCountdown === nextIdle &&
         prev.pwmLeft === s.telemetry.pwmLeft &&
         prev.pwmRight === s.telemetry.pwmRight &&
-        prev.speedPwm === s.telemetry.speedPwm
+        prev.speedPwm === s.telemetry.speedPwm &&
+        prev.boostEnergy === nextBoostEnergy
       ) {
         return prev;
       }
@@ -462,6 +474,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         pwmLeft: s.telemetry.pwmLeft,
         pwmRight: s.telemetry.pwmRight,
         speedPwm: s.telemetry.speedPwm,
+        boostEnergy: nextBoostEnergy,
       };
     });
   }, []);
@@ -896,20 +909,130 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     }
   }, [handleOpenModeSelect, handleSelectMode, syncHudFromState]);
 
+  const clearRestartVote = useCallback(() => {
+    if (restartVoteTimerRef.current !== null) {
+      window.clearInterval(restartVoteTimerRef.current);
+      restartVoteTimerRef.current = null;
+    }
+    restartVoteSlotsRef.current.clear();
+    restartVoteSecondsRef.current = null;
+    setRestartVoteUi(null);
+    phoneHostRef.current?.updateLobbyMeta(
+      matchRef.current.mode,
+      teamNamesRef.current,
+      matchRef.current.phase,
+      { restartVote: null },
+    );
+  }, []);
+
   /** Reset = Open game mode picker so player can choose a new mode */
   const handleReset = useCallback(() => {
+    clearRestartVote();
     phoneHostRef.current?.resetReadyStates();
     handleOpenModeSelect();
-  }, [handleOpenModeSelect]);
+  }, [clearRestartVote, handleOpenModeSelect]);
 
   const handleStartOver = useCallback(() => {
+    clearRestartVote();
     const s = matchRef.current;
     resetFullMatch(s);
+    // Preserve all connected phones' custom colors, names, and CPU-fallback state across restarts (zero disconnect!)
+    const overrides = customColorsRef.current;
+    for (const r of s.robots) {
+      r.boostEnergy = 100;
+      const ov = overrides[r.slot];
+      if (ov) {
+        setRobotColors(s, r.slot, ov.body, ov.arm, ov.name);
+      }
+      // If a phone previously joined this slot and left, keep CPU driving it
+      if (everConnectedPhoneRef.current.has(r.slot) && !remoteSlotsRef.current[r.slot].connected) {
+        r.controller = 'cpu';
+      }
+    }
     startKickoffCountdown(s);
     setArenaFocused(true);
     syncHudFromState();
     sceneRef.current?.syncState(s, 0.016);
-  }, [syncHudFromState]);
+    phoneHostRef.current?.updateLobbyMeta(s.mode, teamNamesRef.current, s.phase, {
+      restartVote: null,
+    });
+  }, [clearRestartVote, syncHudFromState]);
+
+  const handleStartOverRef = useRef(handleStartOver);
+  handleStartOverRef.current = handleStartOver;
+
+  const evaluateRestartVote = useCallback(
+    (connectedMap?: Record<PlayerSlot, boolean>) => {
+      if (restartVoteSecondsRef.current === null) return;
+      const activeSlots = getSlotsForMode(matchRef.current.mode).map((d) => d.slot);
+      const connectedSlots = activeSlots.filter((s) =>
+        connectedMap ? Boolean(connectedMap[s]) : remoteSlotsRef.current[s].connected,
+      );
+      // Prune anyone who left so 6/6 becomes 5/5 automatically!
+      for (const voted of Array.from(restartVoteSlotsRef.current)) {
+        if (!connectedSlots.includes(voted)) {
+          restartVoteSlotsRef.current.delete(voted);
+        }
+      }
+      const total = connectedSlots.length;
+      const votedSlots = Array.from(restartVoteSlotsRef.current);
+      const agreed = votedSlots.length;
+      if (total === 0) {
+        clearRestartVote();
+        return;
+      }
+      if (agreed >= total) {
+        handleStartOverRef.current();
+        return;
+      }
+      const info: RestartVoteInfo = {
+        agreed,
+        total,
+        secondsLeft: restartVoteSecondsRef.current,
+        votedSlots,
+      };
+      setRestartVoteUi(info);
+      phoneHostRef.current?.updateLobbyMeta(
+        matchRef.current.mode,
+        teamNamesRef.current,
+        matchRef.current.phase,
+        { restartVote: info },
+      );
+    },
+    [clearRestartVote],
+  );
+
+  const registerPhoneRestartVote = useCallback(
+    (slot: PlayerSlot) => {
+      const phase = matchRef.current.phase;
+      if (phase !== 'GAME_OVER' && phase !== 'PAUSED') return;
+      const activeSlots = getSlotsForMode(matchRef.current.mode).map((d) => d.slot);
+      const connectedSlots = activeSlots.filter((s) => remoteSlotsRef.current[s].connected);
+      if (connectedSlots.length <= 1) {
+        handleStartOverRef.current();
+        return;
+      }
+      restartVoteSlotsRef.current.add(slot);
+      if (restartVoteSecondsRef.current === null) {
+        restartVoteSecondsRef.current = 10;
+        if (restartVoteTimerRef.current !== null) {
+          window.clearInterval(restartVoteTimerRef.current);
+        }
+        restartVoteTimerRef.current = window.setInterval(() => {
+          if (restartVoteSecondsRef.current === null) return;
+          const next = restartVoteSecondsRef.current - 1;
+          if (next <= 0) {
+            clearRestartVote();
+            return;
+          }
+          restartVoteSecondsRef.current = next;
+          evaluateRestartVote();
+        }, 1000);
+      }
+      evaluateRestartVote();
+    },
+    [clearRestartVote, evaluateRestartVote],
+  );
 
   const handleStopNow = useCallback(() => {
     keysRef.current.clear();
@@ -1075,8 +1198,12 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       onStatus: (status) => {
         setPhoneHostStatus(status);
         (['p1', 'p2', 'p3', 'p4', 'p5', 'p6'] as PlayerSlot[]).forEach((s) => {
-          remoteSlotsRef.current[s].connected = status.connectedSlots[s];
-          if (!status.connectedSlots[s]) {
+          const isConn = status.connectedSlots[s];
+          if (isConn) {
+            everConnectedPhoneRef.current.add(s);
+          }
+          remoteSlotsRef.current[s].connected = isConn;
+          if (!isConn) {
             remoteSlotsRef.current[s].throttle = 0;
             remoteSlotsRef.current[s].turn = 0;
             remoteSlotsRef.current[s].active = false;
@@ -1084,8 +1211,17 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           const robot = matchRef.current.robots.find((r) => r.slot === s);
           if (robot) {
             robot.isReady = Boolean(status.readySlots[s]);
+            // When a connected phone player leaves, CPU immediately replaces their empty car!
+            if (isConn) {
+              if (s === 'p1') robot.controller = 'player1';
+              else if (s === 'p2' && matchRef.current.mode === '2p-1v1') robot.controller = 'player2';
+            } else if (everConnectedPhoneRef.current.has(s)) {
+              robot.controller = 'cpu';
+            }
           }
         });
+        // Re-check any active 10s restart vote (e.g. 6/6 -> 5/5 if someone leaves!)
+        evaluateRestartVote(status.connectedSlots);
       },
       onProfileChange: (profile) => {
         setCustomColors((prev) => ({
@@ -1135,6 +1271,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           if (phase === 'PLAYING' || phase === 'COUNTDOWN' || phase === 'PAUSED') {
             handleTogglePlay();
           }
+        } else if (pkt.action === 'restart') {
+          registerPhoneRestartVote(pkt.slot);
         }
       },
     });
@@ -2855,6 +2993,16 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     ? `Want to play another First-to-${targetScoreState} match or return to the main menu?`
                     : 'Want to play another 3:00 Deathmatch or return to the main menu?'}
                 </p>
+                {restartVoteUi && (
+                  <div className="flex items-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/15 px-4 py-2 font-mono text-xs font-extrabold text-amber-200">
+                    <span>
+                      PHONE RESTART VOTE · {restartVoteUi.agreed}/{restartVoteUi.total} AGREED
+                    </span>
+                    <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[10px] text-slate-950">
+                      {restartVoteUi.secondsLeft}s
+                    </span>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-center gap-3">
                   <button
                     type="button"
@@ -3689,6 +3837,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               dualMode={hud.mode === '2p-1v1'}
               boostMode={phoneBoostMode}
               boosting={joystickBoosting}
+              boostEnergy={hud.boostEnergy}
               onChange={handleJoystickChange}
               onChangeP2={handleJoystickP2Change}
               onSpeedChange={setSpeedLevel}
@@ -3704,6 +3853,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               boosting={joystickBoosting}
               boostMode={phoneBoostMode}
               invertSteer={phoneInvertSteer}
+              boostEnergy={hud.boostEnergy}
               onTurnChange={handleErovoutikaTurn}
               onBoostChange={handleTouchBoostChange}
             />
@@ -3747,7 +3897,26 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               )}
             </div>
 
-            <div className="flex items-center gap-2 font-mono text-[11px]">
+            <div className="flex items-center gap-3 font-mono text-[11px]">
+              {/* Live Boost Energy Bar (PC HUD) */}
+              <div className="flex items-center gap-1.5" title="Boost Energy (Shift) — Drains while boosting, recharges slowly when idle">
+                <Zap className="h-3.5 w-3.5 text-amber-400" />
+                <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className={`h-full rounded-full transition-[width] duration-75 ${
+                      hud.boostEnergy <= 15
+                        ? 'bg-rose-500'
+                        : 'bg-gradient-to-r from-amber-400 to-emerald-400'
+                    }`}
+                    style={{ width: `${Math.max(0, Math.min(100, hud.boostEnergy))}%` }}
+                  />
+                </div>
+                <span className="w-8 text-right text-[10px] font-bold text-amber-300">
+                  {hud.boostEnergy}%
+                </span>
+              </div>
+
+              <span className="opacity-40">|</span>
               <span className="opacity-75">Speed</span>
               <input
                 type="range"

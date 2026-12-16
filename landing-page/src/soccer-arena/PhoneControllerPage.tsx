@@ -767,6 +767,8 @@ export function PhoneControllerPage({
   const boostPointerRef = useRef<number | null>(null);
   const boostHeldRef = useRef<boolean>(false);
   boostHeldRef.current = boostHeld;
+  const [boostEnergy, setBoostEnergy] = useState<number>(100);
+  const boostEnergyRef = useRef<number>(100);
 
   const driveRef = useRef<{
     throttle: number;
@@ -981,7 +983,7 @@ export function PhoneControllerPage({
     if (force || now - lastSendAtRef.current >= 30) {
       lastSendAtRef.current = now;
       const d = driveRef.current;
-      const boosting = boostHeldRef.current;
+      const boosting = boostHeldRef.current && boostEnergyRef.current > 0.5;
       const isJoystick = controlStyleRef.current === 'joystick';
       let driveControlMode: ControlMode = isJoystick ? 'arcade' : 'car';
 
@@ -1789,6 +1791,36 @@ export function PhoneControllerPage({
       setFixSetupOpen(false);
     }
   }, [effectiveMatchPhase]);
+
+  // Live Boost Energy gauge on Phone Controller: drains while boosting, slowly recharges when idle, usable even if partially full!
+  useEffect(() => {
+    if (effectiveMatchPhase === 'READY' || effectiveMatchPhase === 'COUNTDOWN') {
+      boostEnergyRef.current = 100;
+      setBoostEnergy(100);
+      return;
+    }
+    if (connState !== 'connected') return;
+    let lastT = performance.now();
+    const id = window.setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(0.1, (now - lastT) / 1000);
+      lastT = now;
+      const prev = boostEnergyRef.current;
+      let next = prev;
+      if (boostHeldRef.current && prev > 0.5) {
+        next = Math.max(0, prev - 38 * dt);
+      } else if (!boostHeldRef.current && prev < 100) {
+        next = Math.min(100, prev + 16 * dt);
+      }
+      if (Math.round(next) !== Math.round(prev)) {
+        boostEnergyRef.current = next;
+        setBoostEnergy(Math.round(next));
+      } else {
+        boostEnergyRef.current = next;
+      }
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [connState, effectiveMatchPhase]);
 
   // Show Standalone Quick Match Summary shortly after GAME_OVER if no tournament packet (transfer/eliminated/champion) arrived
   useEffect(() => {
@@ -3201,7 +3233,7 @@ export function PhoneControllerPage({
           </div>
         </div>
 
-        {/* HOLD BOOST ONLY (Pause safely moved to Settings & hidden in tournament rooms!) */}
+        {/* HOLD BOOST + Live Boost Energy Bar (drains on use, recharges slowly when idle, usable even if not full!) */}
         {!hideBoost && (
           <button
             type="button"
@@ -3210,14 +3242,32 @@ export function PhoneControllerPage({
             onPointerCancel={handleBoostPointerUp}
             onLostPointerCapture={(e) => releaseBoost(e.pointerId)}
             style={{ touchAction: 'none' }}
-            className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2.5 font-display text-xs font-extrabold tracking-wider transition-colors ${
-              boostHeld
+            className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 px-2 py-2 font-display text-xs font-extrabold tracking-wider transition-colors ${
+              boostHeld && boostEnergy > 0
                 ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/40'
                 : 'border-amber-400/50 bg-amber-500/15 text-amber-300'
             }`}
           >
-            <Zap className="h-3.5 w-3.5" />
-            {boostHeld ? 'BOOSTING!' : 'HOLD BOOST'}
+            <span className="inline-flex items-center gap-1.5">
+              <Zap className="h-3.5 w-3.5" />
+              {boostEnergy <= 0
+                ? 'BOOST EMPTY'
+                : boostHeld
+                  ? 'BOOSTING!'
+                  : `BOOST · ${boostEnergy}%`}
+            </span>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-950/80">
+              <div
+                className={`h-full rounded-full transition-[width] duration-75 ${
+                  boostEnergy <= 15
+                    ? 'bg-rose-500'
+                    : boostHeld
+                      ? 'bg-white'
+                      : 'bg-gradient-to-r from-amber-400 to-emerald-400'
+                }`}
+                style={{ width: `${Math.max(0, Math.min(100, boostEnergy))}%` }}
+              />
+            </div>
           </button>
         )}
       </div>
@@ -3999,25 +4049,55 @@ export function PhoneControllerPage({
                   {homeTeamLabel} {standaloneScoreHome} - {standaloneScoreAway} {awayTeamLabel}
                 </p>
               </div>
-              <div className="flex w-full gap-2">
-                <button
-                  type="button"
-                  onClick={() => setGameOverDismissed(true)}
-                  className="flex-1 cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-mono text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
-                >
-                  Stay Ready
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleLeaveToSetup();
-                    if (onBack) onBack();
-                  }}
-                  className="flex-1 cursor-pointer rounded-xl border border-slate-700 bg-slate-800 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
-                >
-                  Return
-                </button>
-              </div>
+              {(() => {
+                const vote = lobby?.restartVote;
+                const alreadyVoted = Boolean(vote && vote.votedSlots.includes(selectedSlot));
+                return (
+                  <div className="flex w-full flex-col gap-2">
+                    {vote && (
+                      <div className="rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 font-mono text-[11px] font-extrabold text-amber-200">
+                        RESTART VOTE · {vote.agreed}/{vote.total} AGREED · {vote.secondsLeft}s
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={alreadyVoted}
+                      onClick={() => sendAction('restart')}
+                      className={`inline-flex w-full items-center justify-center gap-2 rounded-xl py-2.5 font-display text-sm font-extrabold shadow-lg transition-all ${
+                        alreadyVoted
+                          ? 'cursor-default border border-emerald-400/50 bg-emerald-500/20 text-emerald-300'
+                          : 'cursor-pointer bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                      }`}
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                      {alreadyVoted
+                        ? `Agreed (${vote?.agreed}/${vote?.total}) · Waiting ${vote?.secondsLeft}s…`
+                        : vote
+                          ? `Confirm Restart (${vote.agreed}/${vote.total} · ${vote.secondsLeft}s)`
+                          : 'Restart Game'}
+                    </button>
+                    <div className="flex w-full gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setGameOverDismissed(true)}
+                        className="flex-1 cursor-pointer rounded-xl border border-slate-700 bg-slate-800/80 py-2 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
+                      >
+                        Stay Ready
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleLeaveToSetup();
+                          if (onBack) onBack();
+                        }}
+                        className="flex-1 cursor-pointer rounded-xl border border-slate-700 bg-slate-950 py-2 font-mono text-xs font-bold text-slate-300 hover:bg-slate-800"
+                      >
+                        Leave
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         )}

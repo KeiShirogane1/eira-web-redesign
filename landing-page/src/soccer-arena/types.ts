@@ -82,6 +82,8 @@ export interface RobotState {
   /** Wheel spin angle accumulators (radians) for 3D wheel animation */
   wheelAngleLeft: number;
   wheelAngleRight: number;
+  /** Boost energy gauge in [0, 100]: drains while boosting, slowly recharges when idle, usable even if partially charged */
+  boostEnergy?: number;
 }
 
 export interface BallState {
