@@ -394,13 +394,6 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     setStep('team');
   };
 
-  const handleKeepAndLeaveScreen = () => {
-    destroyHost();
-    setLeaveConfirmOpen(false);
-    setActiveTeamName('');
-    setStep('team');
-  };
-
   const handleJoinRoomSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = joinCodeInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
@@ -1260,8 +1253,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             </div>
 
             <p className="text-xs leading-relaxed text-slate-300">
-              Do you want to <strong className="text-rose-300">delete {activeTeamName}</strong> from
-              the live bracket so it won&apos;t stay hanging, or keep it registered and go back?
+              Going back will <strong className="text-rose-300">delete {activeTeamName}</strong>{' '}
+              from the live bracket so it won&apos;t stay hanging. Continue?
             </p>
 
             <div className="flex flex-col gap-2">
@@ -1271,21 +1264,14 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-rose-500 py-2.5 font-display text-sm font-extrabold text-white shadow-lg hover:bg-rose-400"
               >
                 <Trash2 className="h-4 w-4" />
-                Delete Team &amp; Remove from Bracket
-              </button>
-              <button
-                type="button"
-                onClick={handleKeepAndLeaveScreen}
-                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-sky-400/45 bg-sky-500/15 py-2 font-mono text-xs font-bold text-sky-300 hover:bg-sky-500/25"
-              >
-                Keep Team in Bracket &amp; Go Back
+                Delete Team from Bracket
               </button>
               <button
                 type="button"
                 onClick={() => setLeaveConfirmOpen(false)}
-                className="inline-flex w-full cursor-pointer items-center justify-center rounded-xl border border-slate-700 bg-slate-950 py-2 font-mono text-xs font-bold text-slate-300 hover:bg-slate-800"
+                className="inline-flex w-full cursor-pointer items-center justify-center rounded-xl border border-slate-700 bg-slate-950 py-2.5 font-mono text-xs font-bold text-slate-300 hover:bg-slate-800"
               >
-                Cancel (Stay Here)
+                Cancel
               </button>
             </div>
           </div>
