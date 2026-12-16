@@ -220,6 +220,8 @@ export interface SavedTournamentState {
   seedRooms: SeedRoomConfig[];
   bracket: BracketMatch[];
   targetScore: number | null;
+  /** Live Management WebRTC room codes keyed by BracketMatch.id so Team Screens auto-link to the exact room! */
+  roomCodesByMatchId?: Record<string, string>;
   updatedAt?: number;
   lastRegisteredTeam?: string;
 }

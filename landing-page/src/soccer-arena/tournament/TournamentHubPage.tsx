@@ -313,16 +313,23 @@ export function TournamentHubPage() {
   );
   const skipNextBroadcastRef = useRef(false);
 
-  // Auto-save rooms, bracket, and win condition so refreshing/restarting keeps exact changes!
+  // Auto-save rooms, bracket, live room codes, and win condition so refreshing/Team Screens stay 100% in sync!
   useEffect(() => {
     if (skipNextBroadcastRef.current) {
       skipNextBroadcastRef.current = false;
       return;
     }
+    const roomCodesByMatchId: Record<string, string> = {};
+    for (const rt of roomsRef.current.values()) {
+      if (rt.matchId && rt.host.roomCode) {
+        roomCodesByMatchId[rt.matchId] = rt.host.roomCode;
+      }
+    }
     saveAndBroadcastTournamentState({
       seedRooms,
       bracket,
       targetScore: targetScoreState,
+      roomCodesByMatchId,
     });
   }, [seedRooms, bracket, targetScoreState]);
 
