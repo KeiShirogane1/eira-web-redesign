@@ -385,8 +385,8 @@ function FloatingStickZone({
 
       {!dragging && (
         <span
-          className={`pointer-events-none absolute bottom-1.5 rounded-full bg-slate-950/65 px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-slate-200 ${
-            side === 'left' ? 'left-4' : 'right-4'
+          className={`pointer-events-none absolute bottom-1 rounded-full bg-slate-950/65 px-2 py-0.5 font-mono text-[8px] uppercase tracking-wider text-slate-300 ${
+            side === 'left' ? 'left-3' : 'right-3'
           }`}
         >
           {label}
@@ -430,6 +430,8 @@ export function MobileJoystick({
   onBoostChange,
 }: MobileJoystickProps) {
   const [boosting, setBoosting] = useState(false);
+  const [speedFlash, setSpeedFlash] = useState(false);
+  const speedFlashTimerRef = useRef<number | null>(null);
   const boostPointerIdRef = useRef<number | null>(null);
   const boostingRef = useRef(false);
   const preBoostSpeedRef = useRef<number>(Math.min(9, Math.max(1, speedLevel)));
@@ -463,6 +465,9 @@ export function MobileJoystick({
     return () => {
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onVisibility);
+      if (speedFlashTimerRef.current !== null) {
+        window.clearTimeout(speedFlashTimerRef.current);
+      }
       if (boostingRef.current) {
         boostingRef.current = false;
         boostPointerIdRef.current = null;
@@ -521,21 +526,38 @@ export function MobileJoystick({
   const displayedSpeed = boosting ? preBoostSpeedRef.current : Math.min(9, Math.max(1, speedLevel));
   const tier = speedTierInfo(displayedSpeed);
 
+  const triggerSpeedCycle = () => {
+    const cur = boostingRef.current
+      ? preBoostSpeedRef.current
+      : Math.min(9, Math.max(1, speedLevelRef.current));
+    const nextLevel = speedTierInfo(cur).nextLevel;
+    preBoostSpeedRef.current = nextLevel;
+    onSpeedChangeRef.current(nextLevel);
+    setSpeedFlash(true);
+    if (speedFlashTimerRef.current !== null) {
+      window.clearTimeout(speedFlashTimerRef.current);
+    }
+    speedFlashTimerRef.current = window.setTimeout(() => {
+      speedFlashTimerRef.current = null;
+      setSpeedFlash(false);
+    }, 220);
+  };
+
   return (
     <div className="pointer-events-none absolute inset-0 z-20 select-none">
-      {/* Left-half floating Mobile Legends joystick (Player 1 Orange) */}
+      {/* Left-half floating joystick (Player 1 Orange) */}
       <FloatingStickZone
         side="left"
         accent="orange"
-        label={dualMode ? 'P1 Orange' : 'Touch Left Area to Drive'}
+        label={dualMode ? 'P1 Orange' : 'Touch Left to Drive'}
         darkMode={darkMode}
         rotatedLandscape={rotatedLandscape}
         centerVertically={dualMode}
-        widthClass={dualMode ? 'w-[50%]' : 'w-[56%]'}
+        widthClass={dualMode ? 'w-[50%]' : 'w-[48%]'}
         onChange={onChange}
       />
 
-      {/* Right-half floating joystick (Player 2 Blue) in 2P 1v1 mode — OR MLBB Skill-Button Arc in 1P modes */}
+      {/* Right-half floating joystick (Player 2 Blue) in 2P 1v1 mode — OR Right Skill-Button Arc in 1P modes */}
       {dualMode && onChangeP2 ? (
         <FloatingStickZone
           side="right"
@@ -548,17 +570,26 @@ export function MobileJoystick({
           onChange={onChangeP2}
         />
       ) : (
-        <div className="pointer-events-none absolute bottom-3 right-3 h-[142px] w-[152px] sm:bottom-5 sm:right-5">
-          {/* Top-Left Skill Satellite: Circular SPD Tier Cycler (LO 3 -> MD 6 -> HI 9) */}
+        <div className="pointer-events-none absolute bottom-2.5 right-2.5 h-[138px] w-[148px] sm:bottom-4 sm:right-4">
+          {/* Top-Left Skill Satellite: Circular SPD Tier Cycler (LO 3 -> MD 6 -> HI 9) — uses onPointerDown for multi-touch while driving! */}
           <button
             type="button"
             aria-label={`Cycle robot speed tier (currently ${tier.label} level ${displayedSpeed})`}
-            onClick={(e) => {
+            onPointerDown={(e) => {
+              e.preventDefault();
               e.stopPropagation();
-              preBoostSpeedRef.current = tier.nextLevel;
-              onSpeedChange(tier.nextLevel);
+              triggerSpeedCycle();
             }}
-            className={`pointer-events-auto absolute bottom-[78px] right-[52px] flex h-[50px] w-[50px] cursor-pointer flex-col items-center justify-center rounded-full border-2 bg-slate-950/80 shadow-[0_6px_16px_rgba(0,0,0,0.65)] backdrop-blur-md transition-transform active:scale-90 ${tier.ringClass}`}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                triggerSpeedCycle();
+              }
+            }}
+            style={{ touchAction: 'none' }}
+            className={`pointer-events-auto absolute bottom-[76px] right-[50px] flex h-[50px] w-[50px] cursor-pointer flex-col items-center justify-center rounded-full border-2 bg-slate-950/85 shadow-[0_6px_16px_rgba(0,0,0,0.65)] backdrop-blur-md transition-transform active:scale-90 ${
+              speedFlash ? 'scale-110 ring-2 ring-white/70' : ''
+            } ${tier.ringClass}`}
           >
             <Gauge className="h-3.5 w-3.5" />
             <span className="font-mono text-[9px] font-black leading-none tracking-wider">
@@ -569,16 +600,25 @@ export function MobileJoystick({
             </span>
           </button>
 
-          {/* Left Skill Satellite: Circular STOP Brake Button */}
+          {/* Left Skill Satellite: Circular STOP Brake Button — uses onPointerDown for instant multi-touch! */}
           <button
             type="button"
             aria-label="Stop robot immediately"
-            onClick={(e) => {
+            onPointerDown={(e) => {
+              e.preventDefault();
               e.stopPropagation();
               endBoost();
               onStop();
             }}
-            className="pointer-events-auto absolute bottom-[12px] right-[88px] flex h-[48px] w-[48px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-full border-2 border-red-400/65 bg-slate-950/80 text-red-300 shadow-[0_6px_16px_rgba(0,0,0,0.65)] backdrop-blur-md transition-transform hover:border-red-300 active:scale-90 active:bg-red-500/30"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                endBoost();
+                onStop();
+              }
+            }}
+            style={{ touchAction: 'none' }}
+            className="pointer-events-auto absolute bottom-[10px] right-[86px] flex h-[48px] w-[48px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-full border-2 border-red-400/65 bg-slate-950/85 text-red-300 shadow-[0_6px_16px_rgba(0,0,0,0.65)] backdrop-blur-md transition-transform hover:border-red-300 active:scale-90 active:bg-red-500/30"
           >
             <Square className="h-3 w-3 fill-current" />
             <span className="font-mono text-[8px] font-extrabold leading-none tracking-wider">

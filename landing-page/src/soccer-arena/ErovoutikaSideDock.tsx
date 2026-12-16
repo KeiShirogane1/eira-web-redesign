@@ -194,10 +194,18 @@ export function ErovoutikaThrottleWing({
               <button
                 key={tier.id}
                 type="button"
-                onClick={(e) => {
+                onPointerDown={(e) => {
+                  e.preventDefault();
                   e.stopPropagation();
                   onSpeedChange(tier.level);
                 }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSpeedChange(tier.level);
+                  }
+                }}
+                style={{ touchAction: 'none' }}
                 className={`cursor-pointer rounded-lg py-1 font-mono text-[9px] font-extrabold tracking-wider transition-all sm:text-[10px] ${
                   active
                     ? 'bg-[#F05A1A] text-white shadow-[0_0_10px_rgba(240,90,26,0.5)]'
@@ -316,14 +324,23 @@ export function ErovoutikaThrottleWing({
         </div>
       </div>
 
-      {/* Bottom Compact STOP Pill */}
+      {/* Bottom Compact STOP Pill — uses onPointerDown for multi-touch while steering/throttling */}
       <button
         type="button"
-        onClick={(e) => {
+        onPointerDown={(e) => {
+          e.preventDefault();
           e.stopPropagation();
           resetThrottle();
           onStop();
         }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            resetThrottle();
+            onStop();
+          }
+        }}
+        style={{ touchAction: 'none' }}
         className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-red-500/45 bg-red-500/15 py-2 font-mono text-[10px] font-extrabold uppercase tracking-wider text-red-300 transition-colors hover:bg-red-500/25 active:scale-95 active:bg-red-500/35"
       >
         <Square className="h-3 w-3 fill-current" />

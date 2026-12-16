@@ -61,23 +61,23 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
 
     if (publicChoice === 'quick') {
       return (
-        <div className="flex min-h-screen flex-col bg-[#060d19] text-slate-100">
-          <header className="sticky top-0 z-30 flex items-center justify-between border-b border-white/10 bg-slate-950/90 px-4 py-2.5 backdrop-blur-md">
+        <div className="flex min-h-[100dvh] flex-col bg-[#060d19] text-slate-100">
+          <header className="sticky top-0 z-30 flex items-center justify-between border-b border-white/10 bg-slate-950/90 px-3 py-1.5 backdrop-blur-md sm:px-4 sm:py-2.5">
             <button
               type="button"
               onClick={() => setPublicChoice('choose')}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800 sm:px-3 sm:py-1.5 sm:text-xs"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               Back
             </button>
-            <span className="font-display text-sm font-extrabold text-white">
+            <span className="font-display text-xs font-extrabold tracking-tight text-white sm:text-sm">
               EROVOUTIKA · PRACTICE MATCH
             </span>
-            <div className="w-16" />
+            <div className="w-12 sm:w-16" />
           </header>
-          <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
-            <Suspense fallback={<div className="h-[540px] w-full animate-pulse rounded-2xl bg-slate-900" />}>
+          <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-2 py-2 sm:px-6 sm:py-4">
+            <Suspense fallback={<div className="h-[460px] w-full animate-pulse rounded-2xl bg-slate-900" />}>
               <SoccerBotArena darkMode practiceSolo />
             </Suspense>
           </main>
