@@ -1289,6 +1289,8 @@ export function PhoneControllerPage({
           if (sessionId !== connectSessionIdRef.current) return;
           // Silent 1-hop handoff from local PC QR host directly onto Management's authoritative Cloudflare room!
           if (pkt.silentDirectSwitch) {
+            const fallbackCode = roomInputRef.current;
+            const fallbackSlot = profileRef.current.slot;
             connectSessionIdRef.current += 1;
             clientRef.current?.disconnect();
             clientRef.current = null;
@@ -1309,6 +1311,29 @@ export function PhoneControllerPage({
                 preserveOverlay: false,
                 silentBracketBg: false,
               });
+              // Safety fallback: if the direct room fails to connect within 4.5s, fall back cleanly to the PC room!
+              window.setTimeout(() => {
+                if (
+                  connStateRef.current !== 'connected' &&
+                  roomInputRef.current === pkt.targetRoomCode &&
+                  fallbackCode &&
+                  fallbackCode !== pkt.targetRoomCode
+                ) {
+                  setRoomInput(fallbackCode);
+                  roomInputRef.current = fallbackCode;
+                  setSelectedSlot(fallbackSlot);
+                  profileRef.current = {
+                    ...profileRef.current,
+                    slot: fallbackSlot,
+                  };
+                  handleConnectRoom(fallbackCode, true, {
+                    isTransfer: true,
+                    targetMode: pkt.targetMode,
+                    preserveOverlay: false,
+                    silentBracketBg: false,
+                  });
+                }
+              }, 4500);
             }, 60);
             return;
           }

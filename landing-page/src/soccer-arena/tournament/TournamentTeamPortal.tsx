@@ -180,6 +180,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   );
   const [liveDuelPhase, setLiveDuelPhase] = useState<MatchPhase>('READY');
   const [liveDuelCountdown, setLiveDuelCountdown] = useState<number>(0);
+  const [verifiedMgmtRoomCode, setVerifiedMgmtRoomCode] = useState<string>('');
   const [pcOutcomeModal, setPcOutcomeModal] = useState<{
     matchId: string;
     outcome: 'win' | 'lose' | 'champion';
@@ -719,10 +720,20 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     duelP1Team,
   ]);
 
-  // Direct 1-Hop Phone -> Management Cloudflare Room handoff (slashes input/render delay by >50%!)
+  // Direct 1-Hop Phone -> Management Cloudflare Room handoff ONLY AFTER Management is PROVEN LIVE on that exact roomCode!
+  // Prevents ever transferring a phone onto a stale/closed Management room (which caused infinite "Reconnecting...")!
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || !managementRoomCode || !progress?.mySide || !hostStatus) return;
+    if (
+      !host ||
+      !mgmtLinked ||
+      !managementRoomCode ||
+      verifiedMgmtRoomCode !== managementRoomCode ||
+      !progress?.mySide ||
+      !hostStatus
+    ) {
+      return;
+    }
     if (managementRoomCode === host.roomCode) return;
     const mode = progress.currentMatch?.mode ?? selectedMode;
     const isAway = progress.mySide === 'away';
@@ -747,7 +758,15 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         silentDirectSwitch: true,
       });
     }
-  }, [managementRoomCode, progress?.mySide, progress?.currentMatch?.mode, selectedMode, hostStatus]);
+  }, [
+    mgmtLinked,
+    managementRoomCode,
+    verifiedMgmtRoomCode,
+    progress?.mySide,
+    progress?.currentMatch?.mode,
+    selectedMode,
+    hostStatus,
+  ]);
 
   // Automatically pop up the unified WIN / LOSE + Live Bracket (Green Win / Red X Lose) modal right on the PC screen!
   useEffect(() => {
@@ -792,23 +811,37 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     mgmtSpecClientRef.current?.disconnect();
     mgmtSpecClientRef.current = null;
     mgmtSpecFrameRef.current = null;
-    if (step !== 'duel1v1' || !duelArenaOpen || !managementRoomCode) {
+    setVerifiedMgmtRoomCode('');
+    if ((step !== 'duel1v1' && step !== 'screen') || !managementRoomCode) {
+      return;
+    }
+    if (step === 'duel1v1' && !duelArenaOpen) {
       return;
     }
     const client = connectSpectatorClient({
       roomCode: managementRoomCode,
       onFrame: (frame) => {
         mgmtSpecFrameRef.current = frame;
+        if (frame.roomCode === managementRoomCode) {
+          setVerifiedMgmtRoomCode((prev) => (prev === managementRoomCode ? prev : managementRoomCode));
+        }
         setLiveDuelPhase((prev) => (prev === frame.phase ? prev : frame.phase));
         setLiveDuelCountdown(Math.ceil(frame.countdownTimer || 0));
       },
-      onStateChange: () => {},
+      onStateChange: (st) => {
+        if (st === 'connected') {
+          setVerifiedMgmtRoomCode((prev) => (prev === managementRoomCode ? prev : managementRoomCode));
+        } else if (st === 'disconnected') {
+          setVerifiedMgmtRoomCode('');
+        }
+      },
     });
     mgmtSpecClientRef.current = client;
     return () => {
       client.disconnect();
       mgmtSpecClientRef.current = null;
       mgmtSpecFrameRef.current = null;
+      setVerifiedMgmtRoomCode('');
     };
   }, [step, duelArenaOpen, managementRoomCode]);
 

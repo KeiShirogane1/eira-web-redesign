@@ -800,17 +800,17 @@ export function createArenaWirelessHost(callbacks: {
     }
   };
 
-  // Reap ghost/dead connections if a phone died without closing (>7s silent)
+  // Reap ghost/dead connections if a phone died without closing (>14s silent)
   const staleCheckTimer = window.setInterval(() => {
     const now = Date.now();
     for (const s of ALL_SLOTS) {
       const cid = slotClients[s];
-      if (cid && slotLastSeen[s] > 0 && now - slotLastSeen[s] > 7000) {
+      if (cid && slotLastSeen[s] > 0 && now - slotLastSeen[s] > 14000) {
         closeClient(cid);
         handleClientDrop(cid);
       }
     }
-  }, 2000);
+  }, 3000);
 
   const openSocket = () => {
     if (destroyed) return;
@@ -1079,7 +1079,7 @@ export function connectPhoneController(options: {
   const heartbeatTimer = window.setInterval(() => {
     if (closed) return;
     if (ws && ws.readyState === WebSocket.OPEN && hostOnline) {
-      if (lastPongAt > 0 && Date.now() - lastPongAt > 6000) {
+      if (lastPongAt > 0 && Date.now() - lastPongAt > 12000) {
         joinedSlot = null;
         options.onStateChange('disconnected', 'Connection timed out — tap Connect Again.');
         try {
@@ -1091,16 +1091,21 @@ export function connectPhoneController(options: {
       }
       sendPkt({ kind: 'ping', slot: joinedSlot });
     }
-  }, 1500);
+  }, 2000);
 
   const connectTimeout = window.setTimeout(() => {
     if (!closed && !hostOnline) {
       options.onStateChange('disconnected', 'Could not reach game — tap Connect Again.');
     }
-  }, 8500);
+  }, 9000);
 
   const sock = new WebSocket(`${CLOUDFLARE_RELAY_WS_BASE}/ws/room/${cleanCode}?role=client`);
   ws = sock;
+
+  sock.onopen = () => {
+    if (closed || ws !== sock) return;
+    lastPongAt = Date.now();
+  };
 
   sock.onmessage = (ev) => {
     if (closed || typeof ev.data !== 'string') return;
