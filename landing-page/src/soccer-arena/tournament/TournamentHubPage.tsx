@@ -353,12 +353,60 @@ export function TournamentHubPage() {
     saveAndBroadcastTournamentState(state);
   }, [seedRooms, bracket, targetScoreState, buildCurrentSavedState]);
 
-  // PeerJS Cross-Device Management Hub Server: lets ANY PC Tournament Portal create teams / 1v1 rooms
-  // and receive live Management bracket updates across browsers & devices!
+  const applyRobotProfileToManagement = useCallback(
+    (payload: {
+      teamName: string;
+      slot: PlayerSlot;
+      bodyColor: string;
+      armColor: string;
+      playerName: string;
+    }) => {
+      const targetTeam = payload.teamName.trim().toUpperCase();
+      if (!targetTeam) return;
+      for (const rt of roomsRef.current.values()) {
+        const isHome = rt.teamNames.home.trim().toUpperCase() === targetTeam;
+        const isAway = rt.teamNames.away.trim().toUpperCase() === targetTeam;
+        if (!isHome && !isAway) continue;
+
+        // Map local team slot (e.g. p1 on a 1v1 team screen) to the away slot if this team is on the away side in Management
+        let resolvedSlot: PlayerSlot = payload.slot;
+        if (isAway) {
+          if (rt.match.mode === '2p-1v1' && payload.slot === 'p1') resolvedSlot = 'p2';
+          else if (rt.match.mode === '2v2-cpu' && payload.slot === 'p1') resolvedSlot = 'p3';
+          else if (rt.match.mode === '2v2-cpu' && payload.slot === 'p2') resolvedSlot = 'p4';
+          else if (rt.match.mode === '3v3-cpu' && payload.slot === 'p1') resolvedSlot = 'p4';
+          else if (rt.match.mode === '3v3-cpu' && payload.slot === 'p2') resolvedSlot = 'p5';
+          else if (rt.match.mode === '3v3-cpu' && payload.slot === 'p3') resolvedSlot = 'p6';
+        }
+        setRobotColors(
+          rt.match,
+          resolvedSlot,
+          payload.bodyColor,
+          payload.armColor,
+          payload.playerName,
+        );
+        rt.host.updateHostProfile({
+          slot: resolvedSlot,
+          playerName: payload.playerName,
+          teamName: targetTeam,
+          bodyColor: payload.bodyColor,
+          armColor: payload.armColor,
+        });
+      }
+    },
+    [],
+  );
+
+  // PeerJS Cross-Device Management Hub Server: lets ANY PC Tournament Portal create/delete teams
+  // and live-update robot colors & brackets across browsers & devices!
   useEffect(() => {
     const server = createManagementHubServer({
       getState: () => buildCurrentSavedState(),
       onCommand: (cmd: ManagementHubCommand) => {
+        if (cmd.kind === 'update_robot_profile') {
+          applyRobotProfileToManagement(cmd);
+          return;
+        }
         let nextState: SavedTournamentState | null = null;
         if (cmd.kind === 'register_team') {
           nextState = registerTournamentTeamToManagement({
@@ -393,11 +441,11 @@ export function TournamentHubPage() {
           if (nextState.targetScore !== undefined) {
             setTargetScoreState(nextState.targetScore);
           }
-          // Broadcast updated state (and re-broadcast shortly after roomsRef creates the new room's WebRTC code!)
+          // Broadcast updated state (and re-broadcast shortly after roomsRef creates/updates the new room's WebRTC code!)
           server.broadcastState(nextState);
           window.setTimeout(() => {
             server.broadcastState(buildCurrentSavedState());
-          }, 600);
+          }, 500);
         }
       },
     });
@@ -406,7 +454,7 @@ export function TournamentHubPage() {
       server.destroy();
       mgmtHubServerRef.current = null;
     };
-  }, [buildCurrentSavedState]);
+  }, [applyRobotProfileToManagement, buildCurrentSavedState]);
 
   // Listen for live team creations from the PC Tournament Portal (cross-tab BroadcastChannel + storage event)
   useEffect(() => {
@@ -444,6 +492,8 @@ export function TournamentHubPage() {
         ch.onmessage = (ev) => {
           if (ev.data?.type === 'TOURNAMENT_STATE_SYNC' && ev.data.payload) {
             applyExternalState(ev.data.payload as SavedTournamentState);
+          } else if (ev.data?.type === 'ROBOT_PROFILE_SYNC' && ev.data.payload) {
+            applyRobotProfileToManagement(ev.data.payload);
           }
         };
       }
@@ -455,7 +505,7 @@ export function TournamentHubPage() {
       window.removeEventListener('storage', onStorage);
       ch?.close();
     };
-  }, []);
+  }, [applyRobotProfileToManagement]);
 
   // Add New Room Modal state
   const [addRoomModalOpen, setAddRoomModalOpen] = useState(false);
@@ -1161,7 +1211,10 @@ export function TournamentHubPage() {
     }
     if (!validRoomIds.has(spotlightRoomRef.current)) {
       const first = bracket.find((m) => m.roomId !== null)?.roomId;
-      if (typeof first === 'number') setSpotlightRoomId(first);
+      setSpotlightRoomId(typeof first === 'number' ? first : 0);
+    }
+    if (hostedRoomIds.size === 0) {
+      setRoomSummaries([]);
     }
   }, [bracket, clearTransferTimer, ensureRoomRuntime, qrModalRoomId, spotlightRoomId, targetScoreState]);
 

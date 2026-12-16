@@ -1465,6 +1465,14 @@ export type ManagementHubCommand =
   | {
       kind: 'unregister_team';
       teamName: string;
+    }
+  | {
+      kind: 'update_robot_profile';
+      teamName: string;
+      slot: PlayerSlot;
+      bodyColor: string;
+      armColor: string;
+      playerName: string;
     };
 
 export interface ManagementHubServer {
@@ -1503,7 +1511,8 @@ export function createManagementHubServer(callbacks: {
         pkt.kind === 'register_team' ||
         pkt.kind === 'register_1v1' ||
         pkt.kind === 'sync_players' ||
-        pkt.kind === 'unregister_team'
+        pkt.kind === 'unregister_team' ||
+        pkt.kind === 'update_robot_profile'
       ) {
         callbacks.onCommand(pkt);
       }

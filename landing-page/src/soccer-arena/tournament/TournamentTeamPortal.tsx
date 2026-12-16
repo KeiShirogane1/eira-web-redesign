@@ -345,6 +345,32 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     }).then(setQrDataUrl);
   }, [step, activeRoomCode, progress?.currentMatch?.mode, progress?.mySide, selectedMode, activeTeamName]);
 
+  // Broadcast live robot color / player name changes to Management (both PeerJS WebRTC + same-browser BroadcastChannel!)
+  const broadcastRobotProfileToManagement = useCallback(
+    (payload: {
+      teamName: string;
+      slot: PlayerSlot;
+      bodyColor: string;
+      armColor: string;
+      playerName: string;
+    }) => {
+      mgmtClientRef.current?.sendCommand({
+        kind: 'update_robot_profile',
+        ...payload,
+      });
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          const ch = new BroadcastChannel(TOURNAMENT_SYNC_CHANNEL);
+          ch.postMessage({ type: 'ROBOT_PROFILE_SYNC', payload });
+          ch.close();
+        }
+      } catch {
+        // ignore
+      }
+    },
+    [],
+  );
+
   const startLocalTeamHost = useCallback(
     (teamName: string, mode: GameMode, opponentName: string, side: 'home' | 'away') => {
       destroyHost();
@@ -358,7 +384,15 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         initialTeamNames: teamNames,
         initialMatchPhase: 'READY',
         onStatus: (status) => setHostStatus(status),
-        onProfileChange: () => {},
+        onProfileChange: (prof) => {
+          broadcastRobotProfileToManagement({
+            teamName,
+            slot: prof.slot,
+            bodyColor: prof.bodyColor,
+            armColor: prof.armColor,
+            playerName: prof.playerName || '',
+          });
+        },
         onDrive: () => {},
         onAction: () => {},
       });
@@ -374,7 +408,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         color: { dark: '#0f172a', light: '#ffffff' },
       }).then(setQrDataUrl);
     },
-    [destroyHost],
+    [broadcastRobotProfileToManagement, destroyHost],
   );
 
   const start1v1InstantQrHost = useCallback(
@@ -423,6 +457,13 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 p1Prof.armColor,
                 rawPlayer,
               );
+              broadcastRobotProfileToManagement({
+                teamName: rawTeam,
+                slot: 'p1',
+                bodyColor: p1Prof.bodyColor,
+                armColor: p1Prof.armColor,
+                playerName: rawPlayer,
+              });
             }
             // Register into Management Bracket (waiting for opponent) & open the live 3D Arena!
             if (duelRegisteredRef.current.p1 !== rawTeam) {
@@ -451,6 +492,13 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           if (duelMatchRef.current) {
             setRobotColors(duelMatchRef.current, 'p1', prof.bodyColor, prof.armColor, cleanName);
           }
+          broadcastRobotProfileToManagement({
+            teamName: cleanTeam,
+            slot: 'p1',
+            bodyColor: prof.bodyColor,
+            armColor: prof.armColor,
+            playerName: cleanName,
+          });
         },
         onDrive: (pkt) => {
           if (pkt.slot === 'p1') {
