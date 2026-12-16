@@ -33,6 +33,7 @@ import {
   loadSavedTournamentState,
   register1v1InstantMatch,
   registerTournamentTeamToManagement,
+  syncTeamPlayersAndRandomEnemy,
   TOURNAMENT_STORAGE_KEY,
   TOURNAMENT_SYNC_CHANNEL,
   unregisterTournamentTeamFromManagement,
@@ -254,10 +255,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     if (step !== 'screen' || !progress?.currentMatch) return;
     const curId = progress.currentMatch.id;
     if (prevMatchIdRef.current && prevMatchIdRef.current !== curId) {
-      setTransferBanner(
+              setTransferBanner(
         progress.waitingForOpponent
           ? `VICTORY! Auto-transferred to ${progress.currentMatch.label} (${progress.currentMatch.roundTitle}) — Waiting for next opponent…`
-          : `VICTORY! Auto-transferred to ${progress.currentMatch.label} vs ${progress.opponentName}!`,
+          : `VICTORY! Auto-transferred to ${progress.currentMatch.label} — Mystery opponent locked in!`,
       );
     }
     prevMatchIdRef.current = curId;
@@ -526,6 +527,51 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   }, [progress?.currentMatch?.mode, progress?.mySide, selectedMode]);
 
   const connectedCount = mySlots.filter((s) => hostStatus?.connectedSlots[s]).length;
+  const lastSyncedPlayersSigRef = useRef<string>('');
+
+  // When phones connect on 2v2 / 3v3, sync their Player Names into the bracket and randomly pair with an enemy!
+  useEffect(() => {
+    if (step !== 'screen' || !activeTeamName || !hostStatus) return;
+    if (selectedMode !== '2v2-cpu' && selectedMode !== '3v3-cpu') return;
+    const connectedNames = mySlots
+      .filter((s) => hostStatus.connectedSlots[s])
+      .map(
+        (s) =>
+          hostStatus.profiles[s]?.playerName?.trim().toUpperCase().slice(0, 12) ||
+          `PLAYER ${s.slice(1)}`,
+      );
+    const sig = `${activeTeamName}|${connectedNames.join(',')}`;
+    if (sig === lastSyncedPlayersSigRef.current || connectedNames.length === 0) return;
+    lastSyncedPlayersSigRef.current = sig;
+    const updated = syncTeamPlayersAndRandomEnemy({
+      teamName: activeTeamName,
+      mode: selectedMode,
+      targetScore: ruleToTargetScore(selectedRule),
+      playerNames: connectedNames,
+    });
+    setTournamentState(updated);
+  }, [step, activeTeamName, hostStatus, mySlots, selectedMode, selectedRule]);
+
+  // Build deduplicated list of registered teams + their player names (shown on Live Bracket — no enemy reveal!)
+  const formatTeamRoster = useMemo(() => {
+    const entries: { teamName: string; players: string[]; isMine: boolean }[] = [];
+    const seen = new Set<string>();
+    const add = (name: string, players?: string[]) => {
+      const key = name.trim().toUpperCase();
+      if (!key || isPlaceholderTeamName(key) || seen.has(key)) return;
+      seen.add(key);
+      entries.push({
+        teamName: name,
+        players: players && players.length > 0 ? players : [],
+        isMine: key === activeTeamName.trim().toUpperCase(),
+      });
+    };
+    for (const r of matchingRooms) {
+      add(r.homeTeam, r.homePlayers);
+      add(r.awayTeam, r.awayPlayers);
+    }
+    return entries;
+  }, [matchingRooms, activeTeamName]);
 
   return (
     <div className="flex min-h-[100dvh] flex-col bg-[#060d19] text-slate-100">
@@ -849,54 +895,57 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 </button>
               </form>
 
-              {/* Right Preview: Live Management Bracket (strictly filtered to selected format!) */}
+              {/* Right Preview: Live Bracket Teams & Players (No enemy reveal before match!) */}
               <aside className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-5 lg:col-span-5">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
                   <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-sky-300">
-                    Live {formatLabel(selectedMode)} Bracket
+                    Live {formatLabel(selectedMode)} Teams
                   </span>
                   <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-300">
-                    {matchingRooms.length} Room{matchingRooms.length === 1 ? '' : 's'}
+                    {formatTeamRoster.length} Team{formatTeamRoster.length === 1 ? '' : 's'}
                   </span>
                 </div>
 
-                {matchingRooms.length === 0 ? (
+                {formatTeamRoster.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-4 text-center font-mono text-[11px] text-slate-400">
-                    No {formatLabel(selectedMode)} rooms yet — create the first team to start the{' '}
+                    No {formatLabel(selectedMode)} teams yet — create the first team to join the{' '}
                     {formatLabel(selectedMode)} bracket!
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2">
-                    {matchingRooms.map((r) => (
+                    {formatTeamRoster.map((entry) => (
                       <div
-                        key={r.roomId}
-                        className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 font-mono text-xs"
+                        key={entry.teamName}
+                        className="flex flex-col gap-1 rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 font-mono text-xs"
                       >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
-                            R{r.roomId}
-                          </span>
-                          <span className="truncate font-bold text-white">{r.homeTeam}</span>
-                          <span className="text-[10px] text-slate-500">vs</span>
-                          <span
-                            className={`truncate font-bold ${
-                              isPlaceholderTeamName(r.awayTeam) ? 'text-amber-300' : 'text-white'
-                            }`}
-                          >
-                            {r.awayTeam}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-bold text-white">{entry.teamName}</span>
+                          <span className="shrink-0 rounded bg-[#F05A1A]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#F05A1A]">
+                            {formatLabel(selectedMode)}
                           </span>
                         </div>
-                        <span className="shrink-0 rounded bg-[#F05A1A]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#F05A1A]">
-                          {formatLabel(r.mode)}
-                        </span>
+                        <div className="flex flex-wrap gap-1 text-[10px]">
+                          {entry.players.length > 0 ? (
+                            entry.players.map((pName, idx) => (
+                              <span
+                                key={`${entry.teamName}-p-${idx}`}
+                                className="rounded bg-sky-500/15 px-1.5 py-0.5 font-bold text-sky-200"
+                              >
+                                {pName}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-slate-500">Phone players pending…</span>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
                 )}
 
                 <p className="mt-auto rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 font-mono text-[10.5px] leading-relaxed text-emerald-200">
-                  Creating your team automatically registers it into the{' '}
-                  <strong>Management Bracket</strong> and opens your dedicated team screen.
+                  Enemies are chosen <strong>randomly</strong> when phones connect — matchups stay
+                  hidden until match start!
                 </p>
               </aside>
             </div>
@@ -1352,27 +1401,42 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               </p>
             </div>
           ) : (
-            /* ACTIVE ROOM MATCHUP HEADER */
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-emerald-400/45 bg-gradient-to-r from-sky-950/70 via-slate-900/95 to-[#2b130a]/80 px-6 py-4 shadow-2xl">
-              <div className="flex flex-col">
-                <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-emerald-300">
-                  {progress.currentMatch?.roundTitle} · {progress.currentMatch?.label} ·{' '}
-                  {formatLabel(progress.currentMatch?.mode ?? selectedMode)}
-                </span>
-                <div className="mt-1 flex items-center gap-3 font-display text-xl font-extrabold text-white sm:text-2xl">
-                  <span className="text-sky-300">{progress.currentMatch?.homeTeam}</span>
-                  <span className="rounded-lg bg-slate-950/80 px-2.5 py-0.5 font-mono text-base text-white">
-                    {progress.currentMatch?.scoreHome ?? 0} : {progress.currentMatch?.scoreAway ?? 0}
-                  </span>
-                  <span className="text-[#F05A1A]">{progress.currentMatch?.awayTeam}</span>
+            /* ACTIVE ROOM MATCHUP HEADER (Blind/Random Enemy: opponent name stays hidden as ??? until match starts!) */
+            (() => {
+              const revealEnemy =
+                progress.currentMatch?.status === 'LIVE' ||
+                progress.currentMatch?.status === 'FINISHED';
+              const displayHome =
+                progress.mySide === 'home' || revealEnemy
+                  ? progress.currentMatch?.homeTeam
+                  : '??? (RANDOM ENEMY)';
+              const displayAway =
+                progress.mySide === 'away' || revealEnemy
+                  ? progress.currentMatch?.awayTeam
+                  : '??? (RANDOM ENEMY)';
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-emerald-400/45 bg-gradient-to-r from-sky-950/70 via-slate-900/95 to-[#2b130a]/80 px-6 py-4 shadow-2xl">
+                  <div className="flex flex-col">
+                    <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-emerald-300">
+                      {progress.currentMatch?.roundTitle} · {progress.currentMatch?.label} ·{' '}
+                      {formatLabel(progress.currentMatch?.mode ?? selectedMode)}
+                    </span>
+                    <div className="mt-1 flex items-center gap-3 font-display text-xl font-extrabold text-white sm:text-2xl">
+                      <span className="text-sky-300">{displayHome}</span>
+                      <span className="rounded-lg bg-slate-950/80 px-2.5 py-0.5 font-mono text-base text-white">
+                        {progress.currentMatch?.scoreHome ?? 0} : {progress.currentMatch?.scoreAway ?? 0}
+                      </span>
+                      <span className="text-[#F05A1A]">{displayAway}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 font-mono text-xs">
+                    <span className="rounded-full border border-emerald-400/50 bg-emerald-500/20 px-3 py-1 font-bold text-emerald-300">
+                      {revealEnemy ? `VS ${progress.opponentName}` : 'RANDOM ENEMY LOCKED · ???'}
+                    </span>
+                  </div>
                 </div>
-              </div>
-              <div className="flex items-center gap-2 font-mono text-xs">
-                <span className="rounded-full border border-emerald-400/50 bg-emerald-500/20 px-3 py-1 font-bold text-emerald-300">
-                  OPPONENT READY · {progress.opponentName}
-                </span>
-              </div>
-            </div>
+              );
+            })()
           )}
 
           {/* MAIN GRID: LEFT = MOBILE QR CONTROLS, RIGHT = CONNECTED PHONES + AUTO-SYNCED BRACKET */}
@@ -1486,75 +1550,68 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 </div>
               </div>
 
-              {/* Live Tournament Bracket (auto-synced with Management, strictly filtered to selected format) */}
+              {/* Live Tournament Bracket Roster (Shows ONLY Team Name & Player Names — Enemies Stay Random/Hidden!) */}
               <div className="flex flex-1 flex-col gap-2.5 rounded-2xl border border-sky-400/35 bg-slate-900/90 p-4">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                   <div className="flex items-center gap-2">
                     <Trophy className="h-4 w-4 text-sky-400" />
                     <h3 className="font-display text-sm font-extrabold text-white">
-                      Live {formatLabel(selectedMode)} Bracket (Auto-Synced)
+                      Live {formatLabel(selectedMode)} Bracket · Teams &amp; Players
                     </h3>
                   </div>
                   <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-sky-300">
-                    {formatBracket.length} Match
-                    {formatBracket.length === 1 ? '' : 'es'}
+                    {formatTeamRoster.length} Team{formatTeamRoster.length === 1 ? '' : 's'}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {formatBracket.map((m) => {
-                    const isCurrent = progress.currentMatch?.id === m.id;
-                    const isFinished = m.status === 'FINISHED';
-                    return (
+                {formatTeamRoster.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-4 text-center font-mono text-[11px] text-slate-400">
+                    No {formatLabel(selectedMode)} teams registered yet.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {formatTeamRoster.map((entry) => (
                       <div
-                        key={m.id}
-                        className={`flex flex-col gap-1 rounded-xl border p-2.5 font-mono text-xs ${
-                          isCurrent
+                        key={entry.teamName}
+                        className={`flex flex-col gap-1.5 rounded-xl border p-2.5 font-mono text-xs ${
+                          entry.isMine
                             ? 'border-[#F05A1A] bg-[#F05A1A]/15 shadow-md shadow-[#F05A1A]/10'
-                            : isFinished
-                              ? 'border-emerald-500/30 bg-emerald-950/20'
-                              : 'border-slate-800 bg-slate-950/75'
+                            : 'border-slate-800 bg-slate-950/75'
                         }`}
                       >
-                        <div className="flex items-center justify-between text-[10px]">
-                          <span className="font-bold uppercase text-sky-300">
-                            {m.label} {isCurrent ? '· YOU ARE HERE' : ''}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-display text-sm font-extrabold text-white">
+                            {entry.teamName}
                           </span>
-                          <span className="text-slate-400">{m.roundTitle}</span>
+                          {entry.isMine && (
+                            <span className="shrink-0 rounded bg-[#F05A1A] px-1.5 py-0.5 text-[9px] font-extrabold text-white">
+                              YOUR TEAM
+                            </span>
+                          )}
                         </div>
-                        <div className="flex items-center justify-between font-bold text-white">
-                          <span
-                            className={`truncate ${
-                              m.winner === 'home'
-                                ? 'text-emerald-300'
-                                : m.winner === 'away'
-                                  ? 'text-rose-400 line-through'
-                                  : ''
-                            }`}
-                          >
-                            {m.homeTeam}
-                          </span>
-                          <span className="px-1.5 text-[10px] text-slate-400">
-                            {m.scoreHome} - {m.scoreAway}
-                          </span>
-                          <span
-                            className={`truncate ${
-                              m.winner === 'away'
-                                ? 'text-emerald-300'
-                                : m.winner === 'home'
-                                  ? 'text-rose-400 line-through'
-                                  : isPlaceholderTeamName(m.awayTeam)
-                                    ? 'text-amber-300'
-                                    : ''
-                            }`}
-                          >
-                            {m.awayTeam}
-                          </span>
+                        <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                          {entry.players.length > 0 ? (
+                            entry.players.map((pName, idx) => (
+                              <span
+                                key={`${entry.teamName}-${idx}`}
+                                className="rounded-md border border-sky-400/30 bg-sky-500/10 px-1.5 py-0.5 font-bold text-sky-200"
+                              >
+                                {pName}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-slate-500">Waiting for phone players…</span>
+                          )}
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
+                    ))}
+                  </div>
+                )}
+
+                <p className="font-mono text-[10px] text-slate-400">
+                  Matchups are drawn <strong className="text-amber-300">randomly</strong> once phones
+                  connect — enemies stay hidden until match start!
+                </p>
 
                 <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
                   <button
@@ -1664,6 +1721,65 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             </div>
 
             {(() => {
+              // On 2v2 / 3v3 blind-draw tournament, Open Bracket shows ONLY Team Names + Player Names (enemies stay hidden!)
+              if (
+                step !== 'format' &&
+                (selectedMode === '2v2-cpu' || selectedMode === '3v3-cpu')
+              ) {
+                if (formatTeamRoster.length === 0) {
+                  return (
+                    <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-950/60 p-8 text-center font-mono text-xs text-slate-400">
+                      No {formatLabel(selectedMode)} teams registered yet.
+                    </div>
+                  );
+                }
+                return (
+                  <div className="flex flex-col gap-3">
+                    <p className="font-mono text-xs text-amber-300">
+                      Blind Draw Active — Enemies are randomly paired when phones connect and stay
+                      hidden until match start.
+                    </p>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
+                      {formatTeamRoster.map((entry) => (
+                        <div
+                          key={`modal-${entry.teamName}`}
+                          className={`flex flex-col gap-2 rounded-2xl border p-3.5 font-mono text-xs ${
+                            entry.isMine
+                              ? 'border-[#F05A1A] bg-[#F05A1A]/15'
+                              : 'border-slate-800 bg-slate-950/85'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate font-display text-sm font-extrabold text-white">
+                              {entry.teamName}
+                            </span>
+                            {entry.isMine && (
+                              <span className="rounded bg-[#F05A1A] px-1.5 py-0.5 text-[9px] font-extrabold text-white">
+                                YOU
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 text-[10.5px]">
+                            {entry.players.length > 0 ? (
+                              entry.players.map((pName, idx) => (
+                                <span
+                                  key={`modal-${entry.teamName}-${idx}`}
+                                  className="rounded-lg border border-sky-400/30 bg-sky-500/15 px-2 py-0.5 font-bold text-sky-200"
+                                >
+                                  {pName}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-slate-500">Waiting for phone players…</span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              }
+
               const displayMatches =
                 step === 'format' ? tournamentState.bracket : formatBracket;
               if (displayMatches.length === 0) {
