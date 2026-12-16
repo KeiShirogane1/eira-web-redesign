@@ -299,18 +299,27 @@ export function loadSavedTournamentState(
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SavedTournamentState>;
       if (Array.isArray(parsed.seedRooms)) {
+        // Auto-clear legacy default placeholder rooms (TEAM 1..6) when no real teams have been created
+        const allPlaceholders =
+          parsed.seedRooms.length > 0 &&
+          parsed.seedRooms.every(
+            (r) => isPlaceholderTeamName(r.homeTeam) && isPlaceholderTeamName(r.awayTeam),
+          );
+        const cleanSeeds = allPlaceholders ? [] : parsed.seedRooms;
         const bracket =
-          Array.isArray(parsed.bracket) && parsed.bracket.length === buildDynamicBracket(parsed.seedRooms).length
+          !allPlaceholders &&
+          Array.isArray(parsed.bracket) &&
+          parsed.bracket.length === buildDynamicBracket(cleanSeeds).length
             ? parsed.bracket
-            : buildDynamicBracket(parsed.seedRooms);
+            : buildDynamicBracket(cleanSeeds);
         return {
           tournamentId: parsed.tournamentId ?? tid ?? undefined,
           tournamentStatus: parsed.tournamentStatus ?? 'STANDBY',
           tournamentCountdown: parsed.tournamentCountdown ?? null,
-          seedRooms: parsed.seedRooms,
+          seedRooms: cleanSeeds,
           bracket,
           targetScore: parsed.targetScore !== undefined ? parsed.targetScore : defaultTargetScore,
-          roomCodesByMatchId: parsed.roomCodesByMatchId,
+          roomCodesByMatchId: allPlaceholders ? {} : parsed.roomCodesByMatchId,
           updatedAt: parsed.updatedAt,
           lastRegisteredTeam: parsed.lastRegisteredTeam,
         };

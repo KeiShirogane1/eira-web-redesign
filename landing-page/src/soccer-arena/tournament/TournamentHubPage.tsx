@@ -74,7 +74,6 @@ import {
 import { MiniPitchPreview } from './MiniPitchPreview';
 import {
   buildDynamicBracket,
-  generateTournamentId,
   getTournamentIdFromUrl,
   getTournamentStorageKey,
   getTournamentSyncChannel,
@@ -347,21 +346,23 @@ function buildSnapshot(
 }
 
 export function TournamentHubPage() {
-  // Unique Online Tournament ID in URL (?view=management&tid=XXXXXX)
-  const [tournamentId] = useState<string>(() => {
+  // Single canonical Management Hub (?view=management) that connects directly to all Tournament PCs!
+  // If an explicit ?tid= is provided in the URL, use it; otherwise default to null (single global hub).
+  const [tournamentId] = useState<string | null>(() => {
     const existing = getTournamentIdFromUrl();
-    const tid = existing || generateTournamentId();
-    if (typeof window !== 'undefined' && !existing) {
+    if (typeof window !== 'undefined' && existing) {
+      // Strip stale auto-generated ?tid= if user wants the single unified Management URL
       try {
         const u = new URL(window.location.href);
+        u.searchParams.delete('tid');
+        u.searchParams.delete('tournament');
         u.searchParams.set('view', 'management');
-        u.searchParams.set('tid', tid);
         window.history.replaceState(null, '', u.toString());
       } catch {
         // ignore URL update errors
       }
     }
-    return tid;
+    return null;
   });
   const [hubOnline, setHubOnline] = useState(false);
   const [copiedTournamentLink, setCopiedTournamentLink] = useState(false);
@@ -393,7 +394,9 @@ export function TournamentHubPage() {
     if (typeof window === 'undefined') return '';
     const base = new URL(import.meta.env.BASE_URL || './', window.location.href);
     const u = new URL('soccer.html', base);
-    u.searchParams.set('tid', tournamentId);
+    if (tournamentId) {
+      u.searchParams.set('tid', tournamentId);
+    }
     return u.toString();
   })();
 
@@ -405,7 +408,7 @@ export function TournamentHubPage() {
       }
     }
     return {
-      tournamentId,
+      tournamentId: tournamentId ?? undefined,
       tournamentStatus: tournamentStatusRef.current,
       tournamentCountdown: tournamentCountdownRef.current,
       seedRooms: seedRoomsRef.current,
@@ -699,7 +702,7 @@ export function TournamentHubPage() {
         }
 
         if (nextState) {
-          nextState.tournamentId = tournamentId;
+          nextState.tournamentId = tournamentId ?? undefined;
           nextState.tournamentStatus = tournamentStatusRef.current;
           nextState.tournamentCountdown = tournamentCountdownRef.current;
           bracketRef.current = nextState.bracket;
@@ -2241,7 +2244,7 @@ export function TournamentHubPage() {
             Online Tournament · {seedRooms.length} Rooms
           </span>
 
-          {/* Unique Online Tournament ID + Copy Join Link */}
+          {/* Single Unified Management Hub Status + Copy Tournament Link */}
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-extrabold ${
               hubOnline
@@ -2254,7 +2257,7 @@ export function TournamentHubPage() {
                 hubOnline ? 'bg-emerald-400' : 'animate-pulse bg-amber-400'
               }`}
             />
-            TID: {tournamentId}
+            {hubOnline ? 'HUB ONLINE' : 'CONNECTING…'}
           </span>
 
           <button
@@ -2272,7 +2275,7 @@ export function TournamentHubPage() {
             ) : (
               <Copy className="h-3 w-3" />
             )}
-            {copiedTournamentLink ? 'Link Copied!' : 'Copy Online Link'}
+            {copiedTournamentLink ? 'Link Copied!' : 'Copy Tournament Link'}
           </button>
 
           {/* Start Tournament (3..2..1 -> Unlocks READY on all Phones!) */}

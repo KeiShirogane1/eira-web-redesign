@@ -47,14 +47,12 @@ import {
   type WirelessHostStatus,
 } from '../wirelessLink';
 import {
-  getTournamentIdFromUrl,
   getTournamentStorageKey,
   getTournamentSyncChannel,
   isPlaceholderTeamName,
   loadSavedTournamentState,
   register1v1InstantMatch,
   registerTournamentTeamToManagement,
-  sanitizeTournamentId,
   syncTeamPlayersAndRandomEnemy,
   unregisterTournamentTeamFromManagement,
   type BracketMatch,
@@ -174,10 +172,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const [selectedRule, setSelectedRule] = useState<TournamentRule>('race7');
   const [teamTab, setTeamTab] = useState<TeamTab>('create');
 
-  const [tournamentId, setTournamentId] = useState<string | null>(() => getTournamentIdFromUrl());
-  const [tidInput, setTidInput] = useState<string>(() => getTournamentIdFromUrl() || '');
+  // Always connect to the single canonical Management Hub (?view=management)
+  const tournamentId: string | null = null;
   const [tournamentState, setTournamentState] = useState<SavedTournamentState>(() =>
-    loadSavedTournamentState(7, getTournamentIdFromUrl()),
+    loadSavedTournamentState(7, null),
   );
   const [liveDuelPhase, setLiveDuelPhase] = useState<MatchPhase>('READY');
   const [liveDuelCountdown, setLiveDuelCountdown] = useState<number>(0);
@@ -297,22 +295,6 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       mgmtClientRef.current = null;
     };
   }, [tournamentId]);
-
-  const handleApplyTournamentId = useCallback((raw: string) => {
-    const clean = sanitizeTournamentId(raw);
-    if (!clean) return;
-    setTournamentId(clean);
-    setTidInput(clean);
-    if (typeof window !== 'undefined') {
-      try {
-        const u = new URL(window.location.href);
-        u.searchParams.set('tid', clean);
-        window.history.replaceState(null, '', u.toString());
-      } catch {
-        // ignore URL errors
-      }
-    }
-  }, []);
 
   const selectedTargetScore = ruleToTargetScore(selectedRule);
 
@@ -1115,37 +1097,14 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           {mgmtLinked ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/45 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-emerald-300">
               <Wifi className="h-3 w-3" />
-              {tournamentId ? `ONLINE · ${tournamentId}` : 'Live Sync'}
+              Management Online
             </span>
-          ) : tournamentId ? (
+          ) : (
             <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-amber-300">
               <Wifi className="h-3 w-3 animate-pulse" />
-              Connecting · {tournamentId}
+              Connecting to Management…
             </span>
-          ) : null}
-
-          {/* Paste Online Tournament ID / Link directly if not opened via Management's unique URL */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleApplyTournamentId(tidInput);
-            }}
-            className="hidden items-center gap-1 rounded-lg border border-slate-700/90 bg-slate-900/90 px-1.5 py-0.5 sm:inline-flex"
-          >
-            <input
-              type="text"
-              value={tidInput}
-              onChange={(e) => setTidInput(e.target.value)}
-              placeholder="Tournament ID…"
-              className="w-24 bg-transparent font-mono text-[10px] font-bold uppercase text-white placeholder-slate-500 outline-none"
-            />
-            <button
-              type="submit"
-              className="cursor-pointer rounded bg-sky-500/25 px-1.5 py-0.5 font-mono text-[9px] font-extrabold uppercase text-sky-200 hover:bg-sky-500/40"
-            >
-              Join
-            </button>
-          </form>
+          )}
         </div>
 
         <button
