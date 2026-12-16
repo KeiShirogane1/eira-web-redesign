@@ -18,7 +18,7 @@ export function resolveRobotHex(color: RobotColor): string {
 
 export type PlayerSlot = 'p1' | 'p2' | 'p3' | 'p4' | 'p5' | 'p6';
 
-export type GameMode = '1v1-cpu' | '2p-1v1' | '3v3-cpu';
+export type GameMode = '1v1-cpu' | '2p-1v1' | '2v2-cpu' | '3v3-cpu';
 
 export type CpuDifficulty = 'easy' | 'medium' | 'hard';
 

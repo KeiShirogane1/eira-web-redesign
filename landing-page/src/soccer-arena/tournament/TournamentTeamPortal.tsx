@@ -208,9 +208,13 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       ? createdSession.assignedSide === 'home'
         ? ['p1', 'p2', 'p3']
         : ['p4', 'p5', 'p6']
-      : createdSession.assignedSide === 'home'
-        ? ['p1']
-        : ['p2']
+      : createdSession.mode === '2v2-cpu'
+        ? createdSession.assignedSide === 'home'
+          ? ['p1', 'p2']
+          : ['p3', 'p4']
+        : createdSession.assignedSide === 'home'
+          ? ['p1']
+          : ['p2']
     : [];
 
   const connectedCount = slotsForSession.filter((s) => hostStatus?.connectedSlots[s]).length;
@@ -345,26 +349,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 )}
               </div>
 
-              {/* Match Format */}
+              {/* Match Format: 1v1, 2v2, 3v3 */}
               <div className="flex flex-col gap-1.5">
                 <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-slate-300">
                   Match Format
                 </span>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setMode('3v3-cpu')}
-                    className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border p-3 text-center transition-colors ${
-                      mode === '3v3-cpu'
-                        ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-white'
-                        : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    <span className="font-display text-sm font-extrabold">3v3 Team</span>
-                    <span className="font-mono text-[10px] text-slate-400">
-                      Up to 3 mobile phones per team
-                    </span>
-                  </button>
+                <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => setMode('2p-1v1')}
@@ -374,10 +364,32 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                         : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
                     }`}
                   >
-                    <span className="font-display text-sm font-extrabold">1v1 Duel</span>
-                    <span className="font-mono text-[10px] text-slate-400">
-                      1 mobile phone per team
-                    </span>
+                    <span className="font-display text-sm font-extrabold">1v1</span>
+                    <span className="font-mono text-[10px] text-slate-400">1 phone / team</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMode('2v2-cpu')}
+                    className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border p-3 text-center transition-colors ${
+                      mode === '2v2-cpu'
+                        ? 'border-violet-400 bg-violet-500/20 text-white'
+                        : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <span className="font-display text-sm font-extrabold">2v2</span>
+                    <span className="font-mono text-[10px] text-slate-400">2 phones / team</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMode('3v3-cpu')}
+                    className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border p-3 text-center transition-colors ${
+                      mode === '3v3-cpu'
+                        ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-white'
+                        : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <span className="font-display text-sm font-extrabold">3v3</span>
+                    <span className="font-mono text-[10px] text-slate-400">3 phones / team</span>
                   </button>
                 </div>
               </div>
@@ -480,7 +492,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                       </span>
                     </div>
                     <span className="shrink-0 rounded bg-[#F05A1A]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#F05A1A]">
-                      {r.mode === '3v3-cpu' ? '3v3' : '1v1'}
+                      {r.mode === '3v3-cpu' ? '3v3' : r.mode === '2v2-cpu' ? '2v2' : '1v1'}
                     </span>
                   </div>
                 ))}
@@ -512,8 +524,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 </h2>
                 <p className="font-mono text-xs text-slate-400">
                   Room {createdSession.assignedRoomId} ·{' '}
-                  {createdSession.mode === '3v3-cpu' ? '3v3 Team' : '1v1 Duel'} · vs{' '}
-                  <span className="text-amber-300">{createdSession.opponentName}</span>
+                  {createdSession.mode === '3v3-cpu'
+                    ? '3v3 Team'
+                    : createdSession.mode === '2v2-cpu'
+                      ? '2v2 Team'
+                      : '1v1 Duel'}{' '}
+                  · vs <span className="text-amber-300">{createdSession.opponentName}</span>
                 </p>
               </div>
 
@@ -757,7 +773,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
                       <div className="flex items-center gap-2">
                         <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-300">
-                          {r.mode === '3v3-cpu' ? '3v3' : '1v1'}
+                          {r.mode === '3v3-cpu' ? '3v3' : r.mode === '2v2-cpu' ? '2v2' : '1v1'}
                         </span>
                         {hasOpenSlot ? (
                           <button

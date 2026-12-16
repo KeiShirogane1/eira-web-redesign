@@ -144,6 +144,18 @@ function createRobotsForMode(mode: GameMode): RobotState[] {
     ];
   }
 
+  if (mode === '2v2-cpu') {
+    // 2v2 Arena:
+    // Home (Blue Body Team): Orange arm (striker), Red arm (defender)
+    // Away (Orange Body Team): Orange arm (striker), Blue arm (defender)
+    return [
+      createRobot('blue-orange-arm', 'p1', 'home', 'blue', 'orange', 'player1', 'striker', -1.15, -0.45, 0),
+      createRobot('blue-red-arm', 'p2', 'home', 'blue', 'red', 'cpu', 'defender', -2.0, 0.45, 0),
+      createRobot('orange-orange-arm', 'p3', 'away', 'orange', 'orange', 'cpu', 'striker', 1.15, 0.45, Math.PI),
+      createRobot('orange-blue-arm', 'p4', 'away', 'orange', 'blue', 'cpu', 'defender', 2.0, -0.45, Math.PI),
+    ];
+  }
+
   if (mode === '3v3-cpu') {
     // 3v3 Arena:
     // Home (Blue Body Team): Orange arm, Red arm, Blue arm
@@ -638,7 +650,10 @@ function getCpuTuning(difficulty: CpuDifficulty, isHomeTeammate: boolean): CpuTu
 function computeCpuInput(robot: RobotState, state: MatchState, index: number): DriveInput {
   const ball = state.ball;
   const difficulty: CpuDifficulty = state.cpuDifficulty ?? DEFAULT_CPU_DIFFICULTY;
-  const tuning = getCpuTuning(difficulty, robot.team === 'home' && state.mode === '3v3-cpu');
+  const tuning = getCpuTuning(
+    difficulty,
+    robot.team === 'home' && (state.mode === '3v3-cpu' || state.mode === '2v2-cpu'),
+  );
 
   const attackDir = robot.team === 'home' ? 1 : -1; // home attacks +X, away attacks -X
   const attackGoalX = attackDir * ARENA_DIM.pitchHalfX;

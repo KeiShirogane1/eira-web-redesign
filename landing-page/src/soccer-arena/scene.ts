@@ -170,7 +170,7 @@ function createPitchTexture(): PitchTextureController {
 
   // Helper to paint all pitch markings + ERovoutika logo & dynamic team goal floor glows cleanly
   const renderPitch = () => {
-    const is3v3 = currentMode === '3v3-cpu';
+    const is3v3 = currentMode === '3v3-cpu' || currentMode === '2v2-cpu';
     const leftRgb = is3v3 ? '56, 189, 248' : '240, 90, 26';
     const rightRgb = is3v3 ? '240, 90, 26' : '56, 189, 248';
 
@@ -1117,7 +1117,7 @@ export function createSoccerArenaScene(
     if (lastGoalThemeMode === mode) return;
     lastGoalThemeMode = mode;
     pitchTexCtrl.setGoalGlowMode(mode);
-    if (mode === '3v3-cpu') {
+    if (mode === '3v3-cpu' || mode === '2v2-cpu') {
       // 3v3: Blue Body Team (Home/Left) vs Orange Body Team (Away/Right)
       leftGoal.postMat.color.setHex(0x38bdf8);
       leftGoal.netMat.color.setHex(0x38bdf8);
@@ -1521,7 +1521,7 @@ export function createSoccerArenaScene(
 
       // Sync perimeter neon rail & goal glow juice (goal flash -> overtime gold -> default cyan)
       if (state.goalBannerTimer > 1.2 && state.lastScorer) {
-        const is3v3 = state.mode === '3v3-cpu';
+        const is3v3 = state.mode === '3v3-cpu' || state.mode === '2v2-cpu';
         const scorerHex =
           state.lastScorer === 'home'
             ? is3v3
@@ -1635,6 +1635,13 @@ export function createSoccerArenaScene(
         state.phase !== 'READY' &&
         state.phase !== 'MODE_SELECT' &&
         state.robots.length >= 6;
+      const isFourScreenChase =
+        cameraMode === 'chase' &&
+        spectateTarget === 'all' &&
+        state.mode === '2v2-cpu' &&
+        state.phase !== 'READY' &&
+        state.phase !== 'MODE_SELECT' &&
+        state.robots.length >= 4;
       const isSplitScreen =
         cameraMode === 'chase' &&
         spectateTarget === 'all' &&
@@ -1643,9 +1650,10 @@ export function createSoccerArenaScene(
         state.phase !== 'MODE_SELECT' &&
         state.robots.length >= 2;
 
-      if (isSixScreenChase) {
+      if (isSixScreenChase || isFourScreenChase) {
+        const camCount = isSixScreenChase ? 6 : 4;
         if (needsChaseYawSeed) {
-          for (let i = 0; i < 6; i++) {
+          for (let i = 0; i < camCount; i++) {
             sixCams[i].yaw = state.robots[i].heading;
           }
           needsChaseYawSeed = false;
@@ -1655,13 +1663,13 @@ export function createSoccerArenaScene(
         const sixOrbit = 1.75;
         const sixHoriz = Math.cos(chasePitchAngle) * sixOrbit;
         const sixHeight = 0.22 + Math.sin(chasePitchAngle) * sixOrbit;
-        const cols = 3;
+        const cols = isSixScreenChase ? 3 : 2;
         const rows = 2;
         const cellW = Math.floor(fullW / cols);
         const cellH = Math.floor(fullH / rows);
 
         renderer.setScissorTest(true);
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < camCount; i++) {
           const robot = state.robots[i];
           const sc = sixCams[i];
           const col = i % cols;

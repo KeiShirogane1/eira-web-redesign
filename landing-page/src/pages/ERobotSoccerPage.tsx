@@ -249,9 +249,9 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               <h2 className="font-display text-2xl font-extrabold text-white">Practice</h2>
               <p className="flex-1 text-xs leading-relaxed text-slate-300">
                 Play solo locally — <strong className="text-white">1vCPU</strong>,{' '}
-                <strong className="text-white">1v1</strong>, or{' '}
-                <strong className="text-white">3v3 Solo Player</strong> (You + 2 CPU teammates vs 3
-                CPU). No room code needed.
+                <strong className="text-white">1v1</strong>,{' '}
+                <strong className="text-white">2v2</strong>, or{' '}
+                <strong className="text-white">3v3</strong>. No room code needed.
               </p>
               <span className="mt-2 inline-flex items-center rounded-full bg-emerald-500 px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-slate-950">
                 Play Practice

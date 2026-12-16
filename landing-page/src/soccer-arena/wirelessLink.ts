@@ -359,6 +359,16 @@ export function buildSoccerManagementUrl(): string {
 }
 
 function defaultProfilesForMode(mode: GameMode): Record<PlayerSlot, PlayerProfile> {
+  if (mode === '2v2-cpu') {
+    return {
+      p1: { slot: 'p1', playerName: '', bodyColor: '#2563EB', armColor: '#F05A1A' },
+      p2: { slot: 'p2', playerName: '', bodyColor: '#2563EB', armColor: '#EF4444' },
+      p3: { slot: 'p3', playerName: '', bodyColor: '#F05A1A', armColor: '#F05A1A' },
+      p4: { slot: 'p4', playerName: '', bodyColor: '#F05A1A', armColor: '#2563EB' },
+      p5: { slot: 'p5', playerName: '', bodyColor: '#F05A1A', armColor: '#EF4444' },
+      p6: { slot: 'p6', playerName: '', bodyColor: '#F05A1A', armColor: '#2563EB' },
+    };
+  }
   if (mode === '3v3-cpu') {
     return {
       p1: { slot: 'p1', playerName: '', bodyColor: '#2563EB', armColor: '#F05A1A' },
@@ -636,7 +646,9 @@ export function createArenaWirelessHost(callbacks: {
       const isHome =
         currentMode === '3v3-cpu'
           ? slot === 'p1' || slot === 'p2' || slot === 'p3'
-          : slot === 'p1';
+          : currentMode === '2v2-cpu'
+            ? slot === 'p1' || slot === 'p2'
+            : slot === 'p1';
       if (isHome) {
         teamNames = { ...teamNames, home: cleaned };
       } else {

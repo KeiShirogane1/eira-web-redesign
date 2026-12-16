@@ -858,7 +858,7 @@ function InlineSpectatorViewer({
   const isGrandFinalChampion = Boolean(
     frameHud && frameHud.phase === 'GAME_OVER' && frameHud.isGrandFinal && frameHud.championName,
   );
-  const homeIsBlue = frameHud?.mode === '3v3-cpu';
+  const homeIsBlue = frameHud?.mode === '3v3-cpu' || frameHud?.mode === '2v2-cpu';
 
   const warmupReadyCount =
     frameHud?.readyCount !== undefined
@@ -2244,7 +2244,7 @@ export function PlayerBracketHub(props: PlayerBracketHubProps): JSX.Element {
                           <div className="flex items-center justify-between gap-1">
                             <div className="flex items-center gap-1">
                               <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#F05A1A]">
-                                {m.mode === '3v3-cpu' ? '3v3' : '1v1'}
+                                {m.mode === '3v3-cpu' ? '3v3' : m.mode === '2v2-cpu' ? '2v2' : '1v1'}
                               </span>
                               <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-300">
                                 {m.targetScore === null ? 'DM 3:00' : `FT ${m.targetScore}`}

@@ -182,18 +182,22 @@ function getInitialQueryParams(): { room: string; mode: GameMode } {
   const room = sanitizeRoomCode(params.get('room') || '');
   const rawMode = params.get('mode');
   const mode: GameMode =
-    rawMode === '3v3-cpu' || rawMode === '2p-1v1' || rawMode === '1v1-cpu' ? rawMode : '2p-1v1';
+    rawMode === '3v3-cpu' || rawMode === '2v2-cpu' || rawMode === '2p-1v1' || rawMode === '1v1-cpu'
+      ? rawMode
+      : '2p-1v1';
   return { room, mode };
 }
 
 function getAvailableSlotsForMode(mode: GameMode): PlayerSlot[] {
   if (mode === '1v1-cpu') return ['p1'];
   if (mode === '2p-1v1') return ['p1', 'p2'];
+  if (mode === '2v2-cpu') return ['p1', 'p2', 'p3', 'p4'];
   return ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
 }
 
 function isHomeSlot(slot: PlayerSlot, mode: GameMode): boolean {
   if (mode === '3v3-cpu') return slot === 'p1' || slot === 'p2' || slot === 'p3';
+  if (mode === '2v2-cpu') return slot === 'p1' || slot === 'p2';
   return slot === 'p1';
 }
 
@@ -208,7 +212,7 @@ function isSlotTbd(slot: PlayerSlot, snap: LobbySnapshot | null): boolean {
 }
 
 function getTeamAccent(side: TeamSide, mode: GameMode): 'blue' | 'orange' {
-  if (mode === '3v3-cpu') return side === 'home' ? 'blue' : 'orange';
+  if (mode === '3v3-cpu' || mode === '2v2-cpu') return side === 'home' ? 'blue' : 'orange';
   return side === 'home' ? 'orange' : 'blue';
 }
 
@@ -216,6 +220,17 @@ function getSlotDefaultColors(
   slot: PlayerSlot,
   mode: GameMode,
 ): { bodyColor: string; armColor: string } {
+  if (mode === '2v2-cpu') {
+    const map: Record<PlayerSlot, { bodyColor: string; armColor: string }> = {
+      p1: { bodyColor: '#2563EB', armColor: '#F05A1A' },
+      p2: { bodyColor: '#2563EB', armColor: '#EF4444' },
+      p3: { bodyColor: '#F05A1A', armColor: '#F05A1A' },
+      p4: { bodyColor: '#F05A1A', armColor: '#2563EB' },
+      p5: { bodyColor: '#F05A1A', armColor: '#EF4444' },
+      p6: { bodyColor: '#F05A1A', armColor: '#2563EB' },
+    };
+    return map[slot];
+  }
   if (mode === '3v3-cpu') {
     const map: Record<PlayerSlot, { bodyColor: string; armColor: string }> = {
       p1: { bodyColor: '#2563EB', armColor: '#F05A1A' },
@@ -765,11 +780,11 @@ export function PhoneControllerPage({
   const homeTeamLabel =
     lobby?.teamNames.home ||
     frameHud?.teamNames.home ||
-    (activeMode === '3v3-cpu' ? 'BLUE TEAM' : 'ORANGE');
+    (activeMode === '3v3-cpu' || activeMode === '2v2-cpu' ? 'BLUE TEAM' : 'ORANGE');
   const awayTeamLabel =
     lobby?.teamNames.away ||
     frameHud?.teamNames.away ||
-    (activeMode === '3v3-cpu' ? 'ORANGE TEAM' : 'BLUE');
+    (activeMode === '3v3-cpu' || activeMode === '2v2-cpu' ? 'ORANGE TEAM' : 'BLUE');
 
   const bodyHex = resolveRobotHex(bodyColor);
   const armHex = resolveRobotHex(armColor);

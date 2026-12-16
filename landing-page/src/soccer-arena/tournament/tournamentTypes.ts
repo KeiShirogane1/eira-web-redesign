@@ -130,11 +130,13 @@ export function buildDynamicBracket(seedRooms: SeedRoomConfig[]): BracketMatch[]
           ? 'Grand Final'
           : `${shortRound} ${p + 1}`;
 
-      // Mixed-mode bracket protection: never downgrade a 3v3 winner into a 1v1 stage room
+      // Mixed-mode bracket protection: never downgrade a higher-player-count winner (3v3 > 2v2 > 1v1)
       const stageMode: GameMode =
         leftSrc.mode === '3v3-cpu' || rightSrc?.mode === '3v3-cpu'
           ? '3v3-cpu'
-          : leftSrc.mode;
+          : leftSrc.mode === '2v2-cpu' || rightSrc?.mode === '2v2-cpu'
+            ? '2v2-cpu'
+            : leftSrc.mode;
 
       const matchNode: BracketMatch = {
         id: matchId,

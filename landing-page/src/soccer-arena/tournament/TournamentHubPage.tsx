@@ -128,12 +128,16 @@ function formatClock(sec: number): string {
 function activeSlotsForMode(mode: GameMode): PlayerSlot[] {
   if (mode === '1v1-cpu') return ['p1'];
   if (mode === '2p-1v1') return ['p1', 'p2'];
+  if (mode === '2v2-cpu') return ['p1', 'p2', 'p3', 'p4'];
   return ALL_SLOTS;
 }
 
 function teamSlotsForSide(mode: GameMode, side: 'home' | 'away'): PlayerSlot[] {
   if (mode === '2p-1v1' || mode === '1v1-cpu') {
     return side === 'home' ? ['p1'] : ['p2'];
+  }
+  if (mode === '2v2-cpu') {
+    return side === 'home' ? ['p1', 'p2'] : ['p3', 'p4'];
   }
   return side === 'home' ? ['p1', 'p2', 'p3'] : ['p4', 'p5', 'p6'];
 }
@@ -170,7 +174,9 @@ function shouldHostRoom(
 }
 
 function modeShortLabel(mode: GameMode): string {
-  return mode === '3v3-cpu' ? '3v3' : '1v1';
+  if (mode === '3v3-cpu') return '3v3';
+  if (mode === '2v2-cpu') return '2v2';
+  return '1v1';
 }
 
 function buildRoomDirectory(
@@ -759,7 +765,9 @@ export function TournamentHubPage() {
             const isHome =
               rt.match.mode === '3v3-cpu'
                 ? profile.slot === 'p1' || profile.slot === 'p2' || profile.slot === 'p3'
-                : profile.slot === 'p1';
+                : rt.match.mode === '2v2-cpu'
+                  ? profile.slot === 'p1' || profile.slot === 'p2'
+                  : profile.slot === 'p1';
             if (isHome) {
               rt.teamNames = { ...rt.teamNames, home: cleanGroup };
             } else {
@@ -2482,33 +2490,47 @@ export function TournamentHubPage() {
               <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Select Room Game Mode
               </span>
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setNewRoomMode('3v3-cpu')}
-                  className={`flex cursor-pointer flex-col items-center gap-1 rounded-2xl border-2 p-3.5 transition-all ${
-                    newRoomMode === '3v3-cpu'
-                      ? 'border-[#F05A1A] bg-[#F05A1A]/15 text-white'
-                      : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500'
-                  }`}
-                >
-                  <Swords className="h-6 w-6 text-[#F05A1A]" />
-                  <span className="font-display text-sm font-extrabold">3v3 Arena</span>
-                  <span className="font-mono text-[10px] opacity-80">6 Players (3 vs 3)</span>
-                </button>
-
+              <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
                   onClick={() => setNewRoomMode('2p-1v1')}
-                  className={`flex cursor-pointer flex-col items-center gap-1 rounded-2xl border-2 p-3.5 transition-all ${
+                  className={`flex cursor-pointer flex-col items-center gap-1 rounded-2xl border-2 p-3 transition-all ${
                     newRoomMode === '2p-1v1'
                       ? 'border-sky-400 bg-sky-500/15 text-white'
                       : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500'
                   }`}
                 >
-                  <Users className="h-6 w-6 text-sky-400" />
-                  <span className="font-display text-sm font-extrabold">1v1 Match</span>
-                  <span className="font-mono text-[10px] opacity-80">2 Players (1 vs 1)</span>
+                  <Users className="h-5 w-5 text-sky-400" />
+                  <span className="font-display text-sm font-extrabold">1v1</span>
+                  <span className="font-mono text-[9.5px] opacity-80">2 Players</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setNewRoomMode('2v2-cpu')}
+                  className={`flex cursor-pointer flex-col items-center gap-1 rounded-2xl border-2 p-3 transition-all ${
+                    newRoomMode === '2v2-cpu'
+                      ? 'border-violet-400 bg-violet-500/15 text-white'
+                      : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500'
+                  }`}
+                >
+                  <Swords className="h-5 w-5 text-violet-400" />
+                  <span className="font-display text-sm font-extrabold">2v2</span>
+                  <span className="font-mono text-[9.5px] opacity-80">4 Players</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setNewRoomMode('3v3-cpu')}
+                  className={`flex cursor-pointer flex-col items-center gap-1 rounded-2xl border-2 p-3 transition-all ${
+                    newRoomMode === '3v3-cpu'
+                      ? 'border-[#F05A1A] bg-[#F05A1A]/15 text-white'
+                      : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500'
+                  }`}
+                >
+                  <Swords className="h-5 w-5 text-[#F05A1A]" />
+                  <span className="font-display text-sm font-extrabold">3v3</span>
+                  <span className="font-mono text-[9.5px] opacity-80">6 Players</span>
                 </button>
               </div>
             </div>

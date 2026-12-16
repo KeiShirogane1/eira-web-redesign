@@ -938,7 +938,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   );
 
   // Align team colors dynamically with 3D pitch goal glows (3v3: Left=Blue / Right=Orange; 1v1: Left=Orange / Right=Blue)
-  const is3v3Mode = frameHud?.mode === '3v3-cpu';
+  const is3v3Mode = frameHud?.mode === '3v3-cpu' || frameHud?.mode === '2v2-cpu';
   const homeIsBlue = is3v3Mode;
 
   // Warmup readiness counters
@@ -1659,7 +1659,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                           {!m.isBye && (
                             <div className="flex items-center gap-1">
                               <span className="whitespace-nowrap rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#F05A1A]">
-                                {m.mode === '3v3-cpu' ? '3v3' : '1v1'}
+                                {m.mode === '3v3-cpu' ? '3v3' : m.mode === '2v2-cpu' ? '2v2' : '1v1'}
                               </span>
                               <span className="whitespace-nowrap rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-300">
                                 {m.targetScore === null ? 'DM 3:00' : `FT ${m.targetScore}`}

@@ -96,7 +96,7 @@ function formatMatchClock(seconds: number): string {
 }
 
 function defaultTeamNamesForMode(mode: GameMode): { home: string; away: string } {
-  if (mode === '3v3-cpu') return { home: 'BLUE', away: 'ORANGE' };
+  if (mode === '3v3-cpu' || mode === '2v2-cpu') return { home: 'BLUE', away: 'ORANGE' };
   if (mode === '2p-1v1') return { home: 'P1', away: 'P2' };
   return { home: 'YOU', away: 'CPU' };
 }
@@ -109,6 +109,14 @@ function getSlotsForMode(mode: GameMode): SlotDescriptor[] {
     return [
       { slot: 'p1', label: 'Player 1', teamLabel: 'Orange', body: 'orange', arm: 'orange' },
       { slot: 'p2', label: 'Player 2', teamLabel: 'Blue', body: 'blue', arm: 'blue' },
+    ];
+  }
+  if (mode === '2v2-cpu') {
+    return [
+      { slot: 'p1', label: 'Player 1', teamLabel: 'Blue Team', body: 'blue', arm: 'orange' },
+      { slot: 'p2', label: 'Player 2', teamLabel: 'Blue Team', body: 'blue', arm: 'red' },
+      { slot: 'p3', label: 'Player 3', teamLabel: 'Orange Team', body: 'orange', arm: 'orange' },
+      { slot: 'p4', label: 'Player 4', teamLabel: 'Orange Team', body: 'orange', arm: 'blue' },
     ];
   }
   return [
@@ -591,7 +599,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       onModelLoaded: (ok) => setGlbReady(ok),
     });
     sceneRef.current = controller;
-    controller.setSpectateTarget(practiceSolo && matchRef.current.mode === '3v3-cpu' ? 'p1' : 'all');
+    controller.setSpectateTarget(
+      practiceSolo && (matchRef.current.mode === '3v3-cpu' || matchRef.current.mode === '2v2-cpu')
+        ? 'p1'
+        : 'all',
+    );
 
     // Initial render
     controller.syncState(matchRef.current, 0.016);
@@ -622,7 +634,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
   // In Solo Practice 3v3, follow P1 full-screen in Chase POV instead of a 6-screen CPU grid
   useEffect(() => {
-    sceneRef.current?.setSpectateTarget(practiceSolo && hud.mode === '3v3-cpu' ? 'p1' : 'all');
+    sceneRef.current?.setSpectateTarget(
+      practiceSolo && (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu') ? 'p1' : 'all',
+    );
   }, [practiceSolo, hud.mode, cameraMode]);
 
   const erovoutikaDockVisible =
@@ -1094,7 +1108,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           const isHome =
             matchRef.current.mode === '3v3-cpu'
               ? profile.slot === 'p1' || profile.slot === 'p2' || profile.slot === 'p3'
-              : profile.slot === 'p1';
+              : matchRef.current.mode === '2v2-cpu'
+                ? profile.slot === 'p1' || profile.slot === 'p2'
+                : profile.slot === 'p1';
           setTeamNames((prev) => (isHome ? { ...prev, home: cleanGroup } : { ...prev, away: cleanGroup }));
         }
       },
@@ -1254,7 +1270,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     const connected = activeSlots.filter((d) => phoneHostStatus.connectedSlots[d.slot]);
     const ready = activeSlots.filter((d) => phoneHostStatus.readySlots[d.slot]);
     const minRequired =
-      hud.mode === '1v1-cpu' || (practiceSolo && hud.mode === '3v3-cpu') ? 1 : 2;
+      hud.mode === '1v1-cpu' ||
+      (practiceSolo && (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'))
+        ? 1
+        : 2;
     if (connected.length < minRequired || ready.length !== connected.length) return;
 
     // Start immediately when every slot for the mode is connected & ready; otherwise brief 2.5s grace window
@@ -1848,7 +1867,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             >
               {hud.mode === '2p-1v1' ? (
                 <Users className="h-3.5 w-3.5" />
-              ) : hud.mode === '3v3-cpu' ? (
+              ) : hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? (
                 <Swords className="h-3.5 w-3.5" />
               ) : (
                 <Bot className="h-3.5 w-3.5" />
@@ -1858,15 +1877,19 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   ? practiceSolo
                     ? '1v1'
                     : '2P 1v1'
-                  : hud.mode === '3v3-cpu'
+                  : hud.mode === '2v2-cpu'
                     ? practiceSolo
-                      ? '3v3 Solo'
-                      : '3v3'
-                    : '1vCPU'}
+                      ? '2v2 Solo'
+                      : '2v2'
+                    : hud.mode === '3v3-cpu'
+                      ? practiceSolo
+                        ? '3v3 Solo'
+                        : '3v3'
+                      : '1vCPU'}
               </span>
             </button>
 
-            {(hud.mode === '1v1-cpu' || hud.mode === '3v3-cpu') && (
+            {(hud.mode === '1v1-cpu' || hud.mode === '2v2-cpu' || hud.mode === '3v3-cpu') && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -2096,19 +2119,23 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               className={`inline-flex items-center gap-1.5 rounded-xl border font-mono font-extrabold tracking-wider shadow-lg backdrop-blur-md ${
                 isCompactHud ? 'px-2.5 py-0.5 text-xs' : 'gap-2 px-3.5 py-1.5 text-sm sm:text-lg'
               } ${
-                hud.mode === '3v3-cpu'
+                hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'
                   ? 'border-sky-400/40 bg-sky-950/75 text-sky-300'
                   : 'border-[#F05A1A]/40 bg-[#26120b]/85 text-[#F05A1A]'
               }`}
             >
               <span
                 className={`rounded-full ${isCompactHud ? 'h-2 w-2' : 'h-2.5 w-2.5 sm:h-3 sm:w-3'} ${
-                  hud.mode === '3v3-cpu' ? 'bg-sky-400' : 'bg-[#F05A1A]'
+                  hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? 'bg-sky-400' : 'bg-[#F05A1A]'
                 }`}
               />
               <span>
                 {teamNames.home.trim() ||
-                  (hud.mode === '3v3-cpu' ? 'BLUE' : hud.mode === '2p-1v1' ? 'P1' : 'YOU')}
+                  (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'
+                    ? 'BLUE'
+                    : hud.mode === '2p-1v1'
+                      ? 'P1'
+                      : 'YOU')}
               </span>
               <span className={isCompactHud ? 'text-sm' : 'ml-0.5 text-base sm:text-xl'}>
                 {hud.scoreHome}
@@ -2137,7 +2164,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               className={`inline-flex items-center gap-1.5 rounded-xl border font-mono font-extrabold tracking-wider shadow-lg backdrop-blur-md ${
                 isCompactHud ? 'px-2.5 py-0.5 text-xs' : 'gap-2 px-3.5 py-1.5 text-sm sm:text-lg'
               } ${
-                hud.mode === '3v3-cpu'
+                hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'
                   ? 'border-[#F05A1A]/40 bg-[#26120b]/85 text-[#F05A1A]'
                   : 'border-sky-400/40 bg-sky-950/75 text-sky-300'
               }`}
@@ -2147,24 +2174,32 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               </span>
               <span>
                 {teamNames.away.trim() ||
-                  (hud.mode === '3v3-cpu' ? 'ORANGE' : hud.mode === '2p-1v1' ? 'P2' : 'CPU')}
+                  (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'
+                    ? 'ORANGE'
+                    : hud.mode === '2p-1v1'
+                      ? 'P2'
+                      : 'CPU')}
               </span>
               <span
                 className={`rounded-full ${isCompactHud ? 'h-2 w-2' : 'h-2.5 w-2.5 sm:h-3 sm:w-3'} ${
-                  hud.mode === '3v3-cpu' ? 'bg-[#F05A1A]' : 'bg-sky-400'
+                  hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? 'bg-[#F05A1A]' : 'bg-sky-400'
                 }`}
               />
             </div>
           </div>
 
-          {/* 3v3 6-Screen Chase Split-Screen Grid (3 Columns x 2 Rows — multi-player only; Solo Practice follows P1 full-screen) */}
+          {/* 2v2 (4-Screen 2x2) & 3v3 (6-Screen 3x2) Chase Split-Screen Grid (multi-player only; Solo Practice follows P1 full-screen) */}
           {!practiceSolo &&
             cameraMode === 'chase' &&
-            hud.mode === '3v3-cpu' &&
+            (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu') &&
             hud.phase !== 'READY' &&
             hud.phase !== 'MODE_SELECT' && (
-              <div className="pointer-events-none absolute inset-0 z-10 grid grid-cols-3 grid-rows-2">
-                {getSlotsForMode('3v3-cpu').map((rawDesc) => {
+              <div
+                className={`pointer-events-none absolute inset-0 z-10 grid grid-rows-2 ${
+                  hud.mode === '3v3-cpu' ? 'grid-cols-3' : 'grid-cols-2'
+                }`}
+              >
+                {getSlotsForMode(hud.mode).map((rawDesc) => {
                   const desc = getEffectiveSlot(rawDesc);
                   return (
                     <div key={desc.slot} className="relative border border-white/25">
@@ -2186,7 +2221,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             )}
 
           {cameraMode === 'chase' &&
-            (hud.mode !== '3v3-cpu' || practiceSolo) &&
+            ((hud.mode !== '3v3-cpu' && hud.mode !== '2v2-cpu') || practiceSolo) &&
             hud.phase !== 'READY' &&
             hud.phase !== 'MODE_SELECT' && (
             <div
@@ -2215,14 +2250,18 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     {practiceSolo
                       ? hud.mode === '2p-1v1'
                         ? '1v1 PRACTICE · READY'
-                        : hud.mode === '3v3-cpu'
-                          ? '3v3 SOLO PRACTICE · READY'
-                          : '1vCPU PRACTICE · READY'
+                        : hud.mode === '2v2-cpu'
+                          ? '2v2 SOLO PRACTICE · READY'
+                          : hud.mode === '3v3-cpu'
+                            ? '3v3 SOLO PRACTICE · READY'
+                            : '1vCPU PRACTICE · READY'
                       : hud.mode === '2p-1v1'
                         ? '2 PLAYER (1v1) · READY'
-                        : hud.mode === '3v3-cpu'
-                          ? '3v3 ARENA · READY'
-                          : '1v1 VS CPU · READY'}
+                        : hud.mode === '2v2-cpu'
+                          ? '2v2 ARENA · READY'
+                          : hud.mode === '3v3-cpu'
+                            ? '3v3 ARENA · READY'
+                            : '1v1 VS CPU · READY'}
                   </p>
 
                   {/* On short landscape phones, place CPU Difficulty & Phone Controls side-by-side so everything fits with ZERO scroll! */}
@@ -2230,13 +2269,13 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     className={`w-full ${
                       isShortLandscape &&
                       isMobileDevice &&
-                      (hud.mode === '1v1-cpu' || hud.mode === '3v3-cpu')
+                      (hud.mode === '1v1-cpu' || hud.mode === '2v2-cpu' || hud.mode === '3v3-cpu')
                         ? 'grid grid-cols-2 items-start gap-3'
                         : 'flex flex-col items-center gap-2.5'
                     }`}
                   >
-                  {/* CPU Difficulty Selector (shown whenever playing against CPU opponents: 1vCPU & 3v3) */}
-                  {(hud.mode === '1v1-cpu' || hud.mode === '3v3-cpu') && (
+                  {/* CPU Difficulty Selector (shown whenever playing against CPU opponents: 1vCPU, 2v2 & 3v3) */}
+                  {(hud.mode === '1v1-cpu' || hud.mode === '2v2-cpu' || hud.mode === '3v3-cpu') && (
                     <div className="flex w-full flex-col items-center gap-1">
                       <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
                         CPU Difficulty
@@ -2601,15 +2640,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
                 <div
                   className={`mt-4 grid gap-2.5 sm:gap-3 ${
-                    practiceSolo
-                      ? effectiveW >= 640
-                        ? 'grid-cols-3'
+                    effectiveW >= 768
+                      ? 'grid-cols-4'
+                      : effectiveW >= 520
+                        ? 'grid-cols-2'
                         : 'grid-cols-1'
-                      : effectiveW >= 1024
-                        ? 'grid-cols-3'
-                        : effectiveW >= 640
-                          ? 'grid-cols-2'
-                          : 'grid-cols-1'
                   }`}
                 >
                   {/* 1vCPU (Solo vs 1 CPU) */}
@@ -2650,23 +2685,39 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     </span>
                   </button>
 
-                  {/* 3v3 Solo Player (Always available in Practice Match across desktop & mobile!) */}
+                  {/* 2v2 */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleSelectMode('2v2-cpu');
+                    }}
+                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-violet-400/35 bg-violet-500/10 p-3.5 text-center transition-all hover:border-violet-400 hover:bg-violet-500/20 active:scale-[0.98]"
+                  >
+                    <Swords className="h-6 w-6 text-violet-400" />
+                    <span className="mt-2 font-display text-sm font-semibold">
+                      {practiceSolo ? '2v2 Solo' : '2v2 Arena'}
+                    </span>
+                    <span className="mt-1 font-mono text-[10px] text-slate-300">
+                      You + 1 Blue CPU vs 2 Orange CPU
+                    </span>
+                  </button>
+
+                  {/* 3v3 */}
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleSelectMode('3v3-cpu');
                     }}
-                    className={`group cursor-pointer flex-col items-center rounded-xl border border-sky-400/35 bg-sky-500/10 p-3.5 text-center transition-all hover:border-sky-400 hover:bg-sky-500/20 active:scale-[0.98] ${
-                      practiceSolo ? 'flex' : 'hidden lg:flex'
-                    }`}
+                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-sky-400/35 bg-sky-500/10 p-3.5 text-center transition-all hover:border-sky-400 hover:bg-sky-500/20 active:scale-[0.98]"
                   >
                     <Swords className="h-6 w-6 text-sky-400" />
                     <span className="mt-2 font-display text-sm font-semibold">
                       {practiceSolo ? '3v3 Solo' : '3v3 Arena'}
                     </span>
                     <span className="mt-1 font-mono text-[10px] text-slate-300">
-                      Solo Player · You + 2 Blue CPU vs 3 Orange CPU
+                      You + 2 Blue CPU vs 3 Orange CPU
                     </span>
                   </button>
                 </div>
@@ -2742,7 +2793,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4 sm:top-20">
               <div
                 className={`rounded-2xl border px-6 py-3 text-center font-display text-lg font-bold tracking-wide text-white shadow-2xl backdrop-blur-md sm:text-2xl ${
-                  hud.mode === '3v3-cpu'
+                  hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'
                     ? hud.lastScorer === 'home'
                       ? 'border-sky-400/70 bg-sky-600/90'
                       : 'border-[#F05A1A]/70 bg-[#F05A1A]/90'
@@ -2753,8 +2804,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               >
                 GOAL! ·{' '}
                 {hud.lastScorer === 'home'
-                  ? `${teamNames.home.trim() || (hud.mode === '3v3-cpu' ? 'BLUE TEAM' : hud.mode === '2p-1v1' ? 'P1 ORANGE' : 'YOU')} SCORES!`
-                  : `${teamNames.away.trim() || (hud.mode === '3v3-cpu' ? 'ORANGE TEAM' : hud.mode === '2p-1v1' ? 'P2 BLUE' : 'CPU')} SCORES!`}
+                  ? `${teamNames.home.trim() || (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? 'BLUE TEAM' : hud.mode === '2p-1v1' ? 'P1 ORANGE' : 'YOU')} SCORES!`
+                  : `${teamNames.away.trim() || (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? 'ORANGE TEAM' : hud.mode === '2p-1v1' ? 'P2 BLUE' : 'CPU')} SCORES!`}
               </div>
             </div>
           )}
@@ -2775,20 +2826,28 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   {hud.scoreHome === hud.scoreAway
                     ? "IT'S A DRAW!"
                     : hud.scoreHome > hud.scoreAway
-                      ? `${teamNames.home.trim() || (hud.mode === '3v3-cpu' ? 'BLUE TEAM' : hud.mode === '2p-1v1' ? 'PLAYER 1 ORANGE' : 'YOU')} WINS!`
-                      : `${teamNames.away.trim() || (hud.mode === '3v3-cpu' ? 'ORANGE TEAM' : hud.mode === '2p-1v1' ? 'PLAYER 2 BLUE' : 'CPU')} WINS!`}
+                      ? `${teamNames.home.trim() || (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? 'BLUE TEAM' : hud.mode === '2p-1v1' ? 'PLAYER 1 ORANGE' : 'YOU')} WINS!`
+                      : `${teamNames.away.trim() || (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? 'ORANGE TEAM' : hud.mode === '2p-1v1' ? 'PLAYER 2 BLUE' : 'CPU')} WINS!`}
                 </h3>
                 <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/5 px-5 py-2.5 font-mono text-lg font-extrabold">
-                  <span className={hud.mode === '3v3-cpu' ? 'text-sky-400' : 'text-[#F05A1A]'}>
+                  <span className={hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? 'text-sky-400' : 'text-[#F05A1A]'}>
                     {teamNames.home.trim() ||
-                      (hud.mode === '3v3-cpu' ? 'BLUE' : hud.mode === '2p-1v1' ? 'P1' : 'YOU')}{' '}
+                      (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'
+                        ? 'BLUE'
+                        : hud.mode === '2p-1v1'
+                          ? 'P1'
+                          : 'YOU')}{' '}
                     {hud.scoreHome}
                   </span>
                   <span className="opacity-40">:</span>
-                  <span className={hud.mode === '3v3-cpu' ? 'text-[#F05A1A]' : 'text-sky-400'}>
+                  <span className={hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? 'text-[#F05A1A]' : 'text-sky-400'}>
                     {hud.scoreAway}{' '}
                     {teamNames.away.trim() ||
-                      (hud.mode === '3v3-cpu' ? 'ORANGE' : hud.mode === '2p-1v1' ? 'P2' : 'CPU')}
+                      (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'
+                        ? 'ORANGE'
+                        : hud.mode === '2p-1v1'
+                          ? 'P2'
+                          : 'CPU')}
                   </span>
                 </div>
                 <p className="text-xs text-slate-400">
@@ -2876,14 +2935,18 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     {practiceSolo
                       ? hud.mode === '3v3-cpu'
                         ? '3v3 Solo Practice'
-                        : hud.mode === '2p-1v1'
-                          ? '1v1 Practice'
-                          : '1vCPU Practice'
+                        : hud.mode === '2v2-cpu'
+                          ? '2v2 Solo Practice'
+                          : hud.mode === '2p-1v1'
+                            ? '1v1 Practice'
+                            : '1vCPU Practice'
                       : hud.mode === '3v3-cpu'
                         ? '3v3 Arena'
-                        : hud.mode === '2p-1v1'
-                          ? '2P 1v1'
-                          : '1v1 CPU'}
+                        : hud.mode === '2v2-cpu'
+                          ? '2v2 Arena'
+                          : hud.mode === '2p-1v1'
+                            ? '2P 1v1'
+                            : '1v1 CPU'}
                     )
                   </h3>
                   {phoneHostStatus && (
@@ -2988,7 +3051,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                         const isHome =
                           hud.mode === '3v3-cpu'
                             ? desc.slot === 'p1' || desc.slot === 'p2' || desc.slot === 'p3'
-                            : desc.slot === 'p1';
+                            : hud.mode === '2v2-cpu'
+                              ? desc.slot === 'p1' || desc.slot === 'p2'
+                              : desc.slot === 'p1';
                         const liveTeam = isHome
                           ? teamNames.home.trim() || desc.teamLabel
                           : teamNames.away.trim() || desc.teamLabel;
