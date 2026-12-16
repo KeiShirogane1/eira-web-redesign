@@ -1,4 +1,4 @@
-import type { ControlMode, GameMode, MatchPhase, PlayerSlot, RobotColor, TeamSide } from './types';
+import type { CameraMode, ControlMode, GameMode, MatchPhase, PlayerSlot, RobotColor, TeamSide } from './types';
 import { getManagementHubPeerId } from './tournament/tournamentTypes';
 
 /** Live Cloudflare Workers + Durable Objects WebSocket Relay (global edge, <20ms, 100+ players) */
@@ -7,7 +7,7 @@ export const CLOUDFLARE_RELAY_WS_BASE: string =
   'wss://erovoutika-relay.erovoutika-soccer.workers.dev';
 
 export type { PlayerSlot };
-export type ControllerAction = 'pause' | 'camera' | 'start' | 'restart';
+export type ControllerAction = 'pause' | 'camera' | 'start' | 'restart' | 'queue_again' | 'queue_menu';
 
 export interface RestartVoteInfo {
   agreed: number;
@@ -46,6 +46,13 @@ export interface LobbySnapshot {
   tournamentStarted?: boolean;
   /** 3 | 2 | 1 = tournament starting countdown, 0 = "TOURNAMENT STARTED!" flash, null = idle */
   tournamentCountdown?: 3 | 2 | 1 | 0 | null;
+  /** True when this room is an Online 1v1 Queue match (changes phone GAME_OVER buttons to Queue Again / Main Menu) */
+  isQueueMatch?: boolean;
+  /** Active desktop camera mode (or per-slot for independent Host/Guest Queue screens) */
+  cameraMode?: CameraMode;
+  cameraModeBySlot?: Partial<Record<PlayerSlot, CameraMode>>;
+  /** Signal from Host to Guest PC when Guest's phone controller taps Queue Again or Main Menu */
+  guestQueueSignal?: 'queue_again' | 'queue_menu' | null;
   slots: Record<PlayerSlot, LobbySlotInfo>;
 }
 
@@ -288,6 +295,10 @@ export interface ArenaWirelessHost {
       restartVote?: RestartVoteInfo | null;
       tournamentStarted?: boolean;
       tournamentCountdown?: 3 | 2 | 1 | 0 | null;
+      isQueueMatch?: boolean;
+      cameraMode?: CameraMode;
+      cameraModeBySlot?: Partial<Record<PlayerSlot, CameraMode>>;
+      guestQueueSignal?: 'queue_again' | 'queue_menu' | null;
     },
   ): void;
   updateHostProfile(profile: PlayerProfile): void;
@@ -493,6 +504,10 @@ export function createArenaWirelessHost(callbacks: {
   let restartVote: RestartVoteInfo | null = null;
   let tournamentStarted: boolean | undefined;
   let tournamentCountdown: 3 | 2 | 1 | 0 | null = null;
+  let isQueueMatch: boolean | undefined;
+  let cameraMode: CameraMode | undefined;
+  let cameraModeBySlot: Partial<Record<PlayerSlot, CameraMode>> | undefined;
+  let guestQueueSignal: 'queue_again' | 'queue_menu' | null = null;
   let teamNames = { ...callbacks.initialTeamNames };
   let profiles: Record<PlayerSlot, PlayerProfile> = defaultProfilesForMode(currentMode);
 
@@ -582,6 +597,10 @@ export function createArenaWirelessHost(callbacks: {
       restartVote,
       tournamentStarted,
       tournamentCountdown,
+      isQueueMatch,
+      cameraMode,
+      cameraModeBySlot,
+      guestQueueSignal,
       slots,
     };
   };
@@ -768,6 +787,27 @@ export function createArenaWirelessHost(callbacks: {
     }
 
     if (!lockedSlot || raw.slot !== lockedSlot) {
+      // Allow a paired Spectator screen (e.g., Guest PC in Online Queue Phone Mode) to push
+      // desktop profile/color updates and camera toggles for its own slot without hijacking the phone slot.
+      if (spectatorClients.has(clientId)) {
+        if (raw.kind === 'profile') {
+          applyTeamNameIfPresent(raw.slot, raw.teamName);
+          profiles[raw.slot] = {
+            slot: raw.slot,
+            playerName: raw.playerName.trim().slice(0, 12),
+            teamName: raw.teamName?.trim().toUpperCase().slice(0, 14),
+            bodyColor: raw.bodyColor,
+            armColor: raw.armColor,
+          };
+          callbacks.onProfileChange(profiles[raw.slot]);
+          emitStatus();
+          return;
+        }
+        if (raw.kind === 'action') {
+          callbacks.onAction(raw);
+          return;
+        }
+      }
       return;
     }
 
@@ -917,6 +957,18 @@ export function createArenaWirelessHost(callbacks: {
       }
       if (opts?.tournamentCountdown !== undefined) {
         tournamentCountdown = opts.tournamentCountdown;
+      }
+      if (opts?.isQueueMatch !== undefined) {
+        isQueueMatch = opts.isQueueMatch;
+      }
+      if (opts?.cameraMode !== undefined) {
+        cameraMode = opts.cameraMode;
+      }
+      if (opts?.cameraModeBySlot !== undefined) {
+        cameraModeBySlot = { ...opts.cameraModeBySlot };
+      }
+      if (opts?.guestQueueSignal !== undefined) {
+        guestQueueSignal = opts.guestQueueSignal;
       }
       if (modeChanged) {
         profiles = defaultProfilesForMode(mode);
@@ -1306,6 +1358,8 @@ export function connectPhoneController(options: {
 }
 
 export interface SpectatorClient {
+  updateSlotProfile(profile: PlayerProfile): void;
+  sendAction(slot: PlayerSlot, action: ControllerAction): void;
   disconnect(): void;
 }
 
@@ -1428,6 +1482,23 @@ export function connectSpectatorClient(options: {
   };
 
   return {
+    updateSlotProfile(profile) {
+      sendPkt({
+        kind: 'profile',
+        slot: profile.slot,
+        playerName: profile.playerName,
+        teamName: profile.teamName,
+        bodyColor: profile.bodyColor,
+        armColor: profile.armColor,
+      });
+    },
+    sendAction(slot, action) {
+      sendPkt({
+        kind: 'action',
+        slot,
+        action,
+      });
+    },
     disconnect() {
       closed = true;
       window.clearInterval(heartbeatTimer);

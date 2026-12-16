@@ -640,10 +640,13 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     sceneRef.current?.setTheme(darkMode);
   }, [darkMode]);
 
-  // Sync camera mode
+  // Sync camera mode to 3D scene AND connected Phone Controllers
   useEffect(() => {
     sceneRef.current?.setCameraMode(cameraMode);
-  }, [cameraMode]);
+    phoneHostRef.current?.updateLobbyMeta(matchRef.current.mode, teamNames, matchRef.current.phase, {
+      cameraMode,
+    });
+  }, [cameraMode, teamNames]);
 
   // In Solo Practice 3v3, follow P1 full-screen in Chase POV instead of a 6-screen CPU grid
   useEffect(() => {
@@ -1264,7 +1267,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         }
       },
       onAction: (pkt) => {
-        // Camera mode (Overhead/Chase) can ONLY be changed from the laptop/website, never from phone controller.
+        if (pkt.action === 'camera') {
+          setCameraMode((prev) => (prev === 'overhead' ? 'chase' : 'overhead'));
+          return;
+        }
         // Ignore remote 'pause' during READY, MODE_SELECT, or GAME_OVER so tapping Pause before kickoff never opens Mode Select!
         if (pkt.action === 'pause') {
           const phase = matchRef.current.phase;
@@ -1299,10 +1305,15 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
   const handleCustomizeColor = useCallback(
     (desc: SlotDescriptor, part: 'body' | 'arm', nextColor: RobotColor) => {
-      const current = customColors[desc.slot] ?? { body: desc.body, arm: desc.arm, name: '' };
+      const current = customColorsRef.current[desc.slot] ?? {
+        body: desc.body,
+        arm: desc.arm,
+        name: '',
+      };
       const updated =
         part === 'body' ? { ...current, body: nextColor } : { ...current, arm: nextColor };
-      setCustomColors((prev) => ({ ...prev, [desc.slot]: updated }));
+      customColorsRef.current = { ...customColorsRef.current, [desc.slot]: updated };
+      setCustomColors(customColorsRef.current);
       setRobotColors(matchRef.current, desc.slot, updated.body, updated.arm, updated.name);
       phoneHostRef.current?.updateHostProfile({
         slot: desc.slot,
@@ -1311,7 +1322,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         armColor: updated.arm,
       });
     },
-    [customColors],
+    [],
   );
 
   const handleUpdateTeamName = useCallback(
@@ -1594,16 +1605,16 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               ? remoteSlotsRef.current.p2.speedLevel
               : speedLevelRef.current,
           controlMode: (remoteSlotsRef.current.p2.active
-            ? cameraModeRef.current === 'chase'
-              ? 'car'
-              : remoteSlotsRef.current.p2.controlMode
-            : resolvedKbMode) as 'arcade' | 'car',
+            ? remoteSlotsRef.current.p2.controlMode
+            : joystickP2Ref.current.active
+              ? 'arcade'
+              : resolvedKbMode) as 'arcade' | 'car',
         };
       }
 
       // Build remote phone inputs map for all connected 3v3 / 1v1 slots (p1..p6)
-      // Phone Joystick uses 360-degree screen-aligned 'arcade' in Overhead view (works identically for Left & Right teams!),
-      // while E-Robot dual-pad / Keyboard / Chase camera use 'car' steering.
+      // Phone Joystick uses 360-degree screen-aligned 'arcade' in Overhead view, and smooth Chase-relative
+      // steering in Chase view via chaseSlots (LEFT always turns LEFT, RIGHT always turns RIGHT!).
       const remoteInputs: Partial<Record<PlayerSlot, DriveInput>> = {};
       (['p1', 'p2', 'p3', 'p4', 'p5', 'p6'] as PlayerSlot[]).forEach((slotKey) => {
         const rs = remoteSlotsRef.current[slotKey];
@@ -1614,7 +1625,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             throttle: rs.throttle,
             turn: rs.turn,
             speedLevel: rs.speedLevel,
-            controlMode: cameraModeRef.current === 'chase' ? 'car' : rs.controlMode,
+            controlMode: rs.controlMode,
           };
         }
       });
@@ -1649,6 +1660,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         }
       }
 
+      const isChaseNow = cameraModeRef.current === 'chase';
       stepMatchPhysics(
         matchRef.current,
         {
@@ -1660,16 +1672,19 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               ? BOOST_SPEED_LEVEL
               : speedLevelRef.current,
           controlMode: remoteSlotsRef.current.p1.active
-            ? cameraModeRef.current === 'chase'
-              ? 'car'
-              : remoteSlotsRef.current.p1.controlMode
-            : erovoutikaActive || erovoutikaBoostOnly
-              ? 'car'
-              : resolvedKbMode,
+            ? remoteSlotsRef.current.p1.controlMode
+            : joystickRef.current.active
+              ? 'arcade'
+              : erovoutikaActive || erovoutikaBoostOnly
+                ? 'car'
+                : resolvedKbMode,
         },
         p2Input,
         dt,
         remoteInputs,
+        isChaseNow
+          ? { chaseSlots: { p1: true, p2: true, p3: true, p4: true, p5: true, p6: true } }
+          : undefined,
       );
 
       sceneRef.current?.syncState(matchRef.current, dt);

@@ -305,6 +305,15 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   const boostHeldRef = useRef<boolean>(false);
 
   const [cameraMode, setCameraMode] = useState<CameraMode>('overhead');
+  const cameraModeRef = useRef<CameraMode>('overhead');
+  cameraModeRef.current = cameraMode;
+  const cameraModeBySlotRef = useRef<{ p1: CameraMode; p2: CameraMode }>({
+    p1: 'overhead',
+    p2: 'overhead',
+  });
+  const guestSignalHandledRef = useRef<string | null>(null);
+  const queueAgainActionRef = useRef<(() => void) | null>(null);
+  const backToMenuActionRef = useRef<(() => void) | null>(null);
   const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
@@ -410,6 +419,10 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       hostRemoteDrivesRef.current = {};
       hostSeenGuestRef.current = false;
       guestSeenOpponentRef.current = false;
+      cameraModeBySlotRef.current = { p1: 'overhead', p2: 'overhead' };
+      guestSignalHandledRef.current = null;
+      setCameraMode('overhead');
+      cameraModeRef.current = 'overhead';
       if (!preservePreQueue) {
         destroyPreQueueHost();
       }
@@ -636,15 +649,46 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     };
   }, []);
 
-  // Live profile sync when player changes colors or name in Settings
+  // Helper: broadcast authoritative Queue Lobby metadata (including per-slot camera mode & isQueueMatch)
+  const syncHostLobbyMeta = useCallback(
+    (phase: MatchPhase, guestQueueSignal?: 'queue_again' | 'queue_menu' | null) => {
+      hostRef.current?.updateLobbyMeta('2p-1v1', hostTeamNamesRef.current, phase, {
+        waitingForOpponent: false,
+        roomLabel: '1v1 Queue Match',
+        allowPlayerPause: false,
+        tournamentStarted: true,
+        isQueueMatch: true,
+        cameraMode: cameraModeBySlotRef.current.p1,
+        cameraModeBySlot: { ...cameraModeBySlotRef.current },
+        ...(guestQueueSignal !== undefined ? { guestQueueSignal } : {}),
+      });
+    },
+    [],
+  );
+
+  // Live profile sync when player changes colors or name in Setup or Settings (works for Host, Guest Keyboard, AND Guest Phone mode!)
   const syncMyProfileLive = useCallback(
     (nextName: string, nextBody: string, nextArm: string) => {
       const mInfo = matchInfoRef.current;
-      if (!mInfo) return;
-      const cleanName =
-        nextName.trim().toUpperCase().slice(0, 12) || (mInfo.side === 'home' ? 'PLAYER 1' : 'PLAYER 2');
       const resolvedBody = resolveRobotHex(nextBody);
       const resolvedArm = resolveRobotHex(nextArm);
+      bodyHexRef.current = resolvedBody;
+      armHexRef.current = resolvedArm;
+
+      if (!mInfo) {
+        const cleanSetupName = nextName.trim().toUpperCase().slice(0, 12) || 'PLAYER';
+        preQueueHostRef.current?.updateHostProfile({
+          slot: 'p1',
+          playerName: cleanSetupName,
+          teamName: cleanSetupName,
+          bodyColor: resolvedBody,
+          armColor: resolvedArm,
+        });
+        return;
+      }
+
+      const cleanName =
+        nextName.trim().toUpperCase().slice(0, 12) || (mInfo.side === 'home' ? 'PLAYER 1' : 'PLAYER 2');
 
       if (mInfo.role === 'host') {
         hostTeamNamesRef.current = { ...hostTeamNamesRef.current, home: cleanName };
@@ -665,6 +709,14 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         }
       } else if (guestCtrlRef.current) {
         guestCtrlRef.current.updateProfile({
+          slot: 'p2',
+          playerName: cleanName,
+          teamName: cleanName,
+          bodyColor: resolvedBody,
+          armColor: resolvedArm,
+        });
+      } else if (guestSpecRef.current) {
+        guestSpecRef.current.updateSlotProfile({
           slot: 'p2',
           playerName: cleanName,
           teamName: cleanName,
@@ -851,12 +903,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       if (homeRdy && awayRdy) {
         startCountdownInPlace(curMatch);
         hostLastLobbyPhaseRef.current = 'COUNTDOWN';
-        hostRef.current?.updateLobbyMeta('2p-1v1', hostTeamNamesRef.current, 'COUNTDOWN', {
-          waitingForOpponent: false,
-          roomLabel: '1v1 Queue Match',
-          allowPlayerPause: false,
-          tournamentStarted: true,
-        });
+        syncHostLobbyMeta('COUNTDOWN');
       }
     };
 
@@ -925,18 +972,44 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           }
         }
       },
-      onAction: () => {},
+      onAction: (pkt) => {
+        if (pkt.action === 'camera') {
+          const targetSlot: 'p1' | 'p2' = pkt.slot === 'p2' ? 'p2' : 'p1';
+          const nextCam: CameraMode =
+            cameraModeBySlotRef.current[targetSlot] === 'overhead' ? 'chase' : 'overhead';
+          cameraModeBySlotRef.current = {
+            ...cameraModeBySlotRef.current,
+            [targetSlot]: nextCam,
+          };
+          if (targetSlot === 'p1') {
+            setCameraMode(nextCam);
+            cameraModeRef.current = nextCam;
+          }
+          syncHostLobbyMeta(hostMatchRef.current?.phase ?? 'READY');
+          return;
+        }
+        if (pkt.action === 'queue_again') {
+          if (pkt.slot === 'p2') {
+            syncHostLobbyMeta(hostMatchRef.current?.phase ?? 'GAME_OVER', 'queue_again');
+          } else {
+            queueAgainActionRef.current?.();
+          }
+          return;
+        }
+        if (pkt.action === 'queue_menu') {
+          if (pkt.slot === 'p2') {
+            syncHostLobbyMeta(hostMatchRef.current?.phase ?? 'GAME_OVER', 'queue_menu');
+          } else {
+            backToMenuActionRef.current?.();
+          }
+        }
+      },
     });
 
     hostRef.current = host;
-    host.updateLobbyMeta('2p-1v1', hostTeamNamesRef.current, 'READY', {
-      waitingForOpponent: false,
-      roomLabel: '1v1 Queue Match',
-      allowPlayerPause: false,
-      tournamentStarted: true,
-    });
+    syncHostLobbyMeta('READY', null);
     host.broadcastSpectatorFrame(buildHostSnapshot(m, host.roomCode));
-  }, [matchInfo, stage, buildHostSnapshot]);
+  }, [matchInfo, stage, buildHostSnapshot, syncHostLobbyMeta]);
 
   // Host local READY toggle -> update match & check countdown
   useEffect(() => {
@@ -952,14 +1025,9 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     if (homeRdy && awayRdy) {
       startCountdownInPlace(m);
       hostLastLobbyPhaseRef.current = 'COUNTDOWN';
-      hostRef.current?.updateLobbyMeta('2p-1v1', hostTeamNamesRef.current, 'COUNTDOWN', {
-        waitingForOpponent: false,
-        roomLabel: '1v1 Queue Match',
-        allowPlayerPause: false,
-        tournamentStarted: true,
-      });
+      syncHostLobbyMeta('COUNTDOWN');
     }
-  }, [localReady, matchInfo]);
+  }, [localReady, matchInfo, syncHostLobbyMeta]);
 
   // ============================================================================
   // GUEST NETWORKING (Keyboard Controller mode vs Phone QR Spectator mode)
@@ -989,6 +1057,34 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       const p2 = snap.slots.p2;
       if (p2) {
         setLocalReady(Boolean(p2.ready));
+        if (p2.bodyColor) {
+          const nextB = resolveRobotHex(p2.bodyColor);
+          if (nextB !== bodyHexRef.current) {
+            bodyHexRef.current = nextB;
+            setBodyColor(nextB);
+          }
+        }
+        if (p2.armColor) {
+          const nextA = resolveRobotHex(p2.armColor);
+          if (nextA !== armHexRef.current) {
+            armHexRef.current = nextA;
+            setArmColor(nextA);
+          }
+        }
+      }
+      const nextP2Cam = snap.cameraModeBySlot?.p2;
+      if (nextP2Cam && nextP2Cam !== cameraModeRef.current) {
+        cameraModeRef.current = nextP2Cam;
+        setCameraMode(nextP2Cam);
+      }
+      const sig = snap.guestQueueSignal;
+      if (sig && guestSignalHandledRef.current !== `${matchInfo.roomCode}:${sig}`) {
+        guestSignalHandledRef.current = `${matchInfo.roomCode}:${sig}`;
+        if (sig === 'queue_again') {
+          queueAgainActionRef.current?.();
+        } else if (sig === 'queue_menu') {
+          backToMenuActionRef.current?.();
+        }
       }
     };
 
@@ -1324,6 +1420,10 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       for (let k = 0; k < subSteps; k++) {
         stepMatchPhysics(m, p1Input, p2Input, stepDt, remotes, {
           allowUnconnectedCpuFallback: false,
+          chaseSlots: {
+            p1: cameraModeBySlotRef.current.p1 === 'chase',
+            p2: cameraModeBySlotRef.current.p2 === 'chase',
+          },
         });
       }
 
@@ -1336,12 +1436,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
       if (m.phase !== hostLastLobbyPhaseRef.current) {
         hostLastLobbyPhaseRef.current = m.phase;
-        hostRef.current?.updateLobbyMeta('2p-1v1', hostTeamNamesRef.current, m.phase, {
-          waitingForOpponent: false,
-          roomLabel: '1v1 Queue Match',
-          allowPlayerPause: false,
-          tournamentStarted: true,
-        });
+        syncHostLobbyMeta(m.phase);
       }
 
       if (hostRef.current && now - lastBroadcastAt >= 32) {
@@ -1487,7 +1582,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       controller.dispose();
       sceneRef.current = null;
     };
-  }, [stage, matchInfo, readLocalDriveInput, buildHostSnapshot]);
+  }, [stage, matchInfo, readLocalDriveInput, buildHostSnapshot, syncHostLobbyMeta]);
 
   // Camera sync
   useEffect(() => {
@@ -1549,10 +1644,38 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     window.setTimeout(() => setCopiedQr(false), 1800);
   };
 
-  const handleBackToMenu = () => {
+  const handleToggleCamera = useCallback(() => {
+    const mInfo = matchInfoRef.current;
+    const next: CameraMode = cameraModeRef.current === 'overhead' ? 'chase' : 'overhead';
+    cameraModeRef.current = next;
+    setCameraMode(next);
+    if (!mInfo) return;
+    if (mInfo.role === 'host') {
+      cameraModeBySlotRef.current = { ...cameraModeBySlotRef.current, p1: next };
+      syncHostLobbyMeta(hostMatchRef.current?.phase ?? 'READY');
+    } else if (guestCtrlRef.current) {
+      guestCtrlRef.current.sendAction('camera');
+    } else if (guestSpecRef.current) {
+      guestSpecRef.current.sendAction('p2', 'camera');
+    }
+  }, [syncHostLobbyMeta]);
+
+  const handleQueueAgain = useCallback(() => {
+    cleanupNetwork(false);
+    if (inputModeRef.current === 'phone') {
+      setStage('setup');
+    } else {
+      startQueue(playerNameRef.current, false);
+    }
+  }, [cleanupNetwork, startQueue]);
+
+  const handleBackToMenu = useCallback(() => {
     cleanupNetwork(false);
     onBack();
-  };
+  }, [cleanupNetwork, onBack]);
+
+  queueAgainActionRef.current = handleQueueAgain;
+  backToMenuActionRef.current = handleBackToMenu;
 
   const mySide = matchInfo?.side ?? 'home';
   const myReady = mySide === 'home' ? hud.homeReady : hud.awayReady;
@@ -1800,8 +1923,15 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                       value={activeWheel === 'body' ? bodyHex : armHex}
                       onChange={(hex) => {
                         setHasCustomColor(true);
-                        if (activeWheel === 'body') setBodyColor(hex);
-                        else setArmColor(hex);
+                        if (activeWheel === 'body') {
+                          bodyHexRef.current = hex;
+                          setBodyColor(hex);
+                          syncMyProfileLive(playerNameRef.current, hex, armHexRef.current);
+                        } else {
+                          armHexRef.current = hex;
+                          setArmColor(hex);
+                          syncMyProfileLive(playerNameRef.current, bodyHexRef.current, hex);
+                        }
                       }}
                     />
                   </div>
@@ -2129,7 +2259,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setCameraMode((c) => (c === 'overhead' ? 'chase' : 'overhead'))}
+            onClick={handleToggleCamera}
             className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800"
             title="Switch Camera (Overhead / Chase)"
           >
@@ -2311,14 +2441,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               <div className="mt-2 flex w-full gap-2.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    cleanupNetwork(false);
-                    if (inputMode === 'phone') {
-                      setStage('setup');
-                    } else {
-                      startQueue(playerName, false);
-                    }
-                  }}
+                  onClick={handleQueueAgain}
                   className="inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-violet-500 to-fuchsia-500 py-3 font-display text-sm font-extrabold text-white shadow-lg hover:brightness-110"
                 >
                   <Zap className="h-4 w-4" />
@@ -2329,7 +2452,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                   onClick={handleBackToMenu}
                   className="cursor-pointer rounded-2xl border border-slate-700 bg-slate-800 px-5 py-3 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
                 >
-                  Back to Menu
+                  Main Menu
                 </button>
               </div>
             </div>
@@ -2624,11 +2747,13 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                     onChange={(hex) => {
                       setHasCustomColor(true);
                       if (activeWheel === 'body') {
+                        bodyHexRef.current = hex;
                         setBodyColor(hex);
-                        syncMyProfileLive(playerName, hex, armHex);
+                        syncMyProfileLive(playerNameRef.current, hex, armHexRef.current);
                       } else {
+                        armHexRef.current = hex;
                         setArmColor(hex);
-                        syncMyProfileLive(playerName, bodyHex, hex);
+                        syncMyProfileLive(playerNameRef.current, bodyHexRef.current, hex);
                       }
                     }}
                   />

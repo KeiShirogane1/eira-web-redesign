@@ -10,6 +10,7 @@ import {
 import {
   ArrowLeft,
   ArrowRight,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -1660,11 +1661,23 @@ export function PhoneControllerPage({
           }
           prevWaitingForOpponentRef.current = Boolean(snap.waitingForOpponent);
 
-          // Sync local ready indicator with host truth while connected
+          // Sync local ready indicator & desktop-pushed color/name changes with host truth while connected
           if (connStateRef.current === 'connected') {
             const mine = snap.slots[profileRef.current.slot];
             if (mine) {
               setIsReady(mine.ready);
+              const nextBody = mine.bodyColor ? resolveRobotHex(mine.bodyColor) : null;
+              const nextArm = mine.armColor ? resolveRobotHex(mine.armColor) : null;
+              const curBody = resolveRobotHex(profileRef.current.bodyColor);
+              const curArm = resolveRobotHex(profileRef.current.armColor);
+              if (nextBody && nextBody !== curBody) {
+                setBodyColor(nextBody);
+                profileRef.current = { ...profileRef.current, bodyColor: nextBody };
+              }
+              if (nextArm && nextArm !== curArm) {
+                setArmColor(nextArm);
+                profileRef.current = { ...profileRef.current, armColor: nextArm };
+              }
             }
             return;
           }
@@ -3194,6 +3207,26 @@ export function PhoneControllerPage({
             )}
             <button
               type="button"
+              onClick={() => {
+                unlockAudioOnce();
+                sendAction('camera');
+              }}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-1 font-mono text-[9px] font-bold transition-colors ${
+                (lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'chase'
+                  ? 'border-violet-400/70 bg-violet-500/25 text-violet-200'
+                  : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+              }`}
+              title="Switch Desktop Camera (Overhead / Chase)"
+            >
+              <Camera className="h-3 w-3" />
+              <span>
+                {(lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'chase'
+                  ? 'Chase'
+                  : 'Overhead'}
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShowLivePitch((v) => !v)}
               className={`inline-flex cursor-pointer items-center rounded border p-1 ${
                 showLivePitch
@@ -4314,7 +4347,36 @@ export function PhoneControllerPage({
                   {homeTeamLabel} {standaloneScoreHome} - {standaloneScoreAway} {awayTeamLabel}
                 </p>
               </div>
-              {(() => {
+              {lobby?.isQueueMatch ? (
+                <div className="flex w-full flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockAudioOnce();
+                      sendAction('queue_again');
+                      setGameOverDismissed(true);
+                    }}
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-violet-500 to-fuchsia-500 py-3 font-display text-sm font-extrabold text-white shadow-lg transition-all hover:brightness-110 active:scale-95"
+                  >
+                    <Zap className="h-4 w-4" />
+                    Queue Again
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockAudioOnce();
+                      sendAction('queue_menu');
+                      window.setTimeout(() => {
+                        handleLeaveToSetup();
+                        if (onBack) onBack();
+                      }, 80);
+                    }}
+                    className="w-full cursor-pointer rounded-2xl border border-slate-700 bg-slate-800/90 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
+                  >
+                    Main Menu
+                  </button>
+                </div>
+              ) : (() => {
                 const vote = lobby?.restartVote;
                 const alreadyVoted = Boolean(vote && vote.votedSlots.includes(selectedSlot));
                 return (
@@ -4720,6 +4782,39 @@ export function PhoneControllerPage({
                   maxLength={14}
                   className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs font-bold uppercase text-white outline-none focus:border-emerald-400"
                 />
+              </div>
+            </div>
+
+            {/* Switch Desktop Camera View (Overhead vs Chase) */}
+            <div className="flex flex-col gap-1.5 border-t border-slate-800 pt-2.5">
+              <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                <Camera className="h-3 w-3 text-violet-400" />
+                Desktop Camera View
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                {(['overhead', 'chase'] as const).map((cam) => {
+                  const activeCam =
+                    lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead';
+                  const isActive = activeCam === cam;
+                  return (
+                    <button
+                      key={cam}
+                      type="button"
+                      onClick={() => {
+                        unlockAudioOnce();
+                        if (!isActive) sendAction('camera');
+                      }}
+                      className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border py-2 font-mono text-xs font-bold transition-colors ${
+                        isActive
+                          ? 'border-violet-400 bg-violet-500/20 text-violet-200'
+                          : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      {cam === 'overhead' ? 'Overhead View' : 'Chase View'}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

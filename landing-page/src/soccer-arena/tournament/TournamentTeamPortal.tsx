@@ -822,7 +822,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             }
           }
         },
-        onAction: () => {},
+        onAction: (pkt) => {
+          if (pkt.action === 'camera') {
+            setDuelCameraMode((prev) => (prev === 'overhead' ? 'chase' : 'overhead'));
+          }
+        },
       });
       hostRef.current = host;
       host.updateLobbyMeta('2p-1v1', { home: '', away: 'TBD' }, 'READY', {
@@ -1241,7 +1245,21 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   useEffect(() => {
     duelSceneRef.current?.setSpectateTarget(progress?.mySide === 'away' ? 'p2' : 'p1');
     duelSceneRef.current?.setCameraMode(duelCameraMode);
-  }, [duelCameraMode, progress?.mySide]);
+    if (hostRef.current && stepRef.current === 'duel1v1') {
+      hostRef.current.updateLobbyMeta(
+        '2p-1v1',
+        {
+          home: duelP1Team || duelP1Name || 'PLAYER 1',
+          away:
+            progress?.opponentName && !isPlaceholderTeamName(progress.opponentName)
+              ? progress.opponentName
+              : 'TBD',
+        },
+        undefined,
+        { cameraMode: duelCameraMode },
+      );
+    }
+  }, [duelCameraMode, progress?.mySide, progress?.opponentName, duelP1Team, duelP1Name]);
 
   useEffect(() => {
     const onFsChange = () => {

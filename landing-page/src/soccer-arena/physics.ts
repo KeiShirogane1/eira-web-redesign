@@ -472,10 +472,39 @@ function computeDifferentialPwm(
 function computePlayerPwm(
   robot: RobotState,
   input: DriveInput,
+  isChaseView = false,
 ): { pwmLeft: number; pwmRight: number; speedPwm: number } {
   const speedPwm = speedLevelToPwm(input.speedLevel);
   if (speedPwm === 0) {
     return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
+  }
+
+  // Smooth Chase-Camera steering: when driving in 3rd-person Chase View, Joystick (arcade) AND Pad/Keyboard
+  // steer strictly relative to the Chase Camera behind the robot (LEFT always turns LEFT, RIGHT always turns RIGHT)!
+  if (isChaseView) {
+    const smoothTurn = Math.sign(input.turn) * Math.pow(Math.abs(input.turn), 1.38);
+    if (input.controlMode === 'arcade') {
+      const mag = Math.min(1, Math.hypot(input.turn, input.throttle));
+      if (mag < 0.04) {
+        return { pwmLeft: 0, pwmRight: 0, speedPwm };
+      }
+      const turnGain = Math.abs(input.throttle) > 0.14 ? 0.38 : 0.46;
+      // Only invert reverse steering when clearly pulling back (not when thumb drifts slightly below horizontal during a turn)
+      const isClearReverse =
+        input.throttle < -0.52 && Math.abs(input.throttle) > Math.abs(input.turn) * 0.75;
+      const effectiveTurn = isClearReverse ? -smoothTurn : smoothTurn;
+      let left = input.throttle - effectiveTurn * turnGain;
+      let right = input.throttle + effectiveTurn * turnGain;
+      const peak = Math.max(1, Math.abs(left), Math.abs(right));
+      left /= peak;
+      right /= peak;
+      return {
+        pwmLeft: Math.round(clamp(left, -1, 1) * speedPwm),
+        pwmRight: Math.round(clamp(right, -1, 1) * speedPwm),
+        speedPwm,
+      };
+    }
+    return computeDifferentialPwm(input.throttle, smoothTurn * 0.92, input.speedLevel, true);
   }
 
   if (input.controlMode === 'arcade') {
@@ -1324,6 +1353,8 @@ function stepBallPhysics(
 export interface StepMatchPhysicsOptions {
   /** When true, any non-hidden robot slot missing from remoteInputs (including p1/p2) falls back to CPU AI */
   allowUnconnectedCpuFallback?: boolean;
+  /** Per-slot Chase View flag: enables smooth Chase-Camera-relative steering (fixes Joystick Left/Right in Chase POV!) */
+  chaseSlots?: Partial<Record<PlayerSlot, boolean>>;
 }
 
 /** Advance match physics by dt seconds using sub-stepping for all active robots */
@@ -1381,7 +1412,11 @@ export function stepMatchPhysics(
       if (robot.hidden) return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
       const remote = remoteInputs?.[robot.slot];
       if (remote) {
-        return computePlayerPwm(robot, applyBoostGauge(robot, remote));
+        return computePlayerPwm(
+          robot,
+          applyBoostGauge(robot, remote),
+          Boolean(options?.chaseSlots?.[robot.slot]),
+        );
       }
       robot.boostEnergy = Math.min(100, (robot.boostEnergy ?? 100) + BOOST_RECHARGE_PER_SEC * dt);
       return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
@@ -1523,15 +1558,16 @@ export function stepMatchPhysics(
       return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
     }
     const remote = remoteInputs?.[robot.slot];
+    const isChase = Boolean(options?.chaseSlots?.[robot.slot]);
     if (remote) {
-      return computePlayerPwm(robot, applyBoostGauge(robot, remote));
+      return computePlayerPwm(robot, applyBoostGauge(robot, remote), isChase);
     }
     if (!options?.allowUnconnectedCpuFallback) {
       if (robot.controller === 'player1') {
-        return computePlayerPwm(robot, applyBoostGauge(robot, player1Input));
+        return computePlayerPwm(robot, applyBoostGauge(robot, player1Input), isChase);
       }
       if (robot.controller === 'player2' && player2Input) {
-        return computePlayerPwm(robot, applyBoostGauge(robot, player2Input));
+        return computePlayerPwm(robot, applyBoostGauge(robot, player2Input), isChase);
       }
     }
     robot.boostEnergy = Math.min(100, (robot.boostEnergy ?? 100) + BOOST_RECHARGE_PER_SEC * dt);

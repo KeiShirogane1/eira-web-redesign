@@ -1475,7 +1475,7 @@ export function createSoccerArenaScene(
         needsChaseYawSeed = false;
       }
       const yawErr = normalizeAngle(p.heading - smoothChaseYaw);
-      const yawAlpha = 1 - Math.exp(-9.5 * clampedDt);
+      const yawAlpha = 1 - Math.exp(-6.2 * clampedDt);
       smoothChaseYaw = normalizeAngle(smoothChaseYaw + yawErr * yawAlpha);
 
       const viewYaw = smoothChaseYaw + chaseYawOffset;
@@ -1489,7 +1489,7 @@ export function createSoccerArenaScene(
       desiredCamPos.set(p.x - fx * horizDist, height, p.z - fz * horizDist);
       desiredCamTarget.set(p.x + fx * 0.85, 0.15, p.z + fz * 0.85);
 
-      const posAlpha = 1 - Math.exp(-12.0 * clampedDt);
+      const posAlpha = 1 - Math.exp(-10.5 * clampedDt);
       camPos.lerp(desiredCamPos, posAlpha);
       camTarget.lerp(desiredCamTarget, posAlpha);
     }
