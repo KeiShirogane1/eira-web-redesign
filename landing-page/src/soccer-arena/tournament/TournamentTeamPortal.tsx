@@ -1229,9 +1229,15 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   }, [matchingRooms, activeTeamName]);
 
   return (
-    <div className="flex min-h-[100dvh] flex-col bg-[#060d19] text-slate-100">
+    <div
+      className={`flex flex-col bg-[#060d19] text-slate-100 ${
+        step === 'duel1v1' && duelArenaOpen
+          ? 'h-[100dvh] overflow-hidden'
+          : 'min-h-[100dvh]'
+      }`}
+    >
       {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/90 px-4 py-2.5 backdrop-blur-md">
+      <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/90 px-4 py-2 backdrop-blur-md">
         <button
           type="button"
           onClick={() => {
@@ -1826,12 +1832,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       {step === 'duel1v1' && duelArenaOpen && (
         <main
           ref={duelArenaWrapRef}
-          className={`mx-auto flex w-full flex-1 flex-col gap-3 bg-[#060d19] ${
-            duelFullscreen ? 'h-[100dvh] max-w-none p-3' : 'max-w-6xl px-4 py-3'
+          className={`mx-auto flex min-h-0 w-full flex-1 flex-col gap-2 overflow-hidden bg-[#060d19] ${
+            duelFullscreen ? 'h-[100dvh] max-w-none p-2.5' : 'max-w-6xl px-3 py-2'
           }`}
         >
           {/* Team Identity + Camera / Sound / Settings / Fullscreen Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-400/40 bg-slate-900/90 px-4 py-2 font-mono text-xs">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-400/40 bg-slate-900/90 px-4 py-1.5 font-mono text-xs">
             <div className="flex items-center gap-2.5">
               <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-400" />
               <span className="font-display text-sm font-extrabold text-white">
@@ -1905,8 +1911,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             </div>
           </div>
 
-          {/* Full Live 3D Arena (Empty opponent half while waiting for opponent!) */}
-          <div className="relative flex min-h-[460px] flex-1 overflow-hidden rounded-3xl border border-sky-400/40 bg-slate-950 shadow-2xl">
+          {/* Full Live 3D Arena (Fits 100dvh with ZERO scroll!) */}
+          <div className="relative flex min-h-0 flex-1 overflow-hidden rounded-3xl border border-sky-400/40 bg-slate-950 shadow-2xl">
             <div ref={duelCanvasRef} className="h-full w-full" />
 
             {/* Arena Settings & Re-Scan QR Modal */}
