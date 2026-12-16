@@ -2023,26 +2023,6 @@ export function PhoneControllerPage({
     }
   }, [clearBracketTimers, handleConnectRoom]);
 
-  const handleOpenBracketFromWaiting = useCallback(() => {
-    unlockAudioOnce();
-    if (!bracketHubContextRef.current) {
-      const mySideHome = isHomeSlot(selectedSlot, activeModeRef.current);
-      const myName = mySideHome ? lobbyRef.current?.teamNames.home : lobbyRef.current?.teamNames.away;
-      const fallbackCtx: PlayerBracketHubContext = {
-        mode: 'winner_waiting',
-        destRoomCode: connectedRoomCode || sanitizeRoomCode(roomInputRef.current),
-        destRoomLabel: lobbyRef.current?.roomLabel || 'Waiting Room',
-        myTeamName: myName && !isTeamTbd(myName) ? myName : undefined,
-        winnerName: myName && !isTeamTbd(myName) ? myName : undefined,
-        opponentAlreadyHere: false,
-      };
-      bracketHubContextRef.current = fallbackCtx;
-      setBracketHubContext(fallbackCtx);
-    }
-    showBracketHubRef.current = true;
-    setShowBracketHub(true);
-  }, [connectedRoomCode, selectedSlot, unlockAudioOnce]);
-
   const handleLeaveToSetup = useCallback(() => {
     clearPendingTimers();
     clearBracketTimers();
@@ -3132,44 +3112,21 @@ export function PhoneControllerPage({
           />
         )}
 
-        {/* PRE-MATCH POSITIONING READY / FIX SETUP / BRACKET WATCH BUTTONS */}
+        {/* PRE-MATCH POSITIONING READY / FIX SETUP BUTTONS (Phone stays pure controller — no opponent-waiting screen!) */}
         {effectiveMatchPhase === 'READY' && (
           <div className="flex flex-col gap-1">
-            {lobby?.waitingForOpponent ? (
-              <div className="flex flex-col gap-1.5 rounded-xl border border-sky-400/60 bg-sky-500/15 px-2.5 py-1.5 text-center">
-                <div>
-                  <p className="font-display text-[11px] font-extrabold uppercase tracking-wider text-sky-300">
-                    Waiting for Opponent · Standby
-                  </p>
-                  <p className="mt-0.5 font-mono text-[9px] text-slate-200">
-                    Warm up and drive on screen while waiting!
-                  </p>
-                </div>
-                {(bracketHubContext !== null || bracketItems.length > 0) && (
-                  <button
-                    type="button"
-                    onClick={handleOpenBracketFromWaiting}
-                    className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-sky-400 px-2.5 py-1.5 font-mono text-[10px] font-extrabold text-slate-950 shadow transition-colors hover:bg-sky-300 active:scale-95"
-                  >
-                    <Trophy className="h-3.5 w-3.5" />
-                    Bracket &amp; Watch Others
-                  </button>
-                )}
-              </div>
-            ) : (
-              <>
-                <div className="flex items-center justify-between font-mono text-[9px] uppercase text-sky-300">
-                  <span className="truncate">
-                    {isReady ? 'Ready! Waiting for others' : 'Fix Setup & Position, Then Ready'}
-                  </span>
-                  <span className="shrink-0 font-bold text-emerald-300">
-                    {readyCount}/{Math.max(connectedCount, 1)} Ready
-                  </span>
-                </div>
-                <div className="flex items-stretch gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
+            <div className="flex items-center justify-between font-mono text-[9px] uppercase text-sky-300">
+              <span className="truncate">
+                {isReady ? 'Ready! Waiting for others' : 'Fix Setup & Position, Then Ready'}
+              </span>
+              <span className="shrink-0 font-bold text-emerald-300">
+                {readyCount}/{Math.max(connectedCount, 1)} Ready
+              </span>
+            </div>
+            <div className="flex items-stretch gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
                       unlockAudioOnce();
                       setActiveWheel(null);
                       setFixSetupOpen(true);
@@ -3193,8 +3150,6 @@ export function PhoneControllerPage({
                     {isReady ? 'CANCEL READY' : justEnteredTurnRoom ? 'TAP WHEN READY' : 'READY'}
                   </button>
                 </div>
-              </>
-            )}
           </div>
         )}
 

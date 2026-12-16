@@ -60,8 +60,11 @@ import {
   buildRoomJoinUrl,
   buildSpectatorUrl,
   createArenaWirelessHost,
+  createManagementHubServer,
   type ArenaWirelessHost,
   type EliminatedSlotMeta,
+  type ManagementHubCommand,
+  type ManagementHubServer,
   type SpectatorBracketItem,
   type SpectatorRoomDirectoryItem,
   type SpectatorStateSnapshot,
@@ -72,10 +75,14 @@ import { MiniPitchPreview } from './MiniPitchPreview';
 import {
   buildDynamicBracket,
   loadSavedTournamentState,
+  register1v1InstantMatch,
+  registerTournamentTeamToManagement,
   resolveDestinationAfterWin,
   saveAndBroadcastTournamentState,
+  syncTeamPlayersAndRandomEnemy,
   TOURNAMENT_STORAGE_KEY,
   TOURNAMENT_SYNC_CHANNEL,
+  unregisterTournamentTeamFromManagement,
   type BracketMatch,
   type RoomRuntimeSummary,
   type SavedTournamentState,
@@ -312,26 +319,94 @@ export function TournamentHubPage() {
     initialSaved.current.targetScore,
   );
   const skipNextBroadcastRef = useRef(false);
+  const mgmtHubServerRef = useRef<ManagementHubServer | null>(null);
+  const seedRoomsRef = useRef<SeedRoomConfig[]>(seedRooms);
+  seedRoomsRef.current = seedRooms;
 
-  // Auto-save rooms, bracket, live room codes, and win condition so refreshing/Team Screens stay 100% in sync!
-  useEffect(() => {
-    if (skipNextBroadcastRef.current) {
-      skipNextBroadcastRef.current = false;
-      return;
-    }
+  const buildCurrentSavedState = useCallback((): SavedTournamentState => {
     const roomCodesByMatchId: Record<string, string> = {};
     for (const rt of roomsRef.current.values()) {
       if (rt.matchId && rt.host.roomCode) {
         roomCodesByMatchId[rt.matchId] = rt.host.roomCode;
       }
     }
-    saveAndBroadcastTournamentState({
-      seedRooms,
-      bracket,
-      targetScore: targetScoreState,
+    return {
+      seedRooms: seedRoomsRef.current,
+      bracket: bracketRef.current,
+      targetScore: targetScoreRef.current,
       roomCodesByMatchId,
+      updatedAt: Date.now(),
+    };
+  }, []);
+
+  // Auto-save rooms, bracket, live room codes, and win condition + broadcast to ALL connected PC Tournament Portals!
+  useEffect(() => {
+    const state = buildCurrentSavedState();
+    state.seedRooms = seedRooms;
+    state.bracket = bracket;
+    state.targetScore = targetScoreState;
+    mgmtHubServerRef.current?.broadcastState(state);
+    if (skipNextBroadcastRef.current) {
+      skipNextBroadcastRef.current = false;
+      return;
+    }
+    saveAndBroadcastTournamentState(state);
+  }, [seedRooms, bracket, targetScoreState, buildCurrentSavedState]);
+
+  // PeerJS Cross-Device Management Hub Server: lets ANY PC Tournament Portal create teams / 1v1 rooms
+  // and receive live Management bracket updates across browsers & devices!
+  useEffect(() => {
+    const server = createManagementHubServer({
+      getState: () => buildCurrentSavedState(),
+      onCommand: (cmd: ManagementHubCommand) => {
+        let nextState: SavedTournamentState | null = null;
+        if (cmd.kind === 'register_team') {
+          nextState = registerTournamentTeamToManagement({
+            teamName: cmd.teamName,
+            mode: cmd.mode,
+            targetScore: cmd.targetScore,
+          }).state;
+        } else if (cmd.kind === 'register_1v1') {
+          nextState = register1v1InstantMatch({
+            homeName: cmd.homeName,
+            awayName: cmd.awayName,
+            targetScore: cmd.targetScore,
+            pickRandomOpponent: cmd.pickRandomOpponent,
+          }).state;
+        } else if (cmd.kind === 'sync_players') {
+          nextState = syncTeamPlayersAndRandomEnemy({
+            teamName: cmd.teamName,
+            mode: cmd.mode,
+            targetScore: cmd.targetScore,
+            playerNames: cmd.playerNames,
+          });
+        } else if (cmd.kind === 'unregister_team') {
+          nextState = unregisterTournamentTeamFromManagement(cmd.teamName);
+        }
+
+        if (nextState) {
+          bracketRef.current = nextState.bracket;
+          seedRoomsRef.current = nextState.seedRooms;
+          metaVersionRef.current += 1;
+          setSeedRooms(nextState.seedRooms);
+          setBracket(nextState.bracket);
+          if (nextState.targetScore !== undefined) {
+            setTargetScoreState(nextState.targetScore);
+          }
+          // Broadcast updated state (and re-broadcast shortly after roomsRef creates the new room's WebRTC code!)
+          server.broadcastState(nextState);
+          window.setTimeout(() => {
+            server.broadcastState(buildCurrentSavedState());
+          }, 600);
+        }
+      },
     });
-  }, [seedRooms, bracket, targetScoreState]);
+    mgmtHubServerRef.current = server;
+    return () => {
+      server.destroy();
+      mgmtHubServerRef.current = null;
+    };
+  }, [buildCurrentSavedState]);
 
   // Listen for live team creations from the PC Tournament Portal (cross-tab BroadcastChannel + storage event)
   useEffect(() => {

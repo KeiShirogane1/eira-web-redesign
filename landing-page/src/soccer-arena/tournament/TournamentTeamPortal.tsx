@@ -24,8 +24,10 @@ import QRCode from 'qrcode';
 import type { GameMode, PlayerSlot } from '../types';
 import {
   buildRoomJoinUrl,
+  connectToManagementHub,
   createArenaWirelessHost,
   type ArenaWirelessHost,
+  type ManagementHubClient,
   type WirelessHostStatus,
 } from '../wirelessLink';
 import {
@@ -182,7 +184,9 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
   const [hostStatus, setHostStatus] = useState<WirelessHostStatus | null>(null);
+  const [mgmtLinked, setMgmtLinked] = useState<boolean>(false);
   const hostRef = useRef<ArenaWirelessHost | null>(null);
+  const mgmtClientRef = useRef<ManagementHubClient | null>(null);
 
   const destroyHost = useCallback(() => {
     if (hostRef.current) {
@@ -229,6 +233,24 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     return () => {
       window.removeEventListener('storage', onStorage);
       ch?.close();
+    };
+  }, []);
+
+  // Cross-device live sync with Management (?view=management) via PeerJS WebRTC!
+  useEffect(() => {
+    const client = connectToManagementHub({
+      onState: (raw) => {
+        const incoming = raw as SavedTournamentState;
+        if (incoming && Array.isArray(incoming.seedRooms)) {
+          setTournamentState(incoming);
+        }
+      },
+      onConnectedChange: (ok) => setMgmtLinked(ok),
+    });
+    mgmtClientRef.current = client;
+    return () => {
+      client.disconnect();
+      mgmtClientRef.current = null;
     };
   }, []);
 
@@ -375,6 +397,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 targetScore,
               });
               setTournamentState(res.state);
+              mgmtClientRef.current?.sendCommand({
+                kind: 'register_1v1',
+                homeName: p1Final,
+                awayName: p2Final,
+                targetScore,
+              });
             }
           } else if (p1Conn && !p2Conn) {
             const p1Final = rawP1 || 'PLAYER 1';
@@ -385,6 +413,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 targetScore,
               });
               setTournamentState(res.state);
+              mgmtClientRef.current?.sendCommand({
+                kind: 'register_1v1',
+                homeName: p1Final,
+                targetScore,
+              });
             }
           }
         },
@@ -407,9 +440,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
   const handleRandom1v1Opponent = () => {
     const p1 = duelP1Name.trim() || 'PLAYER 1';
+    const targetScore = ruleToTargetScore(selectedRule);
     const res = register1v1InstantMatch({
       homeName: p1,
-      targetScore: ruleToTargetScore(selectedRule),
+      targetScore,
       pickRandomOpponent: true,
     });
     duelRegisteredRef.current = { p1: res.homeTeam, p2: res.awayTeam };
@@ -418,6 +452,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     setActiveTeamName(res.homeTeam);
     setDuelRandomMatched(true);
     setTournamentState(res.state);
+    mgmtClientRef.current?.sendCommand({
+      kind: 'register_1v1',
+      homeName: p1,
+      targetScore,
+      pickRandomOpponent: true,
+    });
   };
 
   const handleSelectFormat = (mode: GameMode) => {
@@ -450,13 +490,19 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
     const targetScore: number | null = ruleToTargetScore(selectedRule);
 
-    // Automatically register into Management Bracket & broadcast live
+    // Automatically register into Management Bracket & broadcast live (local + PeerJS WebRTC!)
     const reg = registerTournamentTeamToManagement({
       teamName: cleaned,
       mode: selectedMode,
       targetScore,
     });
     setTournamentState(reg.state);
+    mgmtClientRef.current?.sendCommand({
+      kind: 'register_team',
+      teamName: cleaned,
+      mode: selectedMode,
+      targetScore,
+    });
     setActiveTeamName(cleaned);
     prevMatchIdRef.current = null;
     startLocalTeamHost(cleaned, selectedMode, reg.opponentName, reg.assignedSide);
@@ -493,6 +539,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     if (activeTeamName) {
       const updated = unregisterTournamentTeamFromManagement(activeTeamName);
       setTournamentState(updated);
+      mgmtClientRef.current?.sendCommand({
+        kind: 'unregister_team',
+        teamName: activeTeamName,
+      });
     }
     destroyHost();
     setLeaveConfirmOpen(false);
@@ -550,6 +600,13 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       playerNames: connectedNames,
     });
     setTournamentState(updated);
+    mgmtClientRef.current?.sendCommand({
+      kind: 'sync_players',
+      teamName: activeTeamName,
+      mode: selectedMode,
+      targetScore: ruleToTargetScore(selectedRule),
+      playerNames: connectedNames,
+    });
   }, [step, activeTeamName, hostStatus, mySlots, selectedMode, selectedRule]);
 
   // Build deduplicated list of registered teams + their player names (shown on Live Bracket — no enemy reveal!)
@@ -625,6 +682,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             <Monitor className="h-3 w-3" />
             PC Exclusive
           </span>
+          {mgmtLinked && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/45 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-emerald-300">
+              <Wifi className="h-3 w-3" />
+              Live Sync
+            </span>
+          )}
         </div>
 
         <button
@@ -1248,13 +1311,13 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 </div>
               </div>
 
-              {/* Live 1v1 Bracket */}
-              <div className="flex flex-1 flex-col gap-2.5 rounded-2xl border border-sky-400/35 bg-slate-900/90 p-4">
+              {/* Live 1v1 Bracket Tree (Quarterfinals -> Semifinals -> Grand Final, live-synced with Management!) */}
+              <div className="flex flex-1 flex-col gap-2.5 overflow-x-auto rounded-2xl border border-sky-400/35 bg-slate-900/90 p-4">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                   <div className="flex items-center gap-2">
                     <Trophy className="h-4 w-4 text-sky-400" />
                     <h3 className="font-display text-sm font-extrabold text-white">
-                      Live 1v1 Bracket ({ruleLabel(selectedRule)})
+                      Tournament Bracket · 1v1 ({ruleLabel(selectedRule)})
                     </h3>
                   </div>
                   <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-sky-300">
@@ -1264,35 +1327,87 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
                 {formatBracket.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-4 text-center font-mono text-[11px] text-slate-400">
-                    Scan the QR code to automatically add your 1v1 match to the bracket!
+                    Scan the QR code to automatically create your 1v1 room in Management &amp; appear
+                    in the live bracket!
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {formatBracket.map((m) => (
+                  (() => {
+                    const maxR = formatBracket.reduce((acc, m) => Math.max(acc, m.roundIndex), 0);
+                    const cols: BracketMatch[][] = [];
+                    for (let r = 0; r <= maxR; r++) {
+                      const list = formatBracket.filter((m) => m.roundIndex === r);
+                      if (list.length > 0) cols.push(list);
+                    }
+                    return (
                       <div
-                        key={m.id}
-                        className="flex flex-col gap-1 rounded-xl border border-slate-800 bg-slate-950/75 p-2.5 font-mono text-xs"
+                        className="grid flex-1 items-center gap-3"
+                        style={{
+                          gridTemplateColumns: `repeat(${Math.max(cols.length, 1)}, minmax(165px, 1fr))`,
+                        }}
                       >
-                        <div className="flex items-center justify-between text-[10px] text-slate-400">
-                          <span className="font-bold uppercase text-sky-300">{m.label}</span>
-                          <span>{m.roundTitle}</span>
-                        </div>
-                        <div className="flex items-center justify-between font-bold text-white">
-                          <span className="truncate">{m.homeTeam}</span>
-                          <span className="px-1.5 text-[10px] text-slate-400">
-                            {m.scoreHome} - {m.scoreAway}
-                          </span>
-                          <span
-                            className={`truncate ${
-                              isPlaceholderTeamName(m.awayTeam) ? 'text-amber-300' : ''
-                            }`}
-                          >
-                            {m.awayTeam}
-                          </span>
-                        </div>
+                        {cols.map((colMatches, cIdx) => (
+                          <div key={cIdx} className="flex flex-col justify-around gap-2.5">
+                            <span
+                              className={`text-center font-mono text-[10px] font-bold uppercase ${
+                                cIdx === cols.length - 1 ? 'text-amber-400' : 'text-slate-400'
+                              }`}
+                            >
+                              {colMatches[0]?.roundTitle ?? `Round ${cIdx + 1}`}
+                            </span>
+                            {colMatches.map((m) => {
+                              const isMine =
+                                activeTeamName &&
+                                (m.homeTeam.trim().toUpperCase() === activeTeamName.trim().toUpperCase() ||
+                                  m.awayTeam.trim().toUpperCase() === activeTeamName.trim().toUpperCase());
+                              return (
+                                <div
+                                  key={m.id}
+                                  className={`flex flex-col gap-1.5 rounded-2xl border p-2.5 font-mono text-xs ${
+                                    isMine
+                                      ? 'border-sky-400 bg-sky-500/10 shadow-lg shadow-sky-500/10'
+                                      : m.isBye
+                                        ? 'border-dashed border-amber-500/45 bg-amber-500/5'
+                                        : 'border-slate-800 bg-slate-950/85'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-1 text-[10px]">
+                                    <span className="font-bold uppercase text-sky-300">{m.label}</span>
+                                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
+                                      {m.isBye
+                                        ? 'BYE'
+                                        : isPlaceholderTeamName(m.awayTeam)
+                                          ? 'WAITING'
+                                          : m.status}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between rounded-lg bg-slate-900 px-2 py-1 font-bold text-white">
+                                    <span className="truncate">{m.homeTeam}</span>
+                                    <span className="text-sky-300">{m.scoreHome}</span>
+                                  </div>
+                                  {m.isBye ? (
+                                    <div className="rounded-lg border border-dashed border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[9.5px] font-bold text-amber-300">
+                                      BYE · AUTO-ADVANCES TO WAITING AREA
+                                    </div>
+                                  ) : (
+                                    <div className="flex items-center justify-between rounded-lg bg-slate-900 px-2 py-1 font-bold text-white">
+                                      <span
+                                        className={`truncate ${
+                                          isPlaceholderTeamName(m.awayTeam) ? 'text-amber-300' : ''
+                                        }`}
+                                      >
+                                        {m.awayTeam}
+                                      </span>
+                                      <span className="text-[#F05A1A]">{m.scoreAway}</span>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
+                    );
+                  })()
                 )}
 
                 <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">

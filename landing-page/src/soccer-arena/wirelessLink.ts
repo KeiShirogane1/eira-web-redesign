@@ -1431,3 +1431,232 @@ export function connectSpectatorClient(options: {
     },
   };
 }
+
+// ============================================================================
+// CROSS-DEVICE LIVE MANAGEMENT HUB SYNC (PeerJS WebRTC — zero backend needed!)
+// Connects PC Tournament Team Portals directly to ?view=management across ANY
+// browser, window, or laptop so created teams & 1v1 scans live-update Management
+// and push the live Tournament Bracket back to every PC Team Screen!
+// ============================================================================
+
+export const MGMT_HUB_PEER_ID = 'erovoutika-mgmt-hub-v1';
+
+export type ManagementHubCommand =
+  | {
+      kind: 'register_team';
+      teamName: string;
+      mode: GameMode;
+      targetScore: number | null;
+    }
+  | {
+      kind: 'register_1v1';
+      homeName: string;
+      awayName?: string;
+      targetScore: number | null;
+      pickRandomOpponent?: boolean;
+    }
+  | {
+      kind: 'sync_players';
+      teamName: string;
+      mode: GameMode;
+      targetScore: number | null;
+      playerNames: string[];
+    }
+  | {
+      kind: 'unregister_team';
+      teamName: string;
+    };
+
+export interface ManagementHubServer {
+  broadcastState(state: unknown): void;
+  destroy(): void;
+}
+
+export function createManagementHubServer(callbacks: {
+  getState: () => unknown;
+  onCommand: (cmd: ManagementHubCommand) => void;
+}): ManagementHubServer {
+  const conns = new Set<DataConnection>();
+  let destroyed = false;
+  const peer = new Peer(MGMT_HUB_PEER_ID, { debug: 0 });
+
+  peer.on('connection', (conn) => {
+    if (destroyed) {
+      conn.close();
+      return;
+    }
+    conns.add(conn);
+
+    conn.on('open', () => {
+      if (destroyed) return;
+      try {
+        conn.send({ kind: 'mgmt_state', state: callbacks.getState() });
+      } catch {
+        // ignore
+      }
+    });
+
+    conn.on('data', (raw) => {
+      if (destroyed || !raw || typeof raw !== 'object') return;
+      const pkt = raw as ManagementHubCommand;
+      if (
+        pkt.kind === 'register_team' ||
+        pkt.kind === 'register_1v1' ||
+        pkt.kind === 'sync_players' ||
+        pkt.kind === 'unregister_team'
+      ) {
+        callbacks.onCommand(pkt);
+      }
+    });
+
+    const cleanup = () => {
+      conns.delete(conn);
+    };
+    conn.on('close', cleanup);
+    conn.on('error', cleanup);
+  });
+
+  peer.on('disconnected', () => {
+    if (!destroyed) {
+      try {
+        peer.reconnect();
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  return {
+    broadcastState(state: unknown) {
+      if (destroyed) return;
+      const pkt = { kind: 'mgmt_state', state };
+      for (const c of conns) {
+        if (c.open) {
+          try {
+            c.send(pkt);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    },
+    destroy() {
+      destroyed = true;
+      for (const c of conns) {
+        try {
+          c.close();
+        } catch {
+          // ignore
+        }
+      }
+      conns.clear();
+      try {
+        peer.destroy();
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
+
+export interface ManagementHubClient {
+  sendCommand(cmd: ManagementHubCommand): void;
+  disconnect(): void;
+}
+
+export function connectToManagementHub(callbacks: {
+  onState: (state: unknown) => void;
+  onConnectedChange?: (connected: boolean) => void;
+}): ManagementHubClient {
+  let closed = false;
+  let conn: DataConnection | null = null;
+  const pendingQueue: ManagementHubCommand[] = [];
+  const peer = new Peer({ debug: 0 });
+
+  const openConnection = () => {
+    if (closed || peer.destroyed || !peer.open) return;
+    if (conn && conn.open) return;
+    try {
+      conn?.close();
+    } catch {
+      // ignore
+    }
+    const nextConn = peer.connect(MGMT_HUB_PEER_ID, { reliable: true });
+    conn = nextConn;
+
+    nextConn.on('open', () => {
+      if (closed) return;
+      callbacks.onConnectedChange?.(true);
+      while (pendingQueue.length > 0) {
+        const cmd = pendingQueue.shift();
+        if (cmd) {
+          try {
+            nextConn.send(cmd);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    });
+
+    nextConn.on('data', (raw) => {
+      if (closed || !raw || typeof raw !== 'object') return;
+      const msg = raw as { kind?: string; state?: unknown };
+      if (msg.kind === 'mgmt_state' && msg.state) {
+        callbacks.onState(msg.state);
+      }
+    });
+
+    const onDown = () => {
+      if (conn === nextConn) {
+        conn = null;
+      }
+      callbacks.onConnectedChange?.(false);
+    };
+    nextConn.on('close', onDown);
+    nextConn.on('error', onDown);
+  };
+
+  peer.on('open', () => {
+    openConnection();
+  });
+
+  peer.on('error', () => {
+    callbacks.onConnectedChange?.(false);
+  });
+
+  // Periodic retry so if Management opens AFTER the PC Team Screen, it links automatically!
+  const retryTimer = window.setInterval(() => {
+    if (closed) return;
+    if (!conn || !conn.open) {
+      openConnection();
+    }
+  }, 3500);
+
+  return {
+    sendCommand(cmd: ManagementHubCommand) {
+      if (closed) return;
+      if (conn && conn.open) {
+        try {
+          conn.send(cmd);
+          return;
+        } catch {
+          // fall through to queue
+        }
+      }
+      pendingQueue.push(cmd);
+      if (pendingQueue.length > 20) pendingQueue.shift();
+      openConnection();
+    },
+    disconnect() {
+      closed = true;
+      window.clearInterval(retryTimer);
+      try {
+        conn?.close();
+        peer.destroy();
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
