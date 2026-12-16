@@ -112,6 +112,22 @@
     font-weight: 500;
     text-wrap: balance;
   }
+
+  /* Restore pointing-hand cursor on all clickable controls (Tailwind v4 defaults <button> to cursor: default) */
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  a[href],
+  summary,
+  select:not(:disabled),
+  label[for] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [role="button"][aria-disabled="true"],
+  select:disabled {
+    cursor: not-allowed;
+  }
 }
 
 /* Hide native browser scrollbar cleanly (replaced by right-edge StoryBar) */
