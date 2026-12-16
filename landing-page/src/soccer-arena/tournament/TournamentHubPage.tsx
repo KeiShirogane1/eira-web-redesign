@@ -2712,9 +2712,9 @@ export function TournamentHubPage() {
             </div>
           ) : (
             <div
-              className="grid flex-1 items-center gap-3"
+              className="grid flex-1 items-center justify-center gap-3"
               style={{
-                gridTemplateColumns: `repeat(${Math.max(rounds.length, 1)}, minmax(168px, 1fr))`,
+                gridTemplateColumns: `repeat(${Math.max(rounds.length, 1)}, minmax(168px, ${rounds.length === 1 ? '270px' : '1fr'}))`,
               }}
             >
               {rounds.map((roundMatches, rIdx) => (
@@ -2985,27 +2985,29 @@ export function TournamentHubPage() {
                 )}
               {spotMatchState && spotMatchState.phase === 'GAME_OVER' && spotSummary && (
                 spotIsGrandFinal && spotChampionName ? (
-                  <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-gradient-to-b from-amber-950/75 via-slate-950/80 to-slate-950/90 p-4 backdrop-blur-[2px]">
-                    <div className="flex max-w-md flex-col items-center gap-2 rounded-3xl border-2 border-amber-400/80 bg-slate-950/95 px-7 py-5 text-center shadow-[0_0_50px_rgba(251,191,36,0.35)]">
-                      <div className="flex h-12 w-12 animate-bounce items-center justify-center rounded-2xl bg-amber-400/20 text-amber-300 ring-2 ring-amber-400/60">
-                        <Crown className="h-7 w-7" />
+                  <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-gradient-to-b from-amber-950/65 via-slate-950/75 to-slate-950/85 p-3 backdrop-blur-[2px]">
+                    <div className="flex w-full max-w-[300px] flex-col items-center gap-1.5 rounded-2xl border-2 border-amber-400/80 bg-slate-950/95 px-5 py-3 text-center shadow-[0_0_36px_rgba(251,191,36,0.3)]">
+                      <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-400/20 text-amber-300 ring-2 ring-amber-400/60">
+                        <Crown className="h-5 w-5" />
                       </div>
-                      <p className="font-mono text-[11px] font-extrabold uppercase tracking-[0.26em] text-amber-300">
+                      <p className="font-mono text-[10px] font-extrabold uppercase tracking-[0.22em] text-amber-300">
                         TOURNAMENT CHAMPION
                       </p>
-                      <h3 className="font-display text-2xl font-black uppercase tracking-tight text-white sm:text-4xl">
+                      <h3 className="max-w-full truncate font-display text-xl font-black uppercase tracking-tight text-white sm:text-2xl">
                         {spotChampionName}
                       </h3>
-                      <div className="mt-1 inline-flex items-center gap-3 rounded-xl border border-amber-400/30 bg-amber-500/10 px-4 py-1.5 font-mono text-sm font-extrabold text-amber-100">
-                        <span className="text-sky-300">
-                          {spotSummary.teamHome} {spotSummary.scoreHome}
+                      <div className="inline-flex items-center gap-2 rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-1 font-mono text-xs font-extrabold">
+                        <span className="max-w-[90px] truncate text-sky-300">
+                          {spotSummary.teamHome}
                         </span>
-                        <span className="text-amber-400">–</span>
-                        <span className="text-[#F05A1A]">
-                          {spotSummary.scoreAway} {spotSummary.teamAway}
+                        <span className="rounded bg-slate-900 px-1.5 py-0.5 text-amber-300">
+                          {spotSummary.scoreHome} – {spotSummary.scoreAway}
+                        </span>
+                        <span className="max-w-[90px] truncate text-[#F05A1A]">
+                          {spotSummary.teamAway}
                         </span>
                       </div>
-                      <p className="font-mono text-[10px] uppercase tracking-widest text-emerald-300">
+                      <p className="font-mono text-[9.5px] font-bold uppercase tracking-widest text-emerald-300">
                         GRAND FINAL VICTORY
                       </p>
                     </div>

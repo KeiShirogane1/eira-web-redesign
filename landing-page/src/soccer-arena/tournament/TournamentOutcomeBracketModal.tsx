@@ -74,7 +74,13 @@ export function TournamentOutcomeBracketModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-2 backdrop-blur-md sm:p-4">
       <div
-        className={`flex max-h-[96dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border-2 bg-slate-950 shadow-2xl sm:rounded-3xl ${
+        className={`flex max-h-[96dvh] w-full flex-col overflow-hidden rounded-2xl border-2 bg-slate-950 shadow-2xl sm:rounded-3xl ${
+          rounds.length <= 1
+            ? 'max-w-lg'
+            : rounds.length === 2
+              ? 'max-w-2xl'
+              : 'max-w-4xl'
+        } ${
           isChampion
             ? 'border-amber-400/85 shadow-amber-500/25'
             : isWin
@@ -161,9 +167,9 @@ export function TournamentOutcomeBracketModal({
             </div>
           ) : (
             <div
-              className="grid min-w-max items-center gap-3 sm:gap-4"
+              className="mx-auto grid min-w-max items-center justify-center gap-3 sm:gap-4"
               style={{
-                gridTemplateColumns: `repeat(${rounds.length}, minmax(168px, 1fr))`,
+                gridTemplateColumns: `repeat(${rounds.length}, minmax(180px, ${rounds.length === 1 ? '290px' : '240px'}))`,
               }}
             >
               {rounds.map((roundMatches, rIdx) => (

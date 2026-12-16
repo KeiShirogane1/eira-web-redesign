@@ -522,28 +522,28 @@ function ControllerLivePitch({
         </span>
       </div>
 
-      {/* Ball Locked [1/2/3] & Idle Reset status pill above the mini-pitch */}
-      {(deadlockCount !== null || idleCountdown !== null) && (
-        <div className="mb-1 flex shrink-0 justify-center">
-          {deadlockCount !== null ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-[#F05A1A]/75 bg-[#F05A1A]/20 px-2 py-0.5 font-mono text-[9px] font-extrabold tracking-wider text-amber-200">
-              BALL LOCKED [{deadlockCount}/3]
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-500/15 px-2 py-0.5 font-mono text-[9px] font-extrabold tracking-wider text-amber-200">
-              IDLE RESET · {idleCountdown?.toFixed(1)}s
-            </span>
-          )}
-        </div>
-      )}
-
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg bg-[#081327]">
+      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg bg-[#081327]">
         <canvas
           ref={canvasRef}
           width={480}
           height={320}
           className={canvasSizeClass}
         />
+
+        {/* Floating Ball Locked [1/2/3] & Idle Reset pill (floats over pitch, zero layout shift!) */}
+        {(deadlockCount !== null || idleCountdown !== null) && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-1.5 z-10 flex justify-center">
+            {deadlockCount !== null ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#F05A1A]/85 bg-slate-950/85 px-2.5 py-0.5 font-mono text-[9px] font-extrabold tracking-wider text-amber-200 shadow-lg backdrop-blur-sm">
+                BALL LOCKED · {deadlockCount} / 3
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/75 bg-slate-950/85 px-2.5 py-0.5 font-mono text-[9px] font-extrabold tracking-wider text-amber-200 shadow-lg backdrop-blur-sm">
+                IDLE RESET · {idleCountdown?.toFixed(1)}s
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
