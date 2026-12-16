@@ -174,9 +174,14 @@ function getDefaultControlStyle(): ControlStyle {
   return 'erovoutika';
 }
 
-function getInitialQueryParams(): { room: string; mode: GameMode } {
+function getInitialQueryParams(): {
+  room: string;
+  mode: GameMode;
+  lockedTeam: TeamSide | null;
+  qrTeamName: string;
+} {
   if (typeof window === 'undefined') {
-    return { room: '', mode: '2p-1v1' };
+    return { room: '', mode: '2p-1v1', lockedTeam: null, qrTeamName: '' };
   }
   const params = new URLSearchParams(window.location.search);
   const room = sanitizeRoomCode(params.get('room') || '');
@@ -185,7 +190,11 @@ function getInitialQueryParams(): { room: string; mode: GameMode } {
     rawMode === '3v3-cpu' || rawMode === '2v2-cpu' || rawMode === '2p-1v1' || rawMode === '1v1-cpu'
       ? rawMode
       : '2p-1v1';
-  return { room, mode };
+  const rawTeam = params.get('team');
+  const lockedTeam: TeamSide | null =
+    rawTeam === 'home' ? 'home' : rawTeam === 'away' ? 'away' : null;
+  const qrTeamName = (params.get('teamName') || '').trim().toUpperCase().slice(0, 14);
+  return { room, mode, lockedTeam, qrTeamName };
 }
 
 function getAvailableSlotsForMode(mode: GameMode): PlayerSlot[] {
@@ -580,16 +589,27 @@ export function PhoneControllerPage({
   const opponentAlreadyHereTimerRef = useRef<number | null>(null);
 
   // Player selection & customization persisted via localStorage
-  const [selectedSlot, setSelectedSlot] = useState<PlayerSlot>('p1');
+  const [selectedSlot, setSelectedSlot] = useState<PlayerSlot>(() => {
+    if (initial.current.lockedTeam === 'away') {
+      if (initial.current.mode === '3v3-cpu') return 'p4';
+      if (initial.current.mode === '2v2-cpu') return 'p3';
+      return 'p2';
+    }
+    return 'p1';
+  });
   const [playerName, setPlayerName] = useState<string>(() =>
     typeof savedPrefs.current.playerName === 'string'
       ? savedPrefs.current.playerName.slice(0, 12)
       : '',
   );
+  const lockedTeam: TeamSide | null = initial.current.lockedTeam;
+  const [editingLockedTeamName, setEditingLockedTeamName] = useState<boolean>(false);
   const [groupName, setGroupName] = useState<string>(() =>
-    typeof savedPrefs.current.teamName === 'string'
-      ? savedPrefs.current.teamName.slice(0, 14)
-      : '',
+    initial.current.qrTeamName
+      ? initial.current.qrTeamName
+      : typeof savedPrefs.current.teamName === 'string'
+        ? savedPrefs.current.teamName.slice(0, 14)
+        : '',
   );
 
   const initialDefaults = getSlotDefaultColors('p1', initial.current.mode);
@@ -1518,8 +1538,27 @@ export function PhoneControllerPage({
           const modeChanged = lastLobbyModeRef.current !== snap.mode;
           lastLobbyModeRef.current = snap.mode;
 
-          // Auto-select first open, non-TBD slot if current selection is invalid/taken/TBD
-          const avail = getAvailableSlotsForMode(snap.mode);
+          // Auto-select first open, non-TBD slot (strictly restricted to lockedTeam when scanned from Team QR!)
+          const allAvail = getAvailableSlotsForMode(snap.mode);
+          const avail = lockedTeam
+            ? allAvail.filter((s) =>
+                lockedTeam === 'home' ? isHomeSlot(s, snap.mode) : !isHomeSlot(s, snap.mode),
+              )
+            : allAvail;
+
+          // Auto-populate Team Name from lobby when locked to a team if not already set
+          if (lockedTeam) {
+            const lobbyTeamName = (
+              lockedTeam === 'home' ? snap.teamNames.home : snap.teamNames.away
+            )
+              ?.trim()
+              .toUpperCase()
+              .slice(0, 14);
+            if (lobbyTeamName && lobbyTeamName !== 'TBD') {
+              setGroupName((cur) => (cur.trim() ? cur : lobbyTeamName));
+            }
+          }
+
           setSelectedSlot((cur) => {
             const curValid =
               avail.includes(cur) && !snap.slots[cur]?.connected && !isSlotTbd(cur, snap);
@@ -2628,35 +2667,63 @@ export function PhoneControllerPage({
               />
             </div>
             <div className="flex flex-col gap-1">
-              <label className="flex items-center gap-1 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                <User className="h-3 w-3 text-emerald-400" />
-                Team Name
-              </label>
-              <input
-                type="text"
-                value={groupName}
-                onChange={(e) => setGroupName(e.target.value.slice(0, 14))}
-                placeholder={
-                  isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel
-                }
-                maxLength={14}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs font-bold uppercase text-white outline-none focus:border-emerald-400"
-              />
+              <div className="flex items-center justify-between">
+                <label className="flex items-center gap-1 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                  <User className="h-3 w-3 text-emerald-400" />
+                  {lockedTeam ? 'Your Team (Auto)' : 'Team Name'}
+                </label>
+                {lockedTeam && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingLockedTeamName((v) => !v)}
+                    className="cursor-pointer font-mono text-[9px] font-bold uppercase text-sky-400 hover:text-sky-300"
+                  >
+                    {editingLockedTeamName ? 'Done' : 'Change'}
+                  </button>
+                )}
+              </div>
+              {lockedTeam && !editingLockedTeamName ? (
+                <div className="flex items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2 font-mono text-xs font-extrabold uppercase text-emerald-200">
+                  <span className="truncate">
+                    {groupName.trim() ||
+                      (lockedTeam === 'home' ? homeTeamLabel : awayTeamLabel)}
+                  </span>
+                </div>
+              ) : (
+                <input
+                  type="text"
+                  value={groupName}
+                  onChange={(e) => setGroupName(e.target.value.slice(0, 14))}
+                  placeholder={
+                    isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel
+                  }
+                  maxLength={14}
+                  autoFocus={Boolean(lockedTeam && editingLockedTeamName)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs font-bold uppercase text-white outline-none focus:border-emerald-400"
+                />
+              )}
             </div>
           </div>
 
-          {/* 2. Choose Team & Player Slot (Dynamic Team Colors + Disabled TBD Waiting Slots) */}
+          {/* 2. Choose Team & Player Slot (Team-Locked QR hides opponent completely and shows ONLY their team!) */}
           <div className="flex flex-col gap-1.5">
             <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
-              Choose Team &amp; Player Slot (1 Device Only)
+              {lockedTeam
+                ? 'Select Your Player Slot (1 Device Only)'
+                : 'Choose Team & Player Slot (1 Device Only)'}
             </span>
 
-            <div className={`grid gap-2 ${awaySlots.length > 0 ? 'grid-cols-2' : 'grid-cols-1'}`}>
-              {/* Left / Home Team Column */}
+            <div
+              className={`grid gap-2 ${
+                !lockedTeam && awaySlots.length > 0 ? 'grid-cols-2' : 'grid-cols-1'
+              }`}
+            >
+              {/* Left / Home Team Column (hidden if QR locked to Away team) */}
+              {lockedTeam !== 'away' && (
               <div className={`flex flex-col gap-1.5 rounded-2xl border p-2 ${homeBoxClass}`}>
                 <div className="flex items-center justify-between px-1">
                   <span className={`truncate font-mono text-[10px] font-bold uppercase ${homeTitleClass}`}>
-                    {homeTeamLabel}
+                    {lockedTeam === 'home' && groupName.trim() ? groupName.trim() : homeTeamLabel}
                   </span>
                   {homeTbd && (
                     <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[8px] font-bold uppercase text-slate-400">
@@ -2709,13 +2776,14 @@ export function PhoneControllerPage({
                   );
                 })}
               </div>
+              )}
 
-              {/* Right / Away Team Column */}
-              {awaySlots.length > 0 && (
+              {/* Right / Away Team Column (hidden if QR locked to Home team) */}
+              {lockedTeam !== 'home' && awaySlots.length > 0 && (
                 <div className={`flex flex-col gap-1.5 rounded-2xl border p-2 ${awayBoxClass}`}>
                   <div className="flex items-center justify-between px-1">
                     <span className={`truncate font-mono text-[10px] font-bold uppercase ${awayTitleClass}`}>
-                      {awayTeamLabel}
+                      {lockedTeam === 'away' && groupName.trim() ? groupName.trim() : awayTeamLabel}
                     </span>
                     {awayTbd && (
                       <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[8px] font-bold uppercase text-slate-400">

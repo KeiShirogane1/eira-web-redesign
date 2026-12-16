@@ -334,13 +334,24 @@ export function sanitizeRoomCode(raw: string): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
 }
 
-export function buildRoomJoinUrl(roomCode: string, mode: GameMode): string {
+export function buildRoomJoinUrl(
+  roomCode: string,
+  mode: GameMode,
+  lockedTeam?: { side: 'home' | 'away'; teamName?: string },
+): string {
   if (typeof window === 'undefined') return '';
   const base = `${window.location.origin}${import.meta.env.BASE_URL}`;
   const url = new URL(base);
   url.searchParams.set('view', 'controller');
   url.searchParams.set('room', sanitizeRoomCode(roomCode));
   url.searchParams.set('mode', mode);
+  if (lockedTeam) {
+    url.searchParams.set('team', lockedTeam.side);
+    const cleanTeam = lockedTeam.teamName?.trim().toUpperCase().slice(0, 14);
+    if (cleanTeam && cleanTeam !== 'TBD') {
+      url.searchParams.set('teamName', cleanTeam);
+    }
+  }
   return url.toString();
 }
 

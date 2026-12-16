@@ -7,7 +7,6 @@ import {
   Clock,
   Copy,
   Crown,
-  ExternalLink,
   Gamepad2,
   Monitor,
   Plus,
@@ -17,12 +16,12 @@ import {
   Trophy,
   Users,
   Wifi,
+  X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import type { GameMode, PlayerSlot } from '../types';
 import {
   buildRoomJoinUrl,
-  buildSoccerManagementUrl,
   createArenaWirelessHost,
   type ArenaWirelessHost,
   type WirelessHostStatus,
@@ -156,6 +155,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   // Active Dedicated Team Screen state
   const [activeTeamName, setActiveTeamName] = useState<string>('');
   const [transferBanner, setTransferBanner] = useState<string | null>(null);
+  const [bracketModalOpen, setBracketModalOpen] = useState<boolean>(false);
   const prevMatchIdRef = useRef<string | null>(null);
 
   // WebRTC Host + QR state for the Team's Screen
@@ -255,16 +255,21 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const activeRoomCode = managementRoomCode || hostRef.current?.roomCode || '';
 
   // Keep QR code updated whenever the team transfers to a new room or Management publishes a room code
+  // Strictly locks scanned phones to THIS team side & auto-fills their Team Name (no opponent shown on phone!)
   useEffect(() => {
     if (step !== 'screen' || !activeRoomCode) return;
     const activeMode = progress?.currentMatch?.mode ?? selectedMode;
-    const url = buildRoomJoinUrl(activeRoomCode, activeMode);
+    const side = progress?.mySide ?? 'home';
+    const url = buildRoomJoinUrl(activeRoomCode, activeMode, {
+      side,
+      teamName: activeTeamName,
+    });
     void QRCode.toDataURL(url, {
       width: 260,
       margin: 1,
       color: { dark: '#0f172a', light: '#ffffff' },
     }).then(setQrDataUrl);
-  }, [step, activeRoomCode, progress?.currentMatch?.mode, selectedMode]);
+  }, [step, activeRoomCode, progress?.currentMatch?.mode, progress?.mySide, selectedMode, activeTeamName]);
 
   const startLocalTeamHost = useCallback(
     (teamName: string, mode: GameMode, opponentName: string, side: 'home' | 'away') => {
@@ -285,7 +290,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       });
       hostRef.current = host;
 
-      const joinUrl = buildRoomJoinUrl(host.roomCode, mode);
+      const joinUrl = buildRoomJoinUrl(host.roomCode, mode, {
+        side,
+        teamName,
+      });
       void QRCode.toDataURL(joinUrl, {
         width: 260,
         margin: 1,
@@ -342,7 +350,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const handleCopyJoinUrl = () => {
     if (!activeRoomCode) return;
     const activeMode = progress?.currentMatch?.mode ?? selectedMode;
-    const url = buildRoomJoinUrl(activeRoomCode, activeMode);
+    const side = progress?.mySide ?? 'home';
+    const url = buildRoomJoinUrl(activeRoomCode, activeMode, {
+      side,
+      teamName: activeTeamName,
+    });
     void navigator.clipboard?.writeText(url);
     setCopiedLink(true);
     window.setTimeout(() => setCopiedLink(false), 1800);
@@ -353,8 +365,6 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     const cleaned = joinCodeInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
     onJoinRoomCode(cleaned);
   };
-
-  const managementUrl = buildSoccerManagementUrl();
 
   // Filter rooms matching selected format for Step 2 Join Team list
   const matchingRooms = tournamentState.seedRooms.filter((r) => r.mode === selectedMode);
@@ -410,15 +420,14 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           </span>
         </div>
 
-        <a
-          href={managementUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/45 bg-sky-500/15 px-3 py-1.5 font-mono text-xs font-bold text-sky-300 transition-colors hover:bg-sky-500/25"
+        <button
+          type="button"
+          onClick={() => setBracketModalOpen(true)}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-sky-400/45 bg-sky-500/15 px-3 py-1.5 font-mono text-xs font-bold text-sky-300 transition-colors hover:bg-sky-500/25"
         >
-          <ExternalLink className="h-3.5 w-3.5" />
-          Management Bracket
-        </a>
+          <Trophy className="h-3.5 w-3.5" />
+          Open Bracket
+        </button>
       </header>
 
       {/* ==================================================================== */}
@@ -1126,15 +1135,14 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 </div>
 
                 <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
-                  <a
-                    href={managementUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 font-display text-xs font-extrabold text-slate-950 hover:bg-sky-400"
+                  <button
+                    type="button"
+                    onClick={() => setBracketModalOpen(true)}
+                    className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 font-display text-xs font-extrabold text-slate-950 hover:bg-sky-400"
                   >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    Open Management Bracket
-                  </a>
+                    <Trophy className="h-3.5 w-3.5" />
+                    Open Bracket
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -1154,6 +1162,119 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             </div>
           </div>
         </main>
+      )}
+
+      {/* READ-ONLY OPEN BRACKET MODAL (Players & Spectators NEVER enter Admin Management!) */}
+      {bracketModalOpen && (
+        <div
+          onClick={() => setBracketModalOpen(false)}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[90vh] w-full max-w-4xl flex-col gap-4 overflow-y-auto rounded-3xl border border-sky-400/40 bg-slate-900 p-5 text-slate-100 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Trophy className="h-5 w-5 text-sky-400" />
+                <h2 className="font-display text-lg font-extrabold text-white">
+                  {step === 'format' ? 'Live Tournament Bracket' : `Live ${formatLabel(selectedMode)} Bracket`}
+                </h2>
+                <span className="rounded-full bg-slate-800 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-slate-300">
+                  View Only
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBracketModalOpen(false)}
+                aria-label="Close Bracket"
+                className="cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {(() => {
+              const displayMatches =
+                step === 'format' ? tournamentState.bracket : formatBracket;
+              if (displayMatches.length === 0) {
+                return (
+                  <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-950/60 p-8 text-center font-mono text-xs text-slate-400">
+                    No {step === 'format' ? '' : `${formatLabel(selectedMode)} `}matches in the
+                    bracket yet.
+                  </div>
+                );
+              }
+              const maxRound = displayMatches.reduce((acc, m) => Math.max(acc, m.roundIndex), 0);
+              const rounds: BracketMatch[][] = [];
+              for (let r = 0; r <= maxRound; r++) {
+                const list = displayMatches.filter((m) => m.roundIndex === r);
+                if (list.length > 0) rounds.push(list);
+              }
+              return (
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  {rounds.map((roundList) => (
+                    <div key={roundList[0].roundIndex} className="flex flex-col gap-2.5">
+                      <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-sky-300">
+                        {roundList[0].roundTitle}
+                      </span>
+                      {roundList.map((m) => {
+                        const isCurrent = progress?.currentMatch?.id === m.id;
+                        return (
+                          <div
+                            key={m.id}
+                            className={`flex flex-col gap-1.5 rounded-2xl border p-3 font-mono text-xs ${
+                              isCurrent
+                                ? 'border-[#F05A1A] bg-[#F05A1A]/15'
+                                : m.status === 'FINISHED'
+                                  ? 'border-emerald-500/35 bg-emerald-950/20'
+                                  : 'border-slate-800 bg-slate-950/85'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between text-[10px] text-slate-400">
+                              <span className="font-bold text-white">
+                                {m.label} {isCurrent ? '· YOU' : ''}
+                              </span>
+                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-bold text-[#F05A1A]">
+                                {formatLabel(m.mode)}
+                              </span>
+                            </div>
+                            <div
+                              className={`flex items-center justify-between rounded-lg px-2 py-1 ${
+                                m.winner === 'home'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : m.winner === 'away'
+                                    ? 'bg-rose-500/15 text-rose-300 line-through'
+                                    : 'bg-slate-900 text-white'
+                              }`}
+                            >
+                              <span className="truncate font-bold">{m.homeTeam}</span>
+                              <span className="font-extrabold">{m.scoreHome}</span>
+                            </div>
+                            <div
+                              className={`flex items-center justify-between rounded-lg px-2 py-1 ${
+                                m.winner === 'away'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : m.winner === 'home'
+                                    ? 'bg-rose-500/15 text-rose-300 line-through'
+                                    : isPlaceholderTeamName(m.awayTeam)
+                                      ? 'bg-slate-900 text-amber-300'
+                                      : 'bg-slate-900 text-white'
+                              }`}
+                            >
+                              <span className="truncate font-bold">{m.awayTeam}</span>
+                              <span className="font-extrabold">{m.scoreAway}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </div>
+        </div>
       )}
     </div>
   );
