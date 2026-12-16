@@ -605,9 +605,55 @@ export function TournamentHubPage() {
           bodyColor: payload.bodyColor,
           armColor: payload.armColor,
         });
+
+        // If bracket/room team name is still a generic placeholder ("PLAYER 1"/"PLAYER 2"/"TBD"),
+        // automatically upgrade it to the player's real name/team name so Management NEVER stays stuck on "PLAYER 1"!
+        const candidateName = (
+          payload.teamName?.trim() &&
+          !/^(PLAYER\s*[12]|TBD)$/i.test(payload.teamName.trim())
+            ? payload.teamName
+            : payload.playerName
+        )
+          ?.trim()
+          .toUpperCase()
+          .slice(0, 14);
+        const currentSideName = (isHome ? rt.teamNames.home : rt.teamNames.away).trim().toUpperCase();
+        const otherSideName = (isHome ? rt.teamNames.away : rt.teamNames.home).trim().toUpperCase();
+        if (
+          candidateName &&
+          !/^(PLAYER\s*[12]|TBD)$/i.test(candidateName) &&
+          /^(PLAYER\s*[12]|TBD)$/i.test(currentSideName) &&
+          candidateName !== otherSideName
+        ) {
+          if (isHome) {
+            rt.teamNames = { ...rt.teamNames, home: candidateName };
+          } else {
+            rt.teamNames = { ...rt.teamNames, away: candidateName };
+          }
+          const nextBracket = bracketRef.current.map((m) =>
+            m.id === rt.matchId
+              ? isHome
+                ? { ...m, homeTeam: candidateName }
+                : { ...m, awayTeam: candidateName }
+              : m,
+          );
+          bracketRef.current = nextBracket;
+          seedRoomsRef.current = seedRoomsRef.current.map((sr) =>
+            sr.roomId === rt.roomId
+              ? isHome
+                ? { ...sr, homeTeam: candidateName }
+                : { ...sr, awayTeam: candidateName }
+              : sr,
+          );
+          metaVersionRef.current += 1;
+          setBracket(nextBracket);
+          setSeedRooms(seedRoomsRef.current);
+          const updated = buildCurrentSavedState();
+          mgmtHubServerRef.current?.broadcastState(updated);
+        }
       }
     },
-    [],
+    [buildCurrentSavedState],
   );
 
   // Cloudflare Edge Management Hub Server: single canonical hub connecting all PC Tournament Portals!

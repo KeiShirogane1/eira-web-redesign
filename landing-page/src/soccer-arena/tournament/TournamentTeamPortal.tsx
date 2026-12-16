@@ -692,6 +692,16 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           if (duelMatchRef.current) {
             setRobotColors(duelMatchRef.current, 'p1', prof.bodyColor, prof.armColor, cleanName);
           }
+          // If the player updated their name from default "PLAYER 1" to a real name, sync it straight to Management bracket too!
+          if (duelRegisteredRef.current.p1 !== cleanTeam && cleanTeam !== 'PLAYER 1') {
+            duelRegisteredRef.current = { p1: cleanTeam };
+            mgmtClientRef.current?.sendCommand({
+              kind: 'register_1v1',
+              homeName: cleanTeam,
+              targetScore,
+              clientId: portalClientIdRef.current,
+            });
+          }
           broadcastRobotProfileToManagement({
             teamName: cleanTeam,
             slot: 'p1',
