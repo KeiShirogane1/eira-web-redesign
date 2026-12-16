@@ -11,6 +11,7 @@ import {
   Minimize2,
   Pause,
   Play,
+  QrCode,
   RotateCcw,
   Settings,
   SlidersHorizontal,
@@ -1252,7 +1253,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     const activeSlots = getSlotsForMode(hud.mode);
     const connected = activeSlots.filter((d) => phoneHostStatus.connectedSlots[d.slot]);
     const ready = activeSlots.filter((d) => phoneHostStatus.readySlots[d.slot]);
-    const minRequired = hud.mode === '1v1-cpu' ? 1 : 2;
+    const minRequired =
+      hud.mode === '1v1-cpu' || (practiceSolo && hud.mode === '3v3-cpu') ? 1 : 2;
     if (connected.length < minRequired || ready.length !== connected.length) return;
 
     // Start immediately when every slot for the mode is connected & ready; otherwise brief 2.5s grace window
@@ -1273,7 +1275,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     }, delayMs);
 
     return () => window.clearTimeout(timer);
-  }, [hud.mode, hud.phase, phoneHostStatus, syncHudFromState, targetScoreState]);
+  }, [cpuDifficulty, hud.mode, hud.phase, phoneHostStatus, practiceSolo, syncHudFromState, targetScoreState]);
 
   useEffect(() => {
     if (phoneModalOpen) {
@@ -1286,7 +1288,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         color: { dark: '#0f172a', light: '#ffffff' },
       }).then(setRoomQrDataUrl);
     }
-  }, [phoneModalOpen, ensureWirelessHost, teamNames]);
+  }, [phoneModalOpen, ensureWirelessHost, teamNames, hud.mode]);
 
   const handleOpenPhoneHub = useCallback(() => {
     setActiveColorWheel(null);
@@ -1900,26 +1902,26 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               {effectiveW >= 520 && <span>{cameraMode === 'overhead' ? 'Overhead' : 'Chase'}</span>}
             </button>
 
-            {/* Connect Phone Controller (PC Desktop only: hidden in Solo Practice Match & on Phones) */}
-            {!isMobileDevice && !practiceSolo && (
+            {/* Connect Phone Controller via QR (PC Desktop only — available in Practice Match & Arena; NEVER rendered on Phones) */}
+            {!isMobileDevice && (
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   handleOpenPhoneHub();
                 }}
-                title="Connect Phone Controllers via QR Code (1 device per player)"
+                title="Scan QR Code to connect Phone Controller(s) to this PC"
                 className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors ${
                   phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean)
                     ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
                     : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
                 }`}
               >
-                <Smartphone className="h-3.5 w-3.5" />
+                <QrCode className="h-3.5 w-3.5" />
                 <span>
                   {phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean)
-                    ? `Controllers (${Object.values(phoneHostStatus.connectedSlots).filter(Boolean).length})`
-                    : 'Connect Controller'}
+                    ? `Phone QR (${Object.values(phoneHostStatus.connectedSlots).filter(Boolean).length})`
+                    : 'Phone QR'}
                 </span>
               </button>
             )}
@@ -2457,31 +2459,39 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                         ? `Start Game (First to ${targetScoreState})`
                         : 'Start Deathmatch (3:00)'}
                     </button>
-                    {!isMobileDevice && !practiceSolo && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleOpenPhoneHub();
-                        }}
-                        className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#F05A1A]/60 bg-[#F05A1A]/15 px-5 py-2.5 font-mono text-xs font-bold text-[#F05A1A] shadow-lg hover:bg-[#F05A1A]/25"
-                      >
-                        <Smartphone className="h-4 w-4" />
-                        Connect Controller
-                      </button>
-                    )}
                     {!isMobileDevice && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setKbControlsOpen(true);
-                        }}
-                        className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-sky-400/50 bg-sky-500/15 px-4 py-2.5 font-mono text-xs font-bold text-sky-300 shadow-lg hover:bg-sky-500/25"
-                      >
-                        <Keyboard className="h-4 w-4" />
-                        PC Controls &amp; Settings
-                      </button>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenPhoneHub();
+                          }}
+                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-4 py-2 font-mono text-xs font-bold shadow-lg transition-colors ${
+                            phoneHostStatus &&
+                            Object.values(phoneHostStatus.connectedSlots).some(Boolean)
+                              ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                              : 'border-[#F05A1A]/60 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
+                          }`}
+                        >
+                          <QrCode className="h-3.5 w-3.5" />
+                          {phoneHostStatus &&
+                          Object.values(phoneHostStatus.connectedSlots).some(Boolean)
+                            ? `Phone Connected (${Object.values(phoneHostStatus.connectedSlots).filter(Boolean).length})`
+                            : 'Connect Phone (QR)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setKbControlsOpen(true);
+                          }}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-sky-400/50 bg-sky-500/15 px-4 py-2 font-mono text-xs font-bold text-sky-300 shadow-lg hover:bg-sky-500/25"
+                        >
+                          <Keyboard className="h-3.5 w-3.5" />
+                          PC Controls &amp; Settings
+                        </button>
+                      </div>
                     )}
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-3">
@@ -2833,9 +2843,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           {phoneModalOpen && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md"
+              className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md"
             >
-              <div className="relative max-h-full w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5">
+              <div className="relative max-h-[94%] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5">
                 <div className="absolute right-3 top-3 flex items-center gap-1.5">
                   <button
                     type="button"
@@ -2862,7 +2872,19 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 <div className="flex flex-wrap items-center gap-2 pr-32">
                   <Smartphone className="h-5 w-5 text-[#F05A1A]" />
                   <h3 className="font-display text-base font-bold sm:text-lg">
-                    Scan QR to Join ({hud.mode === '3v3-cpu' ? '3v3 Arena' : hud.mode === '2p-1v1' ? '2P 1v1' : '1v1 CPU'})
+                    Scan QR to Connect Phone (
+                    {practiceSolo
+                      ? hud.mode === '3v3-cpu'
+                        ? '3v3 Solo Practice'
+                        : hud.mode === '2p-1v1'
+                          ? '1v1 Practice'
+                          : '1vCPU Practice'
+                      : hud.mode === '3v3-cpu'
+                        ? '3v3 Arena'
+                        : hud.mode === '2p-1v1'
+                          ? '2P 1v1'
+                          : '1v1 CPU'}
+                    )
                   </h3>
                   {phoneHostStatus && (
                     <span
