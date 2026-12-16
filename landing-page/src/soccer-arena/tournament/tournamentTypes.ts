@@ -325,9 +325,12 @@ export function registerTournamentTeamToManagement(opts: {
     assignedSide = 'home';
     opponentName = 'TBD';
   } else {
-    // Look for an open away slot (TBD / placeholder) in a room with matching mode
+    // Look for an open away slot (TBD / placeholder) in a room with matching mode AND win rule
     const openIdx = current.seedRooms.findIndex(
-      (r) => r.mode === opts.mode && isPlaceholderTeamName(r.awayTeam),
+      (r) =>
+        r.mode === opts.mode &&
+        (r.targetScore ?? 7) === (opts.targetScore === null ? null : opts.targetScore) &&
+        isPlaceholderTeamName(r.awayTeam),
     );
     if (openIdx >= 0) {
       nextSeeds = current.seedRooms.map((r, i) =>

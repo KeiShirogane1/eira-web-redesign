@@ -43,8 +43,17 @@ export interface TournamentTeamPortalProps {
   onJoinRoomCode: (roomCode: string) => void;
 }
 
-type PortalStep = 'format' | 'team' | 'screen';
+type PortalStep = 'format' | 'rule' | 'team' | 'screen';
 type TeamTab = 'create' | 'join';
+type TournamentRule = 'race7' | 'deathmatch';
+
+function ruleLabel(rule: TournamentRule): string {
+  return rule === 'race7' ? 'Race to 7' : 'Team Deathmatch';
+}
+
+function ruleToTargetScore(rule: TournamentRule): number | null {
+  return rule === 'race7' ? 7 : null;
+}
 
 function formatLabel(mode: GameMode): string {
   if (mode === '3v3-cpu') return '3v3';
@@ -139,16 +148,15 @@ function resolveTeamBracketProgress(
 export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamPortalProps) {
   const [step, setStep] = useState<PortalStep>('format');
   const [selectedMode, setSelectedMode] = useState<GameMode>('3v3-cpu');
+  const [selectedRule, setSelectedRule] = useState<TournamentRule>('race7');
   const [teamTab, setTeamTab] = useState<TeamTab>('create');
 
   const [tournamentState, setTournamentState] = useState<SavedTournamentState>(() =>
-    loadSavedTournamentState(5),
+    loadSavedTournamentState(7),
   );
 
-  // Create Team form state
+  // Create Team form state (rule is fixed from Step 2: Race to 7 or Team Deathmatch — no custom score input!)
   const [teamNameInput, setTeamNameInput] = useState('');
-  const [ruleType, setRuleType] = useState<'score' | 'deathmatch'>('score');
-  const [scoreInput, setScoreInput] = useState('5');
   const [formError, setFormError] = useState('');
 
   // Join by Room Code state
@@ -215,10 +223,15 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     };
   }, []);
 
-  // Filter bracket strictly to the selected match format (1v1 shows ONLY 1v1, 2v2 ONLY 2v2, 3v3 ONLY 3v3)
+  const selectedTargetScore = ruleToTargetScore(selectedRule);
+
+  // Filter bracket strictly to the selected match format & rule (1v1 shows ONLY 1v1, 2v2 ONLY 2v2, 3v3 ONLY 3v3)
   const formatBracket = useMemo(
-    () => tournamentState.bracket.filter((m) => m.mode === selectedMode),
-    [tournamentState.bracket, selectedMode],
+    () =>
+      tournamentState.bracket.filter(
+        (m) => m.mode === selectedMode && m.targetScore === selectedTargetScore,
+      ),
+    [tournamentState.bracket, selectedMode, selectedTargetScore],
   );
 
   // Resolve this team's current bracket match & auto-transfer state on the SAME screen
@@ -309,6 +322,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const handleSelectFormat = (mode: GameMode) => {
     setSelectedMode(mode);
     setFormError('');
+    setStep('rule');
+  };
+
+  const handleSelectRule = (rule: TournamentRule) => {
+    setSelectedRule(rule);
+    setFormError('');
     setStep('team');
   };
 
@@ -321,8 +340,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     }
     setFormError('');
 
-    const parsedScore = Math.max(1, Math.min(99, parseInt(scoreInput, 10) || 5));
-    const targetScore: number | null = ruleType === 'deathmatch' ? null : parsedScore;
+    const targetScore: number | null = ruleToTargetScore(selectedRule);
 
     // Automatically register into Management Bracket & broadcast live
     const reg = registerTournamentTeamToManagement({
@@ -389,8 +407,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     onJoinRoomCode(cleaned);
   };
 
-  // Filter rooms matching selected format for Step 2 Join Team list
-  const matchingRooms = tournamentState.seedRooms.filter((r) => r.mode === selectedMode);
+  // Filter rooms matching selected format & win rule for Step 3 Join/Create list
+  const matchingRooms = tournamentState.seedRooms.filter(
+    (r) => r.mode === selectedMode && (r.targetScore ?? 7) === selectedTargetScore,
+  );
 
   // Slots owned by this team on Step 3
   const mySlots: PlayerSlot[] = useMemo(() => {
@@ -413,6 +433,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             if (step === 'screen') {
               setLeaveConfirmOpen(true);
             } else if (step === 'team') {
+              setStep('rule');
+            } else if (step === 'rule') {
               setStep('format');
             } else {
               destroyHost();
@@ -422,7 +444,13 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800 hover:text-white"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          {step === 'screen' ? 'Back / Delete Team' : step === 'team' ? 'Change Format' : 'Back'}
+          {step === 'screen'
+            ? 'Back / Delete Team'
+            : step === 'team'
+              ? 'Change Rule'
+              : step === 'rule'
+                ? 'Change Format'
+                : 'Back'}
         </button>
 
         <div className="flex items-center gap-2">
@@ -433,6 +461,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           {step !== 'format' && (
             <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-sky-300">
               {formatLabel(selectedMode)}
+            </span>
+          )}
+          {(step === 'team' || step === 'screen') && (
+            <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-amber-300">
+              {ruleLabel(selectedRule)}
             </span>
           )}
           <span className="inline-flex items-center gap-1 rounded-full border border-[#F05A1A]/40 bg-[#F05A1A]/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-[#F05A1A]">
@@ -458,7 +491,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         <main className="mx-auto my-auto flex w-full max-w-4xl flex-col items-center gap-6 px-4 py-10 text-center">
           <div>
             <p className="font-mono text-xs font-bold uppercase tracking-[0.22em] text-[#F05A1A]">
-              Step 1 of 3 · Match Format
+              Step 1 of 4 · Match Format
             </p>
             <h1 className="mt-2 font-display text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
               Select Tournament Format
@@ -533,14 +566,75 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       )}
 
       {/* ==================================================================== */}
-      {/* STEP 2: CREATE TEAM OR JOIN TEAM (FOR THE SELECTED FORMAT)           */}
+      {/* STEP 2: SELECT MATCH RULE (TEAM DEATHMATCH OR RACE TO 7 ONLY!)       */}
+      {/* ==================================================================== */}
+      {step === 'rule' && (
+        <main className="mx-auto my-auto flex w-full max-w-3xl flex-col items-center gap-6 px-4 py-10 text-center">
+          <div>
+            <p className="font-mono text-xs font-bold uppercase tracking-[0.22em] text-[#F05A1A]">
+              Step 2 of 4 · {formatLabel(selectedMode)} Match Rule
+            </p>
+            <h1 className="mt-2 font-display text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+              Select Tournament Mode
+            </h1>
+            <p className="mt-2 text-sm text-slate-400">
+              Choose official <strong className="text-white">Race to 7</strong> or{' '}
+              <strong className="text-white">Team Deathmatch</strong> for your{' '}
+              <strong className="text-sky-300">{formatLabel(selectedMode)}</strong> tournament.
+            </p>
+          </div>
+
+          <div className="grid w-full grid-cols-1 gap-4 sm:grid-cols-2">
+            {/* RACE TO 7 */}
+            <button
+              type="button"
+              onClick={() => handleSelectRule('race7')}
+              className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-amber-400/55 bg-slate-900/90 p-7 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-amber-400 hover:bg-amber-500/10 active:scale-[0.98]"
+            >
+              <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400 transition-transform group-hover:scale-110">
+                <Trophy className="h-8 w-8" />
+              </div>
+              <h2 className="font-display text-3xl font-extrabold text-white">Race to 7</h2>
+              <p className="flex-1 text-xs leading-relaxed text-slate-300">
+                First team to score <strong className="text-amber-300">7 goals</strong> wins the
+                match and automatically advances to the next round.
+              </p>
+              <span className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-amber-400 px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-slate-950">
+                Select Race to 7 <ArrowRight className="h-3.5 w-3.5" />
+              </span>
+            </button>
+
+            {/* TEAM DEATHMATCH */}
+            <button
+              type="button"
+              onClick={() => handleSelectRule('deathmatch')}
+              className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-[#F05A1A]/55 bg-slate-900/90 p-7 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-[#F05A1A] hover:bg-[#F05A1A]/10 active:scale-[0.98]"
+            >
+              <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#F05A1A]/20 text-[#F05A1A] transition-transform group-hover:scale-110">
+                <Swords className="h-8 w-8" />
+              </div>
+              <h2 className="font-display text-3xl font-extrabold text-white">Team Deathmatch</h2>
+              <p className="flex-1 text-xs leading-relaxed text-slate-300">
+                Full <strong className="text-[#F05A1A]">3:00 timed battle</strong> — highest score
+                when the clock hits zero wins (Golden Goal overtime if tied).
+              </p>
+              <span className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-[#F05A1A] px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-white">
+                Select Deathmatch <ArrowRight className="h-3.5 w-3.5" />
+              </span>
+            </button>
+          </div>
+        </main>
+      )}
+
+      {/* ==================================================================== */}
+      {/* STEP 3: CREATE TEAM OR JOIN TEAM (FOR THE SELECTED FORMAT & RULE)    */}
       {/* ==================================================================== */}
       {step === 'team' && (
         <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-5 px-4 py-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-[#F05A1A]">
-                Step 2 of 3 · {formatLabel(selectedMode)} Tournament
+                Step 3 of 4 · {formatLabel(selectedMode)} · {ruleLabel(selectedRule)}
               </p>
               <h1 className="mt-0.5 font-display text-2xl font-extrabold tracking-tight text-white">
                 Create or Join Your Team Screen
@@ -625,59 +719,18 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                   )}
                 </div>
 
-                {/* Win Condition */}
-                <div className="flex flex-col gap-1.5">
-                  <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-slate-300">
-                    Win Condition
+                {/* Locked Tournament Rule Summary (no custom race-to input on Tournament!) */}
+                <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 font-mono text-xs">
+                  <span className="text-slate-400">Tournament Rule</span>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold uppercase ${
+                      selectedRule === 'race7'
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'bg-[#F05A1A]/20 text-[#F05A1A]'
+                    }`}
+                  >
+                    {formatLabel(selectedMode)} · {ruleLabel(selectedRule)}
                   </span>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setRuleType('score')}
-                      onKeyDown={(ev) => {
-                        if (ev.key === 'Enter' || ev.key === ' ') {
-                          ev.preventDefault();
-                          setRuleType('score');
-                        }
-                      }}
-                      className={`flex cursor-pointer items-center justify-center gap-2 rounded-xl border px-3 py-2.5 font-mono text-xs font-bold transition-colors ${
-                        ruleType === 'score'
-                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                          : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500'
-                      }`}
-                    >
-                      <span>First to</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={99}
-                        value={scoreInput}
-                        onFocus={() => setRuleType('score')}
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                          setRuleType('score');
-                        }}
-                        onChange={(ev) => {
-                          setRuleType('score');
-                          setScoreInput(ev.target.value);
-                        }}
-                        className="w-12 rounded-lg border border-amber-400/50 bg-slate-900 px-1.5 py-0.5 text-center font-mono text-xs font-extrabold text-white outline-none"
-                      />
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setRuleType('deathmatch')}
-                      className={`cursor-pointer rounded-xl border px-3 py-2.5 font-mono text-xs font-bold transition-colors ${
-                        ruleType === 'deathmatch'
-                          ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-[#F05A1A]'
-                          : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500'
-                      }`}
-                    >
-                      Deathmatch (3:00)
-                    </button>
-                  </div>
                 </div>
 
                 <button
