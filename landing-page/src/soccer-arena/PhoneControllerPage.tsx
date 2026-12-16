@@ -460,6 +460,13 @@ function ControllerLivePitch({
           ctx.arc(rx, rz, 13.5, 0, Math.PI * 2);
           ctx.stroke();
         }
+
+        // Crisp mini player name label below each robot so you see your & your friend's real name
+        const label = (r.playerName || r.slot.toUpperCase()).slice(0, 8);
+        ctx.font = 'bold 8px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = isMe ? '#e0f2fe' : '#fde68a';
+        ctx.fillText(label, rx, Math.min(h - 3, rz + 15));
       }
 
       for (const id of smooth.robots.keys()) {
@@ -487,9 +494,12 @@ function ControllerLivePitch({
   }, [frameRef, mySlot]);
 
   return (
-    <div className="relative overflow-hidden rounded-xl border border-sky-500/35 bg-slate-950/90 p-1">
-      <div className="mb-0.5 flex items-center justify-between gap-1 px-1 font-mono text-[8px] font-bold uppercase text-sky-300">
-        <span className="truncate">Live Arena (You = Ring)</span>
+    <div className="relative flex flex-col overflow-hidden rounded-xl border border-sky-500/40 bg-slate-950/95 p-1.5 shadow-inner">
+      <div className="mb-1 flex items-center justify-between gap-1.5 rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[8.5px] font-bold uppercase text-sky-300">
+        <span className="inline-flex items-center gap-1 truncate">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          Live Arena
+        </span>
         <span className={`shrink-0 ${overtime ? 'animate-pulse text-amber-300' : 'text-white'}`}>
           {scoreLabel}
         </span>
@@ -510,12 +520,14 @@ function ControllerLivePitch({
         </div>
       )}
 
-      <canvas
-        ref={canvasRef}
-        width={240}
-        height={160}
-        className="mx-auto aspect-[3/2] max-h-[78px] w-full max-w-[126px] object-contain sm:max-h-[96px] sm:max-w-[150px]"
-      />
+      <div className="flex items-center justify-center overflow-hidden rounded-lg bg-[#081327] py-0.5">
+        <canvas
+          ref={canvasRef}
+          width={240}
+          height={160}
+          className="mx-auto aspect-[3/2] max-h-[104px] w-full max-w-[162px] object-contain sm:max-h-[118px] sm:max-w-[184px]"
+        />
+      </div>
     </div>
   );
 }

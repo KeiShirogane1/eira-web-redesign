@@ -37,10 +37,13 @@ import { isSoundMuted, setSoundMuted } from '../soundFx';
 import type { CameraMode, DriveInput, GameMode, MatchState, PlayerSlot } from '../types';
 import {
   buildRoomJoinUrl,
+  connectSpectatorClient,
   connectToManagementHub,
   createArenaWirelessHost,
   type ArenaWirelessHost,
   type ManagementHubClient,
+  type SpectatorClient,
+  type SpectatorStateSnapshot,
   type WirelessHostStatus,
 } from '../wirelessLink';
 import {
@@ -206,6 +209,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const duelArenaWrapRef = useRef<HTMLDivElement>(null);
   const duelCanvasRef = useRef<HTMLDivElement>(null);
   const duelSceneRef = useRef<SoccerArenaSceneController | null>(null);
+  const mgmtSpecFrameRef = useRef<SpectatorStateSnapshot | null>(null);
+  const mgmtSpecClientRef = useRef<SpectatorClient | null>(null);
 
   // WebRTC Host + QR state for the Team's Screen
   const [qrDataUrl, setQrDataUrl] = useState('');
@@ -525,6 +530,34 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     [destroyHost],
   );
 
+  // Subscribe to Management's live match stream once both opponents are matched so you see your friend's REAL car, color & movement!
+  useEffect(() => {
+    mgmtSpecClientRef.current?.disconnect();
+    mgmtSpecClientRef.current = null;
+    mgmtSpecFrameRef.current = null;
+    if (
+      step !== 'duel1v1' ||
+      !duelArenaOpen ||
+      !managementRoomCode ||
+      progress?.waitingForOpponent
+    ) {
+      return;
+    }
+    const client = connectSpectatorClient({
+      roomCode: managementRoomCode,
+      onFrame: (frame) => {
+        mgmtSpecFrameRef.current = frame;
+      },
+      onStateChange: () => {},
+    });
+    mgmtSpecClientRef.current = client;
+    return () => {
+      client.disconnect();
+      mgmtSpecClientRef.current = null;
+      mgmtSpecFrameRef.current = null;
+    };
+  }, [step, duelArenaOpen, managementRoomCode, progress?.waitingForOpponent]);
+
   // Mount & run the live 3D Waiting Arena on PC as soon as 1v1 phone clicks Join & Drive!
   useEffect(() => {
     if (step !== 'duel1v1' || !duelArenaOpen || !duelCanvasRef.current) return;
@@ -544,23 +577,106 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
     let rafId = 0;
     let lastT = performance.now();
+    let lastPhoneFrameAt = 0;
     const tick = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
       lastT = now;
       const m = duelMatchRef.current;
+      const liveMgmt = mgmtSpecFrameRef.current;
+
       if (m) {
-        // Keep opponent hidden while waiting for opponent
-        if (m.robots[1]) {
-          m.robots[1].hidden = Boolean(progress?.waitingForOpponent ?? true);
+        if (liveMgmt && !progress?.waitingForOpponent) {
+          // Mirror Management's live match (both players' real positions, colors, names, ball & score!)
+          m.phase = liveMgmt.phase;
+          m.scoreHome = liveMgmt.scoreHome;
+          m.scoreAway = liveMgmt.scoreAway;
+          m.matchTimeRemaining = liveMgmt.matchTimeRemaining;
+          m.ball.x = liveMgmt.ball.x;
+          m.ball.z = liveMgmt.ball.z;
+          m.ball.vx = liveMgmt.ball.vx;
+          m.ball.vz = liveMgmt.ball.vz;
+          liveMgmt.robots.forEach((sr, idx) => {
+            const target = m.robots[idx];
+            if (!target) return;
+            target.hidden = false;
+            target.x = sr.x;
+            target.z = sr.z;
+            target.heading = sr.heading;
+            target.wheelAngleLeft = sr.wheelAngleLeft;
+            target.wheelAngleRight = sr.wheelAngleRight;
+            target.color = sr.color;
+            target.armColor = sr.armColor;
+            target.playerName = sr.playerName;
+            target.isReady = sr.isReady;
+          });
+          controller.syncState(m, dt);
+          if (now - lastPhoneFrameAt >= 50) {
+            lastPhoneFrameAt = now;
+            hostRef.current?.broadcastSpectatorFrame(liveMgmt);
+          }
+        } else {
+          // Local 1v1 warmup arena: keep opponent hidden while TBD, and ALWAYS show friend's real name (never "P2") once matched!
+          if (m.robots[1]) {
+            const isWaiting = Boolean(progress?.waitingForOpponent ?? true);
+            m.robots[1].hidden = isWaiting;
+            if (!isWaiting && progress?.opponentName && !isPlaceholderTeamName(progress.opponentName)) {
+              m.robots[1].playerName = progress.opponentName;
+            }
+          }
+          stepMatchPhysics(
+            m,
+            duelDriveRef.current,
+            null,
+            dt,
+            { p1: duelDriveRef.current },
+          );
+          controller.syncState(m, dt);
+
+          // Stream live arena frames to the connected phone so the Phone Controller's Live Arena shows your robot & ball!
+          if (now - lastPhoneFrameAt >= 50 && hostRef.current) {
+            lastPhoneFrameAt = now;
+            hostRef.current.broadcastSpectatorFrame({
+              roomCode: hostRef.current.roomCode,
+              mode: m.mode,
+              phase: m.phase,
+              scoreHome: m.scoreHome,
+              scoreAway: m.scoreAway,
+              matchTimeRemaining: m.matchTimeRemaining,
+              overtime: m.overtime,
+              targetScore: ruleToTargetScore(selectedRule),
+              teamNames: {
+                home: duelP1Team || duelP1Name || 'PLAYER 1',
+                away:
+                  progress?.opponentName && !isPlaceholderTeamName(progress.opponentName)
+                    ? progress.opponentName
+                    : 'TBD',
+              },
+              lastScorer: m.lastScorer,
+              goalBannerTimer: m.goalBannerTimer,
+              countdownTimer: m.countdownTimer,
+              startFlashTimer: m.startFlashTimer,
+              deadlockCount: m.deadlockCount,
+              idleCountdown: m.idleCountdown,
+              ball: { x: m.ball.x, z: m.ball.z, vx: m.ball.vx, vz: m.ball.vz, radius: m.ball.radius },
+              robots: m.robots
+                .filter((r) => !r.hidden)
+                .map((r) => ({
+                  id: r.id,
+                  slot: r.slot,
+                  team: r.team,
+                  color: r.color,
+                  armColor: r.armColor,
+                  playerName: r.playerName,
+                  isReady: r.isReady,
+                  x: r.x,
+                  z: r.z,
+                  heading: r.heading,
+                  wheelAngleLeft: r.wheelAngleLeft,
+                  wheelAngleRight: r.wheelAngleRight,
+                })),
+            });
+          }
         }
-        stepMatchPhysics(
-          m,
-          duelDriveRef.current,
-          null,
-          dt,
-          { p1: duelDriveRef.current },
-        );
-        controller.syncState(m, dt);
       }
       rafId = window.requestAnimationFrame(tick);
     };
@@ -571,7 +687,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       controller.dispose();
       duelSceneRef.current = null;
     };
-  }, [step, duelArenaOpen, progress?.waitingForOpponent]);
+  }, [step, duelArenaOpen, progress?.waitingForOpponent, progress?.opponentName, selectedRule, duelP1Team, duelP1Name]);
 
   // Sync camera mode & fullscreen state for PC Live 3D Arena
   useEffect(() => {
