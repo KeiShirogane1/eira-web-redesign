@@ -212,13 +212,17 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     };
   }, []);
 
+  // Filter bracket strictly to the selected match format (1v1 shows ONLY 1v1, 2v2 ONLY 2v2, 3v3 ONLY 3v3)
+  const formatBracket = useMemo(
+    () => tournamentState.bracket.filter((m) => m.mode === selectedMode),
+    [tournamentState.bracket, selectedMode],
+  );
+
   // Resolve this team's current bracket match & auto-transfer state on the SAME screen
   const progress = useMemo(
     () =>
-      activeTeamName
-        ? resolveTeamBracketProgress(tournamentState.bracket, activeTeamName)
-        : null,
-    [tournamentState.bracket, activeTeamName],
+      activeTeamName ? resolveTeamBracketProgress(formatBracket, activeTeamName) : null,
+    [formatBracket, activeTeamName],
   );
 
   // Detect automatic transfer to the next room when this team wins!
@@ -655,44 +659,50 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 </button>
               </form>
 
-              {/* Right Preview: Live Management Bracket */}
+              {/* Right Preview: Live Management Bracket (strictly filtered to selected format!) */}
               <aside className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-5 lg:col-span-5">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
                   <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-sky-300">
-                    Live Management Bracket
+                    Live {formatLabel(selectedMode)} Bracket
                   </span>
                   <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-300">
-                    {tournamentState.seedRooms.length} Room
-                    {tournamentState.seedRooms.length === 1 ? '' : 's'}
+                    {matchingRooms.length} Room{matchingRooms.length === 1 ? '' : 's'}
                   </span>
                 </div>
 
-                <div className="flex flex-col gap-2">
-                  {tournamentState.seedRooms.map((r) => (
-                    <div
-                      key={r.roomId}
-                      className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 font-mono text-xs"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
-                          R{r.roomId}
-                        </span>
-                        <span className="truncate font-bold text-white">{r.homeTeam}</span>
-                        <span className="text-[10px] text-slate-500">vs</span>
-                        <span
-                          className={`truncate font-bold ${
-                            isPlaceholderTeamName(r.awayTeam) ? 'text-amber-300' : 'text-white'
-                          }`}
-                        >
-                          {r.awayTeam}
+                {matchingRooms.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-4 text-center font-mono text-[11px] text-slate-400">
+                    No {formatLabel(selectedMode)} rooms yet — create the first team to start the{' '}
+                    {formatLabel(selectedMode)} bracket!
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {matchingRooms.map((r) => (
+                      <div
+                        key={r.roomId}
+                        className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 font-mono text-xs"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
+                            R{r.roomId}
+                          </span>
+                          <span className="truncate font-bold text-white">{r.homeTeam}</span>
+                          <span className="text-[10px] text-slate-500">vs</span>
+                          <span
+                            className={`truncate font-bold ${
+                              isPlaceholderTeamName(r.awayTeam) ? 'text-amber-300' : 'text-white'
+                            }`}
+                          >
+                            {r.awayTeam}
+                          </span>
+                        </div>
+                        <span className="shrink-0 rounded bg-[#F05A1A]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#F05A1A]">
+                          {formatLabel(r.mode)}
                         </span>
                       </div>
-                      <span className="shrink-0 rounded bg-[#F05A1A]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#F05A1A]">
-                        {formatLabel(r.mode)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
 
                 <p className="mt-auto rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 font-mono text-[10.5px] leading-relaxed text-emerald-200">
                   Creating your team automatically registers it into the{' '}
@@ -1045,23 +1055,23 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 </div>
               </div>
 
-              {/* Live Tournament Bracket (auto-synced with Management) */}
+              {/* Live Tournament Bracket (auto-synced with Management, strictly filtered to selected format) */}
               <div className="flex flex-1 flex-col gap-2.5 rounded-2xl border border-sky-400/35 bg-slate-900/90 p-4">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                   <div className="flex items-center gap-2">
                     <Trophy className="h-4 w-4 text-sky-400" />
                     <h3 className="font-display text-sm font-extrabold text-white">
-                      Live Tournament Bracket (Auto-Synced)
+                      Live {formatLabel(selectedMode)} Bracket (Auto-Synced)
                     </h3>
                   </div>
                   <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-sky-300">
-                    {tournamentState.bracket.length} Match
-                    {tournamentState.bracket.length === 1 ? '' : 'es'}
+                    {formatBracket.length} Match
+                    {formatBracket.length === 1 ? '' : 'es'}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {tournamentState.bracket.map((m) => {
+                  {formatBracket.map((m) => {
                     const isCurrent = progress.currentMatch?.id === m.id;
                     const isFinished = m.status === 'FINISHED';
                     return (
