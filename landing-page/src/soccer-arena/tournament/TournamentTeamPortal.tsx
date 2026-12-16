@@ -11,6 +11,7 @@ import {
   Monitor,
   Plus,
   QrCode,
+  Shuffle,
   Smartphone,
   Swords,
   Trash2,
@@ -30,6 +31,7 @@ import {
 import {
   isPlaceholderTeamName,
   loadSavedTournamentState,
+  register1v1InstantMatch,
   registerTournamentTeamToManagement,
   TOURNAMENT_STORAGE_KEY,
   TOURNAMENT_SYNC_CHANNEL,
@@ -43,7 +45,7 @@ export interface TournamentTeamPortalProps {
   onJoinRoomCode: (roomCode: string) => void;
 }
 
-type PortalStep = 'format' | 'rule' | 'team' | 'screen';
+type PortalStep = 'format' | 'rule' | 'team' | 'screen' | 'duel1v1';
 type TeamTab = 'create' | 'join';
 type TournamentRule = 'race7' | 'deathmatch';
 
@@ -168,6 +170,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const [bracketModalOpen, setBracketModalOpen] = useState<boolean>(false);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState<boolean>(false);
   const prevMatchIdRef = useRef<string | null>(null);
+
+  // 1v1 Instant-QR Duel matchmaking state (no Create/Join Team — scan QR immediately!)
+  const [duelP1Name, setDuelP1Name] = useState<string>('');
+  const [duelP2Name, setDuelP2Name] = useState<string>('');
+  const [duelRandomMatched, setDuelRandomMatched] = useState<boolean>(false);
+  const duelRegisteredRef = useRef<{ p1: string; p2: string }>({ p1: '', p2: '' });
 
   // WebRTC Host + QR state for the Team's Screen
   const [qrDataUrl, setQrDataUrl] = useState('');
@@ -319,6 +327,98 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     [destroyHost],
   );
 
+  const start1v1InstantQrHost = useCallback(
+    (targetScore: number | null) => {
+      destroyHost();
+      setDuelP1Name('');
+      setDuelP2Name('');
+      setDuelRandomMatched(false);
+      duelRegisteredRef.current = { p1: '', p2: '' };
+
+      const host = createArenaWirelessHost({
+        initialMode: '2p-1v1',
+        initialTeamNames: { home: 'PLAYER 1', away: 'WAITING…' },
+        initialMatchPhase: 'READY',
+        onStatus: (status) => {
+          setHostStatus(status);
+          const p1Conn = Boolean(status.connectedSlots.p1);
+          const p2Conn = Boolean(status.connectedSlots.p2);
+          const rawP1 =
+            status.profiles.p1?.playerName?.trim().toUpperCase().slice(0, 14) ||
+            (p1Conn ? 'PLAYER 1' : '');
+          const rawP2 =
+            status.profiles.p2?.playerName?.trim().toUpperCase().slice(0, 14) ||
+            (p2Conn ? 'PLAYER 2' : '');
+
+          if (p1Conn && rawP1) {
+            setDuelP1Name(rawP1);
+            setActiveTeamName(rawP1);
+          }
+          if (p2Conn && rawP2) {
+            setDuelP2Name(rawP2);
+            setDuelRandomMatched(false);
+          }
+
+          // Auto-sync into live 1v1 Management Bracket when 1 or 2 people scan this QR!
+          if (p1Conn && p2Conn) {
+            const p1Final = rawP1 || 'PLAYER 1';
+            const p2Final = rawP2 || 'PLAYER 2';
+            if (
+              duelRegisteredRef.current.p1 !== p1Final ||
+              duelRegisteredRef.current.p2 !== p2Final
+            ) {
+              duelRegisteredRef.current = { p1: p1Final, p2: p2Final };
+              const res = register1v1InstantMatch({
+                homeName: p1Final,
+                awayName: p2Final,
+                targetScore,
+              });
+              setTournamentState(res.state);
+            }
+          } else if (p1Conn && !p2Conn) {
+            const p1Final = rawP1 || 'PLAYER 1';
+            if (duelRegisteredRef.current.p1 !== p1Final && !duelRegisteredRef.current.p2) {
+              duelRegisteredRef.current = { p1: p1Final, p2: '' };
+              const res = register1v1InstantMatch({
+                homeName: p1Final,
+                targetScore,
+              });
+              setTournamentState(res.state);
+            }
+          }
+        },
+        onProfileChange: () => {},
+        onDrive: () => {},
+        onAction: () => {},
+      });
+      hostRef.current = host;
+
+      // Open 1v1 QR so 1 or 2 players can scan the SAME QR code!
+      const joinUrl = buildRoomJoinUrl(host.roomCode, '2p-1v1');
+      void QRCode.toDataURL(joinUrl, {
+        width: 260,
+        margin: 1,
+        color: { dark: '#0f172a', light: '#ffffff' },
+      }).then(setQrDataUrl);
+    },
+    [destroyHost],
+  );
+
+  const handleRandom1v1Opponent = () => {
+    const p1 = duelP1Name.trim() || 'PLAYER 1';
+    const res = register1v1InstantMatch({
+      homeName: p1,
+      targetScore: ruleToTargetScore(selectedRule),
+      pickRandomOpponent: true,
+    });
+    duelRegisteredRef.current = { p1: res.homeTeam, p2: res.awayTeam };
+    setDuelP1Name(res.homeTeam);
+    setDuelP2Name(res.awayTeam);
+    setActiveTeamName(res.homeTeam);
+    setDuelRandomMatched(true);
+    setTournamentState(res.state);
+  };
+
   const handleSelectFormat = (mode: GameMode) => {
     setSelectedMode(mode);
     setFormError('');
@@ -328,6 +428,13 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const handleSelectRule = (rule: TournamentRule) => {
     setSelectedRule(rule);
     setFormError('');
+    if (selectedMode === '2p-1v1') {
+      // 1v1: NO Create/Join Team — immediately show the 1v1 QR code!
+      prevMatchIdRef.current = null;
+      start1v1InstantQrHost(ruleToTargetScore(rule));
+      setStep('duel1v1');
+      return;
+    }
     setStep('team');
   };
 
@@ -389,9 +496,13 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     destroyHost();
     setLeaveConfirmOpen(false);
     setActiveTeamName('');
+    setDuelP1Name('');
+    setDuelP2Name('');
+    setDuelRandomMatched(false);
+    duelRegisteredRef.current = { p1: '', p2: '' };
     setTeamNameInput('');
     setTeamTab('create');
-    setStep('team');
+    setStep(selectedMode === '2p-1v1' ? 'rule' : 'team');
   };
 
   const handleJoinRoomSubmit = (e: React.FormEvent) => {
@@ -423,8 +534,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         <button
           type="button"
           onClick={() => {
-            if (step === 'screen') {
+            if (step === 'screen' || (step === 'duel1v1' && activeTeamName)) {
               setLeaveConfirmOpen(true);
+            } else if (step === 'duel1v1') {
+              destroyHost();
+              setStep('rule');
             } else if (step === 'team') {
               setStep('rule');
             } else if (step === 'rule') {
@@ -437,9 +551,9 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800 hover:text-white"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          {step === 'screen'
+          {step === 'screen' || (step === 'duel1v1' && activeTeamName)
             ? 'Back / Delete Team'
-            : step === 'team'
+            : step === 'team' || step === 'duel1v1'
               ? 'Change Rule'
               : step === 'rule'
                 ? 'Change Format'
@@ -456,7 +570,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               {formatLabel(selectedMode)}
             </span>
           )}
-          {(step === 'team' || step === 'screen') && (
+          {(step === 'team' || step === 'screen' || step === 'duel1v1') && (
             <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-amber-300">
               {ruleLabel(selectedRule)}
             </span>
@@ -918,7 +1032,248 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       )}
 
       {/* ==================================================================== */}
-      {/* STEP 3: DEDICATED TEAM SCREEN (AUTO-TRANSFER + WAITING FOR OPPONENT) */}
+      {/* 1v1 INSTANT-QR ARENA SCREEN (NO CREATE/JOIN TEAM — SCAN QR DIRECTLY!)*/}
+      {/* 2 scans on same QR = Opponents | 1 scan = Wait or Random Opponent    */}
+      {/* ==================================================================== */}
+      {step === 'duel1v1' && (
+        <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-4 px-4 py-5">
+          {/* Status Hero Banner */}
+          {duelP1Name && duelP2Name ? (
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border-2 border-emerald-400/55 bg-gradient-to-r from-sky-950/70 via-slate-900/95 to-[#2b130a]/80 px-6 py-4 shadow-2xl">
+              <div className="flex flex-col">
+                <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-emerald-300">
+                  1v1 {ruleLabel(selectedRule)} ·{' '}
+                  {duelRandomMatched ? 'RANDOM OPPONENT MATCHED!' : '2 PLAYERS SCANNED — OPPONENTS LOCKED!'}
+                </span>
+                <div className="mt-1 flex items-center gap-3 font-display text-2xl font-extrabold text-white sm:text-3xl">
+                  <span className="text-sky-300">{duelP1Name}</span>
+                  <span className="text-sm text-slate-400">VS</span>
+                  <span className="text-[#F05A1A]">{duelP2Name}</span>
+                </div>
+              </div>
+              <span className="rounded-full border border-emerald-400/50 bg-emerald-500/20 px-3.5 py-1.5 font-mono text-xs font-extrabold text-emerald-300">
+                MATCH READY
+              </span>
+            </div>
+          ) : duelP1Name ? (
+            <div className="flex flex-col items-center gap-3 rounded-3xl border-2 border-amber-400/60 bg-gradient-to-br from-amber-500/15 via-slate-900/95 to-sky-500/10 p-6 text-center shadow-2xl">
+              <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/50 bg-amber-500/20 px-3.5 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                <Clock className="h-3.5 w-3.5 animate-pulse" />
+                1 Player Connected ({duelP1Name})
+              </div>
+              <h1 className="animate-pulse font-display text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+                WAITING FOR OPPONENT
+              </h1>
+              <p className="max-w-xl font-mono text-xs leading-relaxed text-slate-300">
+                Have a <strong className="text-white">2nd player scan this same QR code</strong> to
+                become your opponent — or click below to{' '}
+                <strong className="text-amber-300">randomly match an opponent</strong> right now!
+              </p>
+              <button
+                type="button"
+                onClick={handleRandom1v1Opponent}
+                className="mt-1 inline-flex cursor-pointer items-center gap-2 rounded-full bg-amber-400 px-5 py-2.5 font-display text-sm font-extrabold text-slate-950 shadow-lg transition-transform hover:scale-[1.02] hover:bg-amber-300 active:scale-[0.98]"
+              >
+                <Shuffle className="h-4 w-4" />
+                Match Random Opponent
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-2 rounded-3xl border border-sky-400/40 bg-slate-900/90 p-5 text-center shadow-xl">
+              <span className="font-mono text-[11px] font-bold uppercase tracking-[0.22em] text-sky-400">
+                1v1 Instant Match · {ruleLabel(selectedRule)}
+              </span>
+              <h1 className="font-display text-2xl font-extrabold text-white sm:text-3xl">
+                Scan QR Code to Join 1v1
+              </h1>
+              <p className="max-w-lg font-mono text-xs text-slate-400">
+                If <strong className="text-white">2 players scan this QR</strong>, they automatically
+                face each other. If only <strong className="text-white">1 player scans</strong>, you
+                can match a random opponent!
+              </p>
+            </div>
+          )}
+
+          {/* Main Grid: Left = Instant QR Code, Right = P1 vs P2 Slots & 1v1 Bracket */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            {/* LEFT: 1 BIG QR CODE */}
+            <div className="flex flex-col items-center gap-3 rounded-2xl border border-[#F05A1A]/45 bg-slate-900/95 p-5 text-center shadow-xl lg:col-span-5">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/15 px-3 py-1 font-mono text-[10.5px] font-bold uppercase text-sky-300">
+                <QrCode className="h-3.5 w-3.5" />
+                1v1 Instant QR (Up to 2 Phones)
+              </div>
+
+              <div className="rounded-2xl bg-white p-3 shadow-xl">
+                {qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt="Scan QR to join 1v1 tournament match"
+                    className="h-52 w-52"
+                  />
+                ) : (
+                  <div className="h-52 w-52 animate-pulse rounded-xl bg-slate-200" />
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-xs">
+                <span className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-bold text-white">
+                  CODE: <span className="text-[#F05A1A]">{hostRef.current?.roomCode || '----'}</span>
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${
+                    hostStatus?.hostReady
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-amber-500/20 text-amber-300'
+                  }`}
+                >
+                  <Wifi className="h-3.5 w-3.5" />
+                  {hostStatus?.hostReady ? 'QR LIVE' : 'CONNECTING…'}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const code = hostRef.current?.roomCode;
+                  if (!code) return;
+                  void navigator.clipboard?.writeText(buildRoomJoinUrl(code, '2p-1v1'));
+                  setCopiedLink(true);
+                  window.setTimeout(() => setCopiedLink(false), 1800);
+                }}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/15 py-2 font-mono text-xs font-bold text-sky-300 hover:bg-sky-500/25"
+              >
+                {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedLink ? 'Copied 1v1 Join Link!' : 'Copy 1v1 Join Link'}
+              </button>
+            </div>
+
+            {/* RIGHT: P1 vs P2 LIVE SLOTS + 1v1 BRACKET */}
+            <div className="flex flex-col gap-4 lg:col-span-7">
+              <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-700/80 bg-slate-900/90 p-4 font-mono">
+                <div
+                  className={`flex flex-col gap-1.5 rounded-xl border p-3.5 ${
+                    duelP1Name
+                      ? 'border-emerald-400/55 bg-emerald-500/15'
+                      : 'border-slate-800 bg-slate-950/80'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-sky-300">PLAYER 1</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold ${
+                        duelP1Name
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {duelP1Name ? 'CONNECTED' : 'SCAN QR'}
+                    </span>
+                  </div>
+                  <span className="truncate font-display text-base font-extrabold text-white">
+                    {duelP1Name || 'Waiting for Scan…'}
+                  </span>
+                </div>
+
+                <div
+                  className={`flex flex-col gap-1.5 rounded-xl border p-3.5 ${
+                    duelP2Name
+                      ? 'border-[#F05A1A]/60 bg-[#F05A1A]/15'
+                      : 'border-slate-800 bg-slate-950/80'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-[#F05A1A]">OPPONENT (P2)</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold ${
+                        duelP2Name
+                          ? 'bg-[#F05A1A] text-white'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {duelRandomMatched ? 'RANDOM' : duelP2Name ? 'CONNECTED' : 'WAITING'}
+                    </span>
+                  </div>
+                  <span className="truncate font-display text-base font-extrabold text-white">
+                    {duelP2Name || '2nd Scan or Random'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Live 1v1 Bracket */}
+              <div className="flex flex-1 flex-col gap-2.5 rounded-2xl border border-sky-400/35 bg-slate-900/90 p-4">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                  <div className="flex items-center gap-2">
+                    <Trophy className="h-4 w-4 text-sky-400" />
+                    <h3 className="font-display text-sm font-extrabold text-white">
+                      Live 1v1 Bracket ({ruleLabel(selectedRule)})
+                    </h3>
+                  </div>
+                  <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-sky-300">
+                    {formatBracket.length} Match{formatBracket.length === 1 ? '' : 'es'}
+                  </span>
+                </div>
+
+                {formatBracket.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-4 text-center font-mono text-[11px] text-slate-400">
+                    Scan the QR code to automatically add your 1v1 match to the bracket!
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {formatBracket.map((m) => (
+                      <div
+                        key={m.id}
+                        className="flex flex-col gap-1 rounded-xl border border-slate-800 bg-slate-950/75 p-2.5 font-mono text-xs"
+                      >
+                        <div className="flex items-center justify-between text-[10px] text-slate-400">
+                          <span className="font-bold uppercase text-sky-300">{m.label}</span>
+                          <span>{m.roundTitle}</span>
+                        </div>
+                        <div className="flex items-center justify-between font-bold text-white">
+                          <span className="truncate">{m.homeTeam}</span>
+                          <span className="px-1.5 text-[10px] text-slate-400">
+                            {m.scoreHome} - {m.scoreAway}
+                          </span>
+                          <span
+                            className={`truncate ${
+                              isPlaceholderTeamName(m.awayTeam) ? 'text-amber-300' : ''
+                            }`}
+                          >
+                            {m.awayTeam}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setBracketModalOpen(true)}
+                    className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 font-display text-xs font-extrabold text-slate-950 hover:bg-sky-400"
+                  >
+                    <Trophy className="h-3.5 w-3.5" />
+                    Open Bracket
+                  </button>
+                  {duelP1Name && !duelP2Name && (
+                    <button
+                      type="button"
+                      onClick={handleRandom1v1Opponent}
+                      className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3.5 py-2 font-mono text-xs font-bold text-amber-300 hover:bg-amber-500/25"
+                    >
+                      <Shuffle className="h-3.5 w-3.5" />
+                      Random Opponent
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </main>
+      )}
+
+      {/* ==================================================================== */}
+      {/* STEP 4: DEDICATED TEAM SCREEN (AUTO-TRANSFER + WAITING FOR OPPONENT) */}
       {/* ==================================================================== */}
       {step === 'screen' && progress && (
         <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-5">

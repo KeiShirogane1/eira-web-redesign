@@ -424,3 +424,119 @@ export function unregisterTournamentTeamFromManagement(teamName: string): SavedT
   saveAndBroadcastTournamentState(nextState);
   return nextState;
 }
+
+const RANDOM_1V1_OPPONENTS = [
+  'EIRA-BOT α',
+  'CYBER-X',
+  'TURBO-07',
+  'NOVA-BOT',
+  'STRIKER-9',
+  'VOLT-MECH',
+  'APEX-BOT',
+];
+
+/**
+ * Registers or updates a 1v1 Instant-QR matchup in the live Management Bracket:
+ * - If 2 people scanned the same 1v1 QR (`awayName` provided), pairs them directly in the same Room (`homeName vs awayName`).
+ * - If only 1 person scanned and requests a random opponent (`pickRandomOpponent: true`), randomly pairs them
+ *   with another waiting 1v1 player in the bracket (if any exist), otherwise assigns a random Erovoutika opponent.
+ */
+export function register1v1InstantMatch(opts: {
+  homeName: string;
+  awayName?: string;
+  targetScore: number | null;
+  pickRandomOpponent?: boolean;
+}): {
+  roomId: number;
+  homeTeam: string;
+  awayTeam: string;
+  state: SavedTournamentState;
+} {
+  const cleanHome = opts.homeName.trim().toUpperCase().slice(0, 14) || 'PLAYER 1';
+  const current = loadSavedTournamentState(opts.targetScore);
+
+  const allDefault = current.seedRooms.every(
+    (r) => isPlaceholderTeamName(r.homeTeam) && isPlaceholderTeamName(r.awayTeam),
+  );
+  let nextSeeds: SeedRoomConfig[] = allDefault ? [] : [...current.seedRooms];
+
+  // Remove any previous waiting entry for cleanHome so we never duplicate
+  const existingIdx = nextSeeds.findIndex(
+    (r) =>
+      r.mode === '2p-1v1' &&
+      (r.homeTeam.trim().toUpperCase() === cleanHome ||
+        r.awayTeam.trim().toUpperCase() === cleanHome),
+  );
+
+  let resolvedAway = opts.awayName?.trim().toUpperCase().slice(0, 14) || 'TBD';
+
+  if (opts.pickRandomOpponent && isPlaceholderTeamName(resolvedAway)) {
+    // 1. Check for other waiting 1v1 human players in the bracket (same win rule)
+    const waitingCandidates = nextSeeds.filter(
+      (r, idx) =>
+        idx !== existingIdx &&
+        r.mode === '2p-1v1' &&
+        (r.targetScore ?? 7) === (opts.targetScore === null ? null : opts.targetScore) &&
+        !isPlaceholderTeamName(r.homeTeam) &&
+        isPlaceholderTeamName(r.awayTeam) &&
+        r.homeTeam.trim().toUpperCase() !== cleanHome,
+    );
+
+    if (waitingCandidates.length > 0) {
+      const picked = waitingCandidates[Math.floor(Math.random() * waitingCandidates.length)];
+      resolvedAway = picked.homeTeam;
+      // Merge into picked's room and drop cleanHome's old waiting room if any
+      nextSeeds = nextSeeds
+        .filter((_, idx) => idx !== existingIdx)
+        .map((r) =>
+          r.roomId === picked.roomId ? { ...r, homeTeam: cleanHome, awayTeam: resolvedAway } : r,
+        );
+      const freshBracket = buildDynamicBracket(nextSeeds);
+      const nextState: SavedTournamentState = {
+        seedRooms: nextSeeds,
+        bracket: freshBracket,
+        targetScore: opts.targetScore,
+        roomCodesByMatchId: current.roomCodesByMatchId,
+        lastRegisteredTeam: cleanHome,
+      };
+      saveAndBroadcastTournamentState(nextState);
+      return { roomId: picked.roomId, homeTeam: cleanHome, awayTeam: resolvedAway, state: nextState };
+    }
+
+    // 2. Otherwise pick a random challenger name from the roster
+    resolvedAway =
+      RANDOM_1V1_OPPONENTS[Math.floor(Math.random() * RANDOM_1V1_OPPONENTS.length)];
+  }
+
+  let assignedRoomId: number;
+  if (existingIdx >= 0) {
+    assignedRoomId = nextSeeds[existingIdx].roomId;
+    nextSeeds[existingIdx] = {
+      ...nextSeeds[existingIdx],
+      homeTeam: cleanHome,
+      awayTeam: resolvedAway,
+      targetScore: opts.targetScore,
+    };
+  } else {
+    assignedRoomId =
+      nextSeeds.length > 0 ? Math.max(...nextSeeds.map((r) => r.roomId)) + 1 : 1;
+    nextSeeds.push({
+      roomId: assignedRoomId,
+      mode: '2p-1v1',
+      targetScore: opts.targetScore,
+      homeTeam: cleanHome,
+      awayTeam: resolvedAway,
+    });
+  }
+
+  const freshBracket = buildDynamicBracket(nextSeeds);
+  const nextState: SavedTournamentState = {
+    seedRooms: nextSeeds,
+    bracket: freshBracket,
+    targetScore: opts.targetScore,
+    roomCodesByMatchId: current.roomCodesByMatchId,
+    lastRegisteredTeam: cleanHome,
+  };
+  saveAndBroadcastTournamentState(nextState);
+  return { roomId: assignedRoomId, homeTeam: cleanHome, awayTeam: resolvedAway, state: nextState };
+}
