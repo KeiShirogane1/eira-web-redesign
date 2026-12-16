@@ -308,6 +308,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [leaveConfirmOpen, setLeaveConfirmOpen] = useState<boolean>(false);
   const [qrModalOpen, setQrModalOpen] = useState<boolean>(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedQr, setCopiedQr] = useState<boolean>(false);
@@ -417,6 +418,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       localReadyRef.current = false;
       setQrModalOpen(false);
       setSettingsOpen(false);
+      setLeaveConfirmOpen(false);
       setCapturingAction(null);
     },
     [destroyPreQueueHost],
@@ -2076,7 +2078,13 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={handleBackToMenu}
+            onClick={() => {
+              if (hud.phase === 'GAME_OVER' || opponentDisconnected) {
+                handleBackToMenu();
+              } else {
+                setLeaveConfirmOpen(true);
+              }
+            }}
             className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -2743,6 +2751,49 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             >
               Done
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* LEAVE LIVE 1V1 MATCH CONFIRMATION MODAL */}
+      {leaveConfirmOpen && (
+        <div
+          onClick={() => setLeaveConfirmOpen(false)}
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex w-full max-w-sm flex-col gap-3.5 rounded-3xl border border-slate-700 bg-slate-900 p-5 text-center shadow-2xl"
+          >
+            <span className="font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300">
+              Leave 1v1 Match?
+            </span>
+            <h3 className="font-display text-xl font-extrabold text-white">
+              Quit Current Match?
+            </h3>
+            <p className="font-mono text-xs leading-relaxed text-slate-300">
+              You are currently in a live 1v1 match against{' '}
+              <strong className="text-white">
+                {mySide === 'home' ? hud.awayName : hud.homeName}
+              </strong>
+              . Leaving now will disconnect the match.
+            </p>
+            <div className="flex gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setLeaveConfirmOpen(false)}
+                className="flex-1 cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-display text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+              >
+                Continue Playing
+              </button>
+              <button
+                type="button"
+                onClick={handleBackToMenu}
+                className="flex-1 cursor-pointer rounded-xl border border-rose-500/50 bg-rose-500/15 py-2.5 font-mono text-xs font-extrabold text-rose-300 hover:bg-rose-500/25"
+              >
+                Leave Match
+              </button>
+            </div>
           </div>
         </div>
       )}

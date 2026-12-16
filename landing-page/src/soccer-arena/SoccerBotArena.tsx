@@ -1819,7 +1819,14 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     hud.phase === 'GOAL_CELEBRATION';
 
   return (
-    <div ref={hostRef} className="mx-auto w-full max-w-6xl">
+    <div
+      ref={hostRef}
+      className={
+        practiceSolo
+          ? 'mx-auto flex h-full min-h-0 w-full max-w-6xl flex-col'
+          : 'mx-auto w-full max-w-6xl'
+      }
+    >
       {/* Section Header (hidden in standalone Practice Match so mobile phones get maximum arena height!) */}
       {!practiceSolo && (
         <div className="mb-6 flex flex-col items-center justify-between gap-4 text-center sm:mb-8 lg:flex-row lg:items-end lg:text-left">
@@ -1926,6 +1933,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               ? 'fixed z-[75] flex flex-col bg-[#070d19] outline-none'
               : 'fixed inset-0 z-[75] flex flex-col bg-[#070d19] outline-none'
             : `relative overflow-hidden rounded-2xl border shadow-[var(--sc-e3)] outline-none transition-colors ${
+                practiceSolo ? 'flex min-h-0 flex-1 flex-col' : ''
+              } ${
                 arenaFocused ? 'ring-2 ring-[#F05A1A]/35' : ''
               }`
         }
@@ -2189,16 +2198,12 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           </div>
         </div>
 
-        {/* 3D WebGL Viewport — Generous mobile height in Practice Match so modals never clip! */}
+        {/* 3D WebGL Viewport — Flex-fills Practice screen cleanly with ZERO vertical scrollbar! */}
         <div
           className={`relative flex w-full overflow-hidden ${
-            fullscreen
+            fullscreen || practiceSolo
               ? 'flex-1 min-h-0'
-              : practiceSolo
-                ? isShortLandscape
-                  ? 'h-[calc(100dvh-96px)] min-h-[280px]'
-                  : 'h-[calc(100dvh-116px)] min-h-[460px] max-h-[600px]'
-                : 'h-[380px] sm:h-[480px] lg:h-[540px]'
+              : 'h-[380px] sm:h-[480px] lg:h-[540px]'
           }`}
         >
           {erovoutikaDockVisible && (

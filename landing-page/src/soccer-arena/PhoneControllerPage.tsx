@@ -702,6 +702,7 @@ export function PhoneControllerPage({
   const [pressedKeys, setPressedKeys] = useState<Record<string, boolean>>({});
   const pressedKeysRef = useRef<Set<string>>(new Set());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [steerSensitivity, setSteerSensitivity] = useState<number>(() => {
     const s = savedPrefs.current.steerSensitivity;
     return typeof s === 'number' && Number.isFinite(s) ? Math.max(0.6, Math.min(1.4, s)) : 1.0;
@@ -4881,7 +4882,7 @@ export function PhoneControllerPage({
                 )}
                 <button
                   type="button"
-                  onClick={handleLeaveToSetup}
+                  onClick={() => setLeaveConfirmOpen(true)}
                   className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-red-500/40 bg-red-500/10 py-2 font-mono text-[11px] font-bold text-red-300 hover:bg-red-500/20"
                 >
                   <WifiOff className="h-3.5 w-3.5" />
@@ -4898,6 +4899,49 @@ export function PhoneControllerPage({
                 className="w-full cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
               >
                 Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* LEAVE ROOM CONFIRMATION MODAL */}
+      {leaveConfirmOpen && (
+        <div
+          onClick={() => setLeaveConfirmOpen(false)}
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex w-full max-w-sm flex-col gap-3 rounded-3xl border border-slate-700 bg-slate-900 p-5 text-center text-slate-100 shadow-2xl"
+          >
+            <span className="font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300">
+              Leave Game?
+            </span>
+            <h3 className="font-display text-lg font-extrabold text-white">
+              Disconnect Controller?
+            </h3>
+            <p className="font-mono text-[11px] leading-relaxed text-slate-300">
+              Leaving will disconnect your controller from Room{' '}
+              <strong className="text-white">{connectedRoomCode || roomInput}</strong>.
+            </p>
+            <div className="flex gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setLeaveConfirmOpen(false)}
+                className="flex-1 cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-display text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+              >
+                Continue Playing
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLeaveConfirmOpen(false);
+                  handleLeaveToSetup();
+                }}
+                className="flex-1 cursor-pointer rounded-xl border border-rose-500/50 bg-rose-500/15 py-2.5 font-mono text-xs font-extrabold text-rose-300 hover:bg-rose-500/25"
+              >
+                Leave Room
               </button>
             </div>
           </div>

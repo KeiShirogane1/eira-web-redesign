@@ -2698,21 +2698,21 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               from the live bracket so it won&apos;t stay hanging. Continue?
             </p>
 
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={handleDeleteActiveTeam}
-                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-rose-500 py-2.5 font-display text-sm font-extrabold text-white shadow-lg hover:bg-rose-400"
-              >
-                <Trash2 className="h-4 w-4" />
-                Delete Team from Bracket
-              </button>
+            <div className="flex gap-2.5">
               <button
                 type="button"
                 onClick={() => setLeaveConfirmOpen(false)}
-                className="inline-flex w-full cursor-pointer items-center justify-center rounded-xl border border-slate-700 bg-slate-950 py-2.5 font-mono text-xs font-bold text-slate-300 hover:bg-slate-800"
+                className="inline-flex flex-1 cursor-pointer items-center justify-center rounded-xl bg-emerald-500 py-2.5 font-display text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
               >
-                Cancel
+                Continue Playing
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteActiveTeam}
+                className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-rose-500/50 bg-rose-500/15 py-2.5 font-mono text-xs font-extrabold text-rose-300 hover:bg-rose-500/25"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete Team
               </button>
             </div>
           </div>

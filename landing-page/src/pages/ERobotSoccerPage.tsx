@@ -50,6 +50,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   const [mgmtQrOpen, setMgmtQrOpen] = useState(false);
   const [mgmtQrDataUrl, setMgmtQrDataUrl] = useState('');
   const [copiedMgmt, setCopiedMgmt] = useState(false);
+  const [practiceLeaveConfirmOpen, setPracticeLeaveConfirmOpen] = useState(false);
 
   useEffect(() => {
     const update = () => setIsMobileDevice(detectIsMobileDevice());
@@ -75,7 +76,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   // PUBLIC WEB ENTRY (Clicking "E-Robot Soccer" in Navbar -> Choose Spectator or Player ONLY!)
   // ============================================================================
   if (access === 'public') {
-    if (publicChoice === 'queue') {
+    if (publicChoice === 'queue' && !isMobileDevice) {
       return (
         <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
           <OnlineQueuePage onBack={() => setPublicChoice('choose')} />
@@ -121,11 +122,11 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
 
     if (publicChoice === 'quick') {
       return (
-        <div className="flex min-h-[100dvh] flex-col bg-[#060d19] text-slate-100">
-          <header className="sticky top-0 z-30 flex items-center justify-between border-b border-white/10 bg-slate-950/90 px-3 py-1.5 backdrop-blur-md sm:px-4 sm:py-2.5">
+        <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#060d19] text-slate-100">
+          <header className="sticky top-0 z-30 flex shrink-0 items-center justify-between border-b border-white/10 bg-slate-950/90 px-3 py-1.5 backdrop-blur-md sm:px-4 sm:py-2">
             <button
               type="button"
-              onClick={() => setPublicChoice('choose')}
+              onClick={() => setPracticeLeaveConfirmOpen(true)}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800 sm:px-3 sm:py-1.5 sm:text-xs"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
@@ -136,11 +137,53 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
             </span>
             <div className="w-12 sm:w-16" />
           </header>
-          <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-2 py-2 sm:px-6 sm:py-4">
-            <Suspense fallback={<div className="h-[460px] w-full animate-pulse rounded-2xl bg-slate-900" />}>
+          <main className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col overflow-hidden px-2 py-1.5 sm:px-4 sm:py-2">
+            <Suspense fallback={<div className="flex-1 animate-pulse rounded-2xl bg-slate-900" />}>
               <SoccerBotArena darkMode practiceSolo />
             </Suspense>
           </main>
+
+          {/* Leave Practice Confirmation Modal */}
+          {practiceLeaveConfirmOpen && (
+            <div
+              onClick={() => setPracticeLeaveConfirmOpen(false)}
+              className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="flex w-full max-w-sm flex-col gap-3.5 rounded-3xl border border-slate-700 bg-slate-900 p-5 text-center shadow-2xl"
+              >
+                <span className="font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300">
+                  Leave Practice Match?
+                </span>
+                <h3 className="font-display text-xl font-extrabold text-white">
+                  Exit to Role Menu?
+                </h3>
+                <p className="font-mono text-xs leading-relaxed text-slate-300">
+                  Your current practice match progress will be reset if you leave now.
+                </p>
+                <div className="flex gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setPracticeLeaveConfirmOpen(false)}
+                    className="flex-1 cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-display text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                  >
+                    Continue Playing
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPracticeLeaveConfirmOpen(false);
+                      setPublicChoice('choose');
+                    }}
+                    className="flex-1 cursor-pointer rounded-xl border border-rose-500/50 bg-rose-500/15 py-2.5 font-mono text-xs font-extrabold text-rose-300 hover:bg-rose-500/25"
+                  >
+                    Leave Match
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       );
     }
@@ -182,73 +225,59 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                 </>
               ) : (
                 <>
-                  Find an online 1v1 in <strong className="text-white">Queue</strong>, join as a{' '}
-                  <strong className="text-white">Player</strong>, watch as a{' '}
-                  <strong className="text-white">Spectator</strong>, or jump into{' '}
-                  <strong className="text-white">Practice</strong>.
+                  Watch live matches as a <strong className="text-white">Spectator</strong> or jump
+                  into <strong className="text-white">Practice</strong> vs CPU &amp; 1v1!{' '}
+                  <span className="text-slate-500">(Queue &amp; Tournament are PC / Desktop exclusive)</span>
                 </>
               )}
             </p>
           </div>
 
-          <div className="grid w-full grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {/* ONLINE 1V1 MATCHMAKING QUEUE CARD */}
-            <button
-              type="button"
-              onClick={() => setPublicChoice('queue')}
-              className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-violet-400/55 bg-slate-900/90 p-5 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-violet-400 hover:bg-violet-500/10 active:scale-[0.98]"
-            >
-              <div className="flex h-15 w-15 items-center justify-center rounded-2xl bg-violet-500/20 text-violet-300 transition-transform group-hover:scale-110">
-                <Zap className="h-8 w-8" />
-              </div>
-              <h2 className="font-display text-2xl font-extrabold text-white">Queue</h2>
-              <p className="flex-1 text-xs leading-relaxed text-slate-300">
-                Enter your name &amp; match against the next online player in a live 1v1! Play with{' '}
-                <strong className="text-white">PC Keyboard</strong> or{' '}
-                <strong className="text-white">Phone Controller</strong>.
-              </p>
-              <span className="mt-2 inline-flex items-center rounded-full bg-violet-500 px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-white">
-                Find 1v1 Match
-              </span>
-            </button>
+          <div
+            className={`grid w-full grid-cols-1 gap-4 ${
+              !isMobileDevice ? 'sm:grid-cols-2 lg:grid-cols-4' : 'max-w-2xl sm:grid-cols-2'
+            }`}
+          >
+            {/* PC / DESKTOP EXCLUSIVE: ONLINE 1V1 QUEUE & TOURNAMENT */}
+            {!isMobileDevice && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setPublicChoice('queue')}
+                  className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-violet-400/55 bg-slate-900/90 p-5 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-violet-400 hover:bg-violet-500/10 active:scale-[0.98]"
+                >
+                  <div className="flex h-15 w-15 items-center justify-center rounded-2xl bg-violet-500/20 text-violet-300 transition-transform group-hover:scale-110">
+                    <Zap className="h-8 w-8" />
+                  </div>
+                  <h2 className="font-display text-2xl font-extrabold text-white">Queue</h2>
+                  <p className="flex-1 text-xs leading-relaxed text-slate-300">
+                    Enter your name &amp; match against the next online player in a live 1v1! Play with{' '}
+                    <strong className="text-white">PC Keyboard</strong> or{' '}
+                    <strong className="text-white">Phone Controller</strong>.
+                  </p>
+                  <span className="mt-2 inline-flex items-center rounded-full bg-violet-500 px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-white">
+                    Find 1v1 Match
+                  </span>
+                </button>
 
-            {/* PC-EXCLUSIVE TOURNAMENT CARD (Mobile phones keep Player controller entry) */}
-            {!isMobileDevice ? (
-              <button
-                type="button"
-                onClick={() => setPublicChoice('tournament')}
-                className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-[#F05A1A]/50 bg-slate-900/90 p-6 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-[#F05A1A] hover:bg-[#F05A1A]/10 active:scale-[0.98]"
-              >
-                <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#F05A1A]/20 text-[#F05A1A] transition-transform group-hover:scale-110">
-                  <Trophy className="h-8 w-8" />
-                </div>
-                <h2 className="font-display text-2xl font-extrabold text-white">Tournament</h2>
-                <p className="flex-1 text-xs leading-relaxed text-slate-300">
-                  Create a Team or join a Tournament Room on PC. Scan QR to connect mobile phone
-                  controls — teams automatically build the Management Bracket.
-                </p>
-                <span className="mt-2 inline-flex items-center rounded-full bg-[#F05A1A] px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-white">
-                  Enter Tournament
-                </span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setPublicChoice('player')}
-                className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-[#F05A1A]/50 bg-slate-900/90 p-6 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-[#F05A1A] hover:bg-[#F05A1A]/10 active:scale-[0.98]"
-              >
-                <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#F05A1A]/20 text-[#F05A1A] transition-transform group-hover:scale-110">
-                  <Gamepad2 className="h-8 w-8" />
-                </div>
-                <h2 className="font-display text-2xl font-extrabold text-white">Player</h2>
-                <p className="flex-1 text-xs leading-relaxed text-slate-300">
-                  Enter Room Code, pick your Team, Robot Colors &amp; Controller (Erovoutika Pad or
-                  Joystick), position your car, and tap READY.
-                </p>
-                <span className="mt-2 inline-flex items-center rounded-full bg-[#F05A1A] px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-white">
-                  Join as Player
-                </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setPublicChoice('tournament')}
+                  className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-[#F05A1A]/50 bg-slate-900/90 p-6 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-[#F05A1A] hover:bg-[#F05A1A]/10 active:scale-[0.98]"
+                >
+                  <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#F05A1A]/20 text-[#F05A1A] transition-transform group-hover:scale-110">
+                    <Trophy className="h-8 w-8" />
+                  </div>
+                  <h2 className="font-display text-2xl font-extrabold text-white">Tournament</h2>
+                  <p className="flex-1 text-xs leading-relaxed text-slate-300">
+                    Create a Team or join a Tournament Room on PC. Scan QR to connect mobile phone
+                    controls — teams automatically build the Management Bracket.
+                  </p>
+                  <span className="mt-2 inline-flex items-center rounded-full bg-[#F05A1A] px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-white">
+                    Enter Tournament
+                  </span>
+                </button>
+              </>
             )}
 
             {/* SPECTATOR CARD */}
@@ -270,7 +299,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               </span>
             </button>
 
-            {/* PRACTICE CARD (Solo: 1vCPU, 1v1, 3v3 Solo Player) */}
+            {/* PRACTICE CARD (Solo vs AI/CPU, 1v1, 2v2, 3v3) */}
             <button
               type="button"
               onClick={() => setPublicChoice('quick')}
@@ -281,16 +310,28 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               </div>
               <h2 className="font-display text-2xl font-extrabold text-white">Practice</h2>
               <p className="flex-1 text-xs leading-relaxed text-slate-300">
-                Play solo locally — <strong className="text-white">1vCPU</strong>,{' '}
+                Play <strong className="text-white">1vCPU</strong>,{' '}
                 <strong className="text-white">1v1</strong>,{' '}
                 <strong className="text-white">2v2</strong>, or{' '}
-                <strong className="text-white">3v3</strong>. No room code needed.
+                <strong className="text-white">3v3</strong> vs AI!{' '}
+                {!isMobileDevice ? 'Supports PC Keyboard & Phone QR Controllers.' : 'Touch Joystick & Erovoutika Pad ready.'}
               </p>
               <span className="mt-2 inline-flex items-center rounded-full bg-emerald-500 px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-slate-950">
                 Play Practice
               </span>
             </button>
           </div>
+
+          {isMobileDevice && (
+            <button
+              type="button"
+              onClick={() => setPublicChoice('player')}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900/90 px-4 py-2 font-mono text-[11px] font-bold text-slate-300 hover:border-[#F05A1A]/60 hover:text-white"
+            >
+              <Gamepad2 className="h-3.5 w-3.5 text-[#F05A1A]" />
+              Have a PC Room Code? Join as Phone Controller
+            </button>
+          )}
         </main>
       </div>
     );
