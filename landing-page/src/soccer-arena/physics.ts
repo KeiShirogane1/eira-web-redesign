@@ -262,6 +262,7 @@ export function startCountdownInPlace(state: MatchState): void {
     r.omega = 0;
     r.pwmLeft = 0;
     r.pwmRight = 0;
+    r.boostEnergy = 100;
   }
   respawnBallAfterGoal(state);
   state.countdownTimer = COUNTDOWN_SECONDS;
@@ -305,6 +306,7 @@ export function resetPositionsForKickoff(state: MatchState): void {
     r.omega = 0;
     r.pwmLeft = 0;
     r.pwmRight = 0;
+    r.boostEnergy = 100;
   }
 
   state.ball.x = 0;
@@ -1349,7 +1351,23 @@ export function stepMatchPhysics(
     return;
   }
 
-  // Pre-match positioning warmup: connected phone players can drive their robots into formation before READY!
+  // Helper: drain boost energy while boosting, slowly recharge while not boosting.
+  // Players can still activate boost even when the bar is not full (> 0.5%), never unlimited!
+  const applyBoostGauge = (robot: RobotState, input: DriveInput): DriveInput => {
+    const curEnergy = robot.boostEnergy ?? 100;
+    const wantsBoost = input.speedLevel >= BOOST_SPEED_LEVEL;
+    if (wantsBoost) {
+      if (curEnergy > 0.5) {
+        robot.boostEnergy = Math.max(0, curEnergy - BOOST_DRAIN_PER_SEC * dt);
+        return input;
+      }
+      return { ...input, speedLevel: DEFAULT_SPEED_LEVEL };
+    }
+    robot.boostEnergy = Math.min(100, curEnergy + BOOST_RECHARGE_PER_SEC * dt);
+    return input;
+  };
+
+  // Pre-match positioning warmup: connected phone/keyboard players can drive their robots into formation before READY!
   if (state.phase === 'READY') {
     const hasWarmupRemotes = Boolean(remoteInputs && Object.keys(remoteInputs).length > 0);
     if (!hasWarmupRemotes) {
@@ -1363,8 +1381,9 @@ export function stepMatchPhysics(
       if (robot.hidden) return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
       const remote = remoteInputs?.[robot.slot];
       if (remote) {
-        return computePlayerPwm(robot, remote);
+        return computePlayerPwm(robot, applyBoostGauge(robot, remote));
       }
+      robot.boostEnergy = Math.min(100, (robot.boostEnergy ?? 100) + BOOST_RECHARGE_PER_SEC * dt);
       return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
     });
 
@@ -1497,22 +1516,6 @@ export function stepMatchPhysics(
       }
     }
   }
-
-  // Helper: drain boost energy while boosting, slowly recharge while not boosting.
-  // Players can still activate boost even when the bar is not full (> 0.5%).
-  const applyBoostGauge = (robot: RobotState, input: DriveInput): DriveInput => {
-    const curEnergy = robot.boostEnergy ?? 100;
-    const wantsBoost = input.speedLevel >= BOOST_SPEED_LEVEL;
-    if (wantsBoost) {
-      if (curEnergy > 0.5) {
-        robot.boostEnergy = Math.max(0, curEnergy - BOOST_DRAIN_PER_SEC * dt);
-        return input;
-      }
-      return { ...input, speedLevel: DEFAULT_SPEED_LEVEL };
-    }
-    robot.boostEnergy = Math.min(100, curEnergy + BOOST_RECHARGE_PER_SEC * dt);
-    return input;
-  };
 
   // Compute wheel PWM for each active robot once per frame
   const pwms = state.robots.map((robot, idx) => {

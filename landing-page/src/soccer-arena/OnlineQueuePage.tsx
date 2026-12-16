@@ -10,6 +10,7 @@ import {
   Gamepad2,
   Keyboard,
   Loader2,
+  Lock,
   Maximize2,
   Minimize2,
   Palette,
@@ -81,6 +82,16 @@ export interface OnlineQueuePageProps {
 type QueueStage = 'setup' | 'queueing' | 'vs_intro' | 'arena';
 type SpeedPreset = 'low' | 'med' | 'high';
 type InputMode = 'keyboard' | 'phone';
+type KeybindAction = 'forward' | 'reverse' | 'steerLeft' | 'steerRight' | 'boost' | 'ready';
+
+interface KeyboardBindings {
+  forward: string;
+  reverse: string;
+  steerLeft: string;
+  steerRight: string;
+  boost: string;
+  ready: string;
+}
 
 const QUEUE_PREFS_KEY = 'eira_queue_player_prefs_v1';
 const QUEUE_TARGET_SCORE = 7;
@@ -90,6 +101,49 @@ const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
   med: 7,
   high: 9,
 };
+
+const LEFT_SIDE_DEFAULT_BINDS: KeyboardBindings = {
+  forward: 'KeyD',
+  reverse: 'KeyA',
+  steerLeft: 'KeyW',
+  steerRight: 'KeyS',
+  boost: 'Space',
+  ready: 'KeyR',
+};
+
+const RIGHT_SIDE_DEFAULT_BINDS: KeyboardBindings = {
+  forward: 'KeyA',
+  reverse: 'KeyD',
+  steerLeft: 'KeyS',
+  steerRight: 'KeyW',
+  boost: 'Space',
+  ready: 'KeyR',
+};
+
+const KEYBIND_LABELS: { action: KeybindAction; label: string }[] = [
+  { action: 'forward', label: 'Forward' },
+  { action: 'reverse', label: 'Reverse' },
+  { action: 'steerLeft', label: 'Steer Left' },
+  { action: 'steerRight', label: 'Steer Right' },
+  { action: 'boost', label: 'Boost' },
+  { action: 'ready', label: 'Ready' },
+];
+
+function formatKeyCode(code: string): string {
+  if (!code) return '—';
+  if (code.startsWith('Key')) return code.slice(3).toUpperCase();
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code === 'Space') return 'SPACE';
+  if (code === 'ShiftLeft' || code === 'ShiftRight') return 'SHIFT';
+  if (code === 'ArrowUp') return '↑';
+  if (code === 'ArrowDown') return '↓';
+  if (code === 'ArrowLeft') return '←';
+  if (code === 'ArrowRight') return '→';
+  if (code === 'ControlLeft' || code === 'ControlRight') return 'CTRL';
+  if (code === 'AltLeft' || code === 'AltRight') return 'ALT';
+  if (code === 'Enter') return 'ENTER';
+  return code.toUpperCase().slice(0, 6);
+}
 
 interface QueueHudSnapshot {
   phase: MatchPhase;
@@ -117,11 +171,23 @@ function loadQueuePrefs(): {
   hasCustomColor: boolean;
   controlMode: ControlMode;
   invertSteer: boolean;
+  customKeybinds: KeyboardBindings | null;
 } {
   try {
     const raw = window.localStorage.getItem(QUEUE_PREFS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const kb = parsed.customKeybinds as Partial<KeyboardBindings> | null | undefined;
+      const validKb =
+        kb &&
+        typeof kb.forward === 'string' &&
+        typeof kb.reverse === 'string' &&
+        typeof kb.steerLeft === 'string' &&
+        typeof kb.steerRight === 'string' &&
+        typeof kb.boost === 'string' &&
+        typeof kb.ready === 'string'
+          ? (kb as KeyboardBindings)
+          : null;
       return {
         name: typeof parsed.name === 'string' ? parsed.name.slice(0, 12) : '',
         bodyColor: typeof parsed.bodyColor === 'string' ? resolveRobotHex(parsed.bodyColor) : '#F05A1A',
@@ -129,6 +195,7 @@ function loadQueuePrefs(): {
         hasCustomColor: Boolean(parsed.hasCustomColor),
         controlMode: parsed.controlMode === 'arcade' ? 'arcade' : 'car',
         invertSteer: Boolean(parsed.invertSteer),
+        customKeybinds: validKb,
       };
     }
   } catch {
@@ -141,6 +208,7 @@ function loadQueuePrefs(): {
     hasCustomColor: false,
     controlMode: 'car',
     invertSteer: false,
+    customKeybinds: null,
   };
 }
 
@@ -151,6 +219,7 @@ function saveQueuePrefs(prefs: {
   hasCustomColor: boolean;
   controlMode: ControlMode;
   invertSteer: boolean;
+  customKeybinds: KeyboardBindings | null;
 }) {
   try {
     window.localStorage.setItem(QUEUE_PREFS_KEY, JSON.stringify(prefs));
@@ -184,6 +253,29 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   const [hasCustomColor, setHasCustomColor] = useState<boolean>(initPrefs.current.hasCustomColor);
   const [activeWheel, setActiveWheel] = useState<'body' | 'arm' | null>(null);
 
+  // Pre-queue input choice: PC Keyboard vs Phone Controller!
+  const [inputMode, setInputMode] = useState<InputMode>('keyboard');
+  const inputModeRef = useRef<InputMode>('keyboard');
+  inputModeRef.current = inputMode;
+
+  // Keyboard-exclusive customizable keybindings (null = Side-Aware Auto: D forward on Left, A forward on Right!)
+  const [customKeybinds, setCustomKeybinds] = useState<KeyboardBindings | null>(
+    initPrefs.current.customKeybinds,
+  );
+  const customKeybindsRef = useRef<KeyboardBindings | null>(customKeybinds);
+  customKeybindsRef.current = customKeybinds;
+  const [capturingAction, setCapturingAction] = useState<KeybindAction | null>(null);
+  const [setupKeybindsOpen, setSetupKeybindsOpen] = useState<boolean>(false);
+
+  // Pre-queue Phone Controller pairing host (when Phone Controller is selected BEFORE queueing)
+  const preQueueHostRef = useRef<ArenaWirelessHost | null>(null);
+  const [preQueueRoomCode, setPreQueueRoomCode] = useState<string>('');
+  const [preQueueQrUrl, setPreQueueQrUrl] = useState<string>('');
+  const [preQueuePhoneConnected, setPreQueuePhoneConnected] = useState<boolean>(false);
+  const preQueuePhoneConnectedRef = useRef<boolean>(false);
+  preQueuePhoneConnectedRef.current = preQueuePhoneConnected;
+  const [copiedPreQr, setCopiedPreQr] = useState<boolean>(false);
+
   // Queueing state
   const [queueSeconds, setQueueSeconds] = useState<number>(0);
   const [queueOnline, setQueueOnline] = useState<boolean>(false);
@@ -198,9 +290,6 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   const [opponentDisconnected, setOpponentDisconnected] = useState<boolean>(false);
 
   // Arena controls & settings
-  const [inputMode, setInputMode] = useState<InputMode>('keyboard');
-  const inputModeRef = useRef<InputMode>('keyboard');
-  inputModeRef.current = inputMode;
   const [controlMode, setControlMode] = useState<ControlMode>(initPrefs.current.controlMode);
   const controlModeRef = useRef<ControlMode>(controlMode);
   controlModeRef.current = controlMode;
@@ -263,7 +352,6 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   const guestSeenOpponentRef = useRef<boolean>(false);
   const hostSeenGuestRef = useRef<boolean>(false);
   const keysPressedRef = useRef<Set<string>>(new Set());
-  const touchDriveRef = useRef<{ throttle: number; turn: number }>({ throttle: 0, turn: 0 });
   const stepHostPhysicsRef = useRef<((now: number, render3D: boolean) => void) | null>(null);
   const lastBgStepAtRef = useRef<number>(0);
 
@@ -276,7 +364,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   const armHexRef = useRef(armHex);
   armHexRef.current = armHex;
 
-  // Persist user preferences
+  // Persist user preferences (including keyboard-exclusive keybinds!)
   useEffect(() => {
     saveQueuePrefs({
       name: playerName,
@@ -285,60 +373,207 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       hasCustomColor,
       controlMode,
       invertSteer,
+      customKeybinds,
     });
-  }, [playerName, bodyHex, armHex, hasCustomColor, controlMode, invertSteer]);
+  }, [playerName, bodyHex, armHex, hasCustomColor, controlMode, invertSteer, customKeybinds]);
 
-  const cleanupNetwork = useCallback(() => {
-    queueClientRef.current?.cancel();
-    queueClientRef.current = null;
-    hostRef.current?.destroy();
-    hostRef.current = null;
-    hostStatusRef.current = null;
-    guestCtrlRef.current?.disconnect();
-    guestCtrlRef.current = null;
-    guestSpecRef.current?.disconnect();
-    guestSpecRef.current = null;
-    guestLobbyRef.current = null;
-    guestFrameRef.current = null;
-    hostMatchRef.current = null;
-    hostRemoteDrivesRef.current = {};
-    hostSeenGuestRef.current = false;
-    guestSeenOpponentRef.current = false;
-    setOpponentDisconnected(false);
-    setLocalReady(false);
-    localReadyRef.current = false;
-    setQrModalOpen(false);
-    setSettingsOpen(false);
+  // Compute active keyboard bindings for current side (Left Side = D Forward; Right Side = A Forward!)
+  const getActiveBindings = useCallback((side: 'home' | 'away'): KeyboardBindings => {
+    if (customKeybindsRef.current) return customKeybindsRef.current;
+    return side === 'away' ? RIGHT_SIDE_DEFAULT_BINDS : LEFT_SIDE_DEFAULT_BINDS;
   }, []);
+
+  const destroyPreQueueHost = useCallback(() => {
+    preQueueHostRef.current?.destroy();
+    preQueueHostRef.current = null;
+    setPreQueueRoomCode('');
+    setPreQueueQrUrl('');
+    setPreQueuePhoneConnected(false);
+    preQueuePhoneConnectedRef.current = false;
+  }, []);
+
+  const cleanupNetwork = useCallback(
+    (preservePreQueue = false) => {
+      queueClientRef.current?.cancel();
+      queueClientRef.current = null;
+      hostRef.current?.destroy();
+      hostRef.current = null;
+      hostStatusRef.current = null;
+      guestCtrlRef.current?.disconnect();
+      guestCtrlRef.current = null;
+      guestSpecRef.current?.disconnect();
+      guestSpecRef.current = null;
+      guestLobbyRef.current = null;
+      guestFrameRef.current = null;
+      hostMatchRef.current = null;
+      hostRemoteDrivesRef.current = {};
+      hostSeenGuestRef.current = false;
+      guestSeenOpponentRef.current = false;
+      if (!preservePreQueue) {
+        destroyPreQueueHost();
+      }
+      setOpponentDisconnected(false);
+      setLocalReady(false);
+      localReadyRef.current = false;
+      setQrModalOpen(false);
+      setSettingsOpen(false);
+      setCapturingAction(null);
+    },
+    [destroyPreQueueHost],
+  );
 
   useEffect(() => {
     return () => {
-      cleanupNetwork();
+      cleanupNetwork(false);
     };
   }, [cleanupNetwork]);
 
-  // Helper: read current keyboard / touch input as DriveInput
+  // ============================================================================
+  // KEYBIND CAPTURE LISTENER (Exclusive to PC Keyboard!)
+  // ============================================================================
+  useEffect(() => {
+    if (!capturingAction) return;
+    const onCapture = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === 'Escape') {
+        setCapturingAction(null);
+        return;
+      }
+      const side = matchInfoRef.current?.side ?? 'home';
+      const base: KeyboardBindings = customKeybindsRef.current
+        ? { ...customKeybindsRef.current }
+        : { ...(side === 'away' ? RIGHT_SIDE_DEFAULT_BINDS : LEFT_SIDE_DEFAULT_BINDS) };
+      base[capturingAction] = e.code;
+      setCustomKeybinds(base);
+      customKeybindsRef.current = base;
+      setCapturingAction(null);
+    };
+    window.addEventListener('keydown', onCapture, true);
+    return () => window.removeEventListener('keydown', onCapture, true);
+  }, [capturingAction]);
+
+  // ============================================================================
+  // PRE-QUEUE PHONE CONTROLLER PAIRING HOST (When "Phone Controller" selected in Setup)
+  // ============================================================================
+  useEffect(() => {
+    if (stage !== 'setup' || inputMode !== 'phone') {
+      if (stage === 'setup') {
+        destroyPreQueueHost();
+      }
+      return;
+    }
+    if (preQueueHostRef.current) return;
+
+    const cleanName = playerNameRef.current.trim().toUpperCase().slice(0, 12) || 'PLAYER';
+    const host = createArenaWirelessHost({
+      initialMode: '2p-1v1',
+      initialTeamNames: { home: cleanName, away: 'QUEUE' },
+      initialMatchPhase: 'READY',
+      onStatus: (status) => {
+        const linked = Boolean(status.connectedSlots.p1);
+        setPreQueuePhoneConnected(linked);
+        preQueuePhoneConnectedRef.current = linked;
+        const prof = status.profiles.p1;
+        if (linked && prof) {
+          const pName = prof.playerName.trim().toUpperCase().slice(0, 12);
+          if (pName && !/^PLAYER\s*1$/i.test(pName) && !playerNameRef.current.trim()) {
+            setPlayerName(pName);
+          }
+          if (prof.bodyColor) {
+            setBodyColor(prof.bodyColor);
+            setHasCustomColor(true);
+          }
+          if (prof.armColor) {
+            setArmColor(prof.armColor);
+            setHasCustomColor(true);
+          }
+        }
+      },
+      onProfileChange: (prof) => {
+        if (prof.slot !== 'p1') return;
+        const pName = prof.playerName.trim().toUpperCase().slice(0, 12);
+        if (pName && !/^PLAYER\s*1$/i.test(pName)) {
+          setPlayerName(pName);
+        }
+        if (prof.bodyColor) {
+          setBodyColor(prof.bodyColor);
+          setHasCustomColor(true);
+        }
+        if (prof.armColor) {
+          setArmColor(prof.armColor);
+          setHasCustomColor(true);
+        }
+      },
+      onDrive: () => {},
+      onAction: () => {},
+    });
+
+    preQueueHostRef.current = host;
+    setPreQueueRoomCode(host.roomCode);
+    host.updateLobbyMeta('2p-1v1', { home: cleanName, away: 'QUEUE' }, 'READY', {
+      waitingForOpponent: true,
+      roomLabel: '1v1 Queue Standby',
+      allowPlayerPause: false,
+      tournamentStarted: false,
+    });
+
+    const url = buildRoomJoinUrl(host.roomCode, '2p-1v1', {
+      side: 'home',
+      teamName: cleanName,
+    });
+    void QRCode.toDataURL(url, {
+      width: 220,
+      margin: 1,
+      color: { dark: '#0f172a', light: '#ffffff' },
+    }).then(setPreQueueQrUrl);
+  }, [stage, inputMode, destroyPreQueueHost]);
+
+  // Helper: read current keyboard input as DriveInput (Side-Aware defaults + Custom Keybindings + Finite Boost!)
   const readLocalDriveInput = useCallback((): { drive: DriveInput; active: boolean } => {
     const keys = keysPressedRef.current;
-    const up = keys.has('KeyW') || keys.has('ArrowUp');
-    const down = keys.has('KeyS') || keys.has('ArrowDown');
-    const left = keys.has('KeyA') || keys.has('ArrowLeft');
-    const right = keys.has('KeyD') || keys.has('ArrowRight');
-
-    let throttle = (up ? 1 : 0) - (down ? 1 : 0);
-    let turn = (left ? 1 : 0) - (right ? 1 : 0);
-
-    if (throttle === 0 && turn === 0) {
-      throttle = touchDriveRef.current.throttle;
-      turn = touchDriveRef.current.turn;
-    }
-
+    const side = matchInfoRef.current?.side ?? 'home';
     const mode = controlModeRef.current;
-    if (mode === 'car' && invertSteerRef.current) {
-      turn = -turn;
+    const binds = getActiveBindings(side);
+    const hasCustom = customKeybindsRef.current !== null;
+
+    let throttle = 0;
+    let turn = 0;
+
+    if (mode === 'arcade') {
+      // 360° Arcade: screen-relative directions (D moves right for Left side, A moves left for Right side!)
+      const up = keys.has('KeyW') || keys.has('ArrowUp');
+      const down = keys.has('KeyS') || keys.has('ArrowDown');
+      const left = keys.has('KeyA') || keys.has('ArrowLeft');
+      const right = keys.has('KeyD') || keys.has('ArrowRight');
+      throttle = (up ? 1 : 0) - (down ? 1 : 0);
+      turn = (left ? 1 : 0) - (right ? 1 : 0);
+    } else {
+      // Car Steering:
+      // Left side default: D / ArrowRight = Forward, A / ArrowLeft = Reverse, W / ArrowUp = Steer Left, S / ArrowDown = Steer Right
+      // Right side default: A / ArrowLeft = Forward, D / ArrowRight = Reverse, S / ArrowDown = Steer Left, W / ArrowUp = Steer Right
+      const fwd =
+        keys.has(binds.forward) ||
+        (!hasCustom && (side === 'home' ? keys.has('ArrowRight') : keys.has('ArrowLeft')));
+      const rev =
+        keys.has(binds.reverse) ||
+        (!hasCustom && (side === 'home' ? keys.has('ArrowLeft') : keys.has('ArrowRight')));
+      const sLeft =
+        keys.has(binds.steerLeft) ||
+        (!hasCustom && (side === 'home' ? keys.has('ArrowUp') : keys.has('ArrowDown')));
+      const sRight =
+        keys.has(binds.steerRight) ||
+        (!hasCustom && (side === 'home' ? keys.has('ArrowDown') : keys.has('ArrowUp')));
+
+      throttle = (fwd ? 1 : 0) - (rev ? 1 : 0);
+      turn = (sLeft ? 1 : 0) - (sRight ? 1 : 0);
+      if (invertSteerRef.current) {
+        turn = -turn;
+      }
     }
 
     const active = Math.abs(throttle) > 0.01 || Math.abs(turn) > 0.01;
+    // Strict finite boost: ONLY boost when boostEnergy > 0.5% (NEVER unlimited!)
     const canBoost = boostHeldRef.current && boostEnergyRef.current > 0.5 && active;
     const speedLevel = canBoost
       ? BOOST_SPEED_LEVEL
@@ -353,7 +588,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       },
       active,
     };
-  }, []);
+  }, [getActiveBindings]);
 
   // Build snapshot from Host's MatchState
   const buildHostSnapshot = useCallback((m: MatchState, roomCode: string): SpectatorStateSnapshot => {
@@ -404,7 +639,8 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     (nextName: string, nextBody: string, nextArm: string) => {
       const mInfo = matchInfoRef.current;
       if (!mInfo) return;
-      const cleanName = nextName.trim().toUpperCase().slice(0, 12) || (mInfo.side === 'home' ? 'PLAYER 1' : 'PLAYER 2');
+      const cleanName =
+        nextName.trim().toUpperCase().slice(0, 12) || (mInfo.side === 'home' ? 'PLAYER 1' : 'PLAYER 2');
       const resolvedBody = resolveRobotHex(nextBody);
       const resolvedArm = resolveRobotHex(nextArm);
 
@@ -440,21 +676,26 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
   // Start Queueing!
   const startQueue = useCallback(
-    (overrideName?: string) => {
+    (overrideName?: string, forceKeepPreQueue = true) => {
       const clean = (overrideName ?? playerNameRef.current).trim().toUpperCase().slice(0, 12);
       if (!clean) {
         setNameError('Please enter your player name first.');
         return;
       }
+      if (inputModeRef.current === 'phone' && forceKeepPreQueue && !preQueuePhoneConnectedRef.current && stage === 'setup') {
+        setNameError('Connect your phone controller via QR first to queue in Phone mode.');
+        return;
+      }
       unlockAudio();
-      cleanupNetwork();
+      const usingPreQueuePhone =
+        inputModeRef.current === 'phone' && forceKeepPreQueue && Boolean(preQueueHostRef.current);
+      cleanupNetwork(usingPreQueuePhone);
       setNameError('');
       setPlayerName(clean);
       setQueueSeconds(0);
       setQueueOnline(false);
       setQueueStatusText('Connecting to matchmaking…');
       setMatchInfo(null);
-      setInputMode('keyboard');
       setStage('queueing');
 
       const qClient = connectMatchmakingQueue({
@@ -479,7 +720,6 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         },
         onMatchFound: (pkt) => {
           queueClientRef.current = null;
-          // Apply default Away blue if guest hadn't picked custom colors so both cars contrast crisply
           if (pkt.side === 'away' && !hasCustomColor) {
             setBodyColor('#38BDF8');
             setArmColor('#38BDF8');
@@ -502,16 +742,35 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           }));
           setStage('vs_intro');
           playOpponentArrived();
+
+          // If player queued with a paired Phone Controller, silently auto-transfer their phone into the live match room!
+          const preHost = preQueueHostRef.current;
+          if (preHost && preQueuePhoneConnectedRef.current) {
+            const targetSlot: PlayerSlot = pkt.side === 'away' ? 'p2' : 'p1';
+            const delayMs = pkt.role === 'host' ? 280 : 720;
+            window.setTimeout(() => {
+              preHost.transferSlot('p1', pkt.roomCode, targetSlot, '2p-1v1', '', {
+                silentDirectSwitch: true,
+              });
+              window.setTimeout(() => {
+                if (preQueueHostRef.current === preHost) {
+                  destroyPreQueueHost();
+                }
+              }, 950);
+            }, delayMs);
+          } else {
+            destroyPreQueueHost();
+          }
         },
       });
       queueClientRef.current = qClient;
     },
-    [cleanupNetwork, hasCustomColor],
+    [cleanupNetwork, destroyPreQueueHost, hasCustomColor, stage],
   );
 
   const handleSetupSubmit = (e: FormEvent) => {
     e.preventDefault();
-    startQueue(playerName);
+    startQueue(playerName, true);
   };
 
   // Queue elapsed timer (ticks every 1s while queueing)
@@ -540,7 +799,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     };
   }, [stage, matchInfo]);
 
-  // Generate Phone Controller QR URL whenever matchInfo is active (locked strictly to THIS player's side!)
+  // Generate in-game Phone Controller QR URL whenever matchInfo is active (for mid-game connect/reconnect!)
   useEffect(() => {
     if (!matchInfo) {
       setQrDataUrl('');
@@ -594,6 +853,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           waitingForOpponent: false,
           roomLabel: '1v1 Queue Match',
           allowPlayerPause: false,
+          tournamentStarted: true,
         });
       }
     };
@@ -609,7 +869,6 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           hostSeenGuestRef.current = true;
           setOpponentDisconnected(false);
         } else if (hostSeenGuestRef.current && hostMatchRef.current?.phase !== 'GAME_OVER') {
-          // Give guest a small grace window when switching between PC Keyboard <-> Phone Controller QR!
           window.setTimeout(() => {
             if (
               hostStatusRef.current &&
@@ -672,8 +931,8 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       waitingForOpponent: false,
       roomLabel: '1v1 Queue Match',
       allowPlayerPause: false,
+      tournamentStarted: true,
     });
-    // Push initial snapshot so Guest sees both cars immediately upon joining
     host.broadcastSpectatorFrame(buildHostSnapshot(m, host.roomCode));
   }, [matchInfo, stage, buildHostSnapshot]);
 
@@ -695,6 +954,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         waitingForOpponent: false,
         roomLabel: '1v1 Queue Match',
         allowPlayerPause: false,
+        tournamentStarted: true,
       });
     }
   }, [localReady, matchInfo]);
@@ -742,8 +1002,10 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             if (st === 'lobby') {
               ctrl.joinSlot({
                 slot: 'p2',
-                playerName: playerNameRef.current.trim().toUpperCase().slice(0, 12) || matchInfo.awayName,
-                teamName: playerNameRef.current.trim().toUpperCase().slice(0, 12) || matchInfo.awayName,
+                playerName:
+                  playerNameRef.current.trim().toUpperCase().slice(0, 12) || matchInfo.awayName,
+                teamName:
+                  playerNameRef.current.trim().toUpperCase().slice(0, 12) || matchInfo.awayName,
                 bodyColor: bodyHexRef.current,
                 armColor: armHexRef.current,
               });
@@ -764,7 +1026,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         });
         guestCtrlRef.current = ctrl;
       } else {
-        // Phone QR mode: release PC's p2 claim so Guest's Phone claims p2 directly, while PC spectates live 3D!
+        // Phone Controller mode: PC spectates live 3D while Guest's Phone holds p2 directly!
         const spec = connectSpectatorClient({
           roomCode: matchInfo.roomCode,
           onLobbyUpdate: handleIncomingLobby,
@@ -785,7 +1047,6 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       }
     };
 
-    // Tiny 180ms head-start so Host opens GameRoomDO first
     const initTimer = window.setTimeout(connectGuest, 180);
 
     return () => {
@@ -800,14 +1061,14 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   }, [matchInfo, stage, inputMode]);
 
   // ============================================================================
-  // KEYBOARD CONTROLS + BOOST ENERGY BAR + GUEST 30Hz DRIVE STREAM
+  // KEYBOARD CONTROLS + FINITE BOOST ENERGY BAR + GUEST 30Hz DRIVE STREAM
   // ============================================================================
   const toggleReady = useCallback(() => {
     const mInfo = matchInfoRef.current;
     if (!mInfo) return;
     unlockAudio();
     if (mInfo.role === 'host') {
-      if (hostStatusRef.current?.connectedSlots.p1) return; // Phone controls READY when linked
+      if (hostStatusRef.current?.connectedSlots.p1) return;
       setLocalReady((prev) => {
         const next = !prev;
         localReadyRef.current = next;
@@ -826,27 +1087,35 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   }, []);
 
   useEffect(() => {
-    if (stage !== 'arena') {
+    if (stage !== 'arena' || capturingAction) {
       keysPressedRef.current.clear();
       boostHeldRef.current = false;
       setBoostHeld(false);
       return;
     }
 
+    const isBoostCode = (code: string) => {
+      const binds = getActiveBindings(matchInfoRef.current?.side ?? 'home');
+      if (customKeybindsRef.current) return code === binds.boost;
+      return code === binds.boost || code === 'ShiftLeft' || code === 'ShiftRight' || code === 'Space';
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
 
+      const binds = getActiveBindings(matchInfoRef.current?.side ?? 'home');
       if (
         e.code === 'ArrowUp' ||
         e.code === 'ArrowDown' ||
         e.code === 'ArrowLeft' ||
         e.code === 'ArrowRight' ||
-        e.code === 'Space'
+        e.code === 'Space' ||
+        e.code === binds.boost
       ) {
         e.preventDefault();
       }
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'Space') {
+      if (isBoostCode(e.code)) {
         boostHeldRef.current = true;
         setBoostHeld(true);
         return;
@@ -866,7 +1135,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         speedPresetRef.current = 'high';
         return;
       }
-      if (e.code === 'KeyR' && !e.repeat && hud.phase === 'READY') {
+      if (e.code === binds.ready && !e.repeat && hud.phase === 'READY') {
         toggleReady();
         return;
       }
@@ -874,7 +1143,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'Space') {
+      if (isBoostCode(e.code)) {
         boostHeldRef.current = false;
         setBoostHeld(false);
         return;
@@ -896,12 +1165,12 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [stage, hud.phase, toggleReady]);
+  }, [stage, hud.phase, capturingAction, getActiveBindings, toggleReady]);
 
-  // Boost Energy bar drain / recharge
+  // Strict Finite Boost Energy Bar: drains during BOTH READY and PLAYING (NOT unlimited!), resets to 100% on COUNTDOWN!
   useEffect(() => {
     if (stage !== 'arena') return;
-    if (hud.phase === 'READY' || hud.phase === 'COUNTDOWN') {
+    if (hud.phase === 'COUNTDOWN') {
       boostEnergyRef.current = 100;
       setBoostEnergy(100);
       return;
@@ -911,6 +1180,15 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       const now = performance.now();
       const dt = Math.min(0.1, (now - lastT) / 1000);
       lastT = now;
+
+      // For Host, stay locked to authoritative physics boostEnergy when in host mode
+      if (matchInfoRef.current?.role === 'host' && hostMatchRef.current?.robots[0]) {
+        const authEnergy = hostMatchRef.current.robots[0].boostEnergy ?? 100;
+        boostEnergyRef.current = authEnergy;
+        setBoostEnergy(Math.round(authEnergy));
+        return;
+      }
+
       const { active } = readLocalDriveInput();
       const prev = boostEnergyRef.current;
       let next = prev;
@@ -965,7 +1243,6 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     ro.observe(container);
     const resizeTimer = window.setTimeout(() => controller.resize(), 80);
 
-    // Local shadow state for Guest 3D interpolation
     const guestRenderState = createInitialMatchState('2p-1v1', DEFAULT_SPEED_LEVEL);
     setTargetScore(guestRenderState, QUEUE_TARGET_SCORE);
     guestRenderState.phase = 'READY';
@@ -1061,6 +1338,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           waitingForOpponent: false,
           roomLabel: '1v1 Queue Match',
           allowPlayerPause: false,
+          tournamentStarted: true,
         });
       }
 
@@ -1245,6 +1523,18 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     });
   };
 
+  const handleCopyPreQueueLink = () => {
+    if (!preQueueRoomCode) return;
+    const cleanName = playerName.trim().toUpperCase().slice(0, 12) || 'PLAYER';
+    const url = buildRoomJoinUrl(preQueueRoomCode, '2p-1v1', {
+      side: 'home',
+      teamName: cleanName,
+    });
+    void navigator.clipboard?.writeText(url);
+    setCopiedPreQr(true);
+    window.setTimeout(() => setCopiedPreQr(false), 1800);
+  };
+
   const handleCopyPhoneLink = () => {
     if (!matchInfo) return;
     const myName = matchInfo.side === 'home' ? matchInfo.homeName : matchInfo.awayName;
@@ -1258,7 +1548,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   };
 
   const handleBackToMenu = () => {
-    cleanupNetwork();
+    cleanupNetwork(false);
     onBack();
   };
 
@@ -1269,14 +1559,80 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     hud.phase === 'GAME_OVER' &&
     ((mySide === 'home' && hud.scoreHome >= hud.scoreAway) ||
       (mySide === 'away' && hud.scoreAway > hud.scoreHome));
+  const activeBinds = getActiveBindings(mySide);
+  const isKeyboardActive = inputMode === 'keyboard' && !hud.phoneLinked;
+
+  // Reusable Keyboard-Exclusive Keybinding Editor
+  const renderKeybindEditor = (sidePreview: 'home' | 'away') => {
+    const curBinds = customKeybinds ?? (sidePreview === 'away' ? RIGHT_SIDE_DEFAULT_BINDS : LEFT_SIDE_DEFAULT_BINDS);
+    return (
+      <div className="flex flex-col gap-2 rounded-2xl border border-sky-400/35 bg-slate-950/90 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-sky-300">
+            <Keyboard className="h-3.5 w-3.5" />
+            Keyboard Keybindings (Keyboard Only)
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setCustomKeybinds(null);
+              customKeybindsRef.current = null;
+              setCapturingAction(null);
+            }}
+            className="cursor-pointer rounded bg-slate-800 px-2 py-0.5 font-mono text-[9px] font-bold text-amber-300 hover:bg-slate-700"
+          >
+            Auto Side Defaults
+          </button>
+        </div>
+
+        <p className="font-mono text-[9.5px] leading-snug text-slate-400">
+          {customKeybinds ? (
+            <>Custom keybindings active. Tap any key to rebind (Esc cancels).</>
+          ) : (
+            <>
+              Auto Side-Aware: <strong className="text-[#F05A1A]">Left Side = D Forward</strong> ·{' '}
+              <strong className="text-sky-300">Right Side = A Forward</strong>. Click any action to
+              customize!
+            </>
+          )}
+        </p>
+
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+          {KEYBIND_LABELS.map(({ action, label }) => {
+            const isCap = capturingAction === action;
+            return (
+              <button
+                key={action}
+                type="button"
+                onClick={() => setCapturingAction(isCap ? null : action)}
+                className={`flex cursor-pointer items-center justify-between rounded-xl border px-2.5 py-1.5 font-mono text-[10px] font-bold transition-colors ${
+                  isCap
+                    ? 'animate-pulse border-amber-400 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-sky-400/60'
+                }`}
+              >
+                <span className="truncate text-slate-400">{label}</span>
+                <span className="ml-1 rounded bg-slate-950 px-1.5 py-0.5 text-[10px] font-extrabold text-white">
+                  {isCap ? 'PRESS…' : formatKeyCode(curBinds[action])}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
 
   // ============================================================================
-  // STAGE 1: INPUT NAME & OPTIONAL ROBOT COLORS BEFORE QUEUEING
+  // STAGE 1: INPUT NAME + CHOOSE PC KEYBOARD OR PHONE CONTROLLER BEFORE QUEUEING
   // ============================================================================
   if (stage === 'setup') {
+    const canStartQueue =
+      playerName.trim().length > 0 && (inputMode === 'keyboard' || preQueuePhoneConnected);
+
     return (
-      <div className="flex min-h-[100dvh] flex-col bg-[#060d19] text-slate-100">
-        <header className="flex items-center justify-between border-b border-white/10 bg-slate-950/90 px-4 py-3 backdrop-blur-md">
+      <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#060d19] text-slate-100">
+        <header className="flex shrink-0 items-center justify-between border-b border-white/10 bg-slate-950/90 px-4 py-2.5 backdrop-blur-md">
           <button
             type="button"
             onClick={handleBackToMenu}
@@ -1294,131 +1650,260 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           <div className="w-16" />
         </header>
 
-        <main className="mx-auto my-auto flex w-full max-w-md flex-col items-center gap-4 px-4 py-6">
+        <main className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-4 py-3">
           <div className="text-center">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-400/45 bg-violet-500/15 px-3 py-1 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-violet-300">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-400/45 bg-violet-500/15 px-3 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-violet-300">
               <Swords className="h-3 w-3" />
               Online 1v1 Matchmaking · Race to {QUEUE_TARGET_SCORE}
             </span>
-            <h1 className="mt-2.5 font-display text-3xl font-extrabold tracking-tight text-white">
+            <h1 className="mt-1.5 font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
               Enter Match Queue
             </h1>
-            <p className="mt-1 font-mono text-xs text-slate-400">
-              Enter your name, queue up, and battle the next online player using Keyboard or Phone Controller!
+            <p className="mt-0.5 font-mono text-[11px] text-slate-400">
+              Enter your name, choose <strong className="text-white">PC Keyboard</strong> or{' '}
+              <strong className="text-white">Phone Controller</strong>, then start queueing!
             </p>
           </div>
 
           <form
             onSubmit={handleSetupSubmit}
-            className="flex w-full flex-col gap-3.5 rounded-3xl border border-violet-400/35 bg-slate-900/95 p-5 shadow-2xl"
+            className={`grid w-full gap-4 rounded-3xl border border-violet-400/35 bg-slate-900/95 p-4 shadow-2xl sm:p-5 ${
+              inputMode === 'phone' ? 'max-w-3xl grid-cols-1 md:grid-cols-12' : 'max-w-lg grid-cols-1'
+            }`}
           >
-            <div className="flex flex-col gap-1.5">
-              <label className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Your Player Name
-              </label>
-              <input
-                type="text"
-                autoFocus
-                value={playerName}
-                onChange={(e) => {
-                  setPlayerName(e.target.value.slice(0, 12));
-                  setNameError('');
-                }}
-                placeholder="e.g. MARK, KENJI, NEO"
-                maxLength={12}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 font-mono text-sm font-extrabold uppercase tracking-wider text-white outline-none focus:border-violet-400"
-              />
-              {nameError && (
-                <span className="font-mono text-[11px] font-bold text-rose-400">{nameError}</span>
-              )}
-            </div>
+            {/* Left / Main Column */}
+            <div className={`flex flex-col gap-3 ${inputMode === 'phone' ? 'md:col-span-7' : ''}`}>
+              {/* 1. Player Name */}
+              <div className="flex flex-col gap-1">
+                <label className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Your Player Name
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={playerName}
+                  onChange={(e) => {
+                    setPlayerName(e.target.value.slice(0, 12));
+                    setNameError('');
+                  }}
+                  placeholder="e.g. MARK, KENJI, NEO"
+                  maxLength={12}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 font-mono text-sm font-extrabold uppercase tracking-wider text-white outline-none focus:border-violet-400"
+                />
+                {nameError && (
+                  <span className="font-mono text-[11px] font-bold text-rose-400">{nameError}</span>
+                )}
+              </div>
 
-            {/* Optional Robot Colors */}
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  <Palette className="h-3 w-3 text-[#F05A1A]" />
-                  Robot Colors (Optional)
+              {/* 2. Choose Control Type BEFORE Queueing (PC Keyboard vs Phone Controller) */}
+              <div className="flex flex-col gap-1.5">
+                <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Select Control Method
                 </span>
-                {hasCustomColor && (
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => {
-                      setHasCustomColor(false);
-                      setBodyColor('#F05A1A');
-                      setArmColor('#F05A1A');
+                      setInputMode('keyboard');
+                      setNameError('');
                     }}
-                    className="cursor-pointer rounded bg-slate-800 px-2 py-0.5 font-mono text-[9px] font-bold text-sky-300 hover:bg-slate-700"
+                    className={`flex cursor-pointer flex-col items-center gap-1 rounded-2xl border-2 px-3 py-2.5 font-mono text-xs font-extrabold transition-all ${
+                      inputMode === 'keyboard'
+                        ? 'border-sky-400 bg-sky-500/20 text-sky-200 shadow-lg shadow-sky-500/15'
+                        : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                    }`}
                   >
-                    Reset Default
+                    <Keyboard className="h-4 w-4" />
+                    <span>PC Keyboard</span>
+                    <span className="text-[9px] font-normal opacity-80">D/A Side-Aware + Keybinds</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInputMode('phone');
+                      setSetupKeybindsOpen(false);
+                      setCapturingAction(null);
+                      setNameError('');
+                    }}
+                    className={`flex cursor-pointer flex-col items-center gap-1 rounded-2xl border-2 px-3 py-2.5 font-mono text-xs font-extrabold transition-all ${
+                      inputMode === 'phone'
+                        ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-orange-200 shadow-lg shadow-[#F05A1A]/15'
+                        : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                    }`}
+                  >
+                    <Smartphone className="h-4 w-4" />
+                    <span>Phone Controller</span>
+                    <span className="text-[9px] font-normal opacity-80">Scan QR to Connect &amp; Queue</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 3. Robot Colors */}
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    <Palette className="h-3 w-3 text-[#F05A1A]" />
+                    Robot Colors (Optional)
+                  </span>
+                  {hasCustomColor && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHasCustomColor(false);
+                        setBodyColor('#F05A1A');
+                        setArmColor('#F05A1A');
+                      }}
+                      className="cursor-pointer rounded bg-slate-800 px-2 py-0.5 font-mono text-[9px] font-bold text-sky-300 hover:bg-slate-700"
+                    >
+                      Reset Default
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
+                    className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-1.5 font-mono text-xs font-bold ${
+                      activeWheel === 'body'
+                        ? 'border-white bg-slate-800 text-white'
+                        : 'border-slate-700 bg-slate-950 text-slate-200'
+                    }`}
+                  >
+                    <span>Body</span>
+                    <span
+                      className="h-4 w-4 rounded-full border border-white/70"
+                      style={{ backgroundColor: bodyHex }}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
+                    className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-1.5 font-mono text-xs font-bold ${
+                      activeWheel === 'arm'
+                        ? 'border-white bg-slate-800 text-white'
+                        : 'border-slate-700 bg-slate-950 text-slate-200'
+                    }`}
+                  >
+                    <span>Arm</span>
+                    <span
+                      className="h-4 w-4 rounded-full border border-white/70"
+                      style={{ backgroundColor: armHex }}
+                    />
+                  </button>
+                </div>
+                {activeWheel && (
+                  <div className="flex flex-col items-center rounded-2xl border border-slate-700 bg-slate-950 p-2">
+                    <ColorWheelPicker
+                      size={116}
+                      value={activeWheel === 'body' ? bodyHex : armHex}
+                      onChange={(hex) => {
+                        setHasCustomColor(true);
+                        if (activeWheel === 'body') setBodyColor(hex);
+                        else setArmColor(hex);
+                      }}
+                    />
+                  </div>
                 )}
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
-                  className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
-                    activeWheel === 'body'
-                      ? 'border-white bg-slate-800 text-white'
-                      : 'border-slate-700 bg-slate-950 text-slate-200'
-                  }`}
-                >
-                  <span>Body</span>
-                  <span
-                    className="h-4 w-4 rounded-full border border-white/70"
-                    style={{ backgroundColor: bodyHex }}
-                  />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
-                  className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
-                    activeWheel === 'arm'
-                      ? 'border-white bg-slate-800 text-white'
-                      : 'border-slate-700 bg-slate-950 text-slate-200'
-                  }`}
-                >
-                  <span>Arm</span>
-                  <span
-                    className="h-4 w-4 rounded-full border border-white/70"
-                    style={{ backgroundColor: armHex }}
-                  />
-                </button>
-              </div>
-              {activeWheel && (
-                <div className="flex flex-col items-center rounded-2xl border border-slate-700 bg-slate-950 p-2.5">
-                  <ColorWheelPicker
-                    value={activeWheel === 'body' ? bodyHex : armHex}
-                    onChange={(hex) => {
-                      setHasCustomColor(true);
-                      if (activeWheel === 'body') setBodyColor(hex);
-                      else setArmColor(hex);
-                    }}
-                  />
+
+              {/* 4. Keyboard-Exclusive Custom Keybindings Toggle & Panel (HIDDEN when Phone Controller selected!) */}
+              {inputMode === 'keyboard' && (
+                <div className="flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSetupKeybindsOpen((v) => !v)}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-xl border border-sky-400/40 bg-sky-500/10 px-3 py-2 font-mono text-[11px] font-bold text-sky-200 hover:bg-sky-500/20"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Keyboard className="h-3.5 w-3.5 text-sky-400" />
+                      Customize Keyboard Keybindings
+                    </span>
+                    <span className="text-[10px] text-amber-300">
+                      {setupKeybindsOpen ? 'Hide' : customKeybinds ? 'Custom' : 'D / A Auto'}
+                    </span>
+                  </button>
+                  {setupKeybindsOpen && renderKeybindEditor('home')}
                 </div>
               )}
+
+              {/* 5. Start Queue Button (Locked until Phone connects when in Phone Controller mode!) */}
+              <button
+                type="submit"
+                disabled={!canStartQueue}
+                className={`mt-1 inline-flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 font-display text-base font-extrabold tracking-wide shadow-lg transition-all ${
+                  canStartQueue
+                    ? 'cursor-pointer bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white shadow-violet-500/30 hover:brightness-110 active:scale-[0.98]'
+                    : 'cursor-not-allowed border border-amber-400/40 bg-slate-800 text-amber-200/80'
+                }`}
+              >
+                {inputMode === 'phone' && !preQueuePhoneConnected ? (
+                  <>
+                    <Lock className="h-4 w-4" />
+                    Connect Phone Controller to Queue
+                  </>
+                ) : (
+                  <>
+                    <Zap className="h-4 w-4" />
+                    Start Queue
+                  </>
+                )}
+              </button>
             </div>
 
-            <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 font-mono text-[10px] text-slate-300">
-              <span className="inline-flex items-center gap-1.5">
-                <Keyboard className="h-3.5 w-3.5 text-sky-400" />
-                PC Keyboard
-              </span>
-              <span className="text-slate-600">+</span>
-              <span className="inline-flex items-center gap-1.5">
-                <Smartphone className="h-3.5 w-3.5 text-[#F05A1A]" />
-                Phone QR Controller
-              </span>
-            </div>
+            {/* Right Column: Live Pre-Queue Phone Controller QR Pairing Card */}
+            {inputMode === 'phone' && (
+              <div className="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-[#F05A1A]/45 bg-slate-950/90 p-4 text-center md:col-span-5">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-mono text-[10px] font-extrabold uppercase ${
+                    preQueuePhoneConnected
+                      ? 'border border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
+                      : 'border border-amber-400/50 bg-amber-500/15 text-amber-300'
+                  }`}
+                >
+                  {preQueuePhoneConnected ? (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Phone Connected ✓
+                    </>
+                  ) : (
+                    <>
+                      <Smartphone className="h-3.5 w-3.5 animate-pulse" />
+                      Scan QR on Phone First
+                    </>
+                  )}
+                </span>
 
-            <button
-              type="submit"
-              className="mt-1 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-violet-500 to-fuchsia-500 py-3 font-display text-base font-extrabold tracking-wide text-white shadow-lg shadow-violet-500/30 transition-transform hover:brightness-110 active:scale-[0.98]"
-            >
-              <Zap className="h-4 w-4" />
-              Start Queue
-            </button>
+                <div className="rounded-2xl bg-white p-2 shadow-xl">
+                  {preQueueQrUrl ? (
+                    <img
+                      src={preQueueQrUrl}
+                      alt="Scan QR to pair Phone Controller before Queue"
+                      className="h-36 w-36"
+                    />
+                  ) : (
+                    <div className="h-36 w-36 animate-pulse rounded-xl bg-slate-200" />
+                  )}
+                </div>
+
+                <span className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 font-mono text-xs font-bold text-white">
+                  PAIR CODE: <span className="text-[#F05A1A]">{preQueueRoomCode || '----'}</span>
+                </span>
+
+                <button
+                  type="button"
+                  onClick={handleCopyPreQueueLink}
+                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/15 py-1.5 font-mono text-[11px] font-bold text-sky-300 hover:bg-sky-500/25"
+                >
+                  {copiedPreQr ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedPreQr ? 'Copied Phone Link!' : 'Copy Phone Link'}
+                </button>
+
+                <p className="font-mono text-[9.5px] leading-snug text-slate-400">
+                  Once paired, tap <strong className="text-white">Start Queue</strong> — your phone
+                  transfers automatically into the 1v1 arena when a match is found!
+                </p>
+              </div>
+            )}
           </form>
         </main>
       </div>
@@ -1435,7 +1920,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           <button
             type="button"
             onClick={() => {
-              cleanupNetwork();
+              cleanupNetwork(inputMode === 'phone' && Boolean(preQueueHostRef.current));
               setStage('setup');
             }}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800"
@@ -1450,7 +1935,6 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         </header>
 
         <main className="mx-auto my-auto flex w-full max-w-md flex-col items-center gap-5 px-4 text-center">
-          {/* Animated Radar Ring */}
           <div className="relative flex h-32 w-32 items-center justify-center">
             <div className="absolute inset-0 animate-ping rounded-full border-2 border-violet-400/35" />
             <div className="absolute inset-3 animate-pulse rounded-full border-2 border-sky-400/50 bg-violet-500/10" />
@@ -1469,7 +1953,6 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             <p className="font-mono text-xs text-slate-400">{queueStatusText}</p>
           </div>
 
-          {/* Live Elapsed Queue Timer */}
           <div className="flex flex-col items-center gap-1 rounded-2xl border border-violet-400/45 bg-slate-900/95 px-8 py-4 shadow-2xl">
             <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">
               <Clock className="h-3.5 w-3.5 text-amber-300" />
@@ -1485,13 +1968,17 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 style={{ backgroundColor: armHex }}
               />
               <span>{playerName.toUpperCase()}</span>
+              <span className="text-slate-500">·</span>
+              <span className={inputMode === 'phone' ? 'text-emerald-300' : 'text-sky-300'}>
+                {inputMode === 'phone' ? 'Phone Ready' : 'PC Keyboard'}
+              </span>
             </div>
           </div>
 
           <button
             type="button"
             onClick={() => {
-              cleanupNetwork();
+              cleanupNetwork(inputMode === 'phone' && Boolean(preQueueHostRef.current));
               setStage('setup');
             }}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/15 px-6 py-2.5 font-mono text-xs font-extrabold uppercase tracking-wider text-rose-300 hover:bg-rose-500/25"
@@ -1517,7 +2004,6 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           </div>
 
           <div className="grid w-full grid-cols-1 items-center gap-4 sm:grid-cols-7">
-            {/* Home Player (P1) */}
             <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-[#F05A1A]/75 bg-gradient-to-br from-[#F05A1A]/20 via-slate-900 to-slate-950 p-6 shadow-2xl shadow-[#F05A1A]/20 sm:col-span-3">
               <div className="flex items-center gap-1.5">
                 <span
@@ -1537,14 +2023,12 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               </h2>
             </div>
 
-            {/* Center VS Badge */}
             <div className="flex flex-col items-center justify-center sm:col-span-1">
               <div className="flex h-16 w-16 animate-bounce items-center justify-center rounded-2xl border-2 border-amber-400/80 bg-gradient-to-br from-amber-400 to-[#F05A1A] font-display text-2xl font-black text-slate-950 shadow-2xl shadow-amber-500/40">
                 VS
               </div>
             </div>
 
-            {/* Away Player (P2) */}
             <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-sky-400/75 bg-gradient-to-br from-sky-500/20 via-slate-900 to-slate-950 p-6 shadow-2xl shadow-sky-500/20 sm:col-span-3">
               <div className="flex items-center gap-1.5">
                 <span
@@ -1633,7 +2117,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           </span>
         </div>
 
-        {/* Right Controls: Camera, Sound, Phone QR, Settings, Fullscreen */}
+        {/* Right Controls: Camera, Sound, Phone QR (connect mid-game anytime!), Settings, Fullscreen */}
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -1665,7 +2149,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
                 : 'border-[#F05A1A]/50 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
             }`}
-            title="Connect Phone Controller via QR"
+            title="Connect Phone Controller via QR (even mid-game!)"
           >
             <QrCode className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">
@@ -1676,7 +2160,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             type="button"
             onClick={() => setSettingsOpen(true)}
             className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800"
-            title="Settings & Colors"
+            title="Settings, Colors & Keyboard Keybinds"
           >
             <Settings className="h-3.5 w-3.5 text-[#F05A1A]" />
             <span className="hidden sm:inline">Settings</span>
@@ -1768,7 +2252,14 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               <div className="flex w-full gap-2">
                 <button
                   type="button"
-                  onClick={() => startQueue(playerName)}
+                  onClick={() => {
+                    cleanupNetwork(false);
+                    if (inputMode === 'phone') {
+                      setStage('setup');
+                    } else {
+                      startQueue(playerName, false);
+                    }
+                  }}
                   className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-violet-500 py-2.5 font-display text-xs font-extrabold text-white hover:bg-violet-400"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
@@ -1812,7 +2303,14 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               <div className="mt-2 flex w-full gap-2.5">
                 <button
                   type="button"
-                  onClick={() => startQueue(playerName)}
+                  onClick={() => {
+                    cleanupNetwork(false);
+                    if (inputMode === 'phone') {
+                      setStage('setup');
+                    } else {
+                      startQueue(playerName, false);
+                    }
+                  }}
                   className="inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-violet-500 to-fuchsia-500 py-3 font-display text-sm font-extrabold text-white shadow-lg hover:brightness-110"
                 >
                   <Zap className="h-4 w-4" />
@@ -1833,7 +2331,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
       {/* Bottom Compact Control & Ready Strip */}
       <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-slate-950/95 px-3 py-2">
-        {/* Left: Speed Presets + Boost Bar */}
+        {/* Left: Speed Presets + Finite Boost Energy Bar */}
         <div className="flex items-center gap-2.5">
           <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 p-0.5 font-mono text-[10px]">
             {(['low', 'med', 'high'] as const).map((p, idx) => (
@@ -1856,8 +2354,22 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             ))}
           </div>
 
-          <div className="flex items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/10 px-2.5 py-1">
-            <Zap className={`h-3.5 w-3.5 ${boostHeld ? 'text-amber-300' : 'text-amber-400/80'}`} />
+          <div
+            className={`flex items-center gap-2 rounded-xl border px-2.5 py-1 ${
+              boostEnergy <= 0
+                ? 'border-rose-500/60 bg-rose-500/15'
+                : 'border-amber-400/40 bg-amber-500/10'
+            }`}
+          >
+            <Zap
+              className={`h-3.5 w-3.5 ${
+                boostEnergy <= 0
+                  ? 'text-rose-400'
+                  : boostHeld
+                    ? 'text-amber-300'
+                    : 'text-amber-400/80'
+              }`}
+            />
             <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-900 sm:w-28">
               <div
                 className={`h-full rounded-full transition-[width] duration-75 ${
@@ -1870,7 +2382,13 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 style={{ width: `${Math.max(0, Math.min(100, boostEnergy))}%` }}
               />
             </div>
-            <span className="font-mono text-[10px] font-bold text-amber-200">{boostEnergy}%</span>
+            <span
+              className={`font-mono text-[10px] font-bold ${
+                boostEnergy <= 0 ? 'text-rose-300' : 'text-amber-200'
+              }`}
+            >
+              {boostEnergy <= 0 ? 'EMPTY' : `${boostEnergy}%`}
+            </span>
           </div>
         </div>
 
@@ -1907,25 +2425,35 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           </button>
         )}
 
-        {/* Right: Active Input Hint */}
+        {/* Right: Active Input Hint (Shows side-aware D/A forward or custom keys!) */}
         <div className="hidden items-center gap-2 font-mono text-[10px] text-slate-400 md:flex">
           {hud.phoneLinked || inputMode === 'phone' ? (
             <span className="inline-flex items-center gap-1 text-emerald-300">
               <Smartphone className="h-3.5 w-3.5" />
               Phone Controller Mode
             </span>
+          ) : controlMode === 'arcade' ? (
+            <span>
+              <strong className="text-slate-200">WASD / Arrows</strong> 360° Move ·{' '}
+              <strong className="text-amber-300">{formatKeyCode(activeBinds.boost)}</strong> Boost ·{' '}
+              <strong className="text-emerald-300">{formatKeyCode(activeBinds.ready)}</strong> Ready
+            </span>
           ) : (
             <span>
-              <strong className="text-slate-200">WASD / Arrows</strong> Move ·{' '}
-              <strong className="text-amber-300">Shift / Space</strong> Boost ·{' '}
-              <strong className="text-sky-300">1/2/3</strong> Speed ·{' '}
-              <strong className="text-emerald-300">R</strong> Ready
+              <strong className="text-white">{formatKeyCode(activeBinds.forward)}</strong> Fwd ·{' '}
+              <strong className="text-slate-200">{formatKeyCode(activeBinds.reverse)}</strong> Rev ·{' '}
+              <strong className="text-slate-200">
+                {formatKeyCode(activeBinds.steerLeft)}/{formatKeyCode(activeBinds.steerRight)}
+              </strong>{' '}
+              Steer ·{' '}
+              <strong className="text-amber-300">{formatKeyCode(activeBinds.boost)}</strong> Boost ·{' '}
+              <strong className="text-emerald-300">{formatKeyCode(activeBinds.ready)}</strong> Ready
             </span>
           )}
         </div>
       </footer>
 
-      {/* PHONE CONTROLLER QR MODAL */}
+      {/* PHONE CONTROLLER QR MODAL (Connect or Reconnect Phone anytime, even mid-game!) */}
       {qrModalOpen && matchInfo && (
         <div
           onClick={() => setQrModalOpen(false)}
@@ -2000,11 +2528,12 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         </div>
       )}
 
-      {/* SETTINGS MODAL (Same Full Settings: Colors, Name, Keyboard Mode, Invert, Camera, Sound, Phone QR) */}
+      {/* SETTINGS MODAL (Colors, Name, Input Source, AND Keyboard-Exclusive Keybindings!) */}
       {settingsOpen && (
         <div
           onClick={() => {
             setActiveWheel(null);
+            setCapturingAction(null);
             setSettingsOpen(false);
           }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
@@ -2024,6 +2553,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 type="button"
                 onClick={() => {
                   setActiveWheel(null);
+                  setCapturingAction(null);
                   setSettingsOpen(false);
                 }}
                 className="cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
@@ -2110,7 +2640,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               />
             </div>
 
-            {/* Input Source: Keyboard vs Phone Controller */}
+            {/* Input Source: Keyboard vs Phone Controller (Connect mid-game anytime!) */}
             <div className="flex flex-col gap-1.5 border-t border-slate-800 pt-2.5">
               <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Controller Input
@@ -2120,7 +2650,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                   type="button"
                   onClick={() => setInputMode('keyboard')}
                   className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border py-2 font-mono text-xs font-bold ${
-                    inputMode === 'keyboard'
+                    isKeyboardActive
                       ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
                       : 'border-slate-700 bg-slate-950 text-slate-300'
                   }`}
@@ -2132,11 +2662,12 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                   type="button"
                   onClick={() => {
                     if (matchInfo?.role === 'guest') setInputMode('phone');
+                    setCapturingAction(null);
                     setSettingsOpen(false);
                     setQrModalOpen(true);
                   }}
                   className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border py-2 font-mono text-xs font-bold ${
-                    inputMode === 'phone' || hud.phoneLinked
+                    !isKeyboardActive
                       ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
                       : 'border-slate-700 bg-slate-950 text-slate-300'
                   }`}
@@ -2147,58 +2678,65 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               </div>
             </div>
 
-            {/* Keyboard Driving Mode & Invert */}
-            <div className="grid grid-cols-3 gap-1.5 border-t border-slate-800 pt-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setControlMode('car');
-                  controlModeRef.current = 'car';
-                }}
-                className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
-                  controlMode === 'car'
-                    ? 'border-sky-400 bg-sky-500/20 text-sky-300'
-                    : 'border-slate-700 bg-slate-950 text-slate-300'
-                }`}
-              >
-                <Gamepad2 className="h-3.5 w-3.5" />
-                Car Steer
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setControlMode('arcade');
-                  controlModeRef.current = 'arcade';
-                }}
-                className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
-                  controlMode === 'arcade'
-                    ? 'border-sky-400 bg-sky-500/20 text-sky-300'
-                    : 'border-slate-700 bg-slate-950 text-slate-300'
-                }`}
-              >
-                <Zap className="h-3.5 w-3.5" />
-                360° Arcade
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setInvertSteer((v) => !v);
-                  invertSteerRef.current = !invertSteerRef.current;
-                }}
-                className={`cursor-pointer rounded-xl border py-2 font-mono text-[10px] font-bold ${
-                  invertSteer
-                    ? 'border-amber-400 bg-amber-500/20 text-amber-300'
-                    : 'border-slate-700 bg-slate-950 text-slate-300'
-                }`}
-              >
-                Invert: {invertSteer ? 'ON' : 'OFF'}
-              </button>
-            </div>
+            {/* Keyboard-Exclusive Driving Mode & Customizable Keybindings (HIDDEN when Phone Controller is active!) */}
+            {isKeyboardActive && (
+              <>
+                <div className="grid grid-cols-3 gap-1.5 border-t border-slate-800 pt-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setControlMode('car');
+                      controlModeRef.current = 'car';
+                    }}
+                    className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
+                      controlMode === 'car'
+                        ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                        : 'border-slate-700 bg-slate-950 text-slate-300'
+                    }`}
+                  >
+                    <Gamepad2 className="h-3.5 w-3.5" />
+                    Car Steer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setControlMode('arcade');
+                      controlModeRef.current = 'arcade';
+                    }}
+                    className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
+                      controlMode === 'arcade'
+                        ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                        : 'border-slate-700 bg-slate-950 text-slate-300'
+                    }`}
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                    360° Arcade
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInvertSteer((v) => !v);
+                      invertSteerRef.current = !invertSteerRef.current;
+                    }}
+                    className={`cursor-pointer rounded-xl border py-2 font-mono text-[10px] font-bold ${
+                      invertSteer
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                        : 'border-slate-700 bg-slate-950 text-slate-300'
+                    }`}
+                  >
+                    Invert: {invertSteer ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                {renderKeybindEditor(mySide)}
+              </>
+            )}
 
             <button
               type="button"
               onClick={() => {
                 setActiveWheel(null);
+                setCapturingAction(null);
                 setSettingsOpen(false);
               }}
               className="w-full cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400"

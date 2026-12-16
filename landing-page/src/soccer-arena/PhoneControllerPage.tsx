@@ -1947,9 +1947,9 @@ export function PhoneControllerPage({
     }
   }, [effectiveMatchPhase]);
 
-  // Live Boost Energy gauge on Phone Controller: drains while boosting, slowly recharges when idle, usable even if partially full!
+  // Live Boost Energy gauge on Phone Controller: drains while boosting (even in READY warmup), resets to 100% on COUNTDOWN!
   useEffect(() => {
-    if (effectiveMatchPhase === 'READY' || effectiveMatchPhase === 'COUNTDOWN') {
+    if (effectiveMatchPhase === 'COUNTDOWN') {
       boostEnergyRef.current = 100;
       setBoostEnergy(100);
       return;
