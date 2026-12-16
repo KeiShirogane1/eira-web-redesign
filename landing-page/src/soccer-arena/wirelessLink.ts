@@ -1739,3 +1739,153 @@ export function connectToManagementHub(callbacks: {
     },
   };
 }
+
+// ============================================================================
+// ONLINE 1V1 MATCHMAKING QUEUE CLIENT (/ws/queue on Cloudflare Edge Relay)
+// ============================================================================
+
+export interface QueueMatchFoundPacket {
+  kind: 'match_found';
+  roomCode: string;
+  role: 'host' | 'guest';
+  side: 'home' | 'away';
+  homeName: string;
+  awayName: string;
+  homeBodyColor: string;
+  homeArmColor: string;
+  awayBodyColor: string;
+  awayArmColor: string;
+}
+
+export interface MatchmakingQueueClient {
+  cancel(): void;
+}
+
+export function connectMatchmakingQueue(options: {
+  playerName: string;
+  bodyColor: string;
+  armColor: string;
+  onConnected?: () => void;
+  onStatus?: (waitingCount: number) => void;
+  onMatchFound: (match: QueueMatchFoundPacket) => void;
+  onDisconnected?: (reason?: string) => void;
+}): MatchmakingQueueClient {
+  let closed = false;
+  let matched = false;
+  let ws: WebSocket | null = null;
+  let reconnectTimer: number | null = null;
+  let pingTimer: number | null = null;
+
+  const cleanName = options.playerName.trim().toUpperCase().slice(0, 12) || 'PLAYER';
+
+  const stopTimers = () => {
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (pingTimer !== null) {
+      window.clearInterval(pingTimer);
+      pingTimer = null;
+    }
+  };
+
+  const openSocket = () => {
+    if (closed || matched) return;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+
+    const sock = new WebSocket(`${CLOUDFLARE_RELAY_WS_BASE}/ws/queue`);
+    ws = sock;
+
+    sock.onopen = () => {
+      if (closed || matched || ws !== sock) {
+        try {
+          sock.close(1000, 'stale');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      options.onConnected?.();
+      try {
+        sock.send(
+          JSON.stringify({
+            kind: 'queue_join',
+            playerName: cleanName,
+            bodyColor: options.bodyColor,
+            armColor: options.armColor,
+          }),
+        );
+      } catch {
+        // ignore
+      }
+      if (pingTimer === null) {
+        pingTimer = window.setInterval(() => {
+          if (closed || matched || !ws || ws.readyState !== WebSocket.OPEN) return;
+          try {
+            ws.send(JSON.stringify({ kind: 'ping' }));
+          } catch {
+            // ignore
+          }
+        }, 12000);
+      }
+    };
+
+    sock.onmessage = (ev) => {
+      if (closed || matched || typeof ev.data !== 'string') return;
+      let msg: Omit<Partial<QueueMatchFoundPacket>, 'kind'> & {
+        kind?: string;
+        waitingCount?: number;
+      };
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      if (msg.kind === 'queue_status' && typeof msg.waitingCount === 'number') {
+        options.onStatus?.(msg.waitingCount);
+        return;
+      }
+      if (msg.kind === 'match_found' && msg.roomCode && msg.role && msg.side) {
+        matched = true;
+        stopTimers();
+        try {
+          sock.close(1000, 'matched');
+        } catch {
+          // ignore
+        }
+        ws = null;
+        options.onMatchFound(msg as QueueMatchFoundPacket);
+      }
+    };
+
+    const handleDrop = () => {
+      if (ws === sock) ws = null;
+      if (closed || matched) return;
+      options.onDisconnected?.('Reconnecting to matchmaking queue…');
+      if (reconnectTimer === null) {
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          openSocket();
+        }, 1500);
+      }
+    };
+
+    sock.onclose = handleDrop;
+    sock.onerror = handleDrop;
+  };
+
+  openSocket();
+
+  return {
+    cancel() {
+      closed = true;
+      stopTimers();
+      try {
+        ws?.close(1000, 'queue_cancelled');
+      } catch {
+        // ignore
+      }
+      ws = null;
+    },
+  };
+}

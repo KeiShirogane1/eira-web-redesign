@@ -18,8 +18,25 @@ interface RoomAttachment {
 }
 
 interface HubAttachment {
-  role: "host" | "client";
+  role: "host" | "client" | "queue";
   clientId: string;
+  playerName?: string;
+  bodyColor?: string;
+  armColor?: string;
+  joinedAt?: number;
+  matched?: boolean;
+}
+
+const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+function generateQueueRoomCode(): string {
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < 4; i++) {
+    out += ROOM_CODE_ALPHABET[bytes[i] % ROOM_CODE_ALPHABET.length];
+  }
+  return out;
 }
 
 /**
@@ -264,10 +281,25 @@ export class MgmtHubDO extends DurableObject<Env> {
     }
 
     const url = new URL(request.url);
+    const isQueue = url.searchParams.get("queue") === "1";
     const role = url.searchParams.get("role") === "host" ? "host" : "client";
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
+
+    if (isQueue) {
+      const clientId = `q_${Date.now().toString(36)}_${this.nextClientSeq++}`;
+      const att: HubAttachment = {
+        role: "queue",
+        clientId,
+        joinedAt: Date.now(),
+        matched: false,
+      };
+      this.ctx.acceptWebSocket(server, ["queue", clientId]);
+      server.serializeAttachment(att);
+      this.broadcastQueueStatus();
+      return new Response(null, { status: 101, webSocket: client });
+    }
 
     if (role === "host") {
       for (const ws of this.ctx.getWebSockets("host")) {
@@ -312,6 +344,46 @@ export class MgmtHubDO extends DurableObject<Env> {
     const att = ws.deserializeAttachment() as HubAttachment | null;
     if (!att) return;
 
+    if (att.role === "queue") {
+      let pkt: {
+        kind?: string;
+        playerName?: string;
+        bodyColor?: string;
+        armColor?: string;
+      };
+      try {
+        pkt = JSON.parse(message);
+      } catch {
+        return;
+      }
+      if (pkt.kind === "ping") {
+        try {
+          ws.send(JSON.stringify({ kind: "pong" }));
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (pkt.kind === "queue_join" && !att.matched) {
+        const cleanName =
+          (typeof pkt.playerName === "string" ? pkt.playerName : "")
+            .trim()
+            .toUpperCase()
+            .slice(0, 12) || "PLAYER";
+        const updated: HubAttachment = {
+          ...att,
+          playerName: cleanName,
+          bodyColor: typeof pkt.bodyColor === "string" ? pkt.bodyColor : "#F05A1A",
+          armColor: typeof pkt.armColor === "string" ? pkt.armColor : "#F05A1A",
+          joinedAt: att.joinedAt ?? Date.now(),
+          matched: false,
+        };
+        ws.serializeAttachment(updated);
+        this.tryMatchQueue();
+      }
+      return;
+    }
+
     if (att.role === "host") {
       // Host broadcasts mgmt_state to all connected PC Tournament Portals & persists latest snapshot
       this.latestStateJson = message;
@@ -342,6 +414,87 @@ export class MgmtHubDO extends DurableObject<Env> {
       }
     }
   }
+
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    const att = ws.deserializeAttachment() as HubAttachment | null;
+    if (att?.role === "queue") {
+      this.broadcastQueueStatus(ws);
+    }
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    const att = ws.deserializeAttachment() as HubAttachment | null;
+    if (att?.role === "queue") {
+      this.broadcastQueueStatus(ws);
+    }
+  }
+
+  private getWaitingQueueSockets(exclude?: WebSocket): Array<{ ws: WebSocket; att: HubAttachment }> {
+    const waiting: Array<{ ws: WebSocket; att: HubAttachment }> = [];
+    for (const sock of this.ctx.getWebSockets("queue")) {
+      if (sock === exclude) continue;
+      const att = sock.deserializeAttachment() as HubAttachment | null;
+      if (att && att.role === "queue" && !att.matched && att.playerName) {
+        waiting.push({ ws: sock, att });
+      }
+    }
+    waiting.sort((a, b) => (a.att.joinedAt ?? 0) - (b.att.joinedAt ?? 0));
+    return waiting;
+  }
+
+  private broadcastQueueStatus(exclude?: WebSocket): void {
+    const waiting = this.getWaitingQueueSockets(exclude);
+    const payload = JSON.stringify({ kind: "queue_status", waitingCount: waiting.length });
+    for (const item of waiting) {
+      try {
+        item.ws.send(payload);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private tryMatchQueue(): void {
+    const waiting = this.getWaitingQueueSockets();
+    while (waiting.length >= 2) {
+      const a = waiting.shift()!;
+      const b = waiting.shift()!;
+      const roomCode = generateQueueRoomCode();
+      const homeName = a.att.playerName || "PLAYER 1";
+      const awayName =
+        b.att.playerName && b.att.playerName !== homeName
+          ? b.att.playerName
+          : b.att.playerName
+            ? `${b.att.playerName.slice(0, 10)} 2`
+            : "PLAYER 2";
+
+      a.ws.serializeAttachment({ ...a.att, matched: true });
+      b.ws.serializeAttachment({ ...b.att, matched: true });
+
+      const base = {
+        kind: "match_found",
+        roomCode,
+        homeName,
+        awayName,
+        homeBodyColor: a.att.bodyColor || "#F05A1A",
+        homeArmColor: a.att.armColor || "#F05A1A",
+        awayBodyColor: b.att.bodyColor || "#38BDF8",
+        awayArmColor: b.att.armColor || "#38BDF8",
+      };
+
+      try {
+        a.ws.send(JSON.stringify({ ...base, role: "host", side: "home" }));
+      } catch {
+        // ignore
+      }
+      try {
+        b.ws.send(JSON.stringify({ ...base, role: "guest", side: "away" }));
+      } catch {
+        // ignore
+      }
+    }
+    this.broadcastQueueStatus();
+  }
 }
 
 export default {
@@ -370,6 +523,14 @@ export default {
       const roomCode = roomMatch[1].toUpperCase();
       const stub = env.GAME_ROOM.getByName(roomCode);
       return stub.fetch(request);
+    }
+
+    // /ws/queue -> Global Online 1v1 Matchmaking Queue
+    if (path === "/ws/queue") {
+      const qUrl = new URL(request.url);
+      qUrl.searchParams.set("queue", "1");
+      const stub = env.MGMT_HUB.getByName("__global_queue__");
+      return stub.fetch(new Request(qUrl.toString(), request));
     }
 
     // /ws/hub/<HUB_ID>

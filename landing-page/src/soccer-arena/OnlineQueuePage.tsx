@@ -1,0 +1,2213 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  ArrowLeft,
+  Camera,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Crown,
+  Gamepad2,
+  Keyboard,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Palette,
+  QrCode,
+  RotateCcw,
+  Settings,
+  Smartphone,
+  Swords,
+  Volume2,
+  VolumeX,
+  Wifi,
+  X,
+  Zap,
+} from 'lucide-react';
+import QRCode from 'qrcode';
+import { ColorWheelPicker } from './ColorWheelPicker';
+import {
+  BOOST_SPEED_LEVEL,
+  createInitialMatchState,
+  DEFAULT_SPEED_LEVEL,
+  setRobotColors,
+  setTargetScore,
+  startCountdownInPlace,
+  stepMatchPhysics,
+} from './physics';
+import { createSoccerArenaScene, type SoccerArenaSceneController } from './scene';
+import {
+  isSoundMuted,
+  playChampionFanfare,
+  playCountdownTick,
+  playGoalHorn,
+  playOpponentArrived,
+  playOvertimeSiren,
+  playReadyClick,
+  playWhistleStart,
+  setSoundMuted,
+  unlockAudio,
+} from './soundFx';
+import {
+  resolveRobotHex,
+  type CameraMode,
+  type ControlMode,
+  type DriveInput,
+  type MatchPhase,
+  type MatchState,
+  type PlayerSlot,
+  type RobotColor,
+} from './types';
+import {
+  buildRoomJoinUrl,
+  connectMatchmakingQueue,
+  connectPhoneController,
+  connectSpectatorClient,
+  createArenaWirelessHost,
+  type ArenaWirelessHost,
+  type LobbySnapshot,
+  type MatchmakingQueueClient,
+  type PhoneControllerClient,
+  type QueueMatchFoundPacket,
+  type SpectatorClient,
+  type SpectatorStateSnapshot,
+  type WirelessHostStatus,
+} from './wirelessLink';
+
+export interface OnlineQueuePageProps {
+  onBack: () => void;
+}
+
+type QueueStage = 'setup' | 'queueing' | 'vs_intro' | 'arena';
+type SpeedPreset = 'low' | 'med' | 'high';
+type InputMode = 'keyboard' | 'phone';
+
+const QUEUE_PREFS_KEY = 'eira_queue_player_prefs_v1';
+const QUEUE_TARGET_SCORE = 7;
+
+const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
+  low: 5,
+  med: 7,
+  high: 9,
+};
+
+interface QueueHudSnapshot {
+  phase: MatchPhase;
+  scoreHome: number;
+  scoreAway: number;
+  matchTimeRemaining: number;
+  overtime: boolean;
+  countdownInt: number;
+  startFlash: boolean;
+  goalBanner: boolean;
+  lastScorer: 'home' | 'away' | null;
+  deadlockCount: 1 | 2 | 3 | null;
+  idleCountdown: number | null;
+  homeName: string;
+  awayName: string;
+  homeReady: boolean;
+  awayReady: boolean;
+  phoneLinked: boolean;
+}
+
+function loadQueuePrefs(): {
+  name: string;
+  bodyColor: string;
+  armColor: string;
+  hasCustomColor: boolean;
+  controlMode: ControlMode;
+  invertSteer: boolean;
+} {
+  try {
+    const raw = window.localStorage.getItem(QUEUE_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      return {
+        name: typeof parsed.name === 'string' ? parsed.name.slice(0, 12) : '',
+        bodyColor: typeof parsed.bodyColor === 'string' ? resolveRobotHex(parsed.bodyColor) : '#F05A1A',
+        armColor: typeof parsed.armColor === 'string' ? resolveRobotHex(parsed.armColor) : '#F05A1A',
+        hasCustomColor: Boolean(parsed.hasCustomColor),
+        controlMode: parsed.controlMode === 'arcade' ? 'arcade' : 'car',
+        invertSteer: Boolean(parsed.invertSteer),
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return {
+    name: '',
+    bodyColor: '#F05A1A',
+    armColor: '#F05A1A',
+    hasCustomColor: false,
+    controlMode: 'car',
+    invertSteer: false,
+  };
+}
+
+function saveQueuePrefs(prefs: {
+  name: string;
+  bodyColor: string;
+  armColor: string;
+  hasCustomColor: boolean;
+  controlMode: ControlMode;
+  invertSteer: boolean;
+}) {
+  try {
+    window.localStorage.setItem(QUEUE_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore
+  }
+}
+
+function formatClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function formatMatchTimer(sec: number): string {
+  const s = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
+  const initPrefs = useRef(loadQueuePrefs());
+
+  const [stage, setStage] = useState<QueueStage>('setup');
+  const [playerName, setPlayerName] = useState<string>(initPrefs.current.name);
+  const [nameError, setNameError] = useState<string>('');
+  const [bodyColor, setBodyColor] = useState<RobotColor>(initPrefs.current.bodyColor);
+  const [armColor, setArmColor] = useState<RobotColor>(initPrefs.current.armColor);
+  const [hasCustomColor, setHasCustomColor] = useState<boolean>(initPrefs.current.hasCustomColor);
+  const [activeWheel, setActiveWheel] = useState<'body' | 'arm' | null>(null);
+
+  // Queueing state
+  const [queueSeconds, setQueueSeconds] = useState<number>(0);
+  const [queueOnline, setQueueOnline] = useState<boolean>(false);
+  const [queueStatusText, setQueueStatusText] = useState<string>('Connecting to matchmaking…');
+  const queueClientRef = useRef<MatchmakingQueueClient | null>(null);
+
+  // Matched state
+  const [matchInfo, setMatchInfo] = useState<QueueMatchFoundPacket | null>(null);
+  const matchInfoRef = useRef<QueueMatchFoundPacket | null>(null);
+  matchInfoRef.current = matchInfo;
+  const [vsCountdown, setVsCountdown] = useState<number>(3);
+  const [opponentDisconnected, setOpponentDisconnected] = useState<boolean>(false);
+
+  // Arena controls & settings
+  const [inputMode, setInputMode] = useState<InputMode>('keyboard');
+  const inputModeRef = useRef<InputMode>('keyboard');
+  inputModeRef.current = inputMode;
+  const [controlMode, setControlMode] = useState<ControlMode>(initPrefs.current.controlMode);
+  const controlModeRef = useRef<ControlMode>(controlMode);
+  controlModeRef.current = controlMode;
+  const [invertSteer, setInvertSteer] = useState<boolean>(initPrefs.current.invertSteer);
+  const invertSteerRef = useRef<boolean>(invertSteer);
+  invertSteerRef.current = invertSteer;
+  const [speedPreset, setSpeedPreset] = useState<SpeedPreset>('med');
+  const speedPresetRef = useRef<SpeedPreset>('med');
+  speedPresetRef.current = speedPreset;
+  const [boostEnergy, setBoostEnergy] = useState<number>(100);
+  const boostEnergyRef = useRef<number>(100);
+  const [boostHeld, setBoostHeld] = useState<boolean>(false);
+  const boostHeldRef = useRef<boolean>(false);
+
+  const [cameraMode, setCameraMode] = useState<CameraMode>('overhead');
+  const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [qrModalOpen, setQrModalOpen] = useState<boolean>(false);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [copiedQr, setCopiedQr] = useState<boolean>(false);
+
+  const [localReady, setLocalReady] = useState<boolean>(false);
+  const localReadyRef = useRef<boolean>(false);
+  localReadyRef.current = localReady;
+
+  const [hud, setHud] = useState<QueueHudSnapshot>({
+    phase: 'READY',
+    scoreHome: 0,
+    scoreAway: 0,
+    matchTimeRemaining: 180,
+    overtime: false,
+    countdownInt: 0,
+    startFlash: false,
+    goalBanner: false,
+    lastScorer: null,
+    deadlockCount: null,
+    idleCountdown: null,
+    homeName: 'PLAYER 1',
+    awayName: 'PLAYER 2',
+    homeReady: false,
+    awayReady: false,
+    phoneLinked: false,
+  });
+
+  // Refs for networking & 3D scene
+  const arenaWrapRef = useRef<HTMLDivElement>(null);
+  const canvasWrapRef = useRef<HTMLDivElement>(null);
+  const sceneRef = useRef<SoccerArenaSceneController | null>(null);
+  const hostRef = useRef<ArenaWirelessHost | null>(null);
+  const hostStatusRef = useRef<WirelessHostStatus | null>(null);
+  const guestCtrlRef = useRef<PhoneControllerClient | null>(null);
+  const guestSpecRef = useRef<SpectatorClient | null>(null);
+  const guestLobbyRef = useRef<LobbySnapshot | null>(null);
+  const guestFrameRef = useRef<SpectatorStateSnapshot | null>(null);
+  const hostMatchRef = useRef<MatchState | null>(null);
+  const hostRemoteDrivesRef = useRef<Partial<Record<PlayerSlot, DriveInput>>>({});
+  const hostTeamNamesRef = useRef<{ home: string; away: string }>({ home: 'PLAYER 1', away: 'PLAYER 2' });
+  const hostLastLobbyPhaseRef = useRef<MatchPhase>('READY');
+  const guestSeenOpponentRef = useRef<boolean>(false);
+  const hostSeenGuestRef = useRef<boolean>(false);
+  const keysPressedRef = useRef<Set<string>>(new Set());
+  const touchDriveRef = useRef<{ throttle: number; turn: number }>({ throttle: 0, turn: 0 });
+  const stepHostPhysicsRef = useRef<((now: number, render3D: boolean) => void) | null>(null);
+  const lastBgStepAtRef = useRef<number>(0);
+
+  const bodyHex = resolveRobotHex(bodyColor);
+  const armHex = resolveRobotHex(armColor);
+  const playerNameRef = useRef(playerName);
+  playerNameRef.current = playerName;
+  const bodyHexRef = useRef(bodyHex);
+  bodyHexRef.current = bodyHex;
+  const armHexRef = useRef(armHex);
+  armHexRef.current = armHex;
+
+  // Persist user preferences
+  useEffect(() => {
+    saveQueuePrefs({
+      name: playerName,
+      bodyColor: bodyHex,
+      armColor: armHex,
+      hasCustomColor,
+      controlMode,
+      invertSteer,
+    });
+  }, [playerName, bodyHex, armHex, hasCustomColor, controlMode, invertSteer]);
+
+  const cleanupNetwork = useCallback(() => {
+    queueClientRef.current?.cancel();
+    queueClientRef.current = null;
+    hostRef.current?.destroy();
+    hostRef.current = null;
+    hostStatusRef.current = null;
+    guestCtrlRef.current?.disconnect();
+    guestCtrlRef.current = null;
+    guestSpecRef.current?.disconnect();
+    guestSpecRef.current = null;
+    guestLobbyRef.current = null;
+    guestFrameRef.current = null;
+    hostMatchRef.current = null;
+    hostRemoteDrivesRef.current = {};
+    hostSeenGuestRef.current = false;
+    guestSeenOpponentRef.current = false;
+    setOpponentDisconnected(false);
+    setLocalReady(false);
+    localReadyRef.current = false;
+    setQrModalOpen(false);
+    setSettingsOpen(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupNetwork();
+    };
+  }, [cleanupNetwork]);
+
+  // Helper: read current keyboard / touch input as DriveInput
+  const readLocalDriveInput = useCallback((): { drive: DriveInput; active: boolean } => {
+    const keys = keysPressedRef.current;
+    const up = keys.has('KeyW') || keys.has('ArrowUp');
+    const down = keys.has('KeyS') || keys.has('ArrowDown');
+    const left = keys.has('KeyA') || keys.has('ArrowLeft');
+    const right = keys.has('KeyD') || keys.has('ArrowRight');
+
+    let throttle = (up ? 1 : 0) - (down ? 1 : 0);
+    let turn = (left ? 1 : 0) - (right ? 1 : 0);
+
+    if (throttle === 0 && turn === 0) {
+      throttle = touchDriveRef.current.throttle;
+      turn = touchDriveRef.current.turn;
+    }
+
+    const mode = controlModeRef.current;
+    if (mode === 'car' && invertSteerRef.current) {
+      turn = -turn;
+    }
+
+    const active = Math.abs(throttle) > 0.01 || Math.abs(turn) > 0.01;
+    const canBoost = boostHeldRef.current && boostEnergyRef.current > 0.5 && active;
+    const speedLevel = canBoost
+      ? BOOST_SPEED_LEVEL
+      : SPEED_PRESET_LEVEL[speedPresetRef.current];
+
+    return {
+      drive: {
+        throttle,
+        turn,
+        speedLevel,
+        controlMode: mode,
+      },
+      active,
+    };
+  }, []);
+
+  // Build snapshot from Host's MatchState
+  const buildHostSnapshot = useCallback((m: MatchState, roomCode: string): SpectatorStateSnapshot => {
+    return {
+      roomCode,
+      mode: '2p-1v1',
+      phase: m.phase,
+      scoreHome: m.scoreHome,
+      scoreAway: m.scoreAway,
+      matchTimeRemaining: m.matchTimeRemaining,
+      overtime: m.overtime,
+      targetScore: m.targetScore,
+      teamNames: { ...hostTeamNamesRef.current },
+      lastScorer: m.lastScorer,
+      goalBannerTimer: m.goalBannerTimer,
+      countdownTimer: m.countdownTimer,
+      startFlashTimer: m.startFlashTimer,
+      deadlockCount: m.deadlockCount,
+      idleCountdown: m.idleCountdown,
+      ball: {
+        x: m.ball.x,
+        z: m.ball.z,
+        vx: m.ball.vx,
+        vz: m.ball.vz,
+        radius: m.ball.radius,
+      },
+      robots: m.robots
+        .filter((r) => !r.hidden)
+        .map((r) => ({
+          id: r.id,
+          slot: r.slot,
+          team: r.team,
+          color: r.color,
+          armColor: r.armColor,
+          playerName: r.playerName,
+          isReady: r.isReady,
+          x: r.x,
+          z: r.z,
+          heading: r.heading,
+          wheelAngleLeft: r.wheelAngleLeft,
+          wheelAngleRight: r.wheelAngleRight,
+        })),
+    };
+  }, []);
+
+  // Live profile sync when player changes colors or name in Settings
+  const syncMyProfileLive = useCallback(
+    (nextName: string, nextBody: string, nextArm: string) => {
+      const mInfo = matchInfoRef.current;
+      if (!mInfo) return;
+      const cleanName = nextName.trim().toUpperCase().slice(0, 12) || (mInfo.side === 'home' ? 'PLAYER 1' : 'PLAYER 2');
+      const resolvedBody = resolveRobotHex(nextBody);
+      const resolvedArm = resolveRobotHex(nextArm);
+
+      if (mInfo.role === 'host') {
+        hostTeamNamesRef.current = { ...hostTeamNamesRef.current, home: cleanName };
+        if (hostMatchRef.current) {
+          setRobotColors(hostMatchRef.current, 'p1', resolvedBody, resolvedArm, cleanName);
+          if (hostRef.current) {
+            hostRef.current.updateHostProfile({
+              slot: 'p1',
+              playerName: cleanName,
+              teamName: cleanName,
+              bodyColor: resolvedBody,
+              armColor: resolvedArm,
+            });
+            hostRef.current.broadcastSpectatorFrame(
+              buildHostSnapshot(hostMatchRef.current, hostRef.current.roomCode),
+            );
+          }
+        }
+      } else if (guestCtrlRef.current) {
+        guestCtrlRef.current.updateProfile({
+          slot: 'p2',
+          playerName: cleanName,
+          teamName: cleanName,
+          bodyColor: resolvedBody,
+          armColor: resolvedArm,
+        });
+      }
+    },
+    [buildHostSnapshot],
+  );
+
+  // Start Queueing!
+  const startQueue = useCallback(
+    (overrideName?: string) => {
+      const clean = (overrideName ?? playerNameRef.current).trim().toUpperCase().slice(0, 12);
+      if (!clean) {
+        setNameError('Please enter your player name first.');
+        return;
+      }
+      unlockAudio();
+      cleanupNetwork();
+      setNameError('');
+      setPlayerName(clean);
+      setQueueSeconds(0);
+      setQueueOnline(false);
+      setQueueStatusText('Connecting to matchmaking…');
+      setMatchInfo(null);
+      setInputMode('keyboard');
+      setStage('queueing');
+
+      const qClient = connectMatchmakingQueue({
+        playerName: clean,
+        bodyColor: bodyHexRef.current,
+        armColor: armHexRef.current,
+        onConnected: () => {
+          setQueueOnline(true);
+          setQueueStatusText('Waiting for another player in queue…');
+        },
+        onStatus: (waitingCount) => {
+          setQueueOnline(true);
+          setQueueStatusText(
+            waitingCount <= 1
+              ? 'Waiting for an opponent to join queue…'
+              : `${waitingCount} players in queue — pairing now…`,
+          );
+        },
+        onDisconnected: (reason) => {
+          setQueueOnline(false);
+          setQueueStatusText(reason || 'Reconnecting to matchmaking…');
+        },
+        onMatchFound: (pkt) => {
+          queueClientRef.current = null;
+          // Apply default Away blue if guest hadn't picked custom colors so both cars contrast crisply
+          if (pkt.side === 'away' && !hasCustomColor) {
+            setBodyColor('#38BDF8');
+            setArmColor('#38BDF8');
+          }
+          setMatchInfo(pkt);
+          matchInfoRef.current = pkt;
+          setVsCountdown(3);
+          setHud((prev) => ({
+            ...prev,
+            phase: 'READY',
+            scoreHome: 0,
+            scoreAway: 0,
+            matchTimeRemaining: 180,
+            overtime: false,
+            homeName: pkt.homeName,
+            awayName: pkt.awayName,
+            homeReady: false,
+            awayReady: false,
+            phoneLinked: false,
+          }));
+          setStage('vs_intro');
+          playOpponentArrived();
+        },
+      });
+      queueClientRef.current = qClient;
+    },
+    [cleanupNetwork, hasCustomColor],
+  );
+
+  const handleSetupSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    startQueue(playerName);
+  };
+
+  // Queue elapsed timer (ticks every 1s while queueing)
+  useEffect(() => {
+    if (stage !== 'queueing') return;
+    const startedAt = Date.now();
+    const id = window.setInterval(() => {
+      setQueueSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [stage]);
+
+  // VS Intro 3-second countdown -> automatically enters Arena!
+  useEffect(() => {
+    if (stage !== 'vs_intro' || !matchInfo) return;
+    setVsCountdown(3);
+    const t1 = window.setTimeout(() => setVsCountdown(2), 950);
+    const t2 = window.setTimeout(() => setVsCountdown(1), 1900);
+    const t3 = window.setTimeout(() => {
+      setStage('arena');
+    }, 2850);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.clearTimeout(t3);
+    };
+  }, [stage, matchInfo]);
+
+  // Generate Phone Controller QR URL whenever matchInfo is active (locked strictly to THIS player's side!)
+  useEffect(() => {
+    if (!matchInfo) {
+      setQrDataUrl('');
+      return;
+    }
+    const myName = matchInfo.side === 'home' ? matchInfo.homeName : matchInfo.awayName;
+    const joinUrl = buildRoomJoinUrl(matchInfo.roomCode, '2p-1v1', {
+      side: matchInfo.side,
+      teamName: myName,
+    });
+    void QRCode.toDataURL(joinUrl, {
+      width: 240,
+      margin: 1,
+      color: { dark: '#0f172a', light: '#ffffff' },
+    }).then(setQrDataUrl);
+  }, [matchInfo]);
+
+  // ============================================================================
+  // HOST NETWORKING (Starts immediately on match_found so Guest connects during VS splash!)
+  // ============================================================================
+  useEffect(() => {
+    if (!matchInfo || matchInfo.role !== 'host') return;
+    if (stage !== 'vs_intro' && stage !== 'arena') return;
+    if (hostRef.current && hostRef.current.roomCode === matchInfo.roomCode) return;
+
+    const m = createInitialMatchState('2p-1v1', DEFAULT_SPEED_LEVEL);
+    setTargetScore(m, QUEUE_TARGET_SCORE);
+    m.phase = 'READY';
+    setRobotColors(m, 'p1', matchInfo.homeBodyColor, matchInfo.homeArmColor, matchInfo.homeName);
+    setRobotColors(m, 'p2', matchInfo.awayBodyColor, matchInfo.awayArmColor, matchInfo.awayName);
+    hostMatchRef.current = m;
+    hostTeamNamesRef.current = { home: matchInfo.homeName, away: matchInfo.awayName };
+    hostLastLobbyPhaseRef.current = 'READY';
+    hostRemoteDrivesRef.current = {};
+    hostSeenGuestRef.current = false;
+
+    const checkAndStartCountdown = () => {
+      const curMatch = hostMatchRef.current;
+      const st = hostStatusRef.current;
+      if (!curMatch || curMatch.phase !== 'READY') return;
+      const p1Phone = Boolean(st?.connectedSlots.p1);
+      const p2Conn = Boolean(st?.connectedSlots.p2);
+      const homeRdy = p1Phone ? Boolean(st?.readySlots.p1) : localReadyRef.current;
+      const awayRdy = p2Conn && Boolean(st?.readySlots.p2);
+      if (curMatch.robots[0]) curMatch.robots[0].isReady = homeRdy;
+      if (curMatch.robots[1]) curMatch.robots[1].isReady = awayRdy;
+      if (homeRdy && awayRdy) {
+        startCountdownInPlace(curMatch);
+        hostLastLobbyPhaseRef.current = 'COUNTDOWN';
+        hostRef.current?.updateLobbyMeta('2p-1v1', hostTeamNamesRef.current, 'COUNTDOWN', {
+          waitingForOpponent: false,
+          roomLabel: '1v1 Queue Match',
+          allowPlayerPause: false,
+        });
+      }
+    };
+
+    const host = createArenaWirelessHost({
+      roomCode: matchInfo.roomCode,
+      initialMode: '2p-1v1',
+      initialTeamNames: { home: matchInfo.homeName, away: matchInfo.awayName },
+      initialMatchPhase: 'READY',
+      onStatus: (status) => {
+        hostStatusRef.current = status;
+        if (status.connectedSlots.p2) {
+          hostSeenGuestRef.current = true;
+          setOpponentDisconnected(false);
+        } else if (hostSeenGuestRef.current && hostMatchRef.current?.phase !== 'GAME_OVER') {
+          // Give guest a small grace window when switching between PC Keyboard <-> Phone Controller QR!
+          window.setTimeout(() => {
+            if (
+              hostStatusRef.current &&
+              !hostStatusRef.current.connectedSlots.p2 &&
+              hostMatchRef.current &&
+              hostMatchRef.current.phase !== 'GAME_OVER'
+            ) {
+              setOpponentDisconnected(true);
+            }
+          }, 4500);
+        }
+        if (!status.connectedSlots.p1) {
+          delete hostRemoteDrivesRef.current.p1;
+        }
+        if (!status.connectedSlots.p2) {
+          delete hostRemoteDrivesRef.current.p2;
+        }
+        checkAndStartCountdown();
+      },
+      onProfileChange: (prof) => {
+        const curMatch = hostMatchRef.current;
+        if (!curMatch) return;
+        const cleanName = prof.playerName.trim().toUpperCase().slice(0, 12);
+        setRobotColors(curMatch, prof.slot, prof.bodyColor, prof.armColor, cleanName || undefined);
+        if (cleanName) {
+          if (prof.slot === 'p1') {
+            hostTeamNamesRef.current = { ...hostTeamNamesRef.current, home: cleanName };
+            setBodyColor(prof.bodyColor);
+            setArmColor(prof.armColor);
+          } else if (prof.slot === 'p2') {
+            hostTeamNamesRef.current = { ...hostTeamNamesRef.current, away: cleanName };
+          }
+        }
+        if (hostRef.current) {
+          hostRef.current.broadcastSpectatorFrame(
+            buildHostSnapshot(curMatch, hostRef.current.roomCode),
+          );
+        }
+      },
+      onDrive: (pkt) => {
+        hostRemoteDrivesRef.current[pkt.slot] = {
+          throttle: pkt.throttle,
+          turn: pkt.turn,
+          speedLevel: pkt.speedLevel,
+          controlMode: pkt.controlMode === 'arcade' ? 'arcade' : 'car',
+        };
+        if (document.hidden) {
+          const now = performance.now();
+          if (now - lastBgStepAtRef.current >= 22) {
+            lastBgStepAtRef.current = now;
+            stepHostPhysicsRef.current?.(now, false);
+          }
+        }
+      },
+      onAction: () => {},
+    });
+
+    hostRef.current = host;
+    host.updateLobbyMeta('2p-1v1', hostTeamNamesRef.current, 'READY', {
+      waitingForOpponent: false,
+      roomLabel: '1v1 Queue Match',
+      allowPlayerPause: false,
+    });
+    // Push initial snapshot so Guest sees both cars immediately upon joining
+    host.broadcastSpectatorFrame(buildHostSnapshot(m, host.roomCode));
+  }, [matchInfo, stage, buildHostSnapshot]);
+
+  // Host local READY toggle -> update match & check countdown
+  useEffect(() => {
+    if (!matchInfo || matchInfo.role !== 'host') return;
+    const m = hostMatchRef.current;
+    const st = hostStatusRef.current;
+    if (!m || m.phase !== 'READY') return;
+    const p1Phone = Boolean(st?.connectedSlots.p1);
+    const homeRdy = p1Phone ? Boolean(st?.readySlots.p1) : localReady;
+    const awayRdy = Boolean(st?.connectedSlots.p2 && st?.readySlots.p2);
+    if (m.robots[0]) m.robots[0].isReady = homeRdy;
+    if (m.robots[1]) m.robots[1].isReady = awayRdy;
+    if (homeRdy && awayRdy) {
+      startCountdownInPlace(m);
+      hostLastLobbyPhaseRef.current = 'COUNTDOWN';
+      hostRef.current?.updateLobbyMeta('2p-1v1', hostTeamNamesRef.current, 'COUNTDOWN', {
+        waitingForOpponent: false,
+        roomLabel: '1v1 Queue Match',
+        allowPlayerPause: false,
+      });
+    }
+  }, [localReady, matchInfo]);
+
+  // ============================================================================
+  // GUEST NETWORKING (Keyboard Controller mode vs Phone QR Spectator mode)
+  // ============================================================================
+  useEffect(() => {
+    if (!matchInfo || matchInfo.role !== 'guest') return;
+    if (stage !== 'vs_intro' && stage !== 'arena') return;
+
+    guestCtrlRef.current?.disconnect();
+    guestCtrlRef.current = null;
+    guestSpecRef.current?.disconnect();
+    guestSpecRef.current = null;
+
+    let cancelled = false;
+    let retryTimer: number | null = null;
+
+    const handleIncomingFrame = (frame: SpectatorStateSnapshot) => {
+      if (cancelled) return;
+      guestFrameRef.current = frame;
+      guestSeenOpponentRef.current = true;
+      setOpponentDisconnected(false);
+    };
+
+    const handleIncomingLobby = (snap: LobbySnapshot) => {
+      if (cancelled) return;
+      guestLobbyRef.current = snap;
+      const p2 = snap.slots.p2;
+      if (p2) {
+        setLocalReady(Boolean(p2.ready));
+      }
+    };
+
+    const connectGuest = () => {
+      if (cancelled) return;
+      if (inputMode === 'keyboard') {
+        const ctrl = connectPhoneController({
+          roomCode: matchInfo.roomCode,
+          onLobbyUpdate: handleIncomingLobby,
+          onFrame: handleIncomingFrame,
+          onStateChange: (st) => {
+            if (cancelled) return;
+            if (st === 'lobby') {
+              ctrl.joinSlot({
+                slot: 'p2',
+                playerName: playerNameRef.current.trim().toUpperCase().slice(0, 12) || matchInfo.awayName,
+                teamName: playerNameRef.current.trim().toUpperCase().slice(0, 12) || matchInfo.awayName,
+                bodyColor: bodyHexRef.current,
+                armColor: armHexRef.current,
+              });
+            } else if (st === 'connected') {
+              guestSeenOpponentRef.current = true;
+              setOpponentDisconnected(false);
+            } else if (st === 'disconnected') {
+              if (guestFrameRef.current?.phase !== 'GAME_OVER') {
+                if (retryTimer === null) {
+                  retryTimer = window.setTimeout(() => {
+                    retryTimer = null;
+                    connectGuest();
+                  }, 1200);
+                }
+              }
+            }
+          },
+        });
+        guestCtrlRef.current = ctrl;
+      } else {
+        // Phone QR mode: release PC's p2 claim so Guest's Phone claims p2 directly, while PC spectates live 3D!
+        const spec = connectSpectatorClient({
+          roomCode: matchInfo.roomCode,
+          onLobbyUpdate: handleIncomingLobby,
+          onFrame: handleIncomingFrame,
+          onStateChange: (st) => {
+            if (cancelled) return;
+            if (st === 'disconnected' && guestFrameRef.current?.phase !== 'GAME_OVER') {
+              if (retryTimer === null) {
+                retryTimer = window.setTimeout(() => {
+                  retryTimer = null;
+                  connectGuest();
+                }, 1400);
+              }
+            }
+          },
+        });
+        guestSpecRef.current = spec;
+      }
+    };
+
+    // Tiny 180ms head-start so Host opens GameRoomDO first
+    const initTimer = window.setTimeout(connectGuest, 180);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initTimer);
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      guestCtrlRef.current?.disconnect();
+      guestCtrlRef.current = null;
+      guestSpecRef.current?.disconnect();
+      guestSpecRef.current = null;
+    };
+  }, [matchInfo, stage, inputMode]);
+
+  // ============================================================================
+  // KEYBOARD CONTROLS + BOOST ENERGY BAR + GUEST 30Hz DRIVE STREAM
+  // ============================================================================
+  const toggleReady = useCallback(() => {
+    const mInfo = matchInfoRef.current;
+    if (!mInfo) return;
+    unlockAudio();
+    if (mInfo.role === 'host') {
+      if (hostStatusRef.current?.connectedSlots.p1) return; // Phone controls READY when linked
+      setLocalReady((prev) => {
+        const next = !prev;
+        localReadyRef.current = next;
+        playReadyClick(next);
+        return next;
+      });
+    } else if (inputModeRef.current === 'keyboard' && guestCtrlRef.current) {
+      setLocalReady((prev) => {
+        const next = !prev;
+        localReadyRef.current = next;
+        guestCtrlRef.current?.setReady(next);
+        playReadyClick(next);
+        return next;
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (stage !== 'arena') {
+      keysPressedRef.current.clear();
+      boostHeldRef.current = false;
+      setBoostHeld(false);
+      return;
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+
+      if (
+        e.code === 'ArrowUp' ||
+        e.code === 'ArrowDown' ||
+        e.code === 'ArrowLeft' ||
+        e.code === 'ArrowRight' ||
+        e.code === 'Space'
+      ) {
+        e.preventDefault();
+      }
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'Space') {
+        boostHeldRef.current = true;
+        setBoostHeld(true);
+        return;
+      }
+      if (e.code === 'Digit1') {
+        setSpeedPreset('low');
+        speedPresetRef.current = 'low';
+        return;
+      }
+      if (e.code === 'Digit2') {
+        setSpeedPreset('med');
+        speedPresetRef.current = 'med';
+        return;
+      }
+      if (e.code === 'Digit3') {
+        setSpeedPreset('high');
+        speedPresetRef.current = 'high';
+        return;
+      }
+      if (e.code === 'KeyR' && !e.repeat && hud.phase === 'READY') {
+        toggleReady();
+        return;
+      }
+      keysPressedRef.current.add(e.code);
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'Space') {
+        boostHeldRef.current = false;
+        setBoostHeld(false);
+        return;
+      }
+      keysPressedRef.current.delete(e.code);
+    };
+
+    const onBlur = () => {
+      keysPressedRef.current.clear();
+      boostHeldRef.current = false;
+      setBoostHeld(false);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [stage, hud.phase, toggleReady]);
+
+  // Boost Energy bar drain / recharge
+  useEffect(() => {
+    if (stage !== 'arena') return;
+    if (hud.phase === 'READY' || hud.phase === 'COUNTDOWN') {
+      boostEnergyRef.current = 100;
+      setBoostEnergy(100);
+      return;
+    }
+    let lastT = performance.now();
+    const id = window.setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(0.1, (now - lastT) / 1000);
+      lastT = now;
+      const { active } = readLocalDriveInput();
+      const prev = boostEnergyRef.current;
+      let next = prev;
+      if (boostHeldRef.current && active && prev > 0.5) {
+        next = Math.max(0, prev - 38 * dt);
+      } else if ((!boostHeldRef.current || !active) && prev < 100) {
+        next = Math.min(100, prev + 16 * dt);
+      }
+      boostEnergyRef.current = next;
+      if (Math.round(next) !== Math.round(prev)) {
+        setBoostEnergy(Math.round(next));
+      }
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [stage, hud.phase, readLocalDriveInput]);
+
+  // Guest 30Hz keyboard drive emitter
+  useEffect(() => {
+    if (stage !== 'arena' || !matchInfo || matchInfo.role !== 'guest' || inputMode !== 'keyboard') {
+      return;
+    }
+    let lastSentSig = '';
+    const id = window.setInterval(() => {
+      const ctrl = guestCtrlRef.current;
+      if (!ctrl) return;
+      const { drive, active } = readLocalDriveInput();
+      const sig = `${drive.throttle.toFixed(2)}|${drive.turn.toFixed(2)}|${drive.speedLevel}|${active}|${drive.controlMode}`;
+      if (active || sig !== lastSentSig) {
+        lastSentSig = sig;
+        ctrl.sendDrive(drive.throttle, drive.turn, drive.speedLevel, active, drive.controlMode);
+      }
+    }, 33);
+    return () => window.clearInterval(id);
+  }, [stage, matchInfo, inputMode, readLocalDriveInput]);
+
+  // ============================================================================
+  // 3D ARENA SCENE + PHYSICS LOOP (Mounted when stage === 'arena')
+  // ============================================================================
+  useEffect(() => {
+    const container = canvasWrapRef.current;
+    const mInfo = matchInfo;
+    if (stage !== 'arena' || !container || !mInfo) return;
+
+    const controller = createSoccerArenaScene(container, {
+      darkMode: true,
+      cameraMode: 'overhead',
+    });
+    controller.setSpectateTarget(mInfo.side === 'away' ? 'p2' : 'p1');
+    sceneRef.current = controller;
+
+    const ro = new ResizeObserver(() => controller.resize());
+    ro.observe(container);
+    const resizeTimer = window.setTimeout(() => controller.resize(), 80);
+
+    // Local shadow state for Guest 3D interpolation
+    const guestRenderState = createInitialMatchState('2p-1v1', DEFAULT_SPEED_LEVEL);
+    setTargetScore(guestRenderState, QUEUE_TARGET_SCORE);
+    guestRenderState.phase = 'READY';
+    setRobotColors(guestRenderState, 'p1', mInfo.homeBodyColor, mInfo.homeArmColor, mInfo.homeName);
+    setRobotColors(guestRenderState, 'p2', mInfo.awayBodyColor, mInfo.awayArmColor, mInfo.awayName);
+
+    let rafId = 0;
+    let lastTime = performance.now();
+    let lastBroadcastAt = 0;
+    let lastHudAt = 0;
+    let prevPhase: MatchPhase = 'READY';
+    let prevCountdown = 0;
+    let prevScoreHome = 0;
+    let prevScoreAway = 0;
+    let prevOvertime = false;
+
+    const triggerAudio = (
+      phase: MatchPhase,
+      cInt: number,
+      sHome: number,
+      sAway: number,
+      ot: boolean,
+    ) => {
+      if (phase === 'COUNTDOWN' && cInt > 0 && cInt !== prevCountdown) {
+        playCountdownTick(cInt as 1 | 2 | 3);
+      }
+      if (prevPhase === 'COUNTDOWN' && phase === 'PLAYING') {
+        playWhistleStart();
+      }
+      if (phase !== 'GAME_OVER') {
+        if (sHome > prevScoreHome) playGoalHorn('home');
+        else if (sAway > prevScoreAway) playGoalHorn('away');
+      }
+      if (!prevOvertime && ot) {
+        playOvertimeSiren();
+      }
+      if (prevPhase !== 'GAME_OVER' && phase === 'GAME_OVER') {
+        const myWon =
+          (mInfo.side === 'home' && sHome > sAway) ||
+          (mInfo.side === 'away' && sAway > sHome);
+        if (myWon) playChampionFanfare();
+      }
+      prevPhase = phase;
+      prevCountdown = cInt;
+      prevScoreHome = sHome;
+      prevScoreAway = sAway;
+      prevOvertime = ot;
+    };
+
+    const stepHost = (now: number, render3D: boolean) => {
+      const m = hostMatchRef.current;
+      if (!m) return;
+      const rawDt = Math.min(Math.max((now - lastTime) / 1000, 0.001), 0.45);
+      lastTime = now;
+      const subSteps = rawDt > 0.04 ? Math.min(12, Math.ceil(rawDt / 0.025)) : 1;
+      const stepDt = rawDt / subSteps;
+
+      const st = hostStatusRef.current;
+      const p1PhoneConnected = Boolean(st?.connectedSlots.p1);
+      const localInput = readLocalDriveInput().drive;
+      const p1Input: DriveInput =
+        p1PhoneConnected && hostRemoteDrivesRef.current.p1
+          ? hostRemoteDrivesRef.current.p1
+          : localInput;
+      const p2Input: DriveInput = hostRemoteDrivesRef.current.p2 ?? {
+        throttle: 0,
+        turn: 0,
+        speedLevel: DEFAULT_SPEED_LEVEL,
+        controlMode: 'car',
+      };
+
+      const remotes: Partial<Record<PlayerSlot, DriveInput>> = {
+        p1: p1Input,
+        p2: p2Input,
+      };
+
+      for (let k = 0; k < subSteps; k++) {
+        stepMatchPhysics(m, p1Input, p2Input, stepDt, remotes, {
+          allowUnconnectedCpuFallback: false,
+        });
+      }
+
+      if (m.robots[0]) {
+        m.robots[0].isReady = p1PhoneConnected ? Boolean(st?.readySlots.p1) : localReadyRef.current;
+      }
+      if (m.robots[1]) {
+        m.robots[1].isReady = Boolean(st?.connectedSlots.p2 && st?.readySlots.p2);
+      }
+
+      if (m.phase !== hostLastLobbyPhaseRef.current) {
+        hostLastLobbyPhaseRef.current = m.phase;
+        hostRef.current?.updateLobbyMeta('2p-1v1', hostTeamNamesRef.current, m.phase, {
+          waitingForOpponent: false,
+          roomLabel: '1v1 Queue Match',
+          allowPlayerPause: false,
+        });
+      }
+
+      if (hostRef.current && now - lastBroadcastAt >= 32) {
+        lastBroadcastAt = now;
+        hostRef.current.broadcastSpectatorFrame(buildHostSnapshot(m, hostRef.current.roomCode));
+      }
+
+      if (render3D) {
+        controller.syncState(m, rawDt);
+        const cInt = m.phase === 'COUNTDOWN' ? Math.max(1, Math.min(3, Math.ceil(m.countdownTimer))) : 0;
+        triggerAudio(m.phase, cInt, m.scoreHome, m.scoreAway, m.overtime);
+        if (now - lastHudAt >= 60) {
+          lastHudAt = now;
+          setHud({
+            phase: m.phase,
+            scoreHome: m.scoreHome,
+            scoreAway: m.scoreAway,
+            matchTimeRemaining: m.matchTimeRemaining,
+            overtime: m.overtime,
+            countdownInt: cInt,
+            startFlash: m.startFlashTimer > 0,
+            goalBanner: m.goalBannerTimer > 0,
+            lastScorer: m.lastScorer,
+            deadlockCount: m.deadlockCount,
+            idleCountdown: m.idleCountdown,
+            homeName: hostTeamNamesRef.current.home,
+            awayName: hostTeamNamesRef.current.away,
+            homeReady: Boolean(m.robots[0]?.isReady),
+            awayReady: Boolean(m.robots[1]?.isReady),
+            phoneLinked: p1PhoneConnected,
+          });
+        }
+      }
+    };
+
+    stepHostPhysicsRef.current = stepHost;
+
+    const tick = (now: number) => {
+      if (mInfo.role === 'host') {
+        stepHost(now, true);
+      } else {
+        const dt = Math.min(Math.max((now - lastTime) / 1000, 0.001), 0.05);
+        lastTime = now;
+        const frame = guestFrameRef.current;
+        if (frame) {
+          guestRenderState.phase = frame.phase;
+          guestRenderState.scoreHome = frame.scoreHome;
+          guestRenderState.scoreAway = frame.scoreAway;
+          guestRenderState.matchTimeRemaining = frame.matchTimeRemaining;
+          guestRenderState.overtime = Boolean(frame.overtime);
+          guestRenderState.countdownTimer = frame.countdownTimer;
+          guestRenderState.startFlashTimer = frame.startFlashTimer;
+          guestRenderState.goalBannerTimer = frame.goalBannerTimer;
+          guestRenderState.lastScorer = frame.lastScorer;
+          guestRenderState.deadlockCount = frame.deadlockCount;
+          guestRenderState.idleCountdown = frame.idleCountdown;
+
+          const lerpAlpha = 1 - Math.exp(-26 * dt);
+          const bDist = Math.hypot(
+            frame.ball.x - guestRenderState.ball.x,
+            frame.ball.z - guestRenderState.ball.z,
+          );
+          if (bDist > 1.0) {
+            guestRenderState.ball.x = frame.ball.x;
+            guestRenderState.ball.z = frame.ball.z;
+          } else {
+            guestRenderState.ball.x += (frame.ball.x - guestRenderState.ball.x) * lerpAlpha;
+            guestRenderState.ball.z += (frame.ball.z - guestRenderState.ball.z) * lerpAlpha;
+          }
+          guestRenderState.ball.vx = frame.ball.vx;
+          guestRenderState.ball.vz = frame.ball.vz;
+
+          for (const fr of frame.robots) {
+            const target = guestRenderState.robots.find((r) => r.slot === fr.slot);
+            if (!target) continue;
+            const rDist = Math.hypot(fr.x - target.x, fr.z - target.z);
+            if (rDist > 1.0) {
+              target.x = fr.x;
+              target.z = fr.z;
+              target.heading = fr.heading;
+            } else {
+              target.x += (fr.x - target.x) * lerpAlpha;
+              target.z += (fr.z - target.z) * lerpAlpha;
+              let dh = fr.heading - target.heading;
+              while (dh > Math.PI) dh -= Math.PI * 2;
+              while (dh < -Math.PI) dh += Math.PI * 2;
+              target.heading += dh * lerpAlpha;
+            }
+            target.color = fr.color;
+            target.armColor = fr.armColor;
+            target.playerName = fr.playerName;
+            target.isReady = Boolean(fr.isReady);
+            target.wheelAngleLeft = fr.wheelAngleLeft;
+            target.wheelAngleRight = fr.wheelAngleRight;
+            target.hidden = false;
+          }
+
+          controller.syncState(guestRenderState, dt);
+          const cInt =
+            frame.phase === 'COUNTDOWN'
+              ? Math.max(1, Math.min(3, Math.ceil(frame.countdownTimer)))
+              : 0;
+          triggerAudio(frame.phase, cInt, frame.scoreHome, frame.scoreAway, Boolean(frame.overtime));
+
+          if (now - lastHudAt >= 60) {
+            lastHudAt = now;
+            const p2PhoneLinked =
+              inputModeRef.current === 'phone' &&
+              Boolean(guestLobbyRef.current?.slots.p2?.connected);
+            setHud({
+              phase: frame.phase,
+              scoreHome: frame.scoreHome,
+              scoreAway: frame.scoreAway,
+              matchTimeRemaining: frame.matchTimeRemaining,
+              overtime: Boolean(frame.overtime),
+              countdownInt: cInt,
+              startFlash: frame.startFlashTimer > 0,
+              goalBanner: frame.goalBannerTimer > 0,
+              lastScorer: frame.lastScorer,
+              deadlockCount: frame.deadlockCount,
+              idleCountdown: frame.idleCountdown,
+              homeName: frame.teamNames.home || mInfo.homeName,
+              awayName: frame.teamNames.away || mInfo.awayName,
+              homeReady: Boolean(frame.robots.find((r) => r.slot === 'p1')?.isReady),
+              awayReady: Boolean(frame.robots.find((r) => r.slot === 'p2')?.isReady),
+              phoneLinked: p2PhoneLinked,
+            });
+          }
+        } else {
+          controller.syncState(guestRenderState, dt);
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      stepHostPhysicsRef.current = null;
+      window.clearTimeout(resizeTimer);
+      ro.disconnect();
+      window.cancelAnimationFrame(rafId);
+      controller.dispose();
+      sceneRef.current = null;
+    };
+  }, [stage, matchInfo, readLocalDriveInput, buildHostSnapshot]);
+
+  // Camera sync
+  useEffect(() => {
+    sceneRef.current?.setCameraMode(cameraMode);
+    if (matchInfo) {
+      sceneRef.current?.setSpectateTarget(matchInfo.side === 'away' ? 'p2' : 'p1');
+    }
+  }, [cameraMode, matchInfo]);
+
+  // Fullscreen listener
+  useEffect(() => {
+    const onFs = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+      window.setTimeout(() => sceneRef.current?.resize(), 60);
+    };
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  const handleToggleFullscreen = () => {
+    const el = arenaWrapRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.();
+    } else {
+      void el.requestFullscreen?.();
+    }
+  };
+
+  const handleToggleMute = () => {
+    setMuted((prev) => {
+      const next = !prev;
+      setSoundMuted(next);
+      return next;
+    });
+  };
+
+  const handleCopyPhoneLink = () => {
+    if (!matchInfo) return;
+    const myName = matchInfo.side === 'home' ? matchInfo.homeName : matchInfo.awayName;
+    const url = buildRoomJoinUrl(matchInfo.roomCode, '2p-1v1', {
+      side: matchInfo.side,
+      teamName: myName,
+    });
+    void navigator.clipboard?.writeText(url);
+    setCopiedQr(true);
+    window.setTimeout(() => setCopiedQr(false), 1800);
+  };
+
+  const handleBackToMenu = () => {
+    cleanupNetwork();
+    onBack();
+  };
+
+  const mySide = matchInfo?.side ?? 'home';
+  const myReady = mySide === 'home' ? hud.homeReady : hud.awayReady;
+  const readyTotal = (hud.homeReady ? 1 : 0) + (hud.awayReady ? 1 : 0);
+  const myWon =
+    hud.phase === 'GAME_OVER' &&
+    ((mySide === 'home' && hud.scoreHome >= hud.scoreAway) ||
+      (mySide === 'away' && hud.scoreAway > hud.scoreHome));
+
+  // ============================================================================
+  // STAGE 1: INPUT NAME & OPTIONAL ROBOT COLORS BEFORE QUEUEING
+  // ============================================================================
+  if (stage === 'setup') {
+    return (
+      <div className="flex min-h-[100dvh] flex-col bg-[#060d19] text-slate-100">
+        <header className="flex items-center justify-between border-b border-white/10 bg-slate-950/90 px-4 py-3 backdrop-blur-md">
+          <button
+            type="button"
+            onClick={handleBackToMenu}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800 hover:text-white"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back
+          </button>
+          <div className="flex items-center gap-2">
+            <Zap className="h-4 w-4 text-violet-400" />
+            <span className="font-display text-sm font-extrabold tracking-tight text-white">
+              EROVOUTIKA · ONLINE 1v1 QUEUE
+            </span>
+          </div>
+          <div className="w-16" />
+        </header>
+
+        <main className="mx-auto my-auto flex w-full max-w-md flex-col items-center gap-4 px-4 py-6">
+          <div className="text-center">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-400/45 bg-violet-500/15 px-3 py-1 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-violet-300">
+              <Swords className="h-3 w-3" />
+              Online 1v1 Matchmaking · Race to {QUEUE_TARGET_SCORE}
+            </span>
+            <h1 className="mt-2.5 font-display text-3xl font-extrabold tracking-tight text-white">
+              Enter Match Queue
+            </h1>
+            <p className="mt-1 font-mono text-xs text-slate-400">
+              Enter your name, queue up, and battle the next online player using Keyboard or Phone Controller!
+            </p>
+          </div>
+
+          <form
+            onSubmit={handleSetupSubmit}
+            className="flex w-full flex-col gap-3.5 rounded-3xl border border-violet-400/35 bg-slate-900/95 p-5 shadow-2xl"
+          >
+            <div className="flex flex-col gap-1.5">
+              <label className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Your Player Name
+              </label>
+              <input
+                type="text"
+                autoFocus
+                value={playerName}
+                onChange={(e) => {
+                  setPlayerName(e.target.value.slice(0, 12));
+                  setNameError('');
+                }}
+                placeholder="e.g. MARK, KENJI, NEO"
+                maxLength={12}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 font-mono text-sm font-extrabold uppercase tracking-wider text-white outline-none focus:border-violet-400"
+              />
+              {nameError && (
+                <span className="font-mono text-[11px] font-bold text-rose-400">{nameError}</span>
+              )}
+            </div>
+
+            {/* Optional Robot Colors */}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  <Palette className="h-3 w-3 text-[#F05A1A]" />
+                  Robot Colors (Optional)
+                </span>
+                {hasCustomColor && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHasCustomColor(false);
+                      setBodyColor('#F05A1A');
+                      setArmColor('#F05A1A');
+                    }}
+                    className="cursor-pointer rounded bg-slate-800 px-2 py-0.5 font-mono text-[9px] font-bold text-sky-300 hover:bg-slate-700"
+                  >
+                    Reset Default
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
+                  className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
+                    activeWheel === 'body'
+                      ? 'border-white bg-slate-800 text-white'
+                      : 'border-slate-700 bg-slate-950 text-slate-200'
+                  }`}
+                >
+                  <span>Body</span>
+                  <span
+                    className="h-4 w-4 rounded-full border border-white/70"
+                    style={{ backgroundColor: bodyHex }}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
+                  className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
+                    activeWheel === 'arm'
+                      ? 'border-white bg-slate-800 text-white'
+                      : 'border-slate-700 bg-slate-950 text-slate-200'
+                  }`}
+                >
+                  <span>Arm</span>
+                  <span
+                    className="h-4 w-4 rounded-full border border-white/70"
+                    style={{ backgroundColor: armHex }}
+                  />
+                </button>
+              </div>
+              {activeWheel && (
+                <div className="flex flex-col items-center rounded-2xl border border-slate-700 bg-slate-950 p-2.5">
+                  <ColorWheelPicker
+                    value={activeWheel === 'body' ? bodyHex : armHex}
+                    onChange={(hex) => {
+                      setHasCustomColor(true);
+                      if (activeWheel === 'body') setBodyColor(hex);
+                      else setArmColor(hex);
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 font-mono text-[10px] text-slate-300">
+              <span className="inline-flex items-center gap-1.5">
+                <Keyboard className="h-3.5 w-3.5 text-sky-400" />
+                PC Keyboard
+              </span>
+              <span className="text-slate-600">+</span>
+              <span className="inline-flex items-center gap-1.5">
+                <Smartphone className="h-3.5 w-3.5 text-[#F05A1A]" />
+                Phone QR Controller
+              </span>
+            </div>
+
+            <button
+              type="submit"
+              className="mt-1 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-violet-500 to-fuchsia-500 py-3 font-display text-base font-extrabold tracking-wide text-white shadow-lg shadow-violet-500/30 transition-transform hover:brightness-110 active:scale-[0.98]"
+            >
+              <Zap className="h-4 w-4" />
+              Start Queue
+            </button>
+          </form>
+        </main>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // STAGE 2: SEARCHING / QUEUEING WITH LIVE ELAPSED TIMER
+  // ============================================================================
+  if (stage === 'queueing') {
+    return (
+      <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#060d19] text-slate-100">
+        <header className="flex shrink-0 items-center justify-between border-b border-white/10 bg-slate-950/90 px-4 py-3 backdrop-blur-md">
+          <button
+            type="button"
+            onClick={() => {
+              cleanupNetwork();
+              setStage('setup');
+            }}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Cancel Queue
+          </button>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/15 px-3 py-1 font-mono text-[10px] font-bold uppercase text-emerald-300">
+            <Wifi className="h-3 w-3" />
+            {queueOnline ? 'Queue Online' : 'Connecting…'}
+          </span>
+        </header>
+
+        <main className="mx-auto my-auto flex w-full max-w-md flex-col items-center gap-5 px-4 text-center">
+          {/* Animated Radar Ring */}
+          <div className="relative flex h-32 w-32 items-center justify-center">
+            <div className="absolute inset-0 animate-ping rounded-full border-2 border-violet-400/35" />
+            <div className="absolute inset-3 animate-pulse rounded-full border-2 border-sky-400/50 bg-violet-500/10" />
+            <div className="relative flex h-20 w-20 items-center justify-center rounded-full border-2 border-violet-400 bg-slate-900 shadow-2xl shadow-violet-500/30">
+              <Loader2 className="h-9 w-9 animate-spin text-violet-300" />
+            </div>
+          </div>
+
+          <div className="flex flex-col items-center gap-1.5">
+            <p className="font-mono text-xs font-bold uppercase tracking-[0.25em] text-violet-300">
+              Online 1v1 Matchmaking
+            </p>
+            <h1 className="font-display text-3xl font-extrabold tracking-tight text-white">
+              SEARCHING FOR OPPONENT…
+            </h1>
+            <p className="font-mono text-xs text-slate-400">{queueStatusText}</p>
+          </div>
+
+          {/* Live Elapsed Queue Timer */}
+          <div className="flex flex-col items-center gap-1 rounded-2xl border border-violet-400/45 bg-slate-900/95 px-8 py-4 shadow-2xl">
+            <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">
+              <Clock className="h-3.5 w-3.5 text-amber-300" />
+              Queue Time
+            </span>
+            <span className="font-mono text-4xl font-black tracking-widest text-white">
+              {formatClock(queueSeconds)}
+            </span>
+            <div className="mt-1 flex items-center gap-2 rounded-full border border-slate-700 bg-slate-950 px-3 py-1 font-mono text-[11px] font-bold text-slate-200">
+              <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: bodyHex }} />
+              <span
+                className="h-2.5 w-2.5 rounded-full border border-white/60"
+                style={{ backgroundColor: armHex }}
+              />
+              <span>{playerName.toUpperCase()}</span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              cleanupNetwork();
+              setStage('setup');
+            }}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/15 px-6 py-2.5 font-mono text-xs font-extrabold uppercase tracking-wider text-rose-300 hover:bg-rose-500/25"
+          >
+            <X className="h-3.5 w-3.5" />
+            Cancel Queue
+          </button>
+        </main>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // STAGE 3: MATCH FOUND! DRAMATIC "NAME VS. NAME" SHOWDOWN SCREEN
+  // ============================================================================
+  if (stage === 'vs_intro' && matchInfo) {
+    return (
+      <div className="flex h-[100dvh] flex-col items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_center,_rgba(139,92,246,0.22),_#060d19_68%)] px-4 text-slate-100">
+        <div className="flex w-full max-w-3xl flex-col items-center gap-6 text-center">
+          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-400/60 bg-emerald-500/20 px-4 py-1.5 font-mono text-xs font-extrabold uppercase tracking-[0.25em] text-emerald-300 shadow-lg shadow-emerald-500/20">
+            <Swords className="h-4 w-4" />
+            Match Found!
+          </div>
+
+          <div className="grid w-full grid-cols-1 items-center gap-4 sm:grid-cols-7">
+            {/* Home Player (P1) */}
+            <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-[#F05A1A]/75 bg-gradient-to-br from-[#F05A1A]/20 via-slate-900 to-slate-950 p-6 shadow-2xl shadow-[#F05A1A]/20 sm:col-span-3">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="h-4 w-4 rounded-full border border-white/60"
+                  style={{ backgroundColor: resolveRobotHex(matchInfo.homeBodyColor) }}
+                />
+                <span
+                  className="h-4 w-4 rounded-full border border-white/60"
+                  style={{ backgroundColor: resolveRobotHex(matchInfo.homeArmColor) }}
+                />
+              </div>
+              <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-[#F05A1A]">
+                {matchInfo.side === 'home' ? 'YOU · LEFT SIDE (P1)' : 'OPPONENT · LEFT SIDE (P1)'}
+              </span>
+              <h2 className="w-full truncate font-display text-3xl font-black tracking-tight text-white sm:text-4xl">
+                {matchInfo.homeName}
+              </h2>
+            </div>
+
+            {/* Center VS Badge */}
+            <div className="flex flex-col items-center justify-center sm:col-span-1">
+              <div className="flex h-16 w-16 animate-bounce items-center justify-center rounded-2xl border-2 border-amber-400/80 bg-gradient-to-br from-amber-400 to-[#F05A1A] font-display text-2xl font-black text-slate-950 shadow-2xl shadow-amber-500/40">
+                VS
+              </div>
+            </div>
+
+            {/* Away Player (P2) */}
+            <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-sky-400/75 bg-gradient-to-br from-sky-500/20 via-slate-900 to-slate-950 p-6 shadow-2xl shadow-sky-500/20 sm:col-span-3">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="h-4 w-4 rounded-full border border-white/60"
+                  style={{ backgroundColor: resolveRobotHex(matchInfo.awayBodyColor) }}
+                />
+                <span
+                  className="h-4 w-4 rounded-full border border-white/60"
+                  style={{ backgroundColor: resolveRobotHex(matchInfo.awayArmColor) }}
+                />
+              </div>
+              <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-sky-300">
+                {matchInfo.side === 'away' ? 'YOU · RIGHT SIDE (P2)' : 'OPPONENT · RIGHT SIDE (P2)'}
+              </span>
+              <h2 className="w-full truncate font-display text-3xl font-black tracking-tight text-white sm:text-4xl">
+                {matchInfo.awayName}
+              </h2>
+            </div>
+          </div>
+
+          <div className="flex flex-col items-center gap-1 font-mono text-xs text-slate-300">
+            <span>
+              Entering 1v1 Arena in{' '}
+              <strong className="text-base font-black text-amber-300">{vsCountdown}</strong>…
+            </span>
+            <span className="text-[10px] text-slate-500">
+              Room {matchInfo.roomCode} · Race to {QUEUE_TARGET_SCORE} · Both players must tap READY
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // STAGE 4: LIVE ONLINE 1V1 ARENA (BARRIER + READY + 3-2-1 + KEYBOARD / PHONE QR)
+  // ============================================================================
+  return (
+    <div
+      ref={arenaWrapRef}
+      className="flex h-[100dvh] w-[100dvw] flex-col overflow-hidden bg-[#060d19] text-slate-100 select-none"
+    >
+      {/* Top Arena HUD Bar */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/95 px-3 py-2 backdrop-blur-md">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleBackToMenu}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Leave
+          </button>
+          <span className="hidden rounded-full border border-violet-400/40 bg-violet-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-violet-300 sm:inline-flex">
+            1v1 Queue · FT {QUEUE_TARGET_SCORE}
+          </span>
+        </div>
+
+        {/* Center Scoreboard & Match Timer */}
+        <div className="flex items-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900/95 px-3 py-1 font-mono">
+          <span
+            className={`max-w-[90px] truncate text-xs font-extrabold sm:max-w-[130px] ${
+              mySide === 'home' ? 'text-[#F05A1A]' : 'text-slate-200'
+            }`}
+          >
+            {hud.homeName}
+          </span>
+          <span className="rounded-lg bg-slate-950 px-2.5 py-0.5 text-sm font-black text-white">
+            {hud.scoreHome} : {hud.scoreAway}
+          </span>
+          <span
+            className={`max-w-[90px] truncate text-xs font-extrabold sm:max-w-[130px] ${
+              mySide === 'away' ? 'text-sky-300' : 'text-slate-200'
+            }`}
+          >
+            {hud.awayName}
+          </span>
+          <span
+            className={`ml-1 rounded-md px-2 py-0.5 text-[11px] font-bold ${
+              hud.overtime
+                ? 'animate-pulse bg-amber-500/20 text-amber-300'
+                : 'bg-slate-800 text-slate-200'
+            }`}
+          >
+            {hud.overtime ? 'OT' : formatMatchTimer(hud.matchTimeRemaining)}
+          </span>
+        </div>
+
+        {/* Right Controls: Camera, Sound, Phone QR, Settings, Fullscreen */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setCameraMode((c) => (c === 'overhead' ? 'chase' : 'overhead'))}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800"
+            title="Switch Camera (Overhead / Chase)"
+          >
+            <Camera className="h-3.5 w-3.5 text-sky-400" />
+            <span className="hidden md:inline">{cameraMode === 'overhead' ? 'Overhead' : 'Chase'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleMute}
+            className="inline-flex cursor-pointer items-center rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-200 hover:bg-slate-800"
+            title={muted ? 'Unmute Sound' : 'Mute Sound'}
+          >
+            {muted ? <VolumeX className="h-3.5 w-3.5 text-rose-400" /> : <Volume2 className="h-3.5 w-3.5 text-emerald-400" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (matchInfo?.role === 'guest') {
+                setInputMode('phone');
+              }
+              setQrModalOpen(true);
+            }}
+            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] font-bold ${
+              hud.phoneLinked || inputMode === 'phone'
+                ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
+                : 'border-[#F05A1A]/50 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
+            }`}
+            title="Connect Phone Controller via QR"
+          >
+            <QrCode className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">
+              {hud.phoneLinked ? 'Phone Linked' : 'Phone QR'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800"
+            title="Settings & Colors"
+          >
+            <Settings className="h-3.5 w-3.5 text-[#F05A1A]" />
+            <span className="hidden sm:inline">Settings</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleFullscreen}
+            className="inline-flex cursor-pointer items-center rounded-lg border border-sky-400/45 bg-sky-500/15 p-1.5 text-sky-300 hover:bg-sky-500/25"
+            title="Fullscreen"
+          >
+            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+      </header>
+
+      {/* Main 3D Arena Viewport */}
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div ref={canvasWrapRef} className="h-full w-full" />
+
+        {/* Pre-Match Barrier & Ready Top Pill */}
+        {hud.phase === 'READY' && !opponentDisconnected && (
+          <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-3">
+            <div className="flex flex-col items-center gap-0.5 rounded-2xl border border-amber-400/65 bg-slate-950/90 px-5 py-2 text-center shadow-2xl backdrop-blur-md">
+              <span className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+                Center Barrier Active · Position on Your Side &amp; Tap READY ({readyTotal}/2)
+              </span>
+              <span className="font-mono text-[10px] text-slate-300">
+                Barrier drops automatically after both players are READY and 3 · 2 · 1 finishes!
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* 3 · 2 · 1 Kickoff Countdown Overlay */}
+        {hud.phase === 'COUNTDOWN' && hud.countdownInt > 0 && (
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-slate-950/40">
+            <div className="flex flex-col items-center gap-1 rounded-3xl border-2 border-sky-400/80 bg-slate-900/95 px-12 py-7 text-center shadow-2xl">
+              <span className="font-mono text-xs font-extrabold uppercase tracking-[0.25em] text-sky-300">
+                Barrier Dropping In
+              </span>
+              <span className="animate-bounce font-display text-7xl font-black text-white">
+                {hud.countdownInt}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* GO! Start Flash */}
+        {hud.startFlash && hud.phase === 'PLAYING' && (
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
+            <span className="rounded-3xl border-2 border-emerald-400 bg-slate-950/90 px-10 py-4 font-display text-5xl font-black tracking-wider text-emerald-300 shadow-2xl">
+              GO!
+            </span>
+          </div>
+        )}
+
+        {/* GOAL! Banner */}
+        {hud.goalBanner && hud.lastScorer && hud.phase !== 'GAME_OVER' && (
+          <div className="pointer-events-none absolute inset-x-0 top-6 z-30 flex justify-center">
+            <div className="rounded-2xl border-2 border-amber-400 bg-slate-950/90 px-7 py-2.5 text-center shadow-2xl">
+              <span className="font-display text-3xl font-black tracking-wider text-amber-300">
+                GOAL! · {hud.lastScorer === 'home' ? hud.homeName : hud.awayName}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Floating Deadlock / Idle Ball Reset Pill */}
+        {hud.phase === 'PLAYING' && (hud.deadlockCount !== null || hud.idleCountdown !== null) && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center">
+            <span className="rounded-full border border-amber-400/80 bg-slate-950/85 px-4 py-1 font-mono text-xs font-extrabold text-amber-200 shadow-lg backdrop-blur-sm">
+              {hud.deadlockCount !== null
+                ? `BALL LOCKED · ${hud.deadlockCount} / 3`
+                : `IDLE RESET · ${hud.idleCountdown?.toFixed(1)}s`}
+            </span>
+          </div>
+        )}
+
+        {/* Opponent Disconnected Overlay */}
+        {opponentDisconnected && hud.phase !== 'GAME_OVER' && (
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+            <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-3xl border border-rose-500/60 bg-slate-900 p-6 text-center shadow-2xl">
+              <h2 className="font-display text-2xl font-extrabold text-rose-400">
+                Opponent Left Match
+              </h2>
+              <p className="font-mono text-xs text-slate-300">
+                Your opponent disconnected from the 1v1 room. Jump back into queue for a fresh match!
+              </p>
+              <div className="flex w-full gap-2">
+                <button
+                  type="button"
+                  onClick={() => startQueue(playerName)}
+                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-violet-500 py-2.5 font-display text-xs font-extrabold text-white hover:bg-violet-400"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Queue Again
+                </button>
+                <button
+                  type="button"
+                  onClick={handleBackToMenu}
+                  className="cursor-pointer rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  Menu
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* GAME OVER: YOU WIN! / YOU LOSE */}
+        {hud.phase === 'GAME_OVER' && (
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-md">
+            <div
+              className={`flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border-2 bg-slate-900/95 p-7 text-center shadow-2xl ${
+                myWon ? 'border-emerald-400/80 shadow-emerald-500/20' : 'border-rose-500/80 shadow-rose-500/20'
+              }`}
+            >
+              {myWon && <Crown className="h-12 w-12 text-amber-400" />}
+              <span className="font-mono text-[11px] font-bold uppercase tracking-[0.22em] text-slate-400">
+                1v1 Match Complete
+              </span>
+              <h2
+                className={`font-display text-5xl font-black tracking-tight ${
+                  myWon ? 'text-emerald-300' : 'text-rose-400'
+                }`}
+              >
+                {myWon ? 'YOU WIN!' : 'YOU LOSE'}
+              </h2>
+              <div className="rounded-2xl border border-slate-700 bg-slate-950 px-5 py-2 font-mono text-base font-extrabold text-white">
+                {hud.homeName} <span className="mx-2 text-amber-300">{hud.scoreHome} – {hud.scoreAway}</span>{' '}
+                {hud.awayName}
+              </div>
+              <div className="mt-2 flex w-full gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => startQueue(playerName)}
+                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-violet-500 to-fuchsia-500 py-3 font-display text-sm font-extrabold text-white shadow-lg hover:brightness-110"
+                >
+                  <Zap className="h-4 w-4" />
+                  Queue Again
+                </button>
+                <button
+                  type="button"
+                  onClick={handleBackToMenu}
+                  className="cursor-pointer rounded-2xl border border-slate-700 bg-slate-800 px-5 py-3 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  Back to Menu
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Compact Control & Ready Strip */}
+      <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-slate-950/95 px-3 py-2">
+        {/* Left: Speed Presets + Boost Bar */}
+        <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 p-0.5 font-mono text-[10px]">
+            {(['low', 'med', 'high'] as const).map((p, idx) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => {
+                  setSpeedPreset(p);
+                  speedPresetRef.current = p;
+                }}
+                className={`cursor-pointer rounded-lg px-2.5 py-1 font-bold uppercase ${
+                  speedPreset === p
+                    ? 'bg-[#F05A1A] text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+                title={`Speed ${p.toUpperCase()} (Key ${idx + 1})`}
+              >
+                {p}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/10 px-2.5 py-1">
+            <Zap className={`h-3.5 w-3.5 ${boostHeld ? 'text-amber-300' : 'text-amber-400/80'}`} />
+            <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-900 sm:w-28">
+              <div
+                className={`h-full rounded-full transition-[width] duration-75 ${
+                  boostEnergy <= 15
+                    ? 'bg-rose-500'
+                    : boostHeld
+                      ? 'bg-white'
+                      : 'bg-gradient-to-r from-amber-400 to-emerald-400'
+                }`}
+                style={{ width: `${Math.max(0, Math.min(100, boostEnergy))}%` }}
+              />
+            </div>
+            <span className="font-mono text-[10px] font-bold text-amber-200">{boostEnergy}%</span>
+          </div>
+        </div>
+
+        {/* Center: Prominent READY button during READY phase */}
+        {hud.phase === 'READY' && (
+          <button
+            type="button"
+            disabled={hud.phoneLinked}
+            onClick={toggleReady}
+            className={`inline-flex items-center gap-1.5 rounded-xl border-2 px-5 py-1.5 font-display text-xs font-extrabold uppercase tracking-wider transition-all ${
+              hud.phoneLinked
+                ? 'cursor-not-allowed border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                : myReady
+                  ? 'cursor-pointer border-rose-400 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                  : 'animate-pulse cursor-pointer border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30 hover:bg-emerald-400'
+            }`}
+          >
+            {hud.phoneLinked ? (
+              <>
+                <Smartphone className="h-3.5 w-3.5" />
+                {myReady ? 'Phone READY ✓' : 'Tap READY on Phone'}
+              </>
+            ) : myReady ? (
+              <>
+                <X className="h-3.5 w-3.5" />
+                Cancel Ready ({readyTotal}/2)
+              </>
+            ) : (
+              <>
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                READY ({readyTotal}/2)
+              </>
+            )}
+          </button>
+        )}
+
+        {/* Right: Active Input Hint */}
+        <div className="hidden items-center gap-2 font-mono text-[10px] text-slate-400 md:flex">
+          {hud.phoneLinked || inputMode === 'phone' ? (
+            <span className="inline-flex items-center gap-1 text-emerald-300">
+              <Smartphone className="h-3.5 w-3.5" />
+              Phone Controller Mode
+            </span>
+          ) : (
+            <span>
+              <strong className="text-slate-200">WASD / Arrows</strong> Move ·{' '}
+              <strong className="text-amber-300">Shift / Space</strong> Boost ·{' '}
+              <strong className="text-sky-300">1/2/3</strong> Speed ·{' '}
+              <strong className="text-emerald-300">R</strong> Ready
+            </span>
+          )}
+        </div>
+      </footer>
+
+      {/* PHONE CONTROLLER QR MODAL */}
+      {qrModalOpen && matchInfo && (
+        <div
+          onClick={() => setQrModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex w-full max-w-sm flex-col items-center gap-3 rounded-3xl border border-[#F05A1A]/50 bg-slate-900 p-5 text-center shadow-2xl"
+          >
+            <div className="flex w-full items-center justify-between border-b border-slate-800 pb-2">
+              <div className="flex items-center gap-2">
+                <Smartphone className="h-4 w-4 text-[#F05A1A]" />
+                <h3 className="font-display text-sm font-extrabold text-white">
+                  Phone Controller QR ({mySide === 'home' ? 'P1' : 'P2'})
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(false)}
+                className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-300 hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-white p-2.5 shadow-xl">
+              {qrDataUrl ? (
+                <img src={qrDataUrl} alt="Phone Controller QR" className="h-44 w-44" />
+              ) : (
+                <div className="h-44 w-44 animate-pulse rounded-xl bg-slate-200" />
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 font-mono text-xs">
+              <span className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1 font-bold text-white">
+                CODE: <span className="text-[#F05A1A]">{matchInfo.roomCode}</span>
+              </span>
+              <span
+                className={`rounded-lg px-2.5 py-1 text-[10.5px] font-bold ${
+                  hud.phoneLinked
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'bg-amber-500/20 text-amber-300'
+                }`}
+              >
+                {hud.phoneLinked ? 'PHONE LINKED ✓' : 'SCAN ON PHONE'}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCopyPhoneLink}
+              className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/15 py-2 font-mono text-xs font-bold text-sky-300 hover:bg-sky-500/25"
+            >
+              {copiedQr ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              {copiedQr ? 'Copied Controller Link!' : 'Copy Phone Controller Link'}
+            </button>
+
+            {matchInfo.role === 'guest' && inputMode === 'phone' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setInputMode('keyboard');
+                  setQrModalOpen(false);
+                }}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 py-2 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
+              >
+                <Keyboard className="h-3.5 w-3.5" />
+                Switch Back to PC Keyboard
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SETTINGS MODAL (Same Full Settings: Colors, Name, Keyboard Mode, Invert, Camera, Sound, Phone QR) */}
+      {settingsOpen && (
+        <div
+          onClick={() => {
+            setActiveWheel(null);
+            setSettingsOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[90dvh] w-full max-w-md flex-col gap-3 overflow-y-auto rounded-3xl border border-slate-700 bg-slate-900 p-5 text-slate-100 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <div className="flex items-center gap-2">
+                <Settings className="h-4 w-4 text-[#F05A1A]" />
+                <h2 className="font-display text-base font-extrabold text-white">
+                  Match Settings &amp; Controls
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveWheel(null);
+                  setSettingsOpen(false);
+                }}
+                className="cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Live Robot Colors & Name */}
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  <Palette className="h-3 w-3 text-[#F05A1A]" />
+                  Robot Colors &amp; Name (Live Sync)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const defHex = mySide === 'home' ? '#F05A1A' : '#38BDF8';
+                    setHasCustomColor(false);
+                    setBodyColor(defHex);
+                    setArmColor(defHex);
+                    syncMyProfileLive(playerName, defHex, defHex);
+                  }}
+                  className="cursor-pointer rounded bg-slate-800 px-2 py-0.5 font-mono text-[9px] font-bold text-sky-300 hover:bg-slate-700"
+                >
+                  Team Default
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
+                  className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
+                    activeWheel === 'body'
+                      ? 'border-white bg-slate-800 text-white'
+                      : 'border-slate-700 bg-slate-950 text-slate-200'
+                  }`}
+                >
+                  <span>Body</span>
+                  <span className="h-4 w-4 rounded-full border border-white/70" style={{ backgroundColor: bodyHex }} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
+                  className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
+                    activeWheel === 'arm'
+                      ? 'border-white bg-slate-800 text-white'
+                      : 'border-slate-700 bg-slate-950 text-slate-200'
+                  }`}
+                >
+                  <span>Arm</span>
+                  <span className="h-4 w-4 rounded-full border border-white/70" style={{ backgroundColor: armHex }} />
+                </button>
+              </div>
+              {activeWheel && (
+                <div className="flex flex-col items-center rounded-xl border border-slate-700 bg-slate-950 p-2.5">
+                  <ColorWheelPicker
+                    value={activeWheel === 'body' ? bodyHex : armHex}
+                    onChange={(hex) => {
+                      setHasCustomColor(true);
+                      if (activeWheel === 'body') {
+                        setBodyColor(hex);
+                        syncMyProfileLive(playerName, hex, armHex);
+                      } else {
+                        setArmColor(hex);
+                        syncMyProfileLive(playerName, bodyHex, hex);
+                      }
+                    }}
+                  />
+                </div>
+              )}
+              <input
+                type="text"
+                value={playerName}
+                onChange={(e) => {
+                  const next = e.target.value.slice(0, 12);
+                  setPlayerName(next);
+                  syncMyProfileLive(next, bodyHex, armHex);
+                }}
+                placeholder="PLAYER NAME"
+                maxLength={12}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold uppercase text-white outline-none focus:border-violet-400"
+              />
+            </div>
+
+            {/* Input Source: Keyboard vs Phone Controller */}
+            <div className="flex flex-col gap-1.5 border-t border-slate-800 pt-2.5">
+              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Controller Input
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setInputMode('keyboard')}
+                  className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border py-2 font-mono text-xs font-bold ${
+                    inputMode === 'keyboard'
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                      : 'border-slate-700 bg-slate-950 text-slate-300'
+                  }`}
+                >
+                  <Keyboard className="h-3.5 w-3.5" />
+                  PC Keyboard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (matchInfo?.role === 'guest') setInputMode('phone');
+                    setSettingsOpen(false);
+                    setQrModalOpen(true);
+                  }}
+                  className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border py-2 font-mono text-xs font-bold ${
+                    inputMode === 'phone' || hud.phoneLinked
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                      : 'border-slate-700 bg-slate-950 text-slate-300'
+                  }`}
+                >
+                  <Smartphone className="h-3.5 w-3.5" />
+                  Phone QR
+                </button>
+              </div>
+            </div>
+
+            {/* Keyboard Driving Mode & Invert */}
+            <div className="grid grid-cols-3 gap-1.5 border-t border-slate-800 pt-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setControlMode('car');
+                  controlModeRef.current = 'car';
+                }}
+                className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
+                  controlMode === 'car'
+                    ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                    : 'border-slate-700 bg-slate-950 text-slate-300'
+                }`}
+              >
+                <Gamepad2 className="h-3.5 w-3.5" />
+                Car Steer
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setControlMode('arcade');
+                  controlModeRef.current = 'arcade';
+                }}
+                className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
+                  controlMode === 'arcade'
+                    ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                    : 'border-slate-700 bg-slate-950 text-slate-300'
+                }`}
+              >
+                <Zap className="h-3.5 w-3.5" />
+                360° Arcade
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInvertSteer((v) => !v);
+                  invertSteerRef.current = !invertSteerRef.current;
+                }}
+                className={`cursor-pointer rounded-xl border py-2 font-mono text-[10px] font-bold ${
+                  invertSteer
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                    : 'border-slate-700 bg-slate-950 text-slate-300'
+                }`}
+              >
+                Invert: {invertSteer ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveWheel(null);
+                setSettingsOpen(false);
+              }}
+              className="w-full cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

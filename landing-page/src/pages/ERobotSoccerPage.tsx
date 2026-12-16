@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { ArrowLeft, Check, Copy, Eye, Gamepad2, QrCode, Swords, Trophy, X } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Eye, Gamepad2, QrCode, Swords, Trophy, X, Zap } from 'lucide-react';
 import QRCode from 'qrcode';
 import { buildSoccerManagementUrl } from '../soccer-arena/wirelessLink';
 import { TournamentHubPage } from '../soccer-arena/tournament/TournamentHubPage';
@@ -17,6 +17,9 @@ const TournamentTeamPortal = lazy(() =>
   import('../soccer-arena/tournament/TournamentTeamPortal').then((m) => ({
     default: m.TournamentTeamPortal,
   })),
+);
+const OnlineQueuePage = lazy(() =>
+  import('../soccer-arena/OnlineQueuePage').then((m) => ({ default: m.OnlineQueuePage })),
 );
 
 function detectIsMobileDevice(): boolean {
@@ -36,7 +39,7 @@ export interface ERobotSoccerPageProps {
   access?: 'public' | 'management';
 }
 
-type PublicChoice = 'choose' | 'tournament' | 'spectator' | 'player' | 'quick';
+type PublicChoice = 'choose' | 'queue' | 'tournament' | 'spectator' | 'player' | 'quick';
 type ManagerTab = 'tournament' | 'quick';
 
 export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
@@ -72,6 +75,14 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   // PUBLIC WEB ENTRY (Clicking "E-Robot Soccer" in Navbar -> Choose Spectator or Player ONLY!)
   // ============================================================================
   if (access === 'public') {
+    if (publicChoice === 'queue') {
+      return (
+        <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
+          <OnlineQueuePage onBack={() => setPublicChoice('choose')} />
+        </Suspense>
+      );
+    }
+
     if (publicChoice === 'spectator') {
       return (
         <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
@@ -153,7 +164,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
           <div className="w-24" />
         </header>
 
-        <main className="mx-auto my-auto flex w-full max-w-4xl flex-col items-center gap-6 px-4 py-10 text-center">
+        <main className="mx-auto my-auto flex w-full max-w-6xl flex-col items-center gap-6 px-4 py-8 text-center">
           <div>
             <p className="font-mono text-xs font-bold uppercase tracking-[0.22em] text-[#F05A1A]">
               E-Robot Soccer Arena
@@ -164,21 +175,43 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
             <p className="mt-2 text-sm text-slate-400">
               {!isMobileDevice ? (
                 <>
-                  Create or join a <strong className="text-white">Tournament</strong> team, watch as
-                  a <strong className="text-white">Spectator</strong>, or jump into{' '}
+                  Jump into <strong className="text-white">Queue</strong> for an online 1v1, enter a{' '}
+                  <strong className="text-white">Tournament</strong>, watch as a{' '}
+                  <strong className="text-white">Spectator</strong>, or warm up in{' '}
                   <strong className="text-white">Practice</strong>.
                 </>
               ) : (
                 <>
-                  Join a live room as a <strong className="text-white">Player</strong>, watch as a{' '}
-                  <strong className="text-white">Spectator</strong>, or jump straight into{' '}
+                  Find an online 1v1 in <strong className="text-white">Queue</strong>, join as a{' '}
+                  <strong className="text-white">Player</strong>, watch as a{' '}
+                  <strong className="text-white">Spectator</strong>, or jump into{' '}
                   <strong className="text-white">Practice</strong>.
                 </>
               )}
             </p>
           </div>
 
-          <div className="grid w-full grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="grid w-full grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {/* ONLINE 1V1 MATCHMAKING QUEUE CARD */}
+            <button
+              type="button"
+              onClick={() => setPublicChoice('queue')}
+              className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-violet-400/55 bg-slate-900/90 p-5 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-violet-400 hover:bg-violet-500/10 active:scale-[0.98]"
+            >
+              <div className="flex h-15 w-15 items-center justify-center rounded-2xl bg-violet-500/20 text-violet-300 transition-transform group-hover:scale-110">
+                <Zap className="h-8 w-8" />
+              </div>
+              <h2 className="font-display text-2xl font-extrabold text-white">Queue</h2>
+              <p className="flex-1 text-xs leading-relaxed text-slate-300">
+                Enter your name &amp; match against the next online player in a live 1v1! Play with{' '}
+                <strong className="text-white">PC Keyboard</strong> or{' '}
+                <strong className="text-white">Phone Controller</strong>.
+              </p>
+              <span className="mt-2 inline-flex items-center rounded-full bg-violet-500 px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-white">
+                Find 1v1 Match
+              </span>
+            </button>
+
             {/* PC-EXCLUSIVE TOURNAMENT CARD (Mobile phones keep Player controller entry) */}
             {!isMobileDevice ? (
               <button

@@ -1359,7 +1359,6 @@ export function stepMatchPhysics(
       return;
     }
 
-    const bothTeamsPresent = !state.robots.some((r) => r.hidden);
     const warmupPwms = state.robots.map((robot) => {
       if (robot.hidden) return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
       const remote = remoteInputs?.[robot.slot];
@@ -1390,17 +1389,17 @@ export function stepMatchPhysics(
           resolveRobotVsRobot(state.robots[i], state.robots[j]);
         }
       }
-      // Warmup half clamp when both teams are present so nobody spawn-camps the opponent's goal
-      if (bothTeamsPresent) {
-        for (const r of state.robots) {
-          if (r.hidden) continue;
-          if (r.team === 'home' && r.x > 0.22) {
-            r.x = 0.22;
-            if (r.vx > 0) r.vx = 0;
-          } else if (r.team === 'away' && r.x < -0.22) {
-            r.x = -0.22;
-            if (r.vx < 0) r.vx = 0;
-          }
+      // Strict pre-match Center Barrier along x = 0: neither team can cross into the opposing half
+      // until BOTH teams are READY and the 3-2-1 countdown finishes!
+      for (const r of state.robots) {
+        if (r.hidden) continue;
+        const barrierStopX = ARENA_DIM.robotRadius + 0.05;
+        if (r.team === 'home' && r.x > -barrierStopX) {
+          r.x = -barrierStopX;
+          if (r.vx > 0) r.vx = -r.vx * 0.25;
+        } else if (r.team === 'away' && r.x < barrierStopX) {
+          r.x = barrierStopX;
+          if (r.vx < 0) r.vx = -r.vx * 0.25;
         }
       }
     }
@@ -1417,8 +1416,13 @@ export function stepMatchPhysics(
   }
 
   if (state.phase === 'COUNTDOWN') {
-    // Strictly freeze ALL robots and the ball during 3 · 2 · 1 countdown (zero movement!)
+    // Strictly freeze ALL robots and the ball during 3 · 2 · 1 countdown (and keep them behind the center barrier!)
     for (const r of state.robots) {
+      if (!r.hidden) {
+        const barrierStopX = ARENA_DIM.robotRadius + 0.05;
+        if (r.team === 'home' && r.x > -barrierStopX) r.x = -barrierStopX;
+        else if (r.team === 'away' && r.x < barrierStopX) r.x = barrierStopX;
+      }
       r.vx = 0;
       r.vz = 0;
       r.omega = 0;

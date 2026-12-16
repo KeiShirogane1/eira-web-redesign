@@ -386,6 +386,23 @@ function ControllerLivePitch({
 
       if (!frame) return;
 
+      // Glowing pre-match Center Barrier along x = 0 until READY + 3-2-1 finishes!
+      if (frame.phase === 'READY' || frame.phase === 'COUNTDOWN') {
+        const bPulse = 0.55 + 0.45 * Math.sin(now * 0.008);
+        ctx.save();
+        ctx.strokeStyle =
+          frame.phase === 'COUNTDOWN'
+            ? `rgba(56, 189, 248, ${bPulse.toFixed(2)})`
+            : `rgba(251, 191, 36, ${bPulse.toFixed(2)})`;
+        ctx.lineWidth = 3.5;
+        ctx.setLineDash([7, 4]);
+        ctx.beginPath();
+        ctx.moveTo(w / 2, padY + 2);
+        ctx.lineTo(w / 2, h - padY - 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       const roomChanged = smooth.roomCode !== frame.roomCode;
       if (roomChanged) {
         smooth.roomCode = frame.roomCode;

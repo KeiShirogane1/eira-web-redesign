@@ -63,6 +63,19 @@ export function MiniPitchPreview({ getState, active }: MiniPitchPreviewProps) {
 
       if (!state) return;
 
+      // Glowing pre-match Center Barrier along x = 0 until kickoff!
+      if (state.phase === 'READY' || state.phase === 'COUNTDOWN') {
+        ctx.save();
+        ctx.strokeStyle = state.phase === 'COUNTDOWN' ? '#38bdf8' : '#fbbf24';
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(w / 2, padY + 1);
+        ctx.lineTo(w / 2, h - padY - 1);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       // Robots (skip hidden TBD-side robots in Waiting Area)
       for (const r of state.robots) {
         if (r.hidden) continue;

@@ -1179,6 +1179,61 @@ export function createSoccerArenaScene(
   ballWarningRing.visible = false;
   scene.add(ballWarningRing);
 
+  // 2b. Pre-Match Center Energy Barrier along x = 0 (blocks teams from entering opposing half until READY + 3-2-1 finishes!)
+  const centerBarrierGroup = new THREE.Group();
+  const barrierWidthZ = ARENA_DIM.pitchWidth - 0.08;
+  const barrierHeight = 0.42;
+  const barrierWallMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.22,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const barrierWall = new THREE.Mesh(
+    new THREE.PlaneGeometry(barrierWidthZ, barrierHeight),
+    barrierWallMat,
+  );
+  barrierWall.rotation.y = Math.PI / 2;
+  barrierWall.position.set(0, barrierHeight / 2 + 0.01, 0);
+  centerBarrierGroup.add(barrierWall);
+
+  const barrierRailMat = new THREE.MeshBasicMaterial({
+    color: 0xfbbf24,
+    transparent: true,
+    opacity: 0.9,
+  });
+  const topRail = new THREE.Mesh(
+    new THREE.BoxGeometry(0.032, 0.028, barrierWidthZ),
+    barrierRailMat,
+  );
+  topRail.position.set(0, barrierHeight + 0.01, 0);
+  centerBarrierGroup.add(topRail);
+
+  const midRail = new THREE.Mesh(
+    new THREE.BoxGeometry(0.02, 0.014, barrierWidthZ),
+    barrierRailMat,
+  );
+  midRail.position.set(0, barrierHeight * 0.5 + 0.01, 0);
+  centerBarrierGroup.add(midRail);
+
+  const bottomRail = new THREE.Mesh(
+    new THREE.BoxGeometry(0.04, 0.016, barrierWidthZ),
+    barrierRailMat,
+  );
+  bottomRail.position.set(0, 0.014, 0);
+  centerBarrierGroup.add(bottomRail);
+
+  // Vertical laser posts along the center barrier for unmistakable 3D readability
+  const postGeoB = new THREE.CylinderGeometry(0.018, 0.018, barrierHeight + 0.03, 10);
+  for (const pz of [-barrierWidthZ / 2, -barrierWidthZ / 4, barrierWidthZ / 4, barrierWidthZ / 2]) {
+    const post = new THREE.Mesh(postGeoB, barrierRailMat);
+    post.position.set(0, barrierHeight / 2 + 0.015, pz);
+    centerBarrierGroup.add(post);
+  }
+  centerBarrierGroup.visible = false;
+  scene.add(centerBarrierGroup);
+
   // 3. Dynamic Robot Pool (in-place color & nameplate updates — NEVER disposes shared GLB geometry/materials!)
   const robotVisuals = new Map<string, RobotVisual>();
   let loadedGlbSource: THREE.Group | null = null;
@@ -1624,6 +1679,17 @@ export function createSoccerArenaScene(
         ballWarningMat.opacity = 0.4 + wave * 0.45;
       } else {
         ballWarningRing.visible = false;
+      }
+
+      // Show glowing Center Energy Barrier during READY & 3-2-1 COUNTDOWN; drop immediately on PLAYING!
+      const showCenterBarrier = state.phase === 'READY' || state.phase === 'COUNTDOWN';
+      centerBarrierGroup.visible = showCenterBarrier;
+      if (showCenterBarrier) {
+        const wave = 0.5 + 0.5 * Math.sin(animClock * (state.phase === 'COUNTDOWN' ? 14 : 5));
+        barrierWallMat.color.setHex(state.phase === 'COUNTDOWN' ? 0x38bdf8 : 0xf59e0b);
+        barrierWallMat.opacity = 0.16 + wave * 0.14;
+        barrierRailMat.color.setHex(state.phase === 'COUNTDOWN' ? 0x7dd3fc : 0xfbbf24);
+        barrierRailMat.opacity = 0.72 + wave * 0.25;
       }
 
       const fullW = Math.max(container.clientWidth, 260);
