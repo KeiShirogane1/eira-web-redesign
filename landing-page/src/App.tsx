@@ -67,13 +67,16 @@ function getInitialStage(): AppStage {
   if (view === 'management' || view === 'tournament') {
     return 'management';
   }
-  if (view === 'soccer' || window.location.pathname.endsWith('/soccer.html')) {
+  if (view === 'soccer' || /\/soccer(?:\.html)?\/?$/i.test(window.location.pathname)) {
     return 'soccer';
   }
   if (params.get('entered') === '1' || view === 'landing') {
     return 'landing';
   }
-  if (window.location.hash.length > 1 && !window.location.pathname.endsWith('/story-test.html')) {
+  if (
+    window.location.hash.length > 1 &&
+    !/\/story-test(?:\.html)?\/?$/i.test(window.location.pathname)
+  ) {
     return 'landing';
   }
   return 'story';
@@ -299,7 +302,7 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     setStage('landing');
     if (
-      window.location.pathname.endsWith('/story-test.html') ||
+      /\/story-test(?:\.html)?\/?$/i.test(window.location.pathname) ||
       window.location.search.includes('entered=1')
     ) {
       window.history.replaceState({}, '', `${import.meta.env.BASE_URL}${window.location.hash}`);
