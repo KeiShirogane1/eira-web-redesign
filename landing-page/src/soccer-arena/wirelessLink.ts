@@ -1,5 +1,6 @@
 import Peer, { type DataConnection } from 'peerjs';
 import type { ControlMode, GameMode, MatchPhase, PlayerSlot, RobotColor, TeamSide } from './types';
+import { getManagementHubPeerId } from './tournament/tournamentTypes';
 
 export type { PlayerSlot };
 export type ControllerAction = 'pause' | 'camera' | 'start' | 'restart';
@@ -37,6 +38,10 @@ export interface LobbySnapshot {
   allowPlayerPause?: boolean;
   /** Live post-match multi-player restart vote (e.g. 5/6 agreed · 8s left) */
   restartVote?: RestartVoteInfo | null;
+  /** Online tournament gate: false = standby (READY locked) until Management starts tournament */
+  tournamentStarted?: boolean;
+  /** 3 | 2 | 1 = tournament starting countdown, 0 = "TOURNAMENT STARTED!" flash, null = idle */
+  tournamentCountdown?: 3 | 2 | 1 | 0 | null;
   slots: Record<PlayerSlot, LobbySlotInfo>;
 }
 
@@ -275,6 +280,8 @@ export interface ArenaWirelessHost {
       roomLabel?: string;
       allowPlayerPause?: boolean;
       restartVote?: RestartVoteInfo | null;
+      tournamentStarted?: boolean;
+      tournamentCountdown?: 3 | 2 | 1 | 0 | null;
     },
   ): void;
   updateHostProfile(profile: PlayerProfile): void;
@@ -481,6 +488,8 @@ export function createArenaWirelessHost(callbacks: {
   let roomLabel: string | undefined;
   let allowPlayerPause: boolean | undefined;
   let restartVote: RestartVoteInfo | null = null;
+  let tournamentStarted: boolean | undefined;
+  let tournamentCountdown: 3 | 2 | 1 | 0 | null = null;
   let teamNames = { ...callbacks.initialTeamNames };
   let profiles: Record<PlayerSlot, PlayerProfile> = defaultProfilesForMode(currentMode);
 
@@ -543,6 +552,8 @@ export function createArenaWirelessHost(callbacks: {
       roomLabel,
       allowPlayerPause,
       restartVote,
+      tournamentStarted,
+      tournamentCountdown,
       slots,
     };
   };
@@ -871,6 +882,12 @@ export function createArenaWirelessHost(callbacks: {
       }
       if (opts?.restartVote !== undefined) {
         restartVote = opts.restartVote;
+      }
+      if (opts?.tournamentStarted !== undefined) {
+        tournamentStarted = opts.tournamentStarted;
+      }
+      if (opts?.tournamentCountdown !== undefined) {
+        tournamentCountdown = opts.tournamentCountdown;
       }
       if (modeChanged) {
         profiles = defaultProfilesForMode(mode);
@@ -1473,20 +1490,60 @@ export type ManagementHubCommand =
       bodyColor: string;
       armColor: string;
       playerName: string;
+    }
+  | {
+      kind: 'relay_player_connect';
+      teamName: string;
+      slot: PlayerSlot;
+      connected: boolean;
+      playerName?: string;
+      bodyColor?: string;
+      armColor?: string;
+    }
+  | {
+      kind: 'relay_player_input';
+      teamName: string;
+      slot: PlayerSlot;
+      throttle: number;
+      turn: number;
+      speedLevel: number;
+      active: boolean;
+      controlMode?: ControlMode;
+    }
+  | {
+      kind: 'relay_player_ready';
+      teamName: string;
+      slot: PlayerSlot;
+      ready: boolean;
     };
 
 export interface ManagementHubServer {
+  peerId: string;
   broadcastState(state: unknown): void;
   destroy(): void;
 }
 
 export function createManagementHubServer(callbacks: {
+  tournamentId?: string | null;
   getState: () => unknown;
   onCommand: (cmd: ManagementHubCommand) => void;
+  onHubReady?: (peerId: string) => void;
+  onHubError?: (err: string) => void;
 }): ManagementHubServer {
   const conns = new Set<DataConnection>();
   let destroyed = false;
-  const peer = new Peer(MGMT_HUB_PEER_ID, { debug: 0 });
+  const hubPeerId = getManagementHubPeerId(callbacks.tournamentId);
+  const peer = new Peer(hubPeerId, { debug: 0 });
+
+  peer.on('open', (id) => {
+    if (!destroyed) callbacks.onHubReady?.(id);
+  });
+
+  peer.on('error', (err) => {
+    if (!destroyed) {
+      callbacks.onHubError?.(String((err as { type?: string; message?: string })?.type || err));
+    }
+  });
 
   peer.on('connection', (conn) => {
     if (destroyed) {
@@ -1512,7 +1569,10 @@ export function createManagementHubServer(callbacks: {
         pkt.kind === 'register_1v1' ||
         pkt.kind === 'sync_players' ||
         pkt.kind === 'unregister_team' ||
-        pkt.kind === 'update_robot_profile'
+        pkt.kind === 'update_robot_profile' ||
+        pkt.kind === 'relay_player_connect' ||
+        pkt.kind === 'relay_player_input' ||
+        pkt.kind === 'relay_player_ready'
       ) {
         callbacks.onCommand(pkt);
       }
@@ -1536,6 +1596,7 @@ export function createManagementHubServer(callbacks: {
   });
 
   return {
+    peerId: hubPeerId,
     broadcastState(state: unknown) {
       if (destroyed) return;
       const pkt = { kind: 'mgmt_state', state };
@@ -1574,12 +1635,14 @@ export interface ManagementHubClient {
 }
 
 export function connectToManagementHub(callbacks: {
+  tournamentId?: string | null;
   onState: (state: unknown) => void;
   onConnectedChange?: (connected: boolean) => void;
 }): ManagementHubClient {
   let closed = false;
   let conn: DataConnection | null = null;
   const pendingQueue: ManagementHubCommand[] = [];
+  const hubPeerId = getManagementHubPeerId(callbacks.tournamentId);
   const peer = new Peer({ debug: 0 });
 
   const openConnection = () => {
@@ -1590,7 +1653,7 @@ export function connectToManagementHub(callbacks: {
     } catch {
       // ignore
     }
-    const nextConn = peer.connect(MGMT_HUB_PEER_ID, { reliable: true });
+    const nextConn = peer.connect(hubPeerId, { reliable: true });
     conn = nextConn;
 
     nextConn.on('open', () => {

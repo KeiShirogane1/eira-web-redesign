@@ -211,11 +211,61 @@ export function resolveDestinationAfterWin(
 }
 
 // ============================================================================
-// SHARED TOURNAMENT STORAGE & LIVE MANAGEMENT SYNC
+// UNIQUE ONLINE TOURNAMENT ID & SHARED STORAGE / LIVE MANAGEMENT SYNC
 // ============================================================================
+
+export type TournamentStartStatus = 'STANDBY' | 'COUNTDOWN' | 'STARTED';
 
 export const TOURNAMENT_STORAGE_KEY = 'erovoutika-tournament-state-v2';
 export const TOURNAMENT_SYNC_CHANNEL = 'erovoutika-tournament-sync';
+
+const TID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateTournamentId(): string {
+  let out = '';
+  for (let i = 0; i < 6; i++) {
+    out += TID_ALPHABET[Math.floor(Math.random() * TID_ALPHABET.length)];
+  }
+  return out;
+}
+
+export function sanitizeTournamentId(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let candidate = raw.trim();
+  // Allow pasting a full tournament URL (e.g. https://.../soccer.html?tid=AB12CD)
+  if (candidate.includes('tid=') || candidate.includes('tournament=')) {
+    try {
+      const u = new URL(candidate, window.location.origin);
+      candidate = u.searchParams.get('tid') || u.searchParams.get('tournament') || candidate;
+    } catch {
+      const m = candidate.match(/[?&](?:tid|tournament)=([A-Za-z0-9_-]+)/i);
+      if (m) candidate = m[1];
+    }
+  }
+  const clean = candidate.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+  return clean.length >= 4 ? clean : null;
+}
+
+export function getTournamentIdFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  return sanitizeTournamentId(params.get('tid') || params.get('tournament'));
+}
+
+export function getManagementHubPeerId(tournamentId?: string | null): string {
+  const clean = sanitizeTournamentId(tournamentId);
+  return clean ? `erovoutika-mgmt-hub-${clean.toLowerCase()}` : 'erovoutika-mgmt-hub-v1';
+}
+
+export function getTournamentStorageKey(tournamentId?: string | null): string {
+  const clean = sanitizeTournamentId(tournamentId);
+  return clean ? `${TOURNAMENT_STORAGE_KEY}-${clean}` : TOURNAMENT_STORAGE_KEY;
+}
+
+export function getTournamentSyncChannel(tournamentId?: string | null): string {
+  const clean = sanitizeTournamentId(tournamentId);
+  return clean ? `${TOURNAMENT_SYNC_CHANNEL}-${clean}` : TOURNAMENT_SYNC_CHANNEL;
+}
 
 export const DEFAULT_SEED_ROOMS: SeedRoomConfig[] = [
   { roomId: 1, mode: '3v3-cpu', homeTeam: 'TEAM 1', awayTeam: 'TEAM 2' },
@@ -224,6 +274,10 @@ export const DEFAULT_SEED_ROOMS: SeedRoomConfig[] = [
 ];
 
 export interface SavedTournamentState {
+  tournamentId?: string;
+  tournamentStatus?: TournamentStartStatus;
+  /** 3 | 2 | 1 = starting countdown, 0 = "TOURNAMENT STARTED!" flash, null = idle */
+  tournamentCountdown?: 3 | 2 | 1 | 0 | null;
   seedRooms: SeedRoomConfig[];
   bracket: BracketMatch[];
   targetScore: number | null;
@@ -238,9 +292,14 @@ export function isPlaceholderTeamName(name: string): boolean {
   return !n || n === 'TBD' || n === 'WAITING' || /^TEAM\s+\d+$/.test(n);
 }
 
-export function loadSavedTournamentState(defaultTargetScore: number | null = 5): SavedTournamentState {
+export function loadSavedTournamentState(
+  defaultTargetScore: number | null = 5,
+  tournamentId?: string | null,
+): SavedTournamentState {
+  const tid = sanitizeTournamentId(tournamentId) ?? getTournamentIdFromUrl();
+  const storageKey = getTournamentStorageKey(tid);
   try {
-    const raw = localStorage.getItem(TOURNAMENT_STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SavedTournamentState>;
       if (Array.isArray(parsed.seedRooms)) {
@@ -249,6 +308,9 @@ export function loadSavedTournamentState(defaultTargetScore: number | null = 5):
             ? parsed.bracket
             : buildDynamicBracket(parsed.seedRooms);
         return {
+          tournamentId: parsed.tournamentId ?? tid ?? undefined,
+          tournamentStatus: parsed.tournamentStatus ?? 'STANDBY',
+          tournamentCountdown: parsed.tournamentCountdown ?? null,
           seedRooms: parsed.seedRooms,
           bracket,
           targetScore: parsed.targetScore !== undefined ? parsed.targetScore : defaultTargetScore,
@@ -262,25 +324,37 @@ export function loadSavedTournamentState(defaultTargetScore: number | null = 5):
     // ignore storage errors
   }
   return {
+    tournamentId: tid ?? undefined,
+    tournamentStatus: 'STANDBY',
+    tournamentCountdown: null,
     seedRooms: DEFAULT_SEED_ROOMS,
     bracket: buildDynamicBracket(DEFAULT_SEED_ROOMS),
     targetScore: defaultTargetScore,
   };
 }
 
-export function saveAndBroadcastTournamentState(state: SavedTournamentState): void {
+export function saveAndBroadcastTournamentState(
+  state: SavedTournamentState,
+  tournamentId?: string | null,
+): void {
+  const tid = sanitizeTournamentId(tournamentId ?? state.tournamentId) ?? getTournamentIdFromUrl();
+  const storageKey = getTournamentStorageKey(tid);
+  const syncChannel = getTournamentSyncChannel(tid);
   const payload: SavedTournamentState = {
     ...state,
+    tournamentId: tid ?? state.tournamentId,
+    tournamentStatus: state.tournamentStatus ?? 'STANDBY',
+    tournamentCountdown: state.tournamentCountdown ?? null,
     updatedAt: Date.now(),
   };
   try {
-    localStorage.setItem(TOURNAMENT_STORAGE_KEY, JSON.stringify(payload));
+    localStorage.setItem(storageKey, JSON.stringify(payload));
   } catch {
     // ignore storage errors
   }
   try {
     if (typeof BroadcastChannel !== 'undefined') {
-      const ch = new BroadcastChannel(TOURNAMENT_SYNC_CHANNEL);
+      const ch = new BroadcastChannel(syncChannel);
       ch.postMessage({ type: 'TOURNAMENT_STATE_SYNC', payload });
       ch.close();
     }
@@ -375,9 +449,13 @@ export function registerTournamentTeamToManagement(opts: {
 
   const freshBracket = buildDynamicBracket(nextSeeds);
   const nextState: SavedTournamentState = {
+    tournamentId: current.tournamentId,
+    tournamentStatus: current.tournamentStatus,
+    tournamentCountdown: current.tournamentCountdown,
     seedRooms: nextSeeds,
     bracket: freshBracket,
     targetScore: opts.targetScore,
+    roomCodesByMatchId: current.roomCodesByMatchId,
     lastRegisteredTeam: cleanName,
   };
   saveAndBroadcastTournamentState(nextState);
@@ -429,6 +507,9 @@ export function unregisterTournamentTeamFromManagement(teamName: string): SavedT
 
   const freshBracket = buildDynamicBracket(nextSeeds);
   const nextState: SavedTournamentState = {
+    tournamentId: current.tournamentId,
+    tournamentStatus: current.tournamentStatus,
+    tournamentCountdown: current.tournamentCountdown,
     seedRooms: nextSeeds,
     bracket: freshBracket,
     targetScore: current.targetScore,
@@ -507,6 +588,9 @@ export function register1v1InstantMatch(opts: {
         );
       const freshBracket = buildDynamicBracket(nextSeeds);
       const nextState: SavedTournamentState = {
+        tournamentId: current.tournamentId,
+        tournamentStatus: current.tournamentStatus,
+        tournamentCountdown: current.tournamentCountdown,
         seedRooms: nextSeeds,
         bracket: freshBracket,
         targetScore: opts.targetScore,
@@ -546,6 +630,9 @@ export function register1v1InstantMatch(opts: {
 
   const freshBracket = buildDynamicBracket(nextSeeds);
   const nextState: SavedTournamentState = {
+    tournamentId: current.tournamentId,
+    tournamentStatus: current.tournamentStatus,
+    tournamentCountdown: current.tournamentCountdown,
     seedRooms: nextSeeds,
     bracket: freshBracket,
     targetScore: opts.targetScore,
@@ -617,6 +704,9 @@ export function syncTeamPlayersAndRandomEnemy(opts: {
 
   const freshBracket = buildDynamicBracket(nextSeeds);
   const nextState: SavedTournamentState = {
+    tournamentId: current.tournamentId,
+    tournamentStatus: current.tournamentStatus,
+    tournamentCountdown: current.tournamentCountdown,
     seedRooms: nextSeeds,
     bracket: freshBracket,
     targetScore: current.targetScore,

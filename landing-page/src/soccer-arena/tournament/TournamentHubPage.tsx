@@ -74,19 +74,22 @@ import {
 import { MiniPitchPreview } from './MiniPitchPreview';
 import {
   buildDynamicBracket,
+  generateTournamentId,
+  getTournamentIdFromUrl,
+  getTournamentStorageKey,
+  getTournamentSyncChannel,
   loadSavedTournamentState,
   register1v1InstantMatch,
   registerTournamentTeamToManagement,
   resolveDestinationAfterWin,
   saveAndBroadcastTournamentState,
   syncTeamPlayersAndRandomEnemy,
-  TOURNAMENT_STORAGE_KEY,
-  TOURNAMENT_SYNC_CHANNEL,
   unregisterTournamentTeamFromManagement,
   type BracketMatch,
   type RoomRuntimeSummary,
   type SavedTournamentState,
   type SeedRoomConfig,
+  type TournamentStartStatus,
 } from './tournamentTypes';
 
 const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
@@ -100,6 +103,9 @@ interface RoomRuntime {
   match: MatchState;
   host: ArenaWirelessHost;
   status: WirelessHostStatus | null;
+  /** Online PC-relayed player connection & ready flags (merged with direct QR status) */
+  relayedConnectedSlots: Record<PlayerSlot, boolean>;
+  relayedReadySlots: Record<PlayerSlot, boolean>;
   teamNames: { home: string; away: string };
   remoteSlots: Record<
     PlayerSlot,
@@ -147,6 +153,36 @@ function teamSlotsForSide(mode: GameMode, side: 'home' | 'away'): PlayerSlot[] {
     return side === 'home' ? ['p1', 'p2'] : ['p3', 'p4'];
   }
   return side === 'home' ? ['p1', 'p2', 'p3'] : ['p4', 'p5', 'p6'];
+}
+
+function getEffectiveSlotFlags(rt: RoomRuntime): {
+  connectedSlots: Record<PlayerSlot, boolean>;
+  readySlots: Record<PlayerSlot, boolean>;
+} {
+  const connectedSlots = {} as Record<PlayerSlot, boolean>;
+  const readySlots = {} as Record<PlayerSlot, boolean>;
+  for (const s of ALL_SLOTS) {
+    const conn = Boolean(rt.status?.connectedSlots[s] || rt.relayedConnectedSlots[s]);
+    connectedSlots[s] = conn;
+    readySlots[s] =
+      conn && Boolean(rt.status?.readySlots[s] || rt.relayedReadySlots[s]);
+  }
+  return { connectedSlots, readySlots };
+}
+
+function resolveRemoteSlotForSide(
+  mode: GameMode,
+  slot: PlayerSlot,
+  isAway: boolean,
+): PlayerSlot {
+  if (!isAway) return slot;
+  if (mode === '2p-1v1' && slot === 'p1') return 'p2';
+  if (mode === '2v2-cpu' && slot === 'p1') return 'p3';
+  if (mode === '2v2-cpu' && slot === 'p2') return 'p4';
+  if (mode === '3v3-cpu' && slot === 'p1') return 'p4';
+  if (mode === '3v3-cpu' && slot === 'p2') return 'p5';
+  if (mode === '3v3-cpu' && slot === 'p3') return 'p6';
+  return slot;
 }
 
 function areBothSidesReady(
@@ -249,10 +285,9 @@ function buildSnapshot(
 ): SpectatorStateSnapshot {
   const s = rt.match;
   const avail = activeSlotsForMode(s.mode);
-  const connectedCount = avail.filter((slot) => Boolean(rt.status?.connectedSlots[slot])).length;
-  const readyCount = avail.filter(
-    (slot) => Boolean(rt.status?.connectedSlots[slot] && rt.status?.readySlots[slot]),
-  ).length;
+  const { connectedSlots, readySlots } = getEffectiveSlotFlags(rt);
+  const connectedCount = avail.filter((slot) => connectedSlots[slot]).length;
+  const readyCount = avail.filter((slot) => connectedSlots[slot] && readySlots[slot]).length;
   const isGrandFinalMatch = Boolean(matchNode && matchNode.nextMatchId === null);
   const isGrandFinalFinished = isGrandFinalMatch && matchNode?.status === 'FINISHED';
   const grandFinalChamp =
@@ -312,16 +347,55 @@ function buildSnapshot(
 }
 
 export function TournamentHubPage() {
-  const initialSaved = useRef(loadSavedTournamentState(DEFAULT_TARGET_SCORE));
+  // Unique Online Tournament ID in URL (?view=management&tid=XXXXXX)
+  const [tournamentId] = useState<string>(() => {
+    const existing = getTournamentIdFromUrl();
+    const tid = existing || generateTournamentId();
+    if (typeof window !== 'undefined' && !existing) {
+      try {
+        const u = new URL(window.location.href);
+        u.searchParams.set('view', 'management');
+        u.searchParams.set('tid', tid);
+        window.history.replaceState(null, '', u.toString());
+      } catch {
+        // ignore URL update errors
+      }
+    }
+    return tid;
+  });
+  const [hubOnline, setHubOnline] = useState(false);
+  const [copiedTournamentLink, setCopiedTournamentLink] = useState(false);
+
+  const initialSaved = useRef(loadSavedTournamentState(DEFAULT_TARGET_SCORE, tournamentId));
   const [seedRooms, setSeedRooms] = useState<SeedRoomConfig[]>(initialSaved.current.seedRooms);
   const [bracket, setBracket] = useState<BracketMatch[]>(initialSaved.current.bracket);
   const [targetScoreState, setTargetScoreState] = useState<number | null>(
     initialSaved.current.targetScore,
   );
+  const [tournamentStatus, setTournamentStatus] = useState<TournamentStartStatus>(
+    initialSaved.current.tournamentStatus ?? 'STANDBY',
+  );
+  const [tournamentCountdown, setTournamentCountdown] = useState<3 | 2 | 1 | 0 | null>(
+    initialSaved.current.tournamentCountdown ?? null,
+  );
+  const tournamentStatusRef = useRef<TournamentStartStatus>(tournamentStatus);
+  tournamentStatusRef.current = tournamentStatus;
+  const tournamentCountdownRef = useRef<3 | 2 | 1 | 0 | null>(tournamentCountdown);
+  tournamentCountdownRef.current = tournamentCountdown;
+  const tournamentCountdownTimersRef = useRef<number[]>([]);
+
   const skipNextBroadcastRef = useRef(false);
   const mgmtHubServerRef = useRef<ManagementHubServer | null>(null);
   const seedRoomsRef = useRef<SeedRoomConfig[]>(seedRooms);
   seedRoomsRef.current = seedRooms;
+
+  const onlineTournamentJoinUrl = (() => {
+    if (typeof window === 'undefined') return '';
+    const base = new URL(import.meta.env.BASE_URL || './', window.location.href);
+    const u = new URL('soccer.html', base);
+    u.searchParams.set('tid', tournamentId);
+    return u.toString();
+  })();
 
   const buildCurrentSavedState = useCallback((): SavedTournamentState => {
     const roomCodesByMatchId: Record<string, string> = {};
@@ -331,13 +405,122 @@ export function TournamentHubPage() {
       }
     }
     return {
+      tournamentId,
+      tournamentStatus: tournamentStatusRef.current,
+      tournamentCountdown: tournamentCountdownRef.current,
       seedRooms: seedRoomsRef.current,
       bracket: bracketRef.current,
       targetScore: targetScoreRef.current,
       roomCodesByMatchId,
       updatedAt: Date.now(),
     };
+  }, [tournamentId]);
+
+  const syncTournamentGateToAllRooms = useCallback(
+    (started: boolean, countdown: 3 | 2 | 1 | 0 | null) => {
+      for (const rt of roomsRef.current.values()) {
+        rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+          waitingForOpponent: rt.waitingForOpponent,
+          roomLabel: rt.label,
+          allowPlayerPause: false,
+          tournamentStarted: started,
+          tournamentCountdown: countdown,
+        });
+      }
+    },
+    [],
+  );
+
+  const clearTournamentCountdownTimers = useCallback(() => {
+    for (const id of tournamentCountdownTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    tournamentCountdownTimersRef.current = [];
   }, []);
+
+  const handleStartTournament = useCallback(() => {
+    if (tournamentStatusRef.current === 'COUNTDOWN') return;
+    unlockAudio();
+    clearTournamentCountdownTimers();
+
+    // Clear any stale ready flags so players explicitly tap READY after tournament starts
+    for (const rt of roomsRef.current.values()) {
+      rt.host.resetReadyStates();
+      for (const s of ALL_SLOTS) rt.relayedReadySlots[s] = false;
+      for (const r of rt.match.robots) r.isReady = false;
+    }
+
+    const pushTick = (
+      status: TournamentStartStatus,
+      cd: 3 | 2 | 1 | 0 | null,
+    ) => {
+      tournamentStatusRef.current = status;
+      tournamentCountdownRef.current = cd;
+      setTournamentStatus(status);
+      setTournamentCountdown(cd);
+      syncTournamentGateToAllRooms(status === 'STARTED', cd);
+      const st = buildCurrentSavedState();
+      st.tournamentStatus = status;
+      st.tournamentCountdown = cd;
+      mgmtHubServerRef.current?.broadcastState(st);
+      saveAndBroadcastTournamentState(st, tournamentId);
+    };
+
+    pushTick('COUNTDOWN', 3);
+    playCountdownTick(3);
+    tournamentCountdownTimersRef.current.push(
+      window.setTimeout(() => {
+        pushTick('COUNTDOWN', 2);
+        playCountdownTick(2);
+      }, 1000),
+      window.setTimeout(() => {
+        pushTick('COUNTDOWN', 1);
+        playCountdownTick(1);
+      }, 2000),
+      window.setTimeout(() => {
+        pushTick('STARTED', 0);
+        playWhistleStart();
+      }, 3000),
+      window.setTimeout(() => {
+        pushTick('STARTED', null);
+      }, 4800),
+    );
+  }, [
+    buildCurrentSavedState,
+    clearTournamentCountdownTimers,
+    syncTournamentGateToAllRooms,
+    tournamentId,
+  ]);
+
+  const handleResetStandby = useCallback(() => {
+    clearTournamentCountdownTimers();
+    for (const rt of roomsRef.current.values()) {
+      if (rt.autoStartTimer !== null) {
+        window.clearTimeout(rt.autoStartTimer);
+        rt.autoStartTimer = null;
+      }
+      rt.host.resetReadyStates();
+      for (const s of ALL_SLOTS) rt.relayedReadySlots[s] = false;
+      for (const r of rt.match.robots) r.isReady = false;
+    }
+    tournamentStatusRef.current = 'STANDBY';
+    tournamentCountdownRef.current = null;
+    setTournamentStatus('STANDBY');
+    setTournamentCountdown(null);
+    syncTournamentGateToAllRooms(false, null);
+    const st = buildCurrentSavedState();
+    st.tournamentStatus = 'STANDBY';
+    st.tournamentCountdown = null;
+    mgmtHubServerRef.current?.broadcastState(st);
+    saveAndBroadcastTournamentState(st, tournamentId);
+  }, [
+    buildCurrentSavedState,
+    clearTournamentCountdownTimers,
+    syncTournamentGateToAllRooms,
+    tournamentId,
+  ]);
+
+  useEffect(() => () => clearTournamentCountdownTimers(), [clearTournamentCountdownTimers]);
 
   // Auto-save rooms, bracket, live room codes, and win condition + broadcast to ALL connected PC Tournament Portals!
   useEffect(() => {
@@ -350,8 +533,8 @@ export function TournamentHubPage() {
       skipNextBroadcastRef.current = false;
       return;
     }
-    saveAndBroadcastTournamentState(state);
-  }, [seedRooms, bracket, targetScoreState, buildCurrentSavedState]);
+    saveAndBroadcastTournamentState(state, tournamentId);
+  }, [seedRooms, bracket, targetScoreState, tournamentId, buildCurrentSavedState]);
 
   const applyRobotProfileToManagement = useCallback(
     (payload: {
@@ -368,16 +551,7 @@ export function TournamentHubPage() {
         const isAway = rt.teamNames.away.trim().toUpperCase() === targetTeam;
         if (!isHome && !isAway) continue;
 
-        // Map local team slot (e.g. p1 on a 1v1 team screen) to the away slot if this team is on the away side in Management
-        let resolvedSlot: PlayerSlot = payload.slot;
-        if (isAway) {
-          if (rt.match.mode === '2p-1v1' && payload.slot === 'p1') resolvedSlot = 'p2';
-          else if (rt.match.mode === '2v2-cpu' && payload.slot === 'p1') resolvedSlot = 'p3';
-          else if (rt.match.mode === '2v2-cpu' && payload.slot === 'p2') resolvedSlot = 'p4';
-          else if (rt.match.mode === '3v3-cpu' && payload.slot === 'p1') resolvedSlot = 'p4';
-          else if (rt.match.mode === '3v3-cpu' && payload.slot === 'p2') resolvedSlot = 'p5';
-          else if (rt.match.mode === '3v3-cpu' && payload.slot === 'p3') resolvedSlot = 'p6';
-        }
+        const resolvedSlot = resolveRemoteSlotForSide(rt.match.mode, payload.slot, isAway);
         setRobotColors(
           rt.match,
           resolvedSlot,
@@ -397,16 +571,108 @@ export function TournamentHubPage() {
     [],
   );
 
-  // PeerJS Cross-Device Management Hub Server: lets ANY PC Tournament Portal create/delete teams
-  // and live-update robot colors & brackets across browsers & devices!
+  // PeerJS Cross-Device Management Hub Server: keyed by unique tournamentId (?tid=XXXXXX)!
   useEffect(() => {
     const server = createManagementHubServer({
+      tournamentId,
       getState: () => buildCurrentSavedState(),
+      onHubReady: () => setHubOnline(true),
+      onHubError: () => setHubOnline(false),
       onCommand: (cmd: ManagementHubCommand) => {
         if (cmd.kind === 'update_robot_profile') {
           applyRobotProfileToManagement(cmd);
           return;
         }
+        if (cmd.kind === 'relay_player_connect') {
+          const targetTeam = cmd.teamName.trim().toUpperCase();
+          for (const rt of roomsRef.current.values()) {
+            const isHome = rt.teamNames.home.trim().toUpperCase() === targetTeam;
+            const isAway = rt.teamNames.away.trim().toUpperCase() === targetTeam;
+            if (!isHome && !isAway) continue;
+            const resolvedSlot = resolveRemoteSlotForSide(rt.match.mode, cmd.slot, isAway);
+            rt.relayedConnectedSlots[resolvedSlot] = cmd.connected;
+            rt.remoteSlots[resolvedSlot].connected =
+              cmd.connected || Boolean(rt.status?.connectedSlots[resolvedSlot]);
+            if (!cmd.connected) {
+              rt.relayedReadySlots[resolvedSlot] = false;
+              rt.remoteSlots[resolvedSlot].throttle = 0;
+              rt.remoteSlots[resolvedSlot].turn = 0;
+              rt.remoteSlots[resolvedSlot].active = false;
+              const robot = rt.match.robots.find((r) => r.slot === resolvedSlot);
+              if (robot) robot.isReady = false;
+            } else if (cmd.playerName || cmd.bodyColor || cmd.armColor) {
+              const robot = rt.match.robots.find((r) => r.slot === resolvedSlot);
+              setRobotColors(
+                rt.match,
+                resolvedSlot,
+                cmd.bodyColor || robot?.color || 'orange',
+                cmd.armColor || robot?.armColor || 'orange',
+                cmd.playerName || robot?.playerName,
+              );
+            }
+          }
+          return;
+        }
+        if (cmd.kind === 'relay_player_input') {
+          const targetTeam = cmd.teamName.trim().toUpperCase();
+          for (const rt of roomsRef.current.values()) {
+            const isHome = rt.teamNames.home.trim().toUpperCase() === targetTeam;
+            const isAway = rt.teamNames.away.trim().toUpperCase() === targetTeam;
+            if (!isHome && !isAway) continue;
+            const resolvedSlot = resolveRemoteSlotForSide(rt.match.mode, cmd.slot, isAway);
+            rt.relayedConnectedSlots[resolvedSlot] = true;
+            rt.remoteSlots[resolvedSlot].connected = true;
+            rt.remoteSlots[resolvedSlot].throttle = cmd.throttle;
+            rt.remoteSlots[resolvedSlot].turn = cmd.turn;
+            rt.remoteSlots[resolvedSlot].speedLevel = cmd.speedLevel;
+            rt.remoteSlots[resolvedSlot].active = cmd.active;
+            if (cmd.controlMode) {
+              rt.remoteSlots[resolvedSlot].controlMode = cmd.controlMode;
+            }
+          }
+          return;
+        }
+        if (cmd.kind === 'relay_player_ready') {
+          // Strict gate: players cannot ready up until Management starts the tournament!
+          if (tournamentStatusRef.current !== 'STARTED') return;
+          const targetTeam = cmd.teamName.trim().toUpperCase();
+          for (const rt of roomsRef.current.values()) {
+            const isHome = rt.teamNames.home.trim().toUpperCase() === targetTeam;
+            const isAway = rt.teamNames.away.trim().toUpperCase() === targetTeam;
+            if (!isHome && !isAway) continue;
+            const resolvedSlot = resolveRemoteSlotForSide(rt.match.mode, cmd.slot, isAway);
+            rt.relayedConnectedSlots[resolvedSlot] = true;
+            rt.relayedReadySlots[resolvedSlot] = cmd.ready;
+            const robot = rt.match.robots.find((r) => r.slot === resolvedSlot);
+            if (robot) robot.isReady = cmd.ready;
+
+            if (rt.match.phase === 'READY' && !rt.waitingForOpponent) {
+              const eff = getEffectiveSlotFlags(rt);
+              if (areBothSidesReady(rt.match.mode, eff.connectedSlots, eff.readySlots)) {
+                if (rt.autoStartTimer === null) {
+                  const rid = rt.roomId;
+                  rt.autoStartTimer = window.setTimeout(() => {
+                    rt.autoStartTimer = null;
+                    const effNow = getEffectiveSlotFlags(rt);
+                    if (
+                      tournamentStatusRef.current === 'STARTED' &&
+                      rt.match.phase === 'READY' &&
+                      !rt.waitingForOpponent &&
+                      areBothSidesReady(rt.match.mode, effNow.connectedSlots, effNow.readySlots)
+                    ) {
+                      startRoomMatch(rid);
+                    }
+                  }, AUTO_START_DELAY_MS);
+                }
+              } else if (rt.autoStartTimer !== null) {
+                window.clearTimeout(rt.autoStartTimer);
+                rt.autoStartTimer = null;
+              }
+            }
+          }
+          return;
+        }
+
         let nextState: SavedTournamentState | null = null;
         if (cmd.kind === 'register_team') {
           nextState = registerTournamentTeamToManagement({
@@ -433,6 +699,9 @@ export function TournamentHubPage() {
         }
 
         if (nextState) {
+          nextState.tournamentId = tournamentId;
+          nextState.tournamentStatus = tournamentStatusRef.current;
+          nextState.tournamentCountdown = tournamentCountdownRef.current;
           bracketRef.current = nextState.bracket;
           seedRoomsRef.current = nextState.seedRooms;
           metaVersionRef.current += 1;
@@ -441,7 +710,6 @@ export function TournamentHubPage() {
           if (nextState.targetScore !== undefined) {
             setTargetScoreState(nextState.targetScore);
           }
-          // Broadcast updated state (and re-broadcast shortly after roomsRef creates/updates the new room's WebRTC code!)
           server.broadcastState(nextState);
           window.setTimeout(() => {
             server.broadcastState(buildCurrentSavedState());
@@ -451,13 +719,16 @@ export function TournamentHubPage() {
     });
     mgmtHubServerRef.current = server;
     return () => {
+      setHubOnline(false);
       server.destroy();
       mgmtHubServerRef.current = null;
     };
-  }, [applyRobotProfileToManagement, buildCurrentSavedState]);
+  }, [applyRobotProfileToManagement, buildCurrentSavedState, tournamentId]);
 
   // Listen for live team creations from the PC Tournament Portal (cross-tab BroadcastChannel + storage event)
   useEffect(() => {
+    const storageKey = getTournamentStorageKey(tournamentId);
+    const syncChannel = getTournamentSyncChannel(tournamentId);
     const applyExternalState = (incoming: SavedTournamentState) => {
       if (!Array.isArray(incoming.seedRooms)) return;
       const nextBracket =
@@ -475,7 +746,7 @@ export function TournamentHubPage() {
     };
 
     const onStorage = (e: StorageEvent) => {
-      if (e.key === TOURNAMENT_STORAGE_KEY && e.newValue) {
+      if (e.key === storageKey && e.newValue) {
         try {
           applyExternalState(JSON.parse(e.newValue) as SavedTournamentState);
         } catch {
@@ -488,7 +759,7 @@ export function TournamentHubPage() {
     let ch: BroadcastChannel | null = null;
     try {
       if (typeof BroadcastChannel !== 'undefined') {
-        ch = new BroadcastChannel(TOURNAMENT_SYNC_CHANNEL);
+        ch = new BroadcastChannel(syncChannel);
         ch.onmessage = (ev) => {
           if (ev.data?.type === 'TOURNAMENT_STATE_SYNC' && ev.data.payload) {
             applyExternalState(ev.data.payload as SavedTournamentState);
@@ -505,7 +776,7 @@ export function TournamentHubPage() {
       window.removeEventListener('storage', onStorage);
       ch?.close();
     };
-  }, [applyRobotProfileToManagement]);
+  }, [applyRobotProfileToManagement, tournamentId]);
 
   // Add New Room Modal state
   const [addRoomModalOpen, setAddRoomModalOpen] = useState(false);
@@ -745,6 +1016,8 @@ export function TournamentHubPage() {
           waitingForOpponent,
           roomLabel: m.label,
           allowPlayerPause: false,
+          tournamentStarted: tournamentStatusRef.current === 'STARTED',
+          tournamentCountdown: tournamentCountdownRef.current,
         });
         return existing;
       }
@@ -769,6 +1042,22 @@ export function TournamentHubPage() {
         match,
         host: null as unknown as ArenaWirelessHost,
         status: null,
+        relayedConnectedSlots: {
+          p1: false,
+          p2: false,
+          p3: false,
+          p4: false,
+          p5: false,
+          p6: false,
+        },
+        relayedReadySlots: {
+          p1: false,
+          p2: false,
+          p3: false,
+          p4: false,
+          p5: false,
+          p6: false,
+        },
         teamNames: initTeams,
         remoteSlots: {
           p1: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
@@ -796,16 +1085,18 @@ export function TournamentHubPage() {
         initialMatchPhase: 'READY',
         onStatus: (status) => {
           rt.status = status;
+          const eff = getEffectiveSlotFlags(rt);
           for (const s of ALL_SLOTS) {
-            rt.remoteSlots[s].connected = status.connectedSlots[s];
-            if (!status.connectedSlots[s]) {
+            rt.remoteSlots[s].connected = eff.connectedSlots[s];
+            if (!eff.connectedSlots[s]) {
               rt.remoteSlots[s].throttle = 0;
               rt.remoteSlots[s].turn = 0;
               rt.remoteSlots[s].active = false;
             }
             const robot = rt.match.robots.find((r) => r.slot === s);
             if (robot) {
-              robot.isReady = Boolean(status.readySlots[s]);
+              robot.isReady =
+                tournamentStatusRef.current === 'STARTED' && Boolean(eff.readySlots[s]);
             }
           }
 
@@ -866,17 +1157,22 @@ export function TournamentHubPage() {
             }
           }
 
-          // Auto-start when BOTH teams have >=1 connected+ready player AND all connected players are ready (deliberate 1.5s delay)
-          if (rt.match.phase === 'READY' && !rt.waitingForOpponent) {
-            if (areBothSidesReady(rt.match.mode, status.connectedSlots, status.readySlots)) {
+          // Auto-start when Tournament has STARTED AND BOTH teams have >=1 connected+ready player AND all connected players are ready
+          if (
+            tournamentStatusRef.current === 'STARTED' &&
+            rt.match.phase === 'READY' &&
+            !rt.waitingForOpponent
+          ) {
+            if (areBothSidesReady(rt.match.mode, eff.connectedSlots, eff.readySlots)) {
               if (rt.autoStartTimer === null) {
                 rt.autoStartTimer = window.setTimeout(() => {
                   rt.autoStartTimer = null;
+                  const effNow = getEffectiveSlotFlags(rt);
                   if (
+                    tournamentStatusRef.current === 'STARTED' &&
                     rt.match.phase === 'READY' &&
                     !rt.waitingForOpponent &&
-                    rt.status &&
-                    areBothSidesReady(rt.match.mode, rt.status.connectedSlots, rt.status.readySlots)
+                    areBothSidesReady(rt.match.mode, effNow.connectedSlots, effNow.readySlots)
                   ) {
                     startRoomMatch(roomId);
                   }
@@ -1393,10 +1689,9 @@ export function TournamentHubPage() {
           const rt = roomsRef.current.get(m.roomId);
           if (!rt) continue;
           const avail = activeSlotsForMode(rt.match.mode);
-          const connectedCount = avail.filter((s) => rt.status?.connectedSlots[s]).length;
-          const readyCount = avail.filter(
-            (s) => rt.status?.connectedSlots[s] && rt.status?.readySlots[s],
-          ).length;
+          const eff = getEffectiveSlotFlags(rt);
+          const connectedCount = avail.filter((s) => eff.connectedSlots[s]).length;
+          const readyCount = avail.filter((s) => eff.connectedSlots[s] && eff.readySlots[s]).length;
           summaries.push({
             roomId: rt.roomId,
             roomCode: rt.host.roomCode,
@@ -1943,8 +2238,73 @@ export function TournamentHubPage() {
         <div className="flex flex-wrap items-center gap-2">
           <Trophy className="h-4 w-4 text-amber-400" />
           <span className="font-display text-xs font-extrabold uppercase tracking-wider text-white sm:text-sm">
-            Dynamic Tournament Bracket · {seedRooms.length} Round-1 Rooms
+            Online Tournament · {seedRooms.length} Rooms
           </span>
+
+          {/* Unique Online Tournament ID + Copy Join Link */}
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-extrabold ${
+              hubOnline
+                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                : 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                hubOnline ? 'bg-emerald-400' : 'animate-pulse bg-amber-400'
+              }`}
+            />
+            TID: {tournamentId}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard?.writeText(onlineTournamentJoinUrl);
+              setCopiedTournamentLink(true);
+              window.setTimeout(() => setCopiedTournamentLink(false), 1800);
+            }}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-sky-500/50 bg-sky-500/15 px-2.5 py-1 font-mono text-[10px] font-bold text-sky-200 hover:bg-sky-500/25"
+            title={onlineTournamentJoinUrl}
+          >
+            {copiedTournamentLink ? (
+              <Check className="h-3 w-3 text-emerald-300" />
+            ) : (
+              <Copy className="h-3 w-3" />
+            )}
+            {copiedTournamentLink ? 'Link Copied!' : 'Copy Online Link'}
+          </button>
+
+          {/* Start Tournament (3..2..1 -> Unlocks READY on all Phones!) */}
+          {tournamentStatus === 'STANDBY' ? (
+            <button
+              type="button"
+              onClick={handleStartTournament}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 shadow-lg shadow-emerald-500/25 transition-transform hover:bg-emerald-400 active:scale-95"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              Start Tournament
+            </button>
+          ) : tournamentStatus === 'COUNTDOWN' ? (
+            <span className="inline-flex animate-pulse items-center gap-1.5 rounded-lg border border-amber-400/70 bg-amber-500/25 px-3 py-1 font-mono text-[11px] font-extrabold uppercase text-amber-200">
+              STARTING IN {tournamentCountdown ?? 3}…
+            </span>
+          ) : (
+            <div className="inline-flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/60 bg-emerald-500/20 px-2.5 py-1 font-mono text-[10px] font-extrabold uppercase text-emerald-300">
+                ● TOURNAMENT STARTED
+              </span>
+              <button
+                type="button"
+                onClick={handleResetStandby}
+                className="cursor-pointer rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px] font-bold text-slate-400 hover:text-white"
+                title="Lock READY back to Standby"
+              >
+                Standby
+              </button>
+            </div>
+          )}
+
           {championName && (
             <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-300">
               <Crown className="h-3.5 w-3.5" />

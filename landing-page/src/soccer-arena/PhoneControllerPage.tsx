@@ -2004,6 +2004,7 @@ export function PhoneControllerPage({
 
   const handleToggleReady = useCallback(() => {
     if (connStateRef.current !== 'connected') return;
+    if (lobby?.tournamentStarted === false) return;
     unlockAudioOnce();
     setIsReady((prev) => {
       const next = !prev;
@@ -2012,7 +2013,7 @@ export function PhoneControllerPage({
       clientRef.current?.setReady(next);
       return next;
     });
-  }, [fireHaptic, unlockAudioOnce]);
+  }, [fireHaptic, lobby?.tournamentStarted, unlockAudioOnce]);
 
   const sendAction = useCallback(
     (action: ControllerAction) => {
@@ -3149,7 +3150,11 @@ export function PhoneControllerPage({
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between font-mono text-[9px] uppercase text-sky-300">
               <span className="truncate">
-                {isReady ? 'Ready! Waiting for others' : 'Fix Setup & Position, Then Ready'}
+                {lobby?.tournamentStarted === false
+                  ? 'Standby · Waiting for Management to Start'
+                  : isReady
+                    ? 'Ready! Waiting for others'
+                    : 'Fix Setup & Position, Then Ready'}
               </span>
               <span className="shrink-0 font-bold text-emerald-300">
                 {readyCount}/{Math.max(connectedCount, 1)} Ready
@@ -3171,15 +3176,27 @@ export function PhoneControllerPage({
                   </button>
                   <button
                     type="button"
+                    disabled={lobby?.tournamentStarted === false}
                     onClick={handleToggleReady}
-                    className={`flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-all active:scale-95 ${
-                      isReady
-                        ? 'border-red-400/80 bg-red-500/20 text-red-200 hover:bg-red-500/30'
-                        : 'animate-pulse border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35 hover:bg-emerald-400'
+                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 py-2 font-display text-xs font-extrabold tracking-wider transition-all ${
+                      lobby?.tournamentStarted === false
+                        ? 'cursor-not-allowed border-amber-500/50 bg-amber-500/15 text-amber-200 opacity-90'
+                        : isReady
+                          ? 'cursor-pointer border-red-400/80 bg-red-500/20 text-red-200 hover:bg-red-500/30 active:scale-95'
+                          : 'animate-pulse cursor-pointer border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35 hover:bg-emerald-400 active:scale-95'
                     }`}
                   >
-                    {isReady ? <X className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
-                    {isReady ? 'CANCEL READY' : justEnteredTurnRoom ? 'TAP WHEN READY' : 'READY'}
+                    {lobby?.tournamentStarted === false ? (
+                      <>
+                        <Lock className="h-3.5 w-3.5" />
+                        <span>STANDBY · WAIT FOR START</span>
+                      </>
+                    ) : (
+                      <>
+                        {isReady ? <X className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+                        {isReady ? 'CANCEL READY' : justEnteredTurnRoom ? 'TAP WHEN READY' : 'READY'}
+                      </>
+                    )}
                   </button>
                 </div>
           </div>
@@ -3716,6 +3733,36 @@ export function PhoneControllerPage({
       {/* ===================================================================== */}
       {/* NON-BLOCKING LIVE MATCH OVERLAYS (3-2-1-GO!, GOAL!, OVERTIME, PAUSED) */}
       {/* ===================================================================== */}
+
+      {/* TOURNAMENT STARTING 3 · 2 · 1 · TOURNAMENT STARTED! Overlay */}
+      {connState === 'connected' &&
+        !settingsOpen &&
+        lobby?.tournamentCountdown !== null &&
+        lobby?.tournamentCountdown !== undefined && (
+          <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-slate-950/55 px-4 backdrop-blur-[2px]">
+            <div
+              className={`flex flex-col items-center gap-1.5 rounded-3xl border-2 px-8 py-5 text-center shadow-2xl ${
+                lobby.tournamentCountdown === 0
+                  ? 'animate-bounce border-emerald-400 bg-emerald-950/90 text-emerald-300'
+                  : 'animate-pulse border-amber-400 bg-slate-950/90 text-white'
+              }`}
+            >
+              <span className="font-mono text-[10px] font-extrabold uppercase tracking-[0.25em] text-amber-300">
+                {lobby.tournamentCountdown === 0 ? 'UNLOCKED' : 'TOURNAMENT STARTING'}
+              </span>
+              <span className="font-display text-5xl font-black leading-none tracking-tight sm:text-6xl">
+                {lobby.tournamentCountdown === 0
+                  ? 'TOURNAMENT STARTED!'
+                  : lobby.tournamentCountdown}
+              </span>
+              {lobby.tournamentCountdown === 0 && (
+                <span className="font-mono text-[11px] font-bold text-white">
+                  Tap READY now to begin your match!
+                </span>
+              )}
+            </div>
+          </div>
+        )}
 
       {/* 3 · 2 · 1 · GO! Countdown Pulse Overlay */}
       {connState === 'connected' &&
