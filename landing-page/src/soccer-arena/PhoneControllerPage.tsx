@@ -289,6 +289,7 @@ function ControllerLivePitch({
   overtime,
   deadlockCount,
   idleCountdown,
+  layout = 'erovoutika-land',
 }: {
   frameRef: MutableRefObject<SpectatorStateSnapshot | null>;
   mySlot: PlayerSlot;
@@ -297,6 +298,7 @@ function ControllerLivePitch({
   overtime: boolean;
   deadlockCount: 1 | 2 | 3 | null;
   idleCountdown: number | null;
+  layout?: 'erovoutika-land' | 'side' | 'portrait-top';
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const modeRef = useRef<GameMode>(mode);
@@ -308,11 +310,12 @@ function ControllerLivePitch({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // 240x160 canvas with 15px horizontal / 10px vertical padding => 210x140 inner pitch (exact 3:2 ratio!)
-    const w = canvas.width;
-    const h = canvas.height;
-    const padX = 15;
-    const padY = 10;
+    // 480x320 HiDPI backing store scaled 2x over logical 240x160 => crisp 3:2 inner pitch!
+    const dprScale = 2;
+    const w = canvas.width / dprScale;
+    const h = canvas.height / dprScale;
+    const padX = 12;
+    const padY = 8;
     const pitchW = w - padX * 2;
     const pitchH = h - padY * 2;
     const mapX = (x: number) => padX + ((x + ARENA_DIM.pitchHalfX) / ARENA_DIM.pitchLength) * pitchW;
@@ -342,6 +345,7 @@ function ControllerLivePitch({
       const homeAccent = getTeamAccent('home', drawMode);
       const awayAccent = getTeamAccent('away', drawMode);
 
+      ctx.setTransform(dprScale, 0, 0, dprScale, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
       // Stadium oval floor (3:2)
@@ -493,9 +497,24 @@ function ControllerLivePitch({
     return () => window.cancelAnimationFrame(rafId);
   }, [frameRef, mySlot]);
 
+  const wrapperMinH =
+    layout === 'side'
+      ? 'min-h-[168px]'
+      : layout === 'portrait-top'
+        ? 'min-h-[175px]'
+        : 'min-h-[138px]';
+  const canvasSizeClass =
+    layout === 'side'
+      ? 'mx-auto aspect-[3/2] h-full w-full max-h-[260px] max-w-[420px] object-contain'
+      : layout === 'portrait-top'
+        ? 'mx-auto aspect-[3/2] w-full max-h-[230px] max-w-[380px] object-contain'
+        : 'mx-auto aspect-[3/2] h-full w-full max-h-[195px] max-w-[320px] object-contain';
+
   return (
-    <div className="relative flex flex-col overflow-hidden rounded-xl border border-sky-500/40 bg-slate-950/95 p-1.5 shadow-inner">
-      <div className="mb-1 flex items-center justify-between gap-1.5 rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[8.5px] font-bold uppercase text-sky-300">
+    <div
+      className={`relative flex flex-1 ${wrapperMinH} flex-col overflow-hidden rounded-xl border border-sky-500/45 bg-slate-950/95 p-1 shadow-inner`}
+    >
+      <div className="mb-1 flex shrink-0 items-center justify-between gap-1.5 rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-sky-300">
         <span className="inline-flex items-center gap-1 truncate">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
           Live Arena
@@ -507,7 +526,7 @@ function ControllerLivePitch({
 
       {/* Ball Locked [1/2/3] & Idle Reset status pill above the mini-pitch */}
       {(deadlockCount !== null || idleCountdown !== null) && (
-        <div className="mb-1 flex justify-center">
+        <div className="mb-1 flex shrink-0 justify-center">
           {deadlockCount !== null ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-[#F05A1A]/75 bg-[#F05A1A]/20 px-2 py-0.5 font-mono text-[9px] font-extrabold tracking-wider text-amber-200">
               BALL LOCKED [{deadlockCount}/3]
@@ -520,12 +539,12 @@ function ControllerLivePitch({
         </div>
       )}
 
-      <div className="flex items-center justify-center overflow-hidden rounded-lg bg-[#081327] py-0.5">
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg bg-[#081327]">
         <canvas
           ref={canvasRef}
-          width={240}
-          height={160}
-          className="mx-auto aspect-[3/2] max-h-[104px] w-full max-w-[162px] object-contain sm:max-h-[118px] sm:max-w-[184px]"
+          width={480}
+          height={320}
+          className={canvasSizeClass}
         />
       </div>
     </div>
@@ -3005,8 +3024,8 @@ export function PhoneControllerPage({
       layout === 'portrait-top'
         ? 'w-full'
         : layout === 'side'
-          ? 'col-span-6'
-          : 'col-span-4';
+          ? 'col-span-7'
+          : 'min-w-0';
 
     return (
       <div
@@ -3121,6 +3140,7 @@ export function PhoneControllerPage({
             idleCountdown={
               effectiveMatchPhase === 'PLAYING' ? (frameHud?.idleCountdown ?? null) : null
             }
+            layout={layout}
           />
         )}
 
@@ -3395,8 +3415,8 @@ export function PhoneControllerPage({
             </div>
           </div>
         ) : (
-          /* LANDSCAPE EROVOUTIKA DUAL-PAD CONTROLLER: Left FWD/BWD · Middle Controls · Right LEFT/RIGHT */
-          <div className="grid min-h-0 flex-1 grid-cols-12 gap-2.5 p-2.5 sm:gap-3.5 sm:p-4">
+          /* LANDSCAPE EROVOUTIKA DUAL-PAD CONTROLLER: Left FWD/BWD · Wider Center Live Arena · Right LEFT/RIGHT */
+          <div className="grid min-h-0 flex-1 grid-cols-[1fr_1.45fr_1fr] gap-2 p-2 sm:gap-3 sm:p-3">
             {/* LEFT PAD: Vertical Throttle */}
             <div
               ref={leftPadRef}
@@ -3405,7 +3425,7 @@ export function PhoneControllerPage({
               onPointerUp={handleLeftUp}
               onPointerCancel={handleLeftUp}
               onLostPointerCapture={(e) => releaseLeftPad(e.pointerId)}
-              className="relative col-span-4 flex flex-col items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 py-4 shadow-inner"
+              className="relative flex flex-col items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 py-4 shadow-inner"
               style={{ touchAction: 'none', borderColor: leftActive ? bodyHex : `${bodyHex}66` }}
             >
               <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
@@ -3446,7 +3466,7 @@ export function PhoneControllerPage({
               onPointerUp={handleRightUp}
               onPointerCancel={handleRightUp}
               onLostPointerCapture={(e) => releaseRightPad(e.pointerId)}
-              className="relative col-span-4 flex items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 px-3 shadow-inner sm:px-5"
+              className="relative flex items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 px-3 shadow-inner sm:px-5"
               style={{ touchAction: 'none', borderColor: rightActive ? armHex : `${armHex}66` }}
             >
               <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
@@ -3549,7 +3569,7 @@ export function PhoneControllerPage({
               onPointerUp={handleJoyUp}
               onPointerCancel={handleJoyUp}
               onLostPointerCapture={(e) => releaseJoyPad(e.pointerId)}
-              className="relative col-span-6 overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 shadow-inner"
+              className="relative col-span-5 overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 shadow-inner"
               style={{ touchAction: 'none', borderColor: joyActive ? bodyHex : `${bodyHex}66` }}
             >
               <div
@@ -3597,7 +3617,7 @@ export function PhoneControllerPage({
 
           <div
             className={`${
-              isPortrait ? 'flex-1 py-4' : 'col-span-6'
+              isPortrait ? 'flex-1 py-4' : 'col-span-5'
             } flex flex-col items-center justify-center gap-4 rounded-[2rem] border-2 border-slate-700/80 bg-slate-900/80 p-4 shadow-inner`}
           >
             <div className="flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-wider text-emerald-300">
