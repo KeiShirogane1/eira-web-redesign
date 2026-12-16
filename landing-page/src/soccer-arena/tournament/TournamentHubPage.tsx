@@ -410,6 +410,10 @@ export function TournamentHubPage() {
   const [copiedType, setCopiedType] = useState<'player' | 'spectator' | null>(null);
   const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
   const [walkoverRoomId, setWalkoverRoomId] = useState<number | null>(null);
+  const [deleteRoomConfirm, setDeleteRoomConfirm] = useState<{
+    roomId: number;
+    label: string;
+  } | null>(null);
 
   const roomsRef = useRef<Map<number, RoomRuntime>>(new Map());
   const bracketRef = useRef<BracketMatch[]>(bracket);
@@ -1475,16 +1479,7 @@ export function TournamentHubPage() {
     setBracket(nextBracket);
   };
 
-  const handleRemoveSeedRoom = (roomId: number) => {
-    if (seedRooms.length <= 1) return;
-    if (
-      hasLiveOrFinishedMatches() &&
-      !window.confirm(
-        'Removing a room will rebuild the tournament bracket and reset live/finished progress. Continue?',
-      )
-    ) {
-      return;
-    }
+  const handleConfirmDeleteRoom = (roomId: number) => {
     clearAllTransferTimers();
     const nextSeeds = seedRooms.filter((r) => r.roomId !== roomId);
     const freshBracket = buildDynamicBracket(nextSeeds);
@@ -1493,6 +1488,10 @@ export function TournamentHubPage() {
     setSeedRooms(nextSeeds);
     setBracket(freshBracket);
     resetAllRetainedRuntimes();
+    if (spotlightRoomId === roomId) {
+      setSpotlightRoomId(nextSeeds[0]?.roomId ?? 0);
+    }
+    setDeleteRoomConfirm(null);
   };
 
   const handleResetBracket = () => {
@@ -1809,10 +1808,10 @@ export function TournamentHubPage() {
   return (
     <div
       onPointerDown={ensureAudioUnlocked}
-      className="flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-4"
+      className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5 sm:p-3"
     >
       {/* Tournament Settings Strip (4 Teams / 8 Teams toggle REMOVED — grows dynamically from added rooms!) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-900/80 px-3.5 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-900/80 px-3.5 py-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <Trophy className="h-4 w-4 text-amber-400" />
           <span className="font-display text-xs font-extrabold uppercase tracking-wider text-white sm:text-sm">
@@ -1884,10 +1883,10 @@ export function TournamentHubPage() {
         </div>
       </div>
 
-      {/* MAIN 3-PANEL LAYOUT */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-12">
+      {/* MAIN 3-PANEL LAYOUT (fits 100dvh with zero page scroll!) */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 overflow-hidden xl:grid-cols-12">
         {/* LEFT PANEL (5 cols): DYNAMIC TOURNAMENT BRACKET */}
-        <section className="flex flex-col gap-3 overflow-x-auto rounded-2xl border border-slate-800 bg-slate-950/75 p-3.5 xl:col-span-5">
+        <section className="flex min-h-0 flex-col gap-2.5 overflow-auto rounded-2xl border border-slate-800 bg-slate-950/75 p-3 xl:col-span-5">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
             <h2 className="font-mono text-xs font-extrabold uppercase tracking-[0.2em] text-sky-300">
               Tournament Bracket
@@ -1985,11 +1984,11 @@ export function TournamentHubPage() {
         </section>
 
         {/* RIGHT COLUMN (7 cols): TOP SPECTATOR + BOTTOM MANAGEMENT */}
-        <div className="flex min-h-0 flex-col gap-3 xl:col-span-7">
+        <div className="flex min-h-0 flex-col gap-2.5 overflow-hidden xl:col-span-7">
           {/* TOP-RIGHT: LIVE 3D SPECTATOR VIEWPORT */}
           <section
             ref={spectatorWrapRef}
-            className="flex flex-col overflow-hidden rounded-2xl border border-sky-500/40 bg-slate-950 shadow-2xl"
+            className="flex min-h-0 flex-[1.15] flex-col overflow-hidden rounded-2xl border border-sky-500/40 bg-slate-950 shadow-2xl"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-3 py-2">
               <div className="flex items-center gap-2">
@@ -2071,9 +2070,7 @@ export function TournamentHubPage() {
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
               onDoubleClick={() => sceneRef.current?.resetChasePov()}
-              className={`relative w-full overflow-hidden ${
-                specFullscreen ? 'min-h-0 flex-1' : 'aspect-[16/9] max-h-[340px]'
-              }`}
+              className="relative min-h-0 w-full flex-1 overflow-hidden"
             >
               <div ref={spectatorCanvasRef} className="h-full w-full" />
 
@@ -2326,11 +2323,11 @@ export function TournamentHubPage() {
           </section>
 
           {/* BOTTOM-RIGHT: MANAGEMENT ROOMS + WAITING AREAS */}
-          <section className="flex flex-col gap-2.5 rounded-2xl border border-slate-800 bg-slate-950/75 p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+          <section className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden rounded-2xl border border-slate-800 bg-slate-950/75 p-3">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
               <div className="flex items-center gap-2">
                 <h2 className="font-mono text-xs font-extrabold uppercase tracking-[0.2em] text-[#F05A1A]">
-                  Management · {visibleRooms.length} Active Rooms
+                  Management · {visibleRooms.length} Active Room{visibleRooms.length === 1 ? '' : 's'}
                 </h2>
                 <span className="hidden font-mono text-[10px] text-slate-400 sm:inline">
                   Auto-Starts on all READY · Winners auto-move to Waiting Area
@@ -2339,14 +2336,22 @@ export function TournamentHubPage() {
               <button
                 type="button"
                 onClick={handleOpenAddRoomModal}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-emerald-500 px-3 py-1.5 font-mono text-[11px] font-extrabold text-slate-950 shadow hover:bg-emerald-400"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-emerald-500 px-3 py-1 font-mono text-[11px] font-extrabold text-slate-950 shadow hover:bg-emerald-400"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Add New Room
               </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {visibleRooms.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-4 text-center">
+                <p className="font-mono text-xs text-slate-400">
+                  No active rooms. Click <strong className="text-emerald-300">+ Add New Room</strong>{' '}
+                  to create a room.
+                </p>
+              </div>
+            ) : (
+            <div className="grid min-h-0 flex-1 auto-rows-max grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2 lg:grid-cols-3">
               {visibleRooms.map((summary) => {
                 const isSpot = spotlightRoomId === summary.roomId;
                 const isPlaying = summary.phase === 'PLAYING' || summary.phase === 'COUNTDOWN';
@@ -2394,14 +2399,16 @@ export function TournamentHubPage() {
                             <span className="text-emerald-300">({summary.readyCount}✓)</span>
                           )}
                         </span>
-                        {!summary.isWaitingStage && seedRooms.length > 1 && (
+                        {!summary.isWaitingStage && (
                           <button
                             type="button"
-                            onClick={() => handleRemoveSeedRoom(summary.roomId)}
-                            title={`Remove ${summary.label}`}
-                            className="cursor-pointer rounded p-0.5 text-slate-500 hover:bg-red-500/15 hover:text-red-400"
+                            onClick={() =>
+                              setDeleteRoomConfirm({ roomId: summary.roomId, label: summary.label })
+                            }
+                            title={`Delete ${summary.label}`}
+                            className="cursor-pointer rounded p-0.5 text-slate-400 hover:bg-red-500/20 hover:text-red-400"
                           >
-                            <Trash2 className="h-3 w-3" />
+                            <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         )}
                       </div>
@@ -2556,6 +2563,7 @@ export function TournamentHubPage() {
                 );
               })}
             </div>
+            )}
           </section>
         </div>
       </div>
@@ -2823,6 +2831,60 @@ export function TournamentHubPage() {
                   {copiedType === 'spectator' ? 'Copied Spectator Link!' : 'Copy Spectator Link'}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE ROOM CONFIRMATION MODAL (Delete Room or Cancel — allows deleting ANY room!) */}
+      {deleteRoomConfirm && (
+        <div
+          onClick={() => setDeleteRoomConfirm(null)}
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex w-full max-w-md flex-col gap-4 rounded-3xl border border-rose-500/45 bg-slate-900 p-5 text-slate-100 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Trash2 className="h-5 w-5 text-rose-400" />
+                <h2 className="font-display text-base font-extrabold text-white">
+                  Delete {deleteRoomConfirm.label}?
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteRoomConfirm(null)}
+                aria-label="Cancel"
+                className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="text-xs leading-relaxed text-slate-300">
+              Are you sure you want to delete{' '}
+              <strong className="text-rose-300">{deleteRoomConfirm.label}</strong>? This will
+              remove it from Management and update the live tournament bracket.
+            </p>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => handleConfirmDeleteRoom(deleteRoomConfirm.roomId)}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-rose-500 py-2.5 font-display text-sm font-extrabold text-white shadow-lg hover:bg-rose-400"
+              >
+                <Trash2 className="h-4 w-4" />
+                Delete Room
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeleteRoomConfirm(null)}
+                className="inline-flex w-full cursor-pointer items-center justify-center rounded-xl border border-slate-700 bg-slate-950 py-2.5 font-mono text-xs font-bold text-slate-300 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
             </div>
           </div>
         </div>

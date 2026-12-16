@@ -267,8 +267,12 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   // PRIVATE ORGANIZER / ROOM MANAGEMENT PAGE (?view=management)
   // ============================================================================
   return (
-    <div className="flex min-h-screen flex-col bg-[#060d19] text-slate-100">
-      <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/90 px-4 py-2.5 backdrop-blur-md">
+    <div
+      className={`flex flex-col bg-[#060d19] text-slate-100 ${
+        managerTab === 'tournament' ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
+      }`}
+    >
+      <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/90 px-4 py-2 backdrop-blur-md">
         <div className="flex items-center gap-3">
           <a
             href={`${import.meta.env.BASE_URL}?view=landing`}
