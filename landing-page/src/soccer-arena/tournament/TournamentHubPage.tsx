@@ -1257,6 +1257,55 @@ export function TournamentHubPage() {
             }
           }
 
+          // Live-sync direct-connected 2v2 / 3v3 player rosters into seedRooms & bracket (only when changed!)
+          if (rt.match.mode === '2v2-cpu' || rt.match.mode === '3v3-cpu') {
+            const hSlots = teamSlotsForSide(rt.match.mode, 'home');
+            const aSlots = teamSlotsForSide(rt.match.mode, 'away');
+            const hNames = hSlots
+              .filter((s) => Boolean(eff.connectedSlots[s]))
+              .map(
+                (s) =>
+                  status.profiles[s]?.playerName?.trim().toUpperCase().slice(0, 12) ||
+                  `PLAYER ${s.slice(1)}`,
+              );
+            const aNames = aSlots
+              .filter((s) => Boolean(eff.connectedSlots[s]))
+              .map(
+                (s) =>
+                  status.profiles[s]?.playerName?.trim().toUpperCase().slice(0, 12) ||
+                  `PLAYER ${s.slice(1)}`,
+              );
+            const curSeed = seedRoomsRef.current.find((sr) => sr.roomId === roomId);
+            const prevHomeSig = (curSeed?.homePlayers ?? []).join('|');
+            const prevAwaySig = (curSeed?.awayPlayers ?? []).join('|');
+            const nextHomeSig = hNames.join('|');
+            const nextAwaySig = aNames.join('|');
+            if (curSeed && (prevHomeSig !== nextHomeSig || prevAwaySig !== nextAwaySig)) {
+              const nextSeeds = seedRoomsRef.current.map((sr) =>
+                sr.roomId === roomId
+                  ? {
+                      ...sr,
+                      homePlayers: hNames.length > 0 ? hNames : undefined,
+                      awayPlayers: aNames.length > 0 ? aNames : undefined,
+                    }
+                  : sr,
+              );
+              seedRoomsRef.current = nextSeeds;
+              const nextB = bracketRef.current.map((bm) =>
+                bm.id === rt.matchId
+                  ? {
+                      ...bm,
+                      homePlayers: hNames.length > 0 ? hNames : undefined,
+                      awayPlayers: aNames.length > 0 ? aNames : undefined,
+                    }
+                  : bm,
+              );
+              bracketRef.current = nextB;
+              setSeedRooms(nextSeeds);
+              setBracket(nextB);
+            }
+          }
+
           // When the first player of a newly arrived opposing team connects, enter a clean READY warmup with no stale ready flags
           if (rt.awaitingNewSideFirstConnect !== null) {
             const arrivalSlots = teamSlotsForSide(rt.match.mode, rt.awaitingNewSideFirstConnect);
@@ -1352,6 +1401,56 @@ export function TournamentHubPage() {
             profile.armColor,
             profile.playerName,
           );
+          const bm = bracketRef.current.find((m) => m.id === rt.matchId);
+          // Push updated robot colors & nameplate immediately (even if Management tab is backgrounded!)
+          if (rt.host.getTotalConnectionCount() > 0) {
+            rt.lastBroadcastAt = performance.now();
+            rt.host.broadcastSpectatorFrame(buildSnapshot(rt, bm));
+          }
+
+          // Keep 2v2 / 3v3 player name rosters synced when a player renames in-game (only if changed!)
+          if ((rt.match.mode === '2v2-cpu' || rt.match.mode === '3v3-cpu') && rt.status) {
+            const eff = getEffectiveSlotFlags(rt);
+            const hSlots = teamSlotsForSide(rt.match.mode, 'home');
+            const aSlots = teamSlotsForSide(rt.match.mode, 'away');
+            const resolveName = (s: PlayerSlot) =>
+              (s === profile.slot ? profile.playerName : rt.status?.profiles[s]?.playerName)
+                ?.trim()
+                .toUpperCase()
+                .slice(0, 12) || `PLAYER ${s.slice(1)}`;
+            const hNames = hSlots.filter((s) => Boolean(eff.connectedSlots[s])).map(resolveName);
+            const aNames = aSlots.filter((s) => Boolean(eff.connectedSlots[s])).map(resolveName);
+            const curSeed = seedRoomsRef.current.find((sr) => sr.roomId === roomId);
+            if (
+              curSeed &&
+              ((curSeed.homePlayers ?? []).join('|') !== hNames.join('|') ||
+                (curSeed.awayPlayers ?? []).join('|') !== aNames.join('|'))
+            ) {
+              const nextSeeds = seedRoomsRef.current.map((sr) =>
+                sr.roomId === roomId
+                  ? {
+                      ...sr,
+                      homePlayers: hNames.length > 0 ? hNames : undefined,
+                      awayPlayers: aNames.length > 0 ? aNames : undefined,
+                    }
+                  : sr,
+              );
+              seedRoomsRef.current = nextSeeds;
+              const nextB = bracketRef.current.map((m) =>
+                m.id === rt.matchId
+                  ? {
+                      ...m,
+                      homePlayers: hNames.length > 0 ? hNames : undefined,
+                      awayPlayers: aNames.length > 0 ? aNames : undefined,
+                    }
+                  : m,
+              );
+              bracketRef.current = nextB;
+              setSeedRooms(nextSeeds);
+              setBracket(nextB);
+            }
+          }
+
           const cleanGroup = profile.teamName?.trim().toUpperCase().slice(0, 14);
           const isGenericPlaceholder =
             !cleanGroup ||
@@ -1365,21 +1464,22 @@ export function TournamentHubPage() {
                 : rt.match.mode === '2v2-cpu'
                   ? profile.slot === 'p1' || profile.slot === 'p2'
                   : profile.slot === 'p1';
+            const currentSideTeam = (isHome ? rt.teamNames.home : rt.teamNames.away).trim().toUpperCase();
             const otherSideTeam = (isHome ? rt.teamNames.away : rt.teamNames.home).trim().toUpperCase();
-            // Never let a stale cached teamName from another player overwrite this side with the opponent's name!
-            if (cleanGroup !== otherSideTeam) {
+            // Only mutate bracket/seedRooms when teamName ACTUALLY changed (prevents 60Hz re-render storm during color wheel drag!)
+            if (cleanGroup !== currentSideTeam && cleanGroup !== otherSideTeam) {
               if (isHome) {
                 rt.teamNames = { ...rt.teamNames, home: cleanGroup };
               } else {
                 rt.teamNames = { ...rt.teamNames, away: cleanGroup };
               }
               // Live-sync Group Name into Bracket & Seed Rooms so winners carry this Group Name to the next round!
-              const nextBracket = bracketRef.current.map((bm) =>
-                bm.id === rt.matchId
+              const nextBracket = bracketRef.current.map((bmNode) =>
+                bmNode.id === rt.matchId
                   ? isHome
-                    ? { ...bm, homeTeam: cleanGroup }
-                    : { ...bm, awayTeam: cleanGroup }
-                  : bm,
+                    ? { ...bmNode, homeTeam: cleanGroup }
+                    : { ...bmNode, awayTeam: cleanGroup }
+                  : bmNode,
               );
               bracketRef.current = nextBracket;
               metaVersionRef.current += 1;

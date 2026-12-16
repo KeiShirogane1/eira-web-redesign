@@ -1707,7 +1707,7 @@ export function PhoneControllerPage({
             return next;
           });
         },
-        onStateChange: (state, msg) => {
+        onStateChange: (state, msg, acceptedSlot) => {
           if (sessionId !== connectSessionIdRef.current) return;
           if (state === 'slot_taken') {
             // During auto-rejoin/transfer, retry joinSlot once after 1.5s in case host hasn't reaped ghost connection yet
@@ -1732,10 +1732,12 @@ export function PhoneControllerPage({
             setIsReconnecting(false);
             setReconnectExhausted(false);
             setSlotError(msg || 'Slot already taken — pick another player.');
+            connStateRef.current = 'lobby';
             setConnState('lobby');
             return;
           }
 
+          connStateRef.current = state;
           setConnState(state);
           if (msg) setStatusMsg(msg);
 
@@ -1750,6 +1752,13 @@ export function PhoneControllerPage({
           if (state === 'connected') {
             clearPendingTimers();
             setConnectedRoomCode(code);
+            if (acceptedSlot) {
+              setSelectedSlot(acceptedSlot);
+              profileRef.current = {
+                ...profileRef.current,
+                slot: acceptedSlot,
+              };
+            }
             joinedOnceRef.current = true;
             isAutoRejoinRef.current = false;
             transferInFlightRef.current = false;
@@ -2031,13 +2040,25 @@ export function PhoneControllerPage({
     nextArm: RobotColor,
     nextGroup = groupName,
   ) => {
-    if (connState !== 'connected') return;
+    const resolvedBody = resolveRobotHex(nextBody);
+    const resolvedArm = resolveRobotHex(nextArm);
+    const cleanName = nextName.trim().slice(0, 12);
+    const cleanGroup = nextGroup.trim().toUpperCase().slice(0, 14) || undefined;
+    const activeSlot = profileRef.current.slot || selectedSlot;
+    profileRef.current = {
+      slot: activeSlot,
+      playerName: cleanName,
+      teamName: cleanGroup,
+      bodyColor: resolvedBody,
+      armColor: resolvedArm,
+    };
+    if (connStateRef.current !== 'connected') return;
     clientRef.current?.updateProfile({
-      slot: selectedSlot,
-      playerName: nextName.trim().slice(0, 12),
-      teamName: nextGroup.trim().toUpperCase().slice(0, 14) || undefined,
-      bodyColor: resolveRobotHex(nextBody),
-      armColor: resolveRobotHex(nextArm),
+      slot: activeSlot,
+      playerName: cleanName,
+      teamName: cleanGroup,
+      bodyColor: resolvedBody,
+      armColor: resolvedArm,
     });
   };
 
@@ -4332,8 +4353,14 @@ export function PhoneControllerPage({
       {/* INLINE PRE-MATCH "FIX YOURSELF / CUSTOMIZE" DRAWER (Live Sync!)       */}
       {/* ===================================================================== */}
       {fixSetupOpen && !settingsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md sm:p-4">
-          <div className="relative flex max-h-[90dvh] w-full max-w-md flex-col gap-3 overflow-y-auto rounded-3xl border-2 border-sky-400/50 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5">
+        <div
+          style={{ touchAction: 'pan-y' }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md sm:p-4"
+        >
+          <div
+            style={{ touchAction: 'pan-y' }}
+            className="relative flex max-h-[90dvh] w-full max-w-md flex-col gap-3 overflow-y-auto overscroll-contain rounded-3xl border-2 border-sky-400/50 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5"
+          >
             <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
               <div className="flex items-center gap-2">
                 <Palette className="h-4 w-4 text-sky-400" />
@@ -4541,9 +4568,15 @@ export function PhoneControllerPage({
       {/* CONTROLLER SETTINGS MODAL (Controls, Sensitivity, Sound, Pause, Sync) */}
       {/* ===================================================================== */}
       {settingsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
-          <div className="relative flex max-h-[90dvh] w-full max-w-md flex-col gap-3.5 overflow-y-auto rounded-3xl border border-slate-700 bg-slate-900 p-5 text-slate-100 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+        <div
+          style={{ touchAction: 'pan-y' }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md sm:p-4"
+        >
+          <div
+            style={{ touchAction: 'pan-y' }}
+            className="relative flex max-h-[90dvh] w-full max-w-md flex-col gap-3 overflow-y-auto overscroll-contain rounded-3xl border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
               <div className="flex items-center gap-2">
                 <Settings className="h-4 w-4 text-[#F05A1A]" />
                 <h2 className="font-display text-base font-extrabold text-white">
@@ -4562,8 +4595,118 @@ export function PhoneControllerPage({
               </button>
             </div>
 
+            {/* Live Robot Colors & Player/Team Name (Right near top so players can change colors immediately in-game!) */}
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  <Palette className="h-3 w-3 text-[#F05A1A]" />
+                  Robot Colors &amp; Name (Live Sync)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    hasCustomColorRef.current = false;
+                    setHasCustomColor(false);
+                    const def = getSlotDefaultColors(selectedSlot, activeMode);
+                    setBodyColor(def.bodyColor);
+                    setArmColor(def.armColor);
+                    syncProfileLive(playerName, def.bodyColor, def.armColor);
+                  }}
+                  className="cursor-pointer rounded bg-slate-800 px-2 py-0.5 font-mono text-[9px] font-bold text-sky-300 hover:bg-slate-700"
+                >
+                  Team Default
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
+                  className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
+                    activeWheel === 'body'
+                      ? 'border-white bg-slate-800 text-white'
+                      : 'border-slate-700 bg-slate-950 text-slate-200'
+                  }`}
+                >
+                  <span>Body</span>
+                  <span
+                    className="h-4 w-4 rounded-full border border-white/70"
+                    style={{ backgroundColor: bodyHex }}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
+                  className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
+                    activeWheel === 'arm'
+                      ? 'border-white bg-slate-800 text-white'
+                      : 'border-slate-700 bg-slate-950 text-slate-200'
+                  }`}
+                >
+                  <span>Arm</span>
+                  <span
+                    className="h-4 w-4 rounded-full border border-white/70"
+                    style={{ backgroundColor: armHex }}
+                  />
+                </button>
+              </div>
+              {activeWheel && (
+                <div className="flex flex-col items-center rounded-xl border border-slate-700 bg-slate-950 p-2.5">
+                  <ColorWheelPicker
+                    value={activeWheel === 'body' ? bodyHex : armHex}
+                    onChange={(hex) => {
+                      hasCustomColorRef.current = true;
+                      setHasCustomColor(true);
+                      if (activeWheel === 'body') {
+                        setBodyColor(hex);
+                        syncProfileLive(
+                          profileRef.current.playerName || playerName,
+                          hex,
+                          profileRef.current.armColor || armColor,
+                          profileRef.current.teamName ?? groupName,
+                        );
+                      } else {
+                        setArmColor(hex);
+                        syncProfileLive(
+                          profileRef.current.playerName || playerName,
+                          profileRef.current.bodyColor || bodyColor,
+                          hex,
+                          profileRef.current.teamName ?? groupName,
+                        );
+                      }
+                    }}
+                  />
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={playerName}
+                  onChange={(e) => {
+                    const next = e.target.value.slice(0, 12);
+                    setPlayerName(next);
+                    syncProfileLive(next, bodyColor, armColor, groupName);
+                  }}
+                  placeholder={`PLAYER ${selectedSlot.slice(1)}`}
+                  maxLength={12}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs font-bold text-white outline-none focus:border-[#F05A1A]"
+                />
+                <input
+                  type="text"
+                  value={groupName}
+                  onChange={(e) => {
+                    const nextG = e.target.value.slice(0, 14);
+                    setGroupName(nextG);
+                    syncProfileLive(playerName, bodyColor, armColor, nextG);
+                  }}
+                  placeholder="TEAM NAME"
+                  maxLength={14}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs font-bold uppercase text-white outline-none focus:border-emerald-400"
+                />
+              </div>
+            </div>
+
             {/* Switch Control Layout */}
-            <div className="flex flex-col gap-1.5">
+            <div className="flex flex-col gap-1.5 border-t border-slate-800 pt-2.5">
               <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Control Type
               </span>
@@ -4574,7 +4717,7 @@ export function PhoneControllerPage({
                     resetAllPads();
                     setControlStyle('erovoutika');
                   }}
-                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2.5 font-mono text-[10px] font-bold ${
+                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
                     controlStyle === 'erovoutika'
                       ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
                       : 'border-slate-700 bg-slate-950 text-slate-300'
@@ -4589,7 +4732,7 @@ export function PhoneControllerPage({
                     resetAllPads();
                     setControlStyle('joystick');
                   }}
-                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2.5 font-mono text-[10px] font-bold ${
+                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
                     controlStyle === 'joystick'
                       ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
                       : 'border-slate-700 bg-slate-950 text-slate-300'
@@ -4604,7 +4747,7 @@ export function PhoneControllerPage({
                     resetAllPads();
                     setControlStyle('keyboard');
                   }}
-                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2.5 font-mono text-[10px] font-bold ${
+                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
                     controlStyle === 'keyboard'
                       ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
                       : 'border-slate-700 bg-slate-950 text-slate-300'
@@ -4692,81 +4835,6 @@ export function PhoneControllerPage({
               >
                 Invert: {invertSteer ? 'ON' : 'OFF'}
               </button>
-            </div>
-
-            {/* Live Player Name, Group Name & Robot Colors */}
-            <div className="flex flex-col gap-2 border-t border-slate-800 pt-2.5">
-              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Player Name, Team Name &amp; Colors (Live Sync)
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={playerName}
-                  onChange={(e) => {
-                    const next = e.target.value.slice(0, 12);
-                    setPlayerName(next);
-                    syncProfileLive(next, bodyColor, armColor, groupName);
-                  }}
-                  placeholder={`PLAYER ${selectedSlot.slice(1)}`}
-                  maxLength={12}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold text-white outline-none focus:border-[#F05A1A]"
-                />
-                <input
-                  type="text"
-                  value={groupName}
-                  onChange={(e) => {
-                    const nextG = e.target.value.slice(0, 14);
-                    setGroupName(nextG);
-                    syncProfileLive(playerName, bodyColor, armColor, nextG);
-                  }}
-                  placeholder="TEAM NAME"
-                  maxLength={14}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold uppercase text-white outline-none focus:border-emerald-400"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
-                  className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold text-slate-200"
-                >
-                  <span>Body</span>
-                  <span
-                    className="h-4 w-4 rounded-full border border-white/70"
-                    style={{ backgroundColor: bodyHex }}
-                  />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
-                  className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold text-slate-200"
-                >
-                  <span>Arm</span>
-                  <span
-                    className="h-4 w-4 rounded-full border border-white/70"
-                    style={{ backgroundColor: armHex }}
-                  />
-                </button>
-              </div>
-              {activeWheel && (
-                <div className="flex flex-col items-center rounded-xl border border-slate-700 bg-slate-950 p-2.5">
-                  <ColorWheelPicker
-                    value={activeWheel === 'body' ? bodyHex : armHex}
-                    onChange={(hex) => {
-                      hasCustomColorRef.current = true;
-                      setHasCustomColor(true);
-                      if (activeWheel === 'body') {
-                        setBodyColor(hex);
-                        syncProfileLive(playerName, hex, armColor);
-                      } else {
-                        setArmColor(hex);
-                        syncProfileLive(playerName, bodyColor, hex);
-                      }
-                    }}
-                  />
-                </div>
-              )}
             </div>
 
             {/* Safe Match Controls (Pause ONLY shown when allowPlayerPause !== false; Leave Room) */}

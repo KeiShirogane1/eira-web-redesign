@@ -59,7 +59,7 @@ function hexToHsv(hex: string): { h: number; s: number; v: number } {
   return { h, s, v: max };
 }
 
-export function ColorWheelPicker({ value, onChange, size = 148 }: ColorWheelPickerProps) {
+export function ColorWheelPicker({ value, onChange, size = 132 }: ColorWheelPickerProps) {
   const wheelRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
   const { h, s, v } = hexToHsv(value);
@@ -81,6 +81,7 @@ export function ColorWheelPicker({ value, onChange, size = 148 }: ColorWheelPick
   };
 
   const handleDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     draggingRef.current = true;
@@ -89,6 +90,7 @@ export function ColorWheelPicker({ value, onChange, size = 148 }: ColorWheelPick
 
   const handleMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!draggingRef.current) return;
+    e.preventDefault();
     e.stopPropagation();
     pickAt(e.clientX, e.clientY);
   };

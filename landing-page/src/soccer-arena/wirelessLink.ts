@@ -730,6 +730,10 @@ export function createArenaWirelessHost(callbacks: {
 
     if (raw.kind === 'spectate') {
       spectatorClients.add(clientId);
+      sendToClient(clientId, {
+        kind: 'lobby_state',
+        lobby: buildLobbySnapshot(),
+      });
       if (latestTournamentMeta) {
         sendToClient(clientId, {
           kind: 'tournament_meta',
@@ -1234,10 +1238,11 @@ export function connectPhoneController(options: {
       });
     },
     updateProfile(profile) {
-      if (joinedSlot === profile.slot) {
+      const targetSlot = joinedSlot;
+      if (targetSlot) {
         sendPkt({
           kind: 'profile',
-          slot: profile.slot,
+          slot: targetSlot,
           playerName: profile.playerName,
           teamName: profile.teamName,
           bodyColor: profile.bodyColor,
@@ -1308,6 +1313,7 @@ export interface SpectatorClient {
 export function connectSpectatorClient(options: {
   roomCode: string;
   onFrame: (frame: SpectatorStateSnapshot) => void;
+  onLobbyUpdate?: (lobby: LobbySnapshot) => void;
   onTournamentMeta?: (meta: {
     availableRooms: SpectatorRoomDirectoryItem[];
     bracket: SpectatorBracketItem[];
@@ -1397,6 +1403,8 @@ export function connectSpectatorClient(options: {
     }
     if (raw.kind === 'spectator_frame') {
       options.onFrame(raw.frame);
+    } else if (raw.kind === 'lobby_state') {
+      options.onLobbyUpdate?.(raw.lobby);
     } else if (raw.kind === 'tournament_meta') {
       options.onTournamentMeta?.({
         availableRooms: raw.availableRooms,

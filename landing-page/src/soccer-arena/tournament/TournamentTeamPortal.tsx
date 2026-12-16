@@ -41,6 +41,7 @@ import {
   connectToManagementHub,
   createArenaWirelessHost,
   type ArenaWirelessHost,
+  type LobbySnapshot,
   type ManagementHubClient,
   type SpectatorClient,
   type SpectatorStateSnapshot,
@@ -127,6 +128,17 @@ function resolveTeamBracketProgress(
         })
         .sort((a, b) => b.roundIndex - a.roundIndex)
     : [];
+  // If re-opening an existing named 2v2/3v3 team from a new tab (Join Team -> Open Screen), allow exact non-placeholder name match!
+  const mineByAnyName =
+    mineByCid.length === 0 && mineByName.length === 0 && target && !isPlaceholderTeamName(target)
+      ? bracket
+          .filter(
+            (m) =>
+              m.homeTeam.trim().toUpperCase() === target ||
+              m.awayTeam.trim().toUpperCase() === target,
+          )
+          .sort((a, b) => b.roundIndex - a.roundIndex)
+      : [];
   // Prefer clientId match for Round 1 (unambiguous even when two PCs have similar names);
   // pick higher-round teamName match once advancing to Semifinals / Grand Final!
   const mine =
@@ -135,7 +147,9 @@ function resolveTeamBracketProgress(
       ? mineByName
       : mineByCid.length > 0
         ? mineByCid
-        : mineByName;
+        : mineByName.length > 0
+          ? mineByName
+          : mineByAnyName;
 
   if (mine.length === 0) {
     return {
@@ -285,6 +299,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
   const [hostStatus, setHostStatus] = useState<WirelessHostStatus | null>(null);
+  const [mgmtLobby, setMgmtLobby] = useState<LobbySnapshot | null>(null);
   const [mgmtLinked, setMgmtLinked] = useState<boolean>(false);
   const hostRef = useRef<ArenaWirelessHost | null>(null);
   const mgmtClientRef = useRef<ManagementHubClient | null>(null);
@@ -976,6 +991,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     mgmtSpecClientRef.current = null;
     mgmtSpecFrameRef.current = null;
     setVerifiedMgmtRoomCode('');
+    setMgmtLobby(null);
     if ((step !== 'duel1v1' && step !== 'screen') || !managementRoomCode) {
       return;
     }
@@ -990,6 +1006,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       mgmtSpecClientRef.current?.disconnect();
       const client = connectSpectatorClient({
         roomCode: managementRoomCode,
+        onLobbyUpdate: (snap) => {
+          if (cancelled) return;
+          setMgmtLobby(snap);
+        },
         onFrame: (frame) => {
           if (cancelled) return;
           mgmtSpecFrameRef.current = frame;
@@ -1009,6 +1029,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             );
           } else if (st === 'disconnected') {
             setVerifiedMgmtRoomCode('');
+            setMgmtLobby(null);
             if (retryTimer === null && !cancelled) {
               retryTimer = window.setTimeout(() => {
                 retryTimer = null;
@@ -1029,6 +1050,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       mgmtSpecClientRef.current = null;
       mgmtSpecFrameRef.current = null;
       setVerifiedMgmtRoomCode('');
+      setMgmtLobby(null);
     };
   }, [step, duelArenaOpen, managementRoomCode]);
 
@@ -1376,29 +1398,48 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     return side === 'home' ? ['p1'] : ['p2'];
   }, [progress?.currentMatch?.mode, progress?.mySide, selectedMode]);
 
-  const connectedCount = mySlots.filter((s) => hostStatus?.connectedSlots[s]).length;
+  // Merge live Management room lobby state with local host status (works identically for 2v2 & 3v3!)
+  const isSlotLinked = useCallback(
+    (slot: PlayerSlot): boolean =>
+      Boolean(mgmtLobby?.slots[slot]?.connected || hostStatus?.connectedSlots[slot]),
+    [mgmtLobby, hostStatus],
+  );
+  const isSlotReady = useCallback(
+    (slot: PlayerSlot): boolean =>
+      Boolean(mgmtLobby?.slots[slot]?.ready || hostStatus?.readySlots[slot]),
+    [mgmtLobby, hostStatus],
+  );
+  const getSlotPlayerName = useCallback(
+    (slot: PlayerSlot): string =>
+      mgmtLobby?.slots[slot]?.playerName?.trim() ||
+      hostStatus?.profiles[slot]?.playerName?.trim() ||
+      '',
+    [mgmtLobby, hostStatus],
+  );
+
+  const connectedCount = mySlots.filter((s) => isSlotLinked(s)).length;
+  const myConnectedNames = useMemo(
+    () =>
+      mySlots
+        .filter((s) => isSlotLinked(s))
+        .map((s) => getSlotPlayerName(s).toUpperCase().slice(0, 12) || `PLAYER ${s.slice(1)}`),
+    [mySlots, isSlotLinked, getSlotPlayerName],
+  );
   const lastSyncedPlayersSigRef = useRef<string>('');
 
-  // When phones connect on 2v2 / 3v3, sync their Player Names into the bracket and randomly pair with an enemy!
+  // When phones connect on 2v2 / 3v3 (either directly on Management or local host), sync their Player Names into the bracket!
   useEffect(() => {
-    if (step !== 'screen' || !activeTeamName || !hostStatus) return;
+    if (step !== 'screen' || !activeTeamName) return;
     if (selectedMode !== '2v2-cpu' && selectedMode !== '3v3-cpu') return;
-    const connectedNames = mySlots
-      .filter((s) => hostStatus.connectedSlots[s])
-      .map(
-        (s) =>
-          hostStatus.profiles[s]?.playerName?.trim().toUpperCase().slice(0, 12) ||
-          `PLAYER ${s.slice(1)}`,
-      );
-    const sig = `${activeTeamName}|${connectedNames.join(',')}`;
-    if (sig === lastSyncedPlayersSigRef.current || connectedNames.length === 0) return;
+    const sig = `${activeTeamName}|${myConnectedNames.join(',')}`;
+    if (sig === lastSyncedPlayersSigRef.current || myConnectedNames.length === 0) return;
     lastSyncedPlayersSigRef.current = sig;
     if (!mgmtLinkedRef.current) {
       const updated = syncTeamPlayersAndRandomEnemy({
         teamName: activeTeamName,
         mode: selectedMode,
         targetScore: ruleToTargetScore(selectedRule),
-        playerNames: connectedNames,
+        playerNames: myConnectedNames,
       });
       setTournamentState(updated);
     }
@@ -1407,23 +1448,31 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       teamName: activeTeamName,
       mode: selectedMode,
       targetScore: ruleToTargetScore(selectedRule),
-      playerNames: connectedNames,
+      playerNames: myConnectedNames,
       clientId: portalClientIdRef.current,
     });
-  }, [step, activeTeamName, hostStatus, mySlots, selectedMode, selectedRule]);
+  }, [step, activeTeamName, myConnectedNames, selectedMode, selectedRule]);
 
   // Build deduplicated list of registered teams + their player names (shown on Live Bracket — no enemy reveal!)
   const formatTeamRoster = useMemo(() => {
     const entries: { teamName: string; players: string[]; isMine: boolean }[] = [];
     const seen = new Set<string>();
+    const myKey = activeTeamName.trim().toUpperCase();
     const add = (name: string, players?: string[]) => {
       const key = name.trim().toUpperCase();
       if (!key || isPlaceholderTeamName(key) || seen.has(key)) return;
       seen.add(key);
+      const isMine = key === myKey;
+      const mergedPlayers =
+        isMine && myConnectedNames.length > 0
+          ? myConnectedNames
+          : players && players.length > 0
+            ? players
+            : [];
       entries.push({
         teamName: name,
-        players: players && players.length > 0 ? players : [],
-        isMine: key === activeTeamName.trim().toUpperCase(),
+        players: mergedPlayers,
+        isMine,
       });
     };
     for (const r of matchingRooms) {
@@ -1431,12 +1480,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       add(r.awayTeam, r.awayPlayers);
     }
     return entries;
-  }, [matchingRooms, activeTeamName]);
+  }, [matchingRooms, activeTeamName, myConnectedNames]);
 
   return (
     <div
       className={`flex flex-col bg-[#060d19] text-slate-100 ${
-        step === 'duel1v1' && duelArenaOpen
+        step === 'screen' || (step === 'duel1v1' && duelArenaOpen)
           ? 'h-[100dvh] overflow-hidden'
           : 'min-h-[100dvh]'
       }`}
@@ -2297,10 +2346,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       {/* STEP 4: DEDICATED TEAM SCREEN (AUTO-TRANSFER + WAITING FOR OPPONENT) */}
       {/* ==================================================================== */}
       {step === 'screen' && progress && (
-        <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-5">
+        <main className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-2.5 overflow-hidden px-4 py-2.5">
           {/* Auto-Transfer Celebratory Toast Banner */}
           {transferBanner && (
-            <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-400/60 bg-emerald-500/15 px-4 py-3 font-mono text-xs font-bold text-emerald-200 shadow-lg">
+            <div className="flex shrink-0 items-center justify-between gap-3 rounded-xl border border-emerald-400/60 bg-emerald-500/15 px-3.5 py-2 font-mono text-xs font-bold text-emerald-200 shadow-lg">
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
                 <span>{transferBanner}</span>
@@ -2315,49 +2364,51 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             </div>
           )}
 
-          {/* BIG STATUS HERO: CHAMPION / ELIMINATED / WAITING FOR NEXT OPPONENT / LIVE MATCHUP */}
+          {/* COMPACT STATUS HERO: CHAMPION / ELIMINATED / WAITING FOR NEXT OPPONENT / LIVE MATCHUP */}
           {progress.isChampion ? (
-            <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-emerald-400/80 bg-gradient-to-br from-emerald-500/20 via-slate-900 to-amber-500/15 p-6 text-center shadow-2xl">
-              <Crown className="h-12 w-12 text-amber-400" />
-              <p className="font-mono text-xs font-bold uppercase tracking-[0.25em] text-amber-300">
-                Tournament Champion
-              </p>
-              <h1 className="font-display text-4xl font-extrabold text-emerald-300 sm:text-5xl">
+            <div className="flex shrink-0 flex-col items-center gap-1 rounded-2xl border-2 border-emerald-400/80 bg-gradient-to-br from-emerald-500/20 via-slate-900 to-amber-500/15 px-5 py-3 text-center shadow-2xl">
+              <div className="flex items-center gap-2">
+                <Crown className="h-6 w-6 text-amber-400" />
+                <p className="font-mono text-[11px] font-bold uppercase tracking-[0.22em] text-amber-300">
+                  Tournament Champion
+                </p>
+              </div>
+              <h1 className="font-display text-2xl font-extrabold text-emerald-300 sm:text-3xl">
                 YOU WIN!
               </h1>
-              <p className="font-mono text-sm font-bold text-white">
+              <p className="font-mono text-xs font-bold text-white">
                 {activeTeamName} · {progress.currentMatch?.homeTeam}{' '}
                 {progress.currentMatch?.scoreHome} – {progress.currentMatch?.scoreAway}{' '}
                 {progress.currentMatch?.awayTeam}
               </p>
             </div>
           ) : progress.isEliminated ? (
-            <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-rose-500/70 bg-rose-950/35 p-6 text-center shadow-2xl">
-              <p className="font-mono text-xs font-bold uppercase tracking-[0.22em] text-rose-300">
+            <div className="flex shrink-0 flex-col items-center gap-1 rounded-2xl border-2 border-rose-500/70 bg-rose-950/35 px-5 py-3 text-center shadow-2xl">
+              <p className="font-mono text-[11px] font-bold uppercase tracking-[0.22em] text-rose-300">
                 Match Complete
               </p>
-              <h1 className="font-display text-4xl font-extrabold text-rose-400 sm:text-5xl">
+              <h1 className="font-display text-2xl font-extrabold text-rose-400 sm:text-3xl">
                 YOU LOSE
               </h1>
-              <p className="font-mono text-sm font-bold text-slate-200">
+              <p className="font-mono text-xs font-bold text-slate-200">
                 {activeTeamName} · {progress.currentMatch?.homeTeam}{' '}
                 {progress.currentMatch?.scoreHome} – {progress.currentMatch?.scoreAway}{' '}
                 {progress.currentMatch?.awayTeam}
               </p>
             </div>
           ) : progress.waitingForOpponent ? (
-            /* BIG WAITING FOR NEXT OPPONENT BANNER RIGHT ON THE TEAM'S SCREEN! */
-            <div className="flex flex-col items-center gap-3 rounded-3xl border-2 border-amber-400/60 bg-gradient-to-br from-amber-500/15 via-slate-900/95 to-sky-500/10 p-6 text-center shadow-2xl">
-              <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/50 bg-amber-500/20 px-3.5 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-amber-300">
-                <Clock className="h-3.5 w-3.5 animate-pulse" />
+            /* WAITING FOR NEXT OPPONENT BANNER RIGHT ON THE TEAM'S SCREEN (Fits laptop cleanly, zero scroll!) */
+            <div className="flex shrink-0 flex-col items-center gap-1.5 rounded-2xl border-2 border-amber-400/60 bg-gradient-to-br from-amber-500/15 via-slate-900/95 to-sky-500/10 px-5 py-3 text-center shadow-2xl">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-500/20 px-3 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                <Clock className="h-3 w-3 animate-pulse" />
                 {progress.currentMatch
                   ? `${progress.currentMatch.roundTitle} · ${progress.currentMatch.label}`
                   : 'Waiting Area'}
               </div>
-              <h1 className="animate-pulse font-display text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+              <h1 className="animate-pulse font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
                 WAITING FOR NEXT OPPONENT
               </h1>
-              <p className="max-w-xl font-mono text-xs leading-relaxed text-slate-300">
+              <p className="max-w-2xl font-mono text-[11px] leading-snug text-slate-300">
                 <strong className="text-white">{activeTeamName}</strong> is locked in on this screen.{' '}
                 {progress.waitingOnMatch ? (
                   <>
@@ -2367,8 +2418,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                   </>
                 ) : (
                   <>
-                    Keep your mobile phone controllers paired below. As soon as your opponent joins
-                    or finishes their match, this screen will update automatically!
+                    Keep your mobile phone controllers paired below — this screen updates automatically as soon as your opponent joins!
                   </>
                 )}
               </p>
@@ -2388,13 +2438,13 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                   ? progress.currentMatch?.awayTeam
                   : '??? (RANDOM ENEMY)';
               return (
-                <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-emerald-400/45 bg-gradient-to-r from-sky-950/70 via-slate-900/95 to-[#2b130a]/80 px-6 py-4 shadow-2xl">
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-400/45 bg-gradient-to-r from-sky-950/70 via-slate-900/95 to-[#2b130a]/80 px-5 py-3 shadow-2xl">
                   <div className="flex flex-col">
                     <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-emerald-300">
                       {progress.currentMatch?.roundTitle} · {progress.currentMatch?.label} ·{' '}
                       {formatLabel(progress.currentMatch?.mode ?? selectedMode)}
                     </span>
-                    <div className="mt-1 flex items-center gap-3 font-display text-xl font-extrabold text-white sm:text-2xl">
+                    <div className="mt-0.5 flex items-center gap-3 font-display text-xl font-extrabold text-white sm:text-2xl">
                       <span className="text-sky-300">{displayHome}</span>
                       <span className="rounded-lg bg-slate-950/80 px-2.5 py-0.5 font-mono text-base text-white">
                         {progress.currentMatch?.scoreHome ?? 0} : {progress.currentMatch?.scoreAway ?? 0}
@@ -2413,38 +2463,38 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           )}
 
           {/* MAIN GRID: LEFT = MOBILE QR CONTROLS, RIGHT = CONNECTED PHONES + AUTO-SYNCED BRACKET */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-12">
             {/* LEFT: SCANNABLE MOBILE CONTROLS QR CODE */}
-            <div className="flex flex-col items-center gap-3 rounded-2xl border border-[#F05A1A]/45 bg-slate-900/95 p-5 text-center shadow-xl lg:col-span-5">
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-[#F05A1A]/40 bg-[#F05A1A]/15 px-3 py-1 font-mono text-[10.5px] font-bold uppercase text-[#F05A1A]">
+            <div className="flex min-h-0 flex-col items-center justify-center gap-2.5 rounded-2xl border border-[#F05A1A]/45 bg-slate-900/95 p-4 text-center shadow-xl lg:col-span-5">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-[#F05A1A]/40 bg-[#F05A1A]/15 px-3 py-0.5 font-mono text-[10px] font-bold uppercase text-[#F05A1A]">
                 <Smartphone className="h-3.5 w-3.5" />
                 Team Screen · {activeTeamName}
               </div>
 
-              <div className="rounded-2xl bg-white p-3 shadow-xl">
+              <div className="rounded-2xl bg-white p-2 shadow-xl">
                 {qrDataUrl ? (
                   <img
                     src={qrDataUrl}
                     alt={`Scan QR for ${activeTeamName} mobile controls`}
-                    className="h-48 w-48"
+                    className="h-36 w-36"
                   />
                 ) : (
-                  <div className="h-48 w-48 animate-pulse rounded-xl bg-slate-200" />
+                  <div className="h-36 w-36 animate-pulse rounded-xl bg-slate-200" />
                 )}
               </div>
 
               <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-xs">
-                <span className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-bold text-white">
+                <span className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 font-bold text-white">
                   ROOM CODE: <span className="text-[#F05A1A]">{activeRoomCode || '----'}</span>
                 </span>
                 <span
-                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[10.5px] font-bold ${
                     managementRoomCode || hostStatus?.hostReady
                       ? 'bg-emerald-500/20 text-emerald-300'
                       : 'bg-amber-500/20 text-amber-300'
                   }`}
                 >
-                  <Wifi className="h-3.5 w-3.5" />
+                  <Wifi className="h-3 w-3" />
                   {managementRoomCode
                     ? 'LINKED TO MANAGEMENT'
                     : hostStatus?.hostReady
@@ -2456,23 +2506,23 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               <button
                 type="button"
                 onClick={handleCopyJoinUrl}
-                className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/15 py-2 font-mono text-xs font-bold text-sky-300 hover:bg-sky-500/25"
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/15 py-1.5 font-mono text-xs font-bold text-sky-300 hover:bg-sky-500/25"
               >
                 {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 {copiedLink ? 'Copied Mobile Controller Link!' : 'Copy Mobile Controller Link'}
               </button>
 
-              <p className="font-mono text-[10px] leading-relaxed text-slate-400">
+              <p className="font-mono text-[10px] leading-snug text-slate-400">
                 Scan on your mobile phone for Erovoutika Pad / Joystick controls. When you win, this
                 same screen automatically updates to your next room!
               </p>
             </div>
 
             {/* RIGHT: CONNECTED PHONES + LIVE BRACKET TRACKER */}
-            <div className="flex flex-col gap-4 lg:col-span-7">
+            <div className="flex min-h-0 flex-col gap-2.5 lg:col-span-7">
               {/* Team Phone Slots */}
-              <div className="flex flex-col gap-2.5 rounded-2xl border border-slate-700/80 bg-slate-900/90 p-4">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <div className="flex shrink-0 flex-col gap-2 rounded-2xl border border-slate-700/80 bg-slate-900/90 p-3.5">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
                   <div className="flex items-center gap-2">
                     <Smartphone className="h-4 w-4 text-[#F05A1A]" />
                     <h3 className="font-display text-sm font-extrabold text-white">
@@ -2484,11 +2534,15 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div
+                  className={`grid gap-2 ${
+                    mySlots.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
+                  }`}
+                >
                   {mySlots.map((slot) => {
-                    const isConn = Boolean(hostStatus?.connectedSlots[slot]);
-                    const isRdy = Boolean(hostStatus?.readySlots[slot]);
-                    const playerName = hostStatus?.profiles[slot]?.playerName;
+                    const isConn = isSlotLinked(slot);
+                    const isRdy = isSlotReady(slot);
+                    const playerName = getSlotPlayerName(slot);
                     return (
                       <div
                         key={slot}
@@ -2524,8 +2578,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               </div>
 
               {/* Live Tournament Bracket Roster (Shows ONLY Team Name & Player Names — Enemies Stay Random/Hidden!) */}
-              <div className="flex flex-1 flex-col gap-2.5 rounded-2xl border border-sky-400/35 bg-slate-900/90 p-4">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <div className="flex min-h-0 flex-1 flex-col gap-2 rounded-2xl border border-sky-400/35 bg-slate-900/90 p-3.5">
+                <div className="flex shrink-0 items-center justify-between border-b border-slate-800 pb-1.5">
                   <div className="flex items-center gap-2">
                     <Trophy className="h-4 w-4 text-sky-400" />
                     <h3 className="font-display text-sm font-extrabold text-white">
@@ -2537,56 +2591,58 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                   </span>
                 </div>
 
-                {formatTeamRoster.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-4 text-center font-mono text-[11px] text-slate-400">
-                    No {formatLabel(selectedMode)} teams registered yet.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {formatTeamRoster.map((entry) => (
-                      <div
-                        key={entry.teamName}
-                        className={`flex flex-col gap-1.5 rounded-xl border p-2.5 font-mono text-xs ${
-                          entry.isMine
-                            ? 'border-[#F05A1A] bg-[#F05A1A]/15 shadow-md shadow-[#F05A1A]/10'
-                            : 'border-slate-800 bg-slate-950/75'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-display text-sm font-extrabold text-white">
-                            {entry.teamName}
-                          </span>
-                          {entry.isMine && (
-                            <span className="shrink-0 rounded bg-[#F05A1A] px-1.5 py-0.5 text-[9px] font-extrabold text-white">
-                              YOUR TEAM
+                <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+                  {formatTeamRoster.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-4 text-center font-mono text-[11px] text-slate-400">
+                      No {formatLabel(selectedMode)} teams registered yet.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {formatTeamRoster.map((entry) => (
+                        <div
+                          key={entry.teamName}
+                          className={`flex flex-col gap-1.5 rounded-xl border p-2.5 font-mono text-xs ${
+                            entry.isMine
+                              ? 'border-[#F05A1A] bg-[#F05A1A]/15 shadow-md shadow-[#F05A1A]/10'
+                              : 'border-slate-800 bg-slate-950/75'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate font-display text-sm font-extrabold text-white">
+                              {entry.teamName}
                             </span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1 text-[10px]">
-                          {entry.players.length > 0 ? (
-                            entry.players.map((pName, idx) => (
-                              <span
-                                key={`${entry.teamName}-${idx}`}
-                                className="rounded-md border border-sky-400/30 bg-sky-500/10 px-1.5 py-0.5 font-bold text-sky-200"
-                              >
-                                {pName}
+                            {entry.isMine && (
+                              <span className="shrink-0 rounded bg-[#F05A1A] px-1.5 py-0.5 text-[9px] font-extrabold text-white">
+                                YOUR TEAM
                               </span>
-                            ))
-                          ) : (
-                            <span className="text-slate-500">Waiting for phone players…</span>
-                          )}
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                            {entry.players.length > 0 ? (
+                              entry.players.map((pName, idx) => (
+                                <span
+                                  key={`${entry.teamName}-${idx}`}
+                                  className="rounded-md border border-sky-400/30 bg-sky-500/10 px-1.5 py-0.5 font-bold text-sky-200"
+                                >
+                                  {pName}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-slate-500">Waiting for phone players…</span>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                      ))}
+                    </div>
+                  )}
+                </div>
 
-                <p className="font-mono text-[10px] text-slate-400">
+                <p className="shrink-0 font-mono text-[10px] text-slate-400">
                   Matchups are drawn <strong className="text-amber-300">randomly</strong> once phones
                   connect — enemies stay hidden until match start!
                 </p>
 
-                <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setBracketModalOpen(true)}
