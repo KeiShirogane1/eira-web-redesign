@@ -71,10 +71,58 @@ export interface ERobotSoccerPageProps {
 type PublicChoice = 'choose' | 'queue' | 'tournament' | 'spectator' | 'player' | 'quick';
 type ManagerTab = 'tournament' | 'quick';
 
+const PUBLIC_CHOICE_STORAGE_KEY = 'eira_soccer_public_choice_v1';
+const PORTAL_ACTIVE_TEAM_STORAGE_KEY = 'eira_portal_active_team_v1';
+
+function loadInitialPublicChoice(isMobile: boolean): PublicChoice {
+  try {
+    const savedChoice = window.sessionStorage.getItem(PUBLIC_CHOICE_STORAGE_KEY) as PublicChoice | null;
+    if (
+      savedChoice === 'queue' ||
+      savedChoice === 'tournament' ||
+      savedChoice === 'spectator' ||
+      savedChoice === 'player' ||
+      savedChoice === 'quick'
+    ) {
+      if (isMobile && (savedChoice === 'queue' || savedChoice === 'tournament')) {
+        return 'choose';
+      }
+      return savedChoice;
+    }
+    // If desktop has an active non-deleted tournament team saved, auto-resume into Tournament!
+    if (!isMobile) {
+      const activeTeamRaw = window.localStorage.getItem(PORTAL_ACTIVE_TEAM_STORAGE_KEY);
+      if (activeTeamRaw) {
+        const parsed = JSON.parse(activeTeamRaw) as { teamName?: string };
+        if (parsed?.teamName) {
+          return 'tournament';
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'choose';
+}
+
 export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
-  const [publicChoice, setPublicChoice] = useState<PublicChoice>('choose');
-  const [joinRoomCode, setJoinRoomCode] = useState<string>('');
   const [isMobileDevice, setIsMobileDevice] = useState<boolean>(() => detectIsMobileDevice());
+  const [publicChoice, setPublicChoiceState] = useState<PublicChoice>(() =>
+    loadInitialPublicChoice(detectIsMobileDevice()),
+  );
+  const setPublicChoice = (next: PublicChoice) => {
+    setPublicChoiceState(next);
+    try {
+      if (next === 'choose') {
+        window.sessionStorage.removeItem(PUBLIC_CHOICE_STORAGE_KEY);
+      } else {
+        window.sessionStorage.setItem(PUBLIC_CHOICE_STORAGE_KEY, next);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const [joinRoomCode, setJoinRoomCode] = useState<string>('');
   const [managerTab, setManagerTab] = useState<ManagerTab>('tournament');
   const [mgmtQrOpen, setMgmtQrOpen] = useState(false);
   const [mgmtQrBlurred, setMgmtQrBlurred] = useState(false);

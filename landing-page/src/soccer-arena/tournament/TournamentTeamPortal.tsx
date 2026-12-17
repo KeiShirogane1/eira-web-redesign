@@ -229,6 +229,53 @@ function resolveTeamBracketProgress(
 
 const PORTAL_CLIENT_ID_KEY = 'eira_portal_client_id_v1';
 const PORTAL_ACTIVE_TEAM_KEY = 'eira_portal_active_team_v1';
+const PORTAL_NAV_KEY = 'eira_portal_nav_v1';
+
+interface SavedPortalNav {
+  step: PortalStep;
+  mode: GameMode;
+  rule: TournamentRule;
+}
+
+function loadSavedPortalNav(): SavedPortalNav | null {
+  try {
+    const raw = window.sessionStorage.getItem(PORTAL_NAV_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedPortalNav>;
+    const validStep =
+      parsed.step === 'format' ||
+      parsed.step === 'rule' ||
+      parsed.step === 'team' ||
+      parsed.step === 'duel1v1' ||
+      parsed.step === 'screen';
+    const validMode =
+      parsed.mode === '2p-1v1' || parsed.mode === '2v2-cpu' || parsed.mode === '3v3-cpu';
+    if (!validStep || !validMode) return null;
+    return {
+      step: parsed.step as PortalStep,
+      mode: parsed.mode as GameMode,
+      rule: parsed.rule === 'deathmatch' ? 'deathmatch' : 'race7',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePortalNav(nav: SavedPortalNav): void {
+  try {
+    window.sessionStorage.setItem(PORTAL_NAV_KEY, JSON.stringify(nav));
+  } catch {
+    // ignore
+  }
+}
+
+function clearPortalNav(): void {
+  try {
+    window.sessionStorage.removeItem(PORTAL_NAV_KEY);
+  } catch {
+    // ignore
+  }
+}
 
 interface SavedPortalTeamSession {
   teamName: string;
@@ -287,9 +334,24 @@ function clearPortalTeamSession(): void {
 }
 
 export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamPortalProps) {
-  const [step, setStep] = useState<PortalStep>('format');
-  const [selectedMode, setSelectedMode] = useState<GameMode>('3v3-cpu');
-  const [selectedRule, setSelectedRule] = useState<TournamentRule>('race7');
+  const initialNav = useRef<SavedPortalNav | null>(loadSavedPortalNav());
+  const initialTeamSession = useRef<SavedPortalTeamSession | null>(loadPortalTeamSession());
+  const [step, setStep] = useState<PortalStep>(() => {
+    if (initialTeamSession.current) {
+      return initialTeamSession.current.mode === '2p-1v1' ? 'duel1v1' : 'screen';
+    }
+    const nav = initialNav.current;
+    if (nav && (nav.step === 'rule' || nav.step === 'team' || nav.step === 'duel1v1')) {
+      return nav.step;
+    }
+    return 'format';
+  });
+  const [selectedMode, setSelectedMode] = useState<GameMode>(
+    () => initialTeamSession.current?.mode ?? initialNav.current?.mode ?? '3v3-cpu',
+  );
+  const [selectedRule, setSelectedRule] = useState<TournamentRule>(
+    () => initialTeamSession.current?.rule ?? initialNav.current?.rule ?? 'race7',
+  );
   const [teamTab, setTeamTab] = useState<TeamTab>('create');
 
   // Always connect to the single canonical Management Hub (?view=management)
@@ -463,6 +525,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
       // Force-disconnect all local phone controllers & clear portal session — no auto-rejoin!
       clearPortalTeamSession();
+      clearPortalNav();
       destroyHost();
       try {
         mgmtSpecClientRef.current?.disconnect();
@@ -871,6 +934,14 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             // When connected to Cloudflare Management Hub, NEVER mutate local localStorage (Management is authoritative!).
             if (duelRegisteredRef.current.p1 !== rawTeam) {
               duelRegisteredRef.current = { p1: rawTeam };
+              savePortalTeamSession({
+                teamName: rawTeam,
+                mode: '2p-1v1',
+                rule: selectedRuleRef.current,
+                slotId: latestTournamentStateRef.current.activeSlotId ?? '',
+                disconnectAllEpoch: latestTournamentStateRef.current.disconnectAllEpoch ?? 0,
+                clientId: portalClientIdRef.current,
+              });
               if (!mgmtLinkedRef.current) {
                 const res = register1v1InstantMatch({
                   homeName: rawTeam,
@@ -1745,6 +1816,36 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     setStep('screen');
   };
 
+  // Persist current portal step/format/rule across page reloads
+  useEffect(() => {
+    savePortalNav({ step, mode: selectedMode, rule: selectedRule });
+  }, [step, selectedMode, selectedRule]);
+
+  // Immediately boot QR host on reload when landing directly on 'screen' or 'duel1v1' from saved session/nav
+  const initialBootedRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (initialBootedRef.current) return;
+    initialBootedRef.current = true;
+    const saved = initialTeamSession.current;
+    if (saved) {
+      setActiveTeamName(saved.teamName);
+      activeTeamNameRef.current = saved.teamName;
+      joinedSlotIdRef.current = saved.slotId;
+      joinedDisconnectEpochRef.current = saved.disconnectAllEpoch;
+      if (saved.mode === '2p-1v1') {
+        setDuelP1Team(saved.teamName);
+        start1v1InstantQrHost(ruleToTargetScore(saved.rule, '2p-1v1'));
+      } else {
+        startLocalTeamHost(saved.teamName, saved.mode, 'TBD', 'home');
+      }
+      autoResumedOnceRef.current = true;
+      return;
+    }
+    if (initialNav.current?.step === 'duel1v1') {
+      start1v1InstantQrHost(ruleToTargetScore(initialNav.current.rule, '2p-1v1'));
+    }
+  }, [start1v1InstantQrHost, startLocalTeamHost]);
+
   // Automatically return this PC to its live Team Screen if the team has NOT been deleted!
   const autoResumedOnceRef = useRef<boolean>(false);
   useEffect(() => {
@@ -1877,6 +1978,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       });
     }
     clearPortalTeamSession();
+    clearPortalNav();
     handedOffRoomKeyRef.current = '';
     destroyHost();
     setLeaveConfirmOpen(false);
@@ -2018,6 +2120,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             } else if (step === 'rule') {
               setStep('format');
             } else {
+              clearPortalNav();
               destroyHost();
               onBack();
             }
@@ -2439,33 +2542,68 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2">
-                    {formatTeamRoster.map((entry) => (
-                      <div
-                        key={entry.teamName}
-                        className="flex flex-col gap-1 rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 font-mono text-xs"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-bold text-white">{entry.teamName}</span>
-                          <span className="shrink-0 rounded bg-[#F05A1A]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#F05A1A]">
-                            {formatLabel(selectedMode)}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-1 text-[10px]">
-                          {entry.players.length > 0 ? (
-                            entry.players.map((pName, idx) => (
-                              <span
-                                key={`${entry.teamName}-p-${idx}`}
-                                className="rounded bg-sky-500/15 px-1.5 py-0.5 font-bold text-sky-200"
-                              >
-                                {pName}
+                    {formatTeamRoster.map((entry) => {
+                      const entryRoom = matchingRooms.find(
+                        (r) =>
+                          r.homeTeam.trim().toUpperCase() === entry.teamName.trim().toUpperCase() ||
+                          r.awayTeam.trim().toUpperCase() === entry.teamName.trim().toUpperCase(),
+                      );
+                      const entrySide: 'home' | 'away' =
+                        entryRoom &&
+                        entryRoom.awayTeam.trim().toUpperCase() ===
+                          entry.teamName.trim().toUpperCase()
+                          ? 'away'
+                          : 'home';
+                      const entryOpp = entryRoom
+                        ? entrySide === 'home'
+                          ? entryRoom.awayTeam
+                          : entryRoom.homeTeam
+                        : 'TBD';
+                      return (
+                        <div
+                          key={entry.teamName}
+                          className="flex flex-col gap-1.5 rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 font-mono text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate font-bold text-white">{entry.teamName}</span>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <span className="rounded bg-[#F05A1A]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#F05A1A]">
+                                {formatLabel(selectedMode)}
                               </span>
-                            ))
-                          ) : (
-                            <span className="text-slate-500">Phone players pending…</span>
-                          )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenExistingTeamScreen(
+                                    entry.teamName,
+                                    selectedMode,
+                                    entryOpp,
+                                    entrySide,
+                                  )
+                                }
+                                title={`Reopen ${entry.teamName}'s Team Screen & Phone QR`}
+                                className="cursor-pointer rounded-md border border-emerald-400/50 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300 transition-colors hover:bg-emerald-500/25"
+                              >
+                                Open Screen
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1 text-[10px]">
+                            {entry.players.length > 0 ? (
+                              entry.players.map((pName, idx) => (
+                                <span
+                                  key={`${entry.teamName}-p-${idx}`}
+                                  className="rounded bg-sky-500/15 px-1.5 py-0.5 font-bold text-sky-200"
+                                >
+                                  {pName}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-slate-500">Phone players pending…</span>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
