@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -13,12 +14,16 @@ import {
   ChevronRight,
   Crown,
   Eye,
+  FlipHorizontal2,
+  History,
+  LayoutGrid,
   Loader2,
   Lock,
   Maximize2,
   Minimize2,
   Pause,
   RefreshCw,
+  Swords,
   Trophy,
   Volume2,
   VolumeX,
@@ -43,22 +48,53 @@ import {
 import {
   resolveRobotHex,
   type CameraMode,
+  type GameMode,
   type MatchPhase,
   type MatchState,
   type PlayerSlot,
 } from '../types';
 import {
   connectSpectatorClient,
+  connectToManagementHub,
   sanitizeRoomCode,
   type SpectatorBracketItem,
   type SpectatorClient,
   type SpectatorRoomDirectoryItem,
   type SpectatorStateSnapshot,
 } from '../wirelessLink';
+import {
+  getTournamentSyncChannel,
+  loadSavedTournamentState,
+  type SavedTournamentState,
+} from './tournamentTypes';
+import {
+  computeTournamentLeaderboard,
+  DEFAULT_TOURNAMENT_VISIBILITY,
+  type TournamentVisibilitySettings,
+} from './tournamentEngine';
 
 export interface SpectatorPageProps {
   onBack?: () => void;
 }
+
+type HubCategory = 'tournament' | 'pvp' | 'practice';
+type FormatFilter = 'all' | '1v1' | '2v2' | '3v3';
+
+export interface LiveRoomDirectoryEntry {
+  roomCode: string;
+  category: 'pvp' | 'practice';
+  mode: GameMode;
+  homeName: string;
+  awayName: string;
+  scoreHome: number;
+  scoreAway: number;
+  phase: MatchPhase;
+  updatedAt: number;
+}
+
+const LIVE_ROOMS_STORAGE_KEY = 'erovoutika_live_rooms_v1';
+const LIVE_ROOMS_CHANNEL = 'erovoutika-live-rooms-v1';
+const LIVE_ROOM_STALE_MS = 16000;
 
 const INTERP_DELAY_MS = 45;
 const MAX_EXTRAP_MS = 60;
@@ -93,10 +129,17 @@ function getInitialRoomCode(): string {
   return sanitizeRoomCode(params.get('room') || '');
 }
 
-function syncRoomUrlParam(code: string): void {
-  if (typeof window === 'undefined' || !code) return;
+function syncRoomUrlParam(code: string | null): void {
+  if (typeof window === 'undefined') return;
   try {
     const url = new URL(window.location.href);
+    if (!code) {
+      if (url.searchParams.has('room')) {
+        url.searchParams.delete('room');
+        window.history.replaceState(null, '', url.toString());
+      }
+      return;
+    }
     if (url.searchParams.get('room') !== code) {
       url.searchParams.set('room', code);
       window.history.replaceState(null, '', url.toString());
@@ -114,7 +157,29 @@ function formatClock(sec: number): string {
 }
 
 function isTbdTeam(name: string): boolean {
-  return name.trim().toUpperCase() === 'TBD';
+  const upper = name.trim().toUpperCase();
+  return !upper || upper === 'TBD' || upper === 'BYE' || upper === 'WAITING';
+}
+
+function modeMatchesFilter(mode: GameMode, filter: FormatFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === '1v1') return mode === '1v1-cpu' || mode === '2p-1v1';
+  if (filter === '2v2') return mode === '2v2-cpu';
+  return mode === '3v3-cpu';
+}
+
+function formatModeBadge(mode: GameMode): string {
+  if (mode === '3v3-cpu') return '3v3';
+  if (mode === '2v2-cpu') return '2v2';
+  if (mode === '1v1-cpu') return '1vCPU';
+  return '1v1';
+}
+
+function formatPhaseLabel(phase: MatchPhase): { label: string; tone: 'live' | 'paused' | 'ready' | 'done' } {
+  if (phase === 'PLAYING' || phase === 'COUNTDOWN') return { label: 'LIVE', tone: 'live' };
+  if (phase === 'PAUSED') return { label: 'PAUSED', tone: 'paused' };
+  if (phase === 'GAME_OVER') return { label: 'FINAL', tone: 'done' };
+  return { label: 'WARMUP', tone: 'ready' };
 }
 
 function normalizeAngleDelta(delta: number): number {
@@ -122,6 +187,47 @@ function normalizeAngleDelta(delta: number): number {
   while (d > Math.PI) d -= Math.PI * 2;
   while (d < -Math.PI) d += Math.PI * 2;
   return d;
+}
+
+function readLiveRoomsFromStorage(): LiveRoomDirectoryEntry[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(LIVE_ROOMS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, Partial<LiveRoomDirectoryEntry>>;
+    if (!parsed || typeof parsed !== 'object') return [];
+    const now = Date.now();
+    const list: LiveRoomDirectoryEntry[] = [];
+    for (const [key, item] of Object.entries(parsed)) {
+      if (!item || typeof item !== 'object') continue;
+      const roomCode = sanitizeRoomCode(item.roomCode || key);
+      if (roomCode.length < 4) continue;
+      const updatedAt = typeof item.updatedAt === 'number' ? item.updatedAt : 0;
+      if (now - updatedAt > LIVE_ROOM_STALE_MS) continue;
+      const category = item.category === 'pvp' || item.category === 'practice' ? item.category : 'practice';
+      list.push({
+        roomCode,
+        category,
+        mode: (item.mode as GameMode) || '2p-1v1',
+        homeName: (item.homeName || 'HOME').toString().slice(0, 18),
+        awayName: (item.awayName || 'AWAY').toString().slice(0, 18),
+        scoreHome: typeof item.scoreHome === 'number' ? item.scoreHome : 0,
+        scoreAway: typeof item.scoreAway === 'number' ? item.scoreAway : 0,
+        phase: (item.phase as MatchPhase) || 'READY',
+        updatedAt,
+      });
+    }
+    return list.sort((a, b) => b.updatedAt - a.updatedAt);
+  } catch {
+    return [];
+  }
+}
+
+function formatFilterToGameMode(filter: FormatFilter): GameMode | 'all' {
+  if (filter === '1v1') return '2p-1v1';
+  if (filter === '2v2') return '2v2-cpu';
+  if (filter === '3v3') return '3v3-cpu';
+  return 'all';
 }
 
 function computeHudSignature(f: SpectatorStateSnapshot): string {
@@ -182,11 +288,115 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
+/** Zero-lag static SVG soccer pitch preview card visual (zero WebGL, zero rAF loop) */
+function StaticPitchPreviewSvg({
+  mode,
+  accentHex,
+}: {
+  mode: GameMode;
+  accentHex: string;
+}) {
+  const isTeamMode = mode === '2v2-cpu' || mode === '3v3-cpu';
+  const leftHex = isTeamMode ? '#0EA5E9' : '#F05A1A';
+  const rightHex = isTeamMode ? '#F05A1A' : '#0EA5E9';
+  const leftBots =
+    mode === '3v3-cpu'
+      ? [
+          [78, 56],
+          [116, 36],
+          [116, 76],
+        ]
+      : mode === '2v2-cpu'
+        ? [
+            [86, 40],
+            [114, 72],
+          ]
+        : [[102, 56]];
+  const rightBots =
+    mode === '3v3-cpu'
+      ? [
+          [242, 56],
+          [204, 36],
+          [204, 76],
+        ]
+      : mode === '2v2-cpu'
+        ? [
+            [234, 72],
+            [206, 40],
+          ]
+        : [[218, 56]];
+
+  return (
+    <svg
+      viewBox="0 0 320 112"
+      className="h-28 w-full rounded-lg border border-white/[0.08] bg-[#081526]"
+      fill="none"
+      aria-hidden="true"
+    >
+      {/* Subtle pitch turf stripes */}
+      <rect x="0" y="0" width="320" height="112" fill="#091a24" />
+      <rect x="32" y="8" width="32" height="96" fill="#0d2330" opacity="0.65" />
+      <rect x="96" y="8" width="32" height="96" fill="#0d2330" opacity="0.65" />
+      <rect x="160" y="8" width="32" height="96" fill="#0d2330" opacity="0.65" />
+      <rect x="224" y="8" width="32" height="96" fill="#0d2330" opacity="0.65" />
+
+      {/* Outer field boundary */}
+      <rect x="16" y="8" width="288" height="96" rx="10" stroke="#33536b" strokeWidth="1.5" />
+      {/* Center line & circle */}
+      <line x1="160" y1="8" x2="160" y2="104" stroke="#33536b" strokeWidth="1.2" />
+      <circle cx="160" cy="56" r="20" stroke="#33536b" strokeWidth="1.2" />
+      {/* Left & right penalty boxes */}
+      <rect x="16" y="28" width="34" height="56" stroke="#33536b" strokeWidth="1.2" />
+      <rect x="270" y="28" width="34" height="56" stroke="#33536b" strokeWidth="1.2" />
+      {/* Left & right goal pockets */}
+      <rect x="8" y="38" width="8" height="36" rx="2" fill={leftHex} fillOpacity="0.28" stroke={leftHex} strokeWidth="1.5" />
+      <rect x="304" y="38" width="8" height="36" rx="2" fill={rightHex} fillOpacity="0.28" stroke={rightHex} strokeWidth="1.5" />
+
+      {/* Left robots */}
+      {leftBots.map(([cx, cy], i) => (
+        <g key={`l-${i}`}>
+          <circle cx={cx} cy={cy} r="7" fill={leftHex} fillOpacity="0.25" />
+          <circle cx={cx} cy={cy} r="4.2" fill={leftHex} stroke="#f8fafc" strokeWidth="1" />
+        </g>
+      ))}
+      {/* Right robots */}
+      {rightBots.map(([cx, cy], i) => (
+        <g key={`r-${i}`}>
+          <circle cx={cx} cy={cy} r="7" fill={rightHex} fillOpacity="0.25" />
+          <circle cx={cx} cy={cy} r="4.2" fill={rightHex} stroke="#f8fafc" strokeWidth="1" />
+        </g>
+      ))}
+      {/* Center ball */}
+      <circle cx="160" cy="56" r="4.5" fill="#f8fafc" stroke={accentHex} strokeWidth="1.2" />
+    </svg>
+  );
+}
+
 export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
-  const [roomInput, setRoomInput] = useState<string>(getInitialRoomCode);
-  const [activeRoomCode, setActiveRoomCode] = useState<string>(getInitialRoomCode);
+  const initialCode = getInitialRoomCode();
+  const [viewMode, setViewMode] = useState<'hub' | 'live'>(() =>
+    initialCode.length >= 4 ? 'live' : 'hub',
+  );
+
+  // Hub state
+  const [hubCategory, setHubCategory] = useState<HubCategory>('tournament');
+  const [formatFilter, setFormatFilter] = useState<FormatFilter>('all');
+  const [tournamentSubView, setTournamentSubView] = useState<'live' | 'history'>('live');
+  const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(null);
+  const [liveRooms, setLiveRooms] = useState<LiveRoomDirectoryEntry[]>(() =>
+    readLiveRoomsFromStorage(),
+  );
+  const [tournamentState, setTournamentState] = useState<SavedTournamentState>(() =>
+    loadSavedTournamentState(),
+  );
+  const [hubCodeInput, setHubCodeInput] = useState<string>('');
+  const [hubCodeError, setHubCodeError] = useState<string | null>(null);
+
+  // Live 3D spectator state
+  const [roomInput, setRoomInput] = useState<string>(initialCode);
+  const [activeRoomCode, setActiveRoomCode] = useState<string>(initialCode);
   const [connState, setConnState] = useState<'idle' | 'connecting' | 'connected' | 'disconnected'>(
-    () => (getInitialRoomCode().length >= 4 ? 'connecting' : 'idle'),
+    () => (initialCode.length >= 4 ? 'connecting' : 'idle'),
   );
   const [hasConnectedOnce, setHasConnectedOnce] = useState<boolean>(false);
   const [hardDisconnected, setHardDisconnected] = useState<boolean>(false);
@@ -196,6 +406,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   const [transferToast, setTransferToast] = useState<string | null>(null);
   const [overtimeFlash, setOvertimeFlash] = useState<boolean>(false);
   const [cameraMode, setCameraMode] = useState<CameraMode>('overhead');
+  const [flippedOverhead, setFlippedOverhead] = useState<boolean>(false);
   const [followTarget, setFollowTarget] = useState<PlayerSlot | 'all'>('all');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
@@ -217,7 +428,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   const audioStateRef = useRef<AudioTransitionState | null>(null);
 
   const hasConnectedOnceRef = useRef<boolean>(false);
-  const activeRoomCodeRef = useRef<string>(getInitialRoomCode());
+  const activeRoomCodeRef = useRef<string>(initialCode);
   const connectSeqRef = useRef<number>(0);
   const reconnectAttemptRef = useRef<number>(0);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -230,12 +441,85 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   availableRoomsRef.current = availableRooms;
   const followTargetRef = useRef<PlayerSlot | 'all'>('all');
   followTargetRef.current = followTarget;
+  const cameraModeRef = useRef<CameraMode>(cameraMode);
+  cameraModeRef.current = cameraMode;
+  const flippedOverheadRef = useRef<boolean>(flippedOverhead);
+  flippedOverheadRef.current = flippedOverhead;
 
   const povDragRef = useRef<{ pointerId: number | null; lastX: number; lastY: number }>({
     pointerId: null,
     lastX: 0,
     lastY: 0,
   });
+
+  // ============================================================================
+  // SPECTATOR HUB DATA SYNC (Live Rooms + Tournament Bracket/Leaderboard)
+  // ============================================================================
+  useEffect(() => {
+    const refreshRooms = () => setLiveRooms(readLiveRoomsFromStorage());
+    refreshRooms();
+
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === LIVE_ROOMS_STORAGE_KEY) {
+        refreshRooms();
+      }
+      if (!e.key || e.key.startsWith('erovoutika-tournament-state')) {
+        setTournamentState(loadSavedTournamentState());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+
+    let roomsChannel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        roomsChannel = new BroadcastChannel(LIVE_ROOMS_CHANNEL);
+        roomsChannel.onmessage = () => refreshRooms();
+      }
+    } catch {
+      // ignore BroadcastChannel errors
+    }
+
+    let tourneyChannel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        tourneyChannel = new BroadcastChannel(getTournamentSyncChannel());
+        tourneyChannel.onmessage = (ev) => {
+          const data = ev.data as { type?: string; payload?: SavedTournamentState } | null;
+          if (data?.type === 'TOURNAMENT_STATE_SYNC' && data.payload) {
+            setTournamentState(data.payload);
+          }
+        };
+      }
+    } catch {
+      // ignore BroadcastChannel errors
+    }
+
+    const mgmtHub = connectToManagementHub({
+      onState: (raw) => {
+        if (raw && typeof raw === 'object' && Array.isArray((raw as SavedTournamentState).seedRooms)) {
+          setTournamentState(raw as SavedTournamentState);
+        }
+      },
+    });
+
+    const pollTimer = window.setInterval(refreshRooms, 1500);
+
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.clearInterval(pollTimer);
+      try {
+        roomsChannel?.close();
+      } catch {
+        // ignore
+      }
+      try {
+        tourneyChannel?.close();
+      } catch {
+        // ignore
+      }
+      mgmtHub.disconnect();
+    };
+  }, []);
 
   const clearPendingTimers = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -276,6 +560,10 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   }, [cameraMode]);
 
   useEffect(() => {
+    sceneRef.current?.setFlippedOverhead(flippedOverhead);
+  }, [flippedOverhead]);
+
+  useEffect(() => {
     sceneRef.current?.setSpectateTarget(followTarget);
   }, [followTarget]);
 
@@ -285,14 +573,16 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
-  // Mount Three.js 3D Spectator Scene + silky 60fps 2-snapshot interpolation loop
+  // Mount Three.js 3D Spectator Scene ONLY when viewMode === 'live' (zero WebGL in Hub!)
   useEffect(() => {
+    if (viewMode !== 'live') return;
     const container = canvasHostRef.current;
     if (!container) return;
 
     const scene = createSoccerArenaScene(container, {
       darkMode: true,
-      cameraMode: 'overhead',
+      cameraMode: cameraModeRef.current,
+      flippedOverhead: flippedOverheadRef.current,
     });
     sceneRef.current = scene;
 
@@ -313,7 +603,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
       if (snaps.length > 0) {
         const renderTime = now - INTERP_DELAY_MS;
 
-        // Prune snapshots well behind the render playhead, keeping at least 2 frames for interpolation/extrapolation
         while (snaps.length > 2 && snaps[1].receivedAt <= renderTime) {
           snaps.shift();
         }
@@ -344,7 +633,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
             t = 1;
           }
         } else {
-          // Find the straddling pair [prevSnap, nextSnap] where prevSnap.receivedAt <= renderTime <= nextSnap.receivedAt
           prevSnap = snaps[0];
           nextSnap = snaps[1];
           for (let i = 0; i < snaps.length - 1; i++) {
@@ -379,7 +667,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
         s.deadlockCount = nextF.deadlockCount;
         s.idleCountdown = nextF.idleCountdown;
 
-        // Ball interpolation with teleport snap threshold (> 1.1m or room switch)
         const ballDist = Math.hypot(nextF.ball.x - prevF.ball.x, nextF.ball.z - prevF.ball.z);
         const snapBall = roomOrModeChanged || ballDist > TELEPORT_SNAP_DIST;
         if (snapBall) {
@@ -393,7 +680,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
         s.ball.vz = nextF.ball.vz;
         s.ball.radius = nextF.ball.radius;
 
-        // Robot interpolation with per-robot teleport snap threshold (> 1.1m or room switch)
         const needsRebuild =
           s.robots.length !== nextF.robots.length ||
           nextF.robots.some((r, idx) => s.robots[idx]?.id !== r.id || s.robots[idx]?.slot !== r.slot);
@@ -487,7 +773,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
       scene.dispose();
       sceneRef.current = null;
     };
-  }, []);
+  }, [viewMode]);
 
   const applyMetaIfChanged = useCallback(
     (rooms: SpectatorRoomDirectoryItem[], bracket: SpectatorBracketItem[]) => {
@@ -511,7 +797,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
       frame.phase === 'GAME_OVER' && Boolean(frame.isGrandFinal && frame.championName);
 
     const prev = audioStateRef.current;
-    // Seed state silently on the first frame of a room so room switches never fire phantom audio cues
     if (!prev || prev.roomCode !== frame.roomCode) {
       audioStateRef.current = {
         roomCode: frame.roomCode,
@@ -620,6 +905,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
       connectSeqRef.current += 1;
       const mySeq = connectSeqRef.current;
 
+      setViewMode('live');
       setActiveRoomCode(code);
       activeRoomCodeRef.current = code;
       setHardDisconnected(false);
@@ -631,7 +917,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
         setDismissedChampion(false);
         reconnectAttemptRef.current = 0;
         setReconnectAttempt(0);
-        // Clean room switch hygiene: clear stale HUD, reset follow POV, snap interpolation, reset audio tracker
         setFrameHud(null);
         lastHudSigRef.current = '';
         setFollowTarget('all');
@@ -640,7 +925,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
         audioStateRef.current = null;
         setOvertimeFlash(false);
 
-        // If user manually typed a code outside the known tournament directory, clear stale tournament metadata
         if (
           opts?.manualEntry &&
           availableRoomsRef.current.length > 0 &&
@@ -668,7 +952,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
         onFrame: (frame) => {
           if (connectSeqRef.current !== mySeq) return;
 
-          // 1. Push into 2-snapshot interpolation buffer (zero React state update at 28Hz)
           const now = performance.now();
           const snaps = interpRef.current.snapshots;
           const prevLast = snaps[snaps.length - 1];
@@ -685,10 +968,8 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
             }
           }
 
-          // 2. Broadcast audio cues + overtime flash transition detection
           handleAudioAndEvents(frame);
 
-          // 3. Fallback for legacy hosts that still embed availableRooms / bracket inline on frames
           if (
             !receivedSplitMetaRef.current &&
             (frame.availableRooms !== undefined || frame.bracket !== undefined)
@@ -696,7 +977,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
             applyMetaIfChanged(frame.availableRooms ?? [], frame.bracket ?? []);
           }
 
-          // 4. Diff-based React HUD state update (avoids 28Hz full-tree re-renders)
           const sig = computeHudSignature(frame);
           if (sig !== lastHudSigRef.current) {
             lastHudSigRef.current = sig;
@@ -747,7 +1027,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
 
           if (state === 'disconnected' && !handledDisconnect) {
             handledDisconnect = true;
-            // Ensure no further timeout/close callbacks fire from this dead connection instance
             client.disconnect();
 
             if (hasConnectedOnceRef.current) {
@@ -780,6 +1059,28 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   );
 
   connectToRoomRef.current = connectToRoom;
+
+  const returnToHub = useCallback(() => {
+    clearPendingTimers();
+    connectSeqRef.current += 1;
+    clientRef.current?.disconnect();
+    clientRef.current = null;
+    syncRoomUrlParam(null);
+    activeRoomCodeRef.current = '';
+    hasConnectedOnceRef.current = false;
+    setActiveRoomCode('');
+    setHasConnectedOnce(false);
+    setHardDisconnected(false);
+    setSwitchingTo(null);
+    setSwitchModalOpen(false);
+    setBracketView('hidden');
+    setConnState('idle');
+    setFrameHud(null);
+    lastHudSigRef.current = '';
+    interpRef.current = { snapshots: [], needsSnap: true };
+    audioStateRef.current = null;
+    setViewMode('hub');
+  }, [clearPendingTimers]);
 
   useEffect(() => {
     const initial = getInitialRoomCode();
@@ -834,10 +1135,11 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     });
   }, []);
 
-  const showJoinModal = !hasConnectedOnce || hardDisconnected || switchModalOpen;
+  const showJoinModal = viewMode === 'live' && (!hasConnectedOnce || hardDisconnected || switchModalOpen);
 
-  // Broadcast keyboard shortcuts (ignored when typing inside inputs or when Join modal is open)
+  // Broadcast keyboard shortcuts (active only in Live 3D view)
   useEffect(() => {
+    if (viewMode !== 'live') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditableTarget(e.target)) return;
@@ -867,6 +1169,11 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
       } else if (e.key === 'c' || e.key === 'C') {
         e.preventDefault();
         setCameraMode((m) => (m === 'overhead' ? 'chase' : 'overhead'));
+      } else if (e.key === 'r' || e.key === 'R') {
+        if (cameraModeRef.current === 'overhead') {
+          e.preventDefault();
+          setFlippedOverhead((f) => !f);
+        }
       } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         void toggleFullscreen();
@@ -888,12 +1195,25 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     switchModalOpen,
     toggleFullscreen,
     toggleMute,
+    viewMode,
   ]);
 
   const handleJoinSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     unlockAudio();
     connectToRoom(roomInput, { manualEntry: true });
+  };
+
+  const handleHubCodeSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const clean = sanitizeRoomCode(hubCodeInput);
+    if (clean.length < 4) {
+      setHubCodeError('Enter a 4-letter code');
+      return;
+    }
+    setHubCodeError(null);
+    unlockAudio();
+    connectToRoom(clean, { manualEntry: true });
   };
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -914,6 +1234,665 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     povDragRef.current.pointerId = null;
   };
 
+  // ============================================================================
+  // HUB DERIVED DATA (PVP Online, Practice, Tournament Bracket & Leaderboard)
+  // ============================================================================
+  const pvpRooms = useMemo(
+    () => liveRooms.filter((r) => r.category === 'pvp'),
+    [liveRooms],
+  );
+  const practiceRooms = useMemo(
+    () =>
+      liveRooms.filter(
+        (r) => r.category === 'practice' && modeMatchesFilter(r.mode, formatFilter),
+      ),
+    [formatFilter, liveRooms],
+  );
+  const allPracticeCount = useMemo(
+    () => liveRooms.filter((r) => r.category === 'practice').length,
+    [liveRooms],
+  );
+
+  const visibility: TournamentVisibilitySettings =
+    tournamentState.visibility ?? DEFAULT_TOURNAMENT_VISIBILITY;
+  const showBracketPublic = visibility.showBracket !== false;
+  const showLeaderboardPublic = visibility.showLeaderboard !== false;
+  const showHistoryPublic = visibility.showHistory !== false;
+
+  const publicArchives = useMemo(
+    () =>
+      (tournamentState.archivedTournaments ?? []).filter((a) => a.visibleToPublic !== false),
+    [tournamentState.archivedTournaments],
+  );
+
+  const selectedArchive = useMemo(() => {
+    if (publicArchives.length === 0) return null;
+    return publicArchives.find((a) => a.id === selectedArchiveId) ?? publicArchives[0];
+  }, [publicArchives, selectedArchiveId]);
+
+  const activeHubMatches = useMemo(() => {
+    if (tournamentSubView === 'history' && showHistoryPublic && selectedArchive) {
+      return selectedArchive.matches.filter((m) => modeMatchesFilter(m.mode, formatFilter));
+    }
+    return (tournamentState.bracket ?? []).filter((m) => modeMatchesFilter(m.mode, formatFilter));
+  }, [formatFilter, selectedArchive, showHistoryPublic, tournamentState.bracket, tournamentSubView]);
+
+  const hubBracketRounds = useMemo(() => {
+    if (activeHubMatches.length === 0) return [];
+    const roundIndices = Array.from(new Set(activeHubMatches.map((m) => m.roundIndex))).sort(
+      (a, b) => a - b,
+    );
+    return roundIndices.map((r) => activeHubMatches.filter((m) => m.roundIndex === r));
+  }, [activeHubMatches]);
+
+  const hubLeaderboard = useMemo(() => {
+    const modeArg = formatFilterToGameMode(formatFilter);
+    if (tournamentSubView === 'history' && showHistoryPublic && selectedArchive) {
+      if (formatFilter === 'all' && selectedArchive.leaderboard && selectedArchive.leaderboard.length > 0) {
+        return selectedArchive.leaderboard;
+      }
+      return computeTournamentLeaderboard(selectedArchive.matches, modeArg);
+    }
+    return computeTournamentLeaderboard(tournamentState.bracket ?? [], modeArg);
+  }, [formatFilter, selectedArchive, showHistoryPublic, tournamentState.bracket, tournamentSubView]);
+
+  const roomCodesByMatchId = tournamentState.roomCodesByMatchId ?? {};
+
+  // ============================================================================
+  // SPECTATOR HUB VIEW (ZERO WEBGL — INSTANT, ZERO-LAG DIRECTORY)
+  // ============================================================================
+  if (viewMode === 'hub') {
+    const displayedCards = hubCategory === 'pvp' ? pvpRooms : practiceRooms;
+    const categoryAccent =
+      hubCategory === 'tournament'
+        ? '#F59E0B'
+        : hubCategory === 'pvp'
+          ? '#F05A1A'
+          : '#10B981';
+
+    return (
+      <div className="flex min-h-[100dvh] flex-col bg-[#070d19] text-[#f1f5fb]">
+        {/* Top Navigation & Quick Room Code Bar */}
+        <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#070d19]/95 px-4 py-3 backdrop-blur-md sm:px-6">
+          <div className="mx-auto flex w-full max-w-[1240px] flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              {onBack && (
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.03] px-3 text-[13px] font-medium text-[#c7d5e8] transition-colors hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>Roles</span>
+                </button>
+              )}
+
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#0EA5E9]/35 bg-[#0EA5E9]/12 text-[#38bdf8]">
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <div>
+                  <h1 className="font-display text-[16px] font-semibold leading-tight tracking-[-0.015em] text-[#f1f5fb]">
+                    Spectator Hub
+                  </h1>
+                  <p className="text-[12px] text-[#8da2bf]">
+                    Select a match to open the live 3D broadcast
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Compact 4-letter Room Code Direct Entry */}
+            <form
+              onSubmit={handleHubCodeSubmit}
+              className="flex items-center gap-2"
+              aria-label="Join room by code"
+            >
+              <div className="relative">
+                <input
+                  type="text"
+                  value={hubCodeInput}
+                  onChange={(e) => {
+                    setHubCodeInput(sanitizeRoomCode(e.target.value));
+                    if (hubCodeError) setHubCodeError(null);
+                  }}
+                  placeholder="ROOM CODE"
+                  maxLength={6}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-label="4-letter Room Code"
+                  className="h-10 w-32 rounded-lg border border-white/[0.14] bg-[#0c1629] px-3 text-center font-mono text-[13px] font-bold uppercase tracking-[0.16em] text-white placeholder:text-[#647a98] focus:border-[#0EA5E9] focus:outline-none sm:w-36"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={sanitizeRoomCode(hubCodeInput).length < 4}
+                className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg bg-[#0284C7] px-3.5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0EA5E9] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>Watch</span>
+              </button>
+            </form>
+          </div>
+        </header>
+
+        <main className="mx-auto flex w-full max-w-[1240px] flex-1 flex-col gap-5 px-4 py-5 sm:px-6">
+          {/* Category Tabs + Mode Filter Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5">
+            <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Match categories">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={hubCategory === 'tournament'}
+                onClick={() => setHubCategory('tournament')}
+                className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-lg border px-4 text-[13.5px] font-semibold transition-colors ${
+                  hubCategory === 'tournament'
+                    ? 'border-[#F59E0B]/70 bg-[#F59E0B]/15 text-[#fde68a]'
+                    : 'border-white/[0.1] bg-[#0c1526] text-[#9eb0c9] hover:border-white/[0.2] hover:text-white'
+                }`}
+              >
+                <Trophy className="h-4 w-4 text-[#F59E0B]" />
+                <span>Tournament</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={hubCategory === 'pvp'}
+                onClick={() => setHubCategory('pvp')}
+                className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-lg border px-4 text-[13.5px] font-semibold transition-colors ${
+                  hubCategory === 'pvp'
+                    ? 'border-[#F05A1A]/70 bg-[#F05A1A]/15 text-[#fed7aa]'
+                    : 'border-white/[0.1] bg-[#0c1526] text-[#9eb0c9] hover:border-white/[0.2] hover:text-white'
+                }`}
+              >
+                <Zap className="h-4 w-4 text-[#F05A1A]" />
+                <span>PVP Online</span>
+                <span className="rounded-md bg-white/[0.08] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#e2e8f0]">
+                  {pvpRooms.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={hubCategory === 'practice'}
+                onClick={() => setHubCategory('practice')}
+                className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-lg border px-4 text-[13.5px] font-semibold transition-colors ${
+                  hubCategory === 'practice'
+                    ? 'border-[#10B981]/70 bg-[#10B981]/15 text-[#a7f3d0]'
+                    : 'border-white/[0.1] bg-[#0c1526] text-[#9eb0c9] hover:border-white/[0.2] hover:text-white'
+                }`}
+              >
+                <Swords className="h-4 w-4 text-[#10B981]" />
+                <span>Practice</span>
+                <span className="rounded-md bg-white/[0.08] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#e2e8f0]">
+                  {allPracticeCount}
+                </span>
+              </button>
+            </div>
+
+            {/* Right Controls: 1v1 / 2v2 / 3v3 filter + Previous Tournaments toggle */}
+            <div className="flex flex-wrap items-center gap-2">
+              {(hubCategory === 'tournament' || hubCategory === 'practice') && (
+                <div className="flex items-center rounded-lg border border-white/[0.1] bg-[#0c1526] p-1">
+                  {(['all', '1v1', '2v2', '3v3'] as const).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      onClick={() => setFormatFilter(fmt)}
+                      className={`min-h-[32px] cursor-pointer rounded-md px-2.5 font-mono text-[12px] font-bold uppercase transition-colors ${
+                        formatFilter === fmt
+                          ? 'bg-white/[0.14] text-white'
+                          : 'text-[#8da2bf] hover:text-white'
+                      }`}
+                    >
+                      {fmt === 'all' ? 'All' : fmt}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {hubCategory === 'tournament' && showHistoryPublic && (
+                <div className="flex items-center rounded-lg border border-white/[0.1] bg-[#0c1526] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setTournamentSubView('live')}
+                    className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold transition-colors ${
+                      tournamentSubView === 'live'
+                        ? 'bg-[#F59E0B]/20 text-[#fde68a]'
+                        : 'text-[#8da2bf] hover:text-white'
+                    }`}
+                  >
+                    <Trophy className="h-3.5 w-3.5" />
+                    <span>Live</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTournamentSubView('history')}
+                    className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold transition-colors ${
+                      tournamentSubView === 'history'
+                        ? 'bg-[#F59E0B]/20 text-[#fde68a]'
+                        : 'text-[#8da2bf] hover:text-white'
+                    }`}
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    <span>Previous ({publicArchives.length})</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* ================================================================ */}
+          {/* TOURNAMENT TAB: Interactive Bracket (Left) + Overall Leaderboard (Right) */}
+          {/* ================================================================ */}
+          {hubCategory === 'tournament' ? (
+            <div className="grid flex-1 grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_350px]">
+              {/* Left / Main Area: Interactive Tournament Bracket */}
+              <section className="flex min-h-[420px] flex-col rounded-xl border border-white/[0.1] bg-[#0b1324] p-4 sm:p-5">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-3">
+                  <div className="flex items-center gap-2">
+                    <Trophy className="h-4 w-4 text-[#F59E0B]" />
+                    <h2 className="font-display text-[17px] font-semibold text-[#f1f5fb]">
+                      {tournamentSubView === 'history'
+                        ? selectedArchive?.label || 'Previous Tournaments'
+                        : 'Interactive Tournament Bracket'}
+                    </h2>
+                  </div>
+
+                  {tournamentSubView === 'history' && publicArchives.length > 1 ? (
+                    <select
+                      value={selectedArchive?.id ?? ''}
+                      onChange={(e) => setSelectedArchiveId(e.target.value)}
+                      aria-label="Select previous tournament"
+                      className="h-9 rounded-lg border border-white/[0.14] bg-[#0c1629] px-2.5 text-[12.5px] font-medium text-[#e2e8f0] focus:border-[#F59E0B] focus:outline-none"
+                    >
+                      {publicArchives.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.label} · Winner: {a.championName}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className="text-[12.5px] text-[#8da2bf]">
+                      {tournamentSubView === 'live'
+                        ? 'Click any active match to watch in 3D'
+                        : selectedArchive
+                          ? `Champion: ${selectedArchive.championName}`
+                          : 'Archived results'}
+                    </span>
+                  )}
+                </div>
+
+                {!showBracketPublic && tournamentSubView === 'live' ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-center">
+                    <Lock className="h-7 w-7 text-[#647a98]" />
+                    <p className="text-[14px] font-semibold text-[#cbd5e1]">
+                      Bracket hidden by Management
+                    </p>
+                    <p className="max-w-xs text-[13px] text-[#7e93b0]">
+                      Use a direct 4-letter Room Code above if you have a match code.
+                    </p>
+                  </div>
+                ) : tournamentSubView === 'history' && publicArchives.length === 0 ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-center">
+                    <History className="h-7 w-7 text-[#647a98]" />
+                    <p className="text-[14px] font-semibold text-[#cbd5e1]">
+                      No previous tournaments recorded yet
+                    </p>
+                    <p className="max-w-xs text-[13px] text-[#7e93b0]">
+                      Completed tournaments appear here once a champion is crowned.
+                    </p>
+                  </div>
+                ) : hubBracketRounds.length === 0 ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-center">
+                    <Trophy className="h-7 w-7 text-[#647a98]" />
+                    <p className="text-[14px] font-semibold text-[#cbd5e1]">
+                      No active tournament matches{formatFilter !== 'all' ? ` for ${formatFilter}` : ''}
+                    </p>
+                    <p className="max-w-sm text-[13px] text-[#7e93b0]">
+                      Matches appear live as soon as teams register in Tournament or Management opens rooms.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex-1 overflow-x-auto pb-2">
+                    <div
+                      className="grid min-h-full items-center gap-4"
+                      style={{
+                        gridTemplateColumns: `repeat(${hubBracketRounds.length}, minmax(205px, 1fr))`,
+                      }}
+                    >
+                      {hubBracketRounds.map((roundList, rIdx) => (
+                        <div key={rIdx} className="flex flex-col justify-around gap-3">
+                          <span
+                            className={`text-center font-mono text-[11px] font-bold uppercase tracking-wider ${
+                              rIdx === hubBracketRounds.length - 1
+                                ? 'text-[#F59E0B]'
+                                : 'text-[#8da2bf]'
+                            }`}
+                          >
+                            {roundList[0]?.roundTitle ?? `Round ${rIdx + 1}`}
+                          </span>
+
+                          {roundList.map((m) => {
+                            const matchCode =
+                              tournamentSubView === 'live' ? roomCodesByMatchId[m.id] ?? null : null;
+                            const isBothTbd = isTbdTeam(m.homeTeam) && isTbdTeam(m.awayTeam);
+                            const canWatch = Boolean(
+                              tournamentSubView === 'live' && matchCode && !m.isBye && !isBothTbd,
+                            );
+
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                disabled={!canWatch}
+                                onClick={() => {
+                                  if (!canWatch || !matchCode) return;
+                                  unlockAudio();
+                                  connectToRoom(matchCode, { label: m.label });
+                                }}
+                                className={`group flex flex-col gap-1.5 rounded-xl border p-3 text-left transition-[transform,border-color,background-color] duration-150 ${
+                                  m.isBye
+                                    ? 'cursor-default border-[#F59E0B]/30 bg-[#F59E0B]/[0.04]'
+                                    : canWatch
+                                      ? 'cursor-pointer border-white/[0.12] bg-[#0f1a30] hover:-translate-y-[2px] hover:border-[#0EA5E9]/80 hover:bg-[#13223d]'
+                                      : 'cursor-default border-white/[0.08] bg-[#0c1425]/80 opacity-80'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span className="truncate font-mono text-[11px] font-bold uppercase text-[#7dd3fc]">
+                                    {m.label}
+                                  </span>
+                                  <span
+                                    className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                                      m.isBye
+                                        ? 'bg-[#F59E0B]/15 text-[#fcd34d]'
+                                        : m.status === 'LIVE'
+                                          ? 'bg-[#F05A1A]/20 text-[#fb923c]'
+                                          : m.status === 'FINISHED'
+                                            ? 'bg-[#10B981]/15 text-[#34d399]'
+                                            : 'bg-white/[0.06] text-[#94a8c4]'
+                                    }`}
+                                  >
+                                    {m.isBye ? 'BYE' : m.status}
+                                  </span>
+                                </div>
+
+                                {!m.isBye && (
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <div className="flex items-center gap-1">
+                                      <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#fb923c]">
+                                        {formatModeBadge(m.mode)}
+                                      </span>
+                                      <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#fcd34d]">
+                                        {m.targetScore === null ? 'DM 3:00' : `FT ${m.targetScore}`}
+                                      </span>
+                                    </div>
+                                    {canWatch && (
+                                      <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-[#38bdf8] group-hover:text-white">
+                                        <Eye className="h-3 w-3" />
+                                        Watch 3D
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+
+                                {/* Home Team */}
+                                <div
+                                  className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[12px] font-bold ${
+                                    m.status === 'FINISHED' && m.winner === 'home'
+                                      ? 'border-[#10B981]/60 bg-[#10B981]/15 text-[#a7f3d0]'
+                                      : m.status === 'FINISHED' && m.winner === 'away'
+                                        ? 'border-rose-500/40 bg-rose-500/10 text-rose-200/80 line-through'
+                                        : isTbdTeam(m.homeTeam)
+                                          ? 'border-white/[0.06] bg-[#080f1d] text-[#647a98]'
+                                          : 'border-white/[0.08] bg-[#080f1d] text-white'
+                                  }`}
+                                >
+                                  <span className="truncate uppercase">{m.homeTeam}</span>
+                                  {!m.isBye && <span>{m.scoreHome}</span>}
+                                </div>
+
+                                {/* Away Team */}
+                                <div
+                                  className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[12px] font-bold ${
+                                    m.isBye
+                                      ? 'border-dashed border-[#F59E0B]/35 bg-[#F59E0B]/[0.06] text-[#fcd34d]'
+                                      : m.status === 'FINISHED' && m.winner === 'away'
+                                        ? 'border-[#10B981]/60 bg-[#10B981]/15 text-[#a7f3d0]'
+                                        : m.status === 'FINISHED' && m.winner === 'home'
+                                          ? 'border-rose-500/40 bg-rose-500/10 text-rose-200/80 line-through'
+                                          : isTbdTeam(m.awayTeam)
+                                            ? 'border-white/[0.06] bg-[#080f1d] text-[#647a98]'
+                                            : 'border-white/[0.08] bg-[#080f1d] text-white'
+                                  }`}
+                                >
+                                  <span className="truncate uppercase">
+                                    {m.isBye ? 'BYE' : m.awayTeam}
+                                  </span>
+                                  {!m.isBye && <span>{m.scoreAway}</span>}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Right Side: Transparent Overall Tournament Leaderboard */}
+              <aside className="flex flex-col rounded-xl border border-white/[0.1] bg-[#0b1324] p-4 sm:p-5">
+                <div className="mb-3 flex items-center justify-between gap-2 border-b border-white/[0.08] pb-3">
+                  <div className="flex items-center gap-2">
+                    <Crown className="h-4 w-4 text-[#F59E0B]" />
+                    <h2 className="font-display text-[16px] font-semibold text-[#f1f5fb]">
+                      Overall Leaderboard
+                    </h2>
+                  </div>
+                  <span className="font-mono text-[11px] font-bold uppercase text-[#8da2bf]">
+                    {formatFilter === 'all' ? 'All Modes' : formatFilter}
+                  </span>
+                </div>
+
+                {!showLeaderboardPublic && tournamentSubView === 'live' ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2 py-10 text-center">
+                    <Lock className="h-6 w-6 text-[#647a98]" />
+                    <p className="text-[13.5px] font-semibold text-[#cbd5e1]">
+                      Leaderboard hidden by Management
+                    </p>
+                  </div>
+                ) : hubLeaderboard.length === 0 ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-1.5 py-10 text-center">
+                    <p className="text-[13.5px] font-semibold text-[#cbd5e1]">No standings yet</p>
+                    <p className="text-[12.5px] text-[#7e93b0]">
+                      Rankings, W-L, and exact Goals Scored update live as matches play.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left font-mono text-[12px]">
+                      <thead>
+                        <tr className="border-b border-white/[0.08] text-[10.5px] uppercase tracking-wider text-[#7e93b0]">
+                          <th className="py-2 pr-2">#</th>
+                          <th className="py-2 pr-2">Team / Player</th>
+                          <th className="py-2 px-1.5 text-center">W-L</th>
+                          <th className="py-2 px-1.5 text-right">GF</th>
+                          <th className="py-2 pl-1.5 text-right">GD</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/[0.06]">
+                        {hubLeaderboard.map((row) => (
+                          <tr
+                            key={row.teamName}
+                            className={
+                              row.status === 'CHAMPION'
+                                ? 'bg-[#F59E0B]/10 text-[#fef3c7]'
+                                : row.rank === 1
+                                  ? 'bg-white/[0.03] text-white'
+                                  : 'text-[#cbd5e1]'
+                            }
+                          >
+                            <td className="py-2.5 pr-2 font-bold">
+                              {row.status === 'CHAMPION' ? (
+                                <Crown className="h-3.5 w-3.5 text-[#F59E0B]" />
+                              ) : (
+                                row.rank
+                              )}
+                            </td>
+                            <td className="max-w-[140px] truncate py-2.5 pr-2 font-semibold uppercase">
+                              {row.teamName}
+                            </td>
+                            <td className="py-2.5 px-1.5 text-center font-bold">
+                              {row.wins}-{row.losses}
+                            </td>
+                            <td className="py-2.5 px-1.5 text-right font-bold text-[#38bdf8]">
+                              {row.goalsFor}
+                            </td>
+                            <td
+                              className={`py-2.5 pl-1.5 text-right font-bold ${
+                                row.goalDiff > 0
+                                  ? 'text-[#34d399]'
+                                  : row.goalDiff < 0
+                                    ? 'text-rose-400'
+                                    : 'text-[#94a8c4]'
+                              }`}
+                            >
+                              {row.goalDiff > 0 ? `+${row.goalDiff}` : row.goalDiff}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </aside>
+            </div>
+          ) : (
+            /* ============================================================== */
+            /* PVP ONLINE & PRACTICE TAB: Zero-Lag Static Pitch Preview Grid  */
+            /* ============================================================== */
+            <section className="flex flex-1 flex-col gap-4">
+              {displayedCards.length === 0 ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-2.5 rounded-xl border border-white/[0.1] bg-[#0b1324] px-6 py-16 text-center">
+                  <span
+                    className="flex h-12 w-12 items-center justify-center rounded-xl border bg-white/[0.03]"
+                    style={{ borderColor: `${categoryAccent}45`, color: categoryAccent }}
+                  >
+                    {hubCategory === 'pvp' ? (
+                      <Zap className="h-5 w-5" />
+                    ) : (
+                      <Swords className="h-5 w-5" />
+                    )}
+                  </span>
+                  <h2 className="font-display text-[18px] font-semibold text-[#f1f5fb]">
+                    No active {hubCategory === 'pvp' ? 'PVP Online' : 'Practice'} rooms right now
+                  </h2>
+                  <p className="max-w-md text-[13.5px] leading-relaxed text-[#8da2bf]">
+                    Active matches appear automatically as static preview cards so your browser stays fast.
+                    You can also enter any 4-letter Room Code in the top bar to spectate directly.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {displayedCards.map((room) => {
+                    const phaseBadge = formatPhaseLabel(room.phase);
+                    const borderHover =
+                      hubCategory === 'pvp'
+                        ? 'hover:border-[#F05A1A]/75 focus-visible:ring-[#F05A1A]'
+                        : 'hover:border-[#10B981]/75 focus-visible:ring-[#10B981]';
+                    return (
+                      <button
+                        key={room.roomCode}
+                        type="button"
+                        onClick={() => {
+                          unlockAudio();
+                          connectToRoom(room.roomCode, {
+                            label: `${room.homeName} vs ${room.awayName}`,
+                          });
+                        }}
+                        className={`group relative flex cursor-pointer flex-col gap-3 overflow-hidden rounded-xl border border-white/[0.11] bg-[#0c1526] p-4 text-left transition-[transform,border-color,background-color] duration-150 ease-out hover:-translate-y-[2px] hover:bg-[#111e35] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] ${borderHover}`}
+                      >
+                        <span
+                          className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+                          style={{ backgroundColor: categoryAccent }}
+                          aria-hidden="true"
+                        />
+
+                        {/* Header: Mode badge + Room Code + Status */}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className="rounded px-2 py-0.5 font-mono text-[11px] font-bold uppercase"
+                              style={{
+                                backgroundColor: `${categoryAccent}20`,
+                                color: categoryAccent,
+                              }}
+                            >
+                              {formatModeBadge(room.mode)}
+                            </span>
+                            <span className="font-mono text-[11px] font-bold tracking-wider text-[#8da2bf]">
+                              {room.roomCode}
+                            </span>
+                          </div>
+
+                          <span
+                            className={`rounded px-2 py-0.5 font-mono text-[10.5px] font-bold uppercase ${
+                              phaseBadge.tone === 'live'
+                                ? 'bg-[#F05A1A]/20 text-[#fb923c]'
+                                : phaseBadge.tone === 'paused'
+                                  ? 'bg-[#F59E0B]/20 text-[#fcd34d]'
+                                  : phaseBadge.tone === 'done'
+                                    ? 'bg-[#10B981]/20 text-[#34d399]'
+                                    : 'bg-[#0EA5E9]/20 text-[#7dd3fc]'
+                            }`}
+                          >
+                            {phaseBadge.label}
+                          </span>
+                        </div>
+
+                        {/* Zero-lag Static SVG Pitch Preview */}
+                        <StaticPitchPreviewSvg mode={room.mode} accentHex={categoryAccent} />
+
+                        {/* Matchup & Live Score */}
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <span className="min-w-0 flex-1 truncate font-display text-[14px] font-semibold uppercase text-white">
+                            {room.homeName}
+                          </span>
+                          <span className="shrink-0 rounded-lg border border-white/[0.12] bg-[#070d19] px-2.5 py-1 font-mono text-[14px] font-extrabold text-white">
+                            {room.scoreHome} - {room.scoreAway}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-right font-display text-[14px] font-semibold uppercase text-white">
+                            {room.awayName}
+                          </span>
+                        </div>
+
+                        {/* Click cue */}
+                        <div className="flex items-center justify-between border-t border-white/[0.07] pt-2.5 text-[12.5px] font-medium text-[#8da2bf] group-hover:text-white">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Eye className="h-3.5 w-3.5 text-[#38bdf8]" />
+                            <span>Open live 3D view</span>
+                          </span>
+                          <ChevronRight className="h-4 w-4 transition-transform group-hover:translate-x-[2px]" />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+        </main>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // LIVE 3D SPECTATOR VIEW (WebGL mounts ONLY here and disposes on returnToHub)
+  // ============================================================================
   const countdownLabel =
     frameHud?.phase === 'COUNTDOWN'
       ? Math.ceil(frameHud.countdownTimer) >= 3
@@ -937,11 +1916,24 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     frameHud && frameHud.phase === 'GAME_OVER' && frameHud.isGrandFinal && frameHud.championName,
   );
 
-  // Align team colors dynamically with 3D pitch goal glows (3v3: Left=Blue / Right=Orange; 1v1: Left=Orange / Right=Blue)
   const is3v3Mode = frameHud?.mode === '3v3-cpu' || frameHud?.mode === '2v2-cpu';
   const homeIsBlue = is3v3Mode;
+  const flipScoreSides = cameraMode === 'overhead' && flippedOverhead;
 
-  // Warmup readiness counters
+  const leftTeamName = frameHud
+    ? flipScoreSides
+      ? frameHud.teamNames.away || 'RIGHT'
+      : frameHud.teamNames.home || 'LEFT'
+    : 'LEFT';
+  const rightTeamName = frameHud
+    ? flipScoreSides
+      ? frameHud.teamNames.home || 'LEFT'
+      : frameHud.teamNames.away || 'RIGHT'
+    : 'RIGHT';
+  const leftScore = frameHud ? (flipScoreSides ? frameHud.scoreAway : frameHud.scoreHome) : 0;
+  const rightScore = frameHud ? (flipScoreSides ? frameHud.scoreHome : frameHud.scoreAway) : 0;
+  const leftIsBlue = flipScoreSides ? !homeIsBlue : homeIsBlue;
+
   const warmupReadyCount =
     frameHud?.readyCount !== undefined
       ? frameHud.readyCount
@@ -951,7 +1943,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
       ? frameHud.connectedCount
       : (frameHud?.maxSlots ?? frameHud?.robots.length ?? 0);
 
-  // Group bracket items by roundIndex for the Show Bracket modal
   const maxRound = bracketItems.reduce((acc, m) => Math.max(acc, m.roundIndex), 0);
   const bracketRounds: SpectatorBracketItem[][] = [];
   if (bracketItems.length > 0) {
@@ -973,17 +1964,15 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
       {/* Watch-Only Spectator Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/90 px-3 py-2 backdrop-blur-md">
         <div className="flex flex-wrap items-center gap-2">
-          {onBack && (
-            <button
-              type="button"
-              onClick={onBack}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] font-bold text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 hover:text-white"
-              title="Back to Choose Your Role"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Back</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={returnToHub}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/12 px-2.5 py-1.5 font-mono text-[11px] font-bold text-sky-200 transition-colors hover:border-sky-400 hover:bg-sky-500/20 hover:text-white"
+            title="Return to Spectator Hub (disposes 3D scene)"
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            <span>Browse Games</span>
+          </button>
 
           <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/20 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-sky-300">
             <Eye className="h-3.5 w-3.5" />
@@ -1053,7 +2042,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
           </button>
         </div>
 
-        {/* Camera Mode, Sound Mute & Fullscreen Controls */}
+        {/* Camera Mode, Flip, Sound Mute & Fullscreen Controls */}
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="flex items-center rounded-xl border border-slate-700 bg-slate-900 p-0.5 font-mono text-[11px]">
             <button
@@ -1083,6 +2072,22 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
               Chase POV
             </button>
           </div>
+
+          {cameraMode === 'overhead' && (
+            <button
+              type="button"
+              onClick={() => setFlippedOverhead((f) => !f)}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-xl border px-2.5 py-1.5 font-mono text-[11px] font-bold transition-colors ${
+                flippedOverhead
+                  ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                  : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-sky-400/60 hover:bg-slate-800'
+              }`}
+              title="Flip Overhead Camera 180° (R)"
+            >
+              <FlipHorizontal2 className="h-3.5 w-3.5" />
+              <span>Flip</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1121,7 +2126,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
       >
         <div ref={canvasHostRef} className="h-full w-full" />
 
-        {/* Non-Blocking Room Switch Glass Pill (no full-screen modal flash!) */}
+        {/* Non-Blocking Room Switch Glass Pill */}
         {switchingTo && !showJoinModal && (
           <div className="pointer-events-none absolute inset-x-0 top-20 z-30 flex justify-center px-4">
             <div className="inline-flex items-center gap-2 rounded-full border border-sky-400/50 bg-slate-950/85 px-4 py-2 font-mono text-xs font-extrabold text-sky-200 shadow-2xl backdrop-blur-md">
@@ -1131,7 +2136,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
           </div>
         )}
 
-        {/* Non-Blocking Auto-Reconnect Badge (1s -> 2s -> 4s backoff) */}
+        {/* Non-Blocking Auto-Reconnect Badge */}
         {reconnectAttempt > 0 && !showJoinModal && (
           <div className="pointer-events-none absolute inset-x-0 top-20 z-30 flex justify-center px-4">
             <div className="pointer-events-auto inline-flex items-center gap-2.5 rounded-full border border-amber-400/60 bg-slate-950/90 px-4 py-2 font-mono text-xs font-extrabold text-amber-200 shadow-2xl backdrop-blur-md">
@@ -1181,21 +2186,21 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
           </div>
         )}
 
-        {/* Broadcast Scoreboard (Home Score · Center Timer & Win Rule · Away Score) */}
+        {/* Broadcast Scoreboard */}
         {frameHud && (
           <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex items-start justify-between px-4 sm:px-6">
             <div
               className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-1.5 font-mono text-sm font-extrabold shadow-lg backdrop-blur-md sm:text-lg ${
-                homeIsBlue
+                leftIsBlue
                   ? 'border-sky-400/40 bg-sky-950/85 text-sky-300'
                   : 'border-[#F05A1A]/45 bg-[#26120b]/85 text-[#F05A1A]'
               }`}
             >
               <span
-                className={`h-2.5 w-2.5 rounded-full ${homeIsBlue ? 'bg-sky-400' : 'bg-[#F05A1A]'}`}
+                className={`h-2.5 w-2.5 rounded-full ${leftIsBlue ? 'bg-sky-400' : 'bg-[#F05A1A]'}`}
               />
-              <span>{frameHud.teamNames.home || 'LEFT'}</span>
-              <span className="text-white">{frameHud.scoreHome}</span>
+              <span>{leftTeamName}</span>
+              <span className="text-white">{leftScore}</span>
             </div>
 
             <div className="flex flex-col items-center gap-1">
@@ -1231,15 +2236,15 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
 
             <div
               className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-1.5 font-mono text-sm font-extrabold shadow-lg backdrop-blur-md sm:text-lg ${
-                homeIsBlue
+                leftIsBlue
                   ? 'border-[#F05A1A]/45 bg-[#26120b]/85 text-[#F05A1A]'
                   : 'border-sky-400/40 bg-sky-950/85 text-sky-300'
               }`}
             >
-              <span className="text-white">{frameHud.scoreAway}</span>
-              <span>{frameHud.teamNames.away || 'RIGHT'}</span>
+              <span className="text-white">{rightScore}</span>
+              <span>{rightTeamName}</span>
               <span
-                className={`h-2.5 w-2.5 rounded-full ${homeIsBlue ? 'bg-[#F05A1A]' : 'bg-sky-400'}`}
+                className={`h-2.5 w-2.5 rounded-full ${leftIsBlue ? 'bg-[#F05A1A]' : 'bg-sky-400'}`}
               />
             </div>
           </div>
@@ -1308,31 +2313,31 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
           </div>
         )}
 
-        {/* Match Paused Broadcast Banner */}
+        {/* Clear Bold PAUSED Overlay */}
         {frameHud && frameHud.phase === 'PAUSED' && bracketView === 'hidden' && (
-          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]">
-            <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-amber-400/70 bg-slate-950/92 px-8 py-5 text-center shadow-2xl">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300">
-                <Pause className="h-6 w-6" />
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[3px]">
+            <div className="flex flex-col items-center gap-2.5 rounded-3xl border-2 border-[#F59E0B]/80 bg-slate-950/95 px-10 py-6 text-center shadow-2xl">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#F59E0B]">
+                <Pause className="h-7 w-7" />
               </div>
-              <h2 className="font-display text-2xl font-extrabold uppercase tracking-wider text-amber-300 sm:text-4xl">
-                Match Paused
+              <h2 className="font-display text-3xl font-black uppercase tracking-[0.14em] text-[#F59E0B] sm:text-5xl">
+                PAUSED
               </h2>
-              <p className="font-mono text-xs text-slate-300">
-                Standing by for organizer to resume play
+              <p className="font-mono text-xs font-semibold uppercase tracking-wider text-slate-300">
+                Match paused · Standing by for resume countdown
               </p>
             </div>
           </div>
         )}
 
-        {/* Countdown Banner (3 - 2 - 1 - START!) */}
+        {/* Countdown Banner (3 · 2 · 1 · START!) */}
         {countdownLabel && bracketView === 'hidden' && (
           <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
             <div
-              className={`rounded-2xl border px-8 py-4 font-display font-extrabold text-white shadow-2xl ${
+              className={`rounded-2xl border px-10 py-5 font-display font-extrabold text-white shadow-2xl ${
                 countdownLabel === 'START!'
                   ? 'border-emerald-400/70 bg-emerald-500/90 text-4xl sm:text-5xl'
-                  : 'border-[#F05A1A]/70 bg-slate-950/90 text-5xl sm:text-6xl'
+                  : 'border-[#F05A1A]/75 bg-slate-950/92 text-6xl sm:text-7xl'
               }`}
             >
               {countdownLabel}
@@ -1519,7 +2524,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
           </div>
         )}
 
-        {/* INTERACTIVE SPECTATOR BRACKET OVERLAY (Minimize / Fullscreen / Click any active room to watch!) */}
+        {/* INTERACTIVE SPECTATOR BRACKET OVERLAY */}
         {bracketView !== 'hidden' && bracketRounds.length > 0 && (
           <div
             className={`absolute z-40 flex flex-col overflow-hidden border border-amber-400/45 bg-slate-950/95 shadow-2xl backdrop-blur-md transition-all ${
@@ -1659,7 +2664,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                           {!m.isBye && (
                             <div className="flex items-center gap-1">
                               <span className="whitespace-nowrap rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#F05A1A]">
-                                {m.mode === '3v3-cpu' ? '3v3' : m.mode === '2v2-cpu' ? '2v2' : '1v1'}
+                                {formatModeBadge(m.mode)}
                               </span>
                               <span className="whitespace-nowrap rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-300">
                                 {m.targetScore === null ? 'DM 3:00' : `FT ${m.targetScore}`}
@@ -1667,7 +2672,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                             </div>
                           )}
 
-                          {/* Home Row (Green WIN / Red LOSE) */}
                           <div
                             className={`flex items-center justify-between rounded-lg border px-2 py-1 font-mono text-[11px] font-bold ${
                               m.status === 'FINISHED' && m.winner === 'home'
@@ -1683,7 +2687,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                             {!m.isBye && <span>{m.scoreHome}</span>}
                           </div>
 
-                          {/* Away Row */}
                           <div
                             className={`flex items-center justify-between rounded-lg border px-2 py-1 font-mono text-[11px] font-bold ${
                               m.isBye
@@ -1728,7 +2731,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                   ? 'Reconnect to Match'
                   : switchModalOpen
                     ? 'Switch Spectator Room'
-                    : 'Spectate Live Match'}
+                    : 'Connecting to Live Room'}
               </h1>
               <p className="font-mono text-xs text-slate-400">{statusMsg}</p>
               <form onSubmit={handleJoinSubmit} className="flex w-full items-center gap-2">
@@ -1772,16 +2775,14 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                     Cancel
                   </button>
                 )}
-                {onBack && (!switchModalOpen || !hasConnectedOnce || hardDisconnected) && (
-                  <button
-                    type="button"
-                    onClick={onBack}
-                    className="inline-flex cursor-pointer items-center gap-1 font-mono text-xs text-slate-400 hover:text-white"
-                  >
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    Back to Choose Role
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={returnToHub}
+                  className="inline-flex cursor-pointer items-center gap-1 font-mono text-xs text-sky-300 hover:text-white"
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                  Browse Games Hub
+                </button>
               </div>
             </div>
           </div>

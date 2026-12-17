@@ -280,6 +280,41 @@ export function getTournamentSyncChannel(tournamentId?: string | null): string {
 
 export const DEFAULT_SEED_ROOMS: SeedRoomConfig[] = [];
 
+export interface TournamentLeaderboardEntry {
+  teamName: string;
+  rank: number;
+  wins: number;
+  losses: number;
+  goalsFor: number;
+  goalsAgainst: number;
+  goalDiff: number;
+  status: 'CHAMPION' | 'FINALIST' | 'ACTIVE' | 'ELIMINATED';
+}
+
+export interface ArchivedTournamentRecord {
+  id: string;
+  label: string;
+  completedAt: number;
+  format: GameMode;
+  championName: string;
+  runnerUpName: string;
+  matches: BracketMatch[];
+  leaderboard: TournamentLeaderboardEntry[];
+  visibleToPublic: boolean;
+}
+
+export interface TournamentVisibilitySettings {
+  showBracket: boolean;
+  showLeaderboard: boolean;
+  showHistory: boolean;
+}
+
+export const DEFAULT_TOURNAMENT_VISIBILITY: TournamentVisibilitySettings = {
+  showBracket: true,
+  showLeaderboard: true,
+  showHistory: true,
+};
+
 export interface SavedTournamentState {
   tournamentId?: string;
   tournamentStatus?: TournamentStartStatus;
@@ -290,6 +325,10 @@ export interface SavedTournamentState {
   targetScore: number | null;
   /** Live Management WebRTC room codes keyed by BracketMatch.id so Team Screens auto-link to the exact room! */
   roomCodesByMatchId?: Record<string, string>;
+  /** Archived snapshots of completed tournaments (persisted across resets) */
+  archivedTournaments?: ArchivedTournamentRecord[];
+  /** Management-controlled public visibility settings */
+  visibility?: TournamentVisibilitySettings;
   updatedAt?: number;
   lastRegisteredTeam?: string;
 }
@@ -331,6 +370,16 @@ export function loadSavedTournamentState(
           bracket,
           targetScore: parsed.targetScore !== undefined ? parsed.targetScore : defaultTargetScore,
           roomCodesByMatchId: allPlaceholders ? {} : parsed.roomCodesByMatchId,
+          archivedTournaments: Array.isArray(parsed.archivedTournaments)
+            ? parsed.archivedTournaments
+            : [],
+          visibility: parsed.visibility
+            ? {
+                showBracket: parsed.visibility.showBracket ?? true,
+                showLeaderboard: parsed.visibility.showLeaderboard ?? true,
+                showHistory: parsed.visibility.showHistory ?? true,
+              }
+            : { ...DEFAULT_TOURNAMENT_VISIBILITY },
           updatedAt: parsed.updatedAt,
           lastRegisteredTeam: parsed.lastRegisteredTeam,
         };
@@ -346,6 +395,8 @@ export function loadSavedTournamentState(
     seedRooms: DEFAULT_SEED_ROOMS,
     bracket: buildDynamicBracket(DEFAULT_SEED_ROOMS),
     targetScore: defaultTargetScore,
+    archivedTournaments: [],
+    visibility: { ...DEFAULT_TOURNAMENT_VISIBILITY },
   };
 }
 
@@ -361,6 +412,8 @@ export function saveAndBroadcastTournamentState(
     tournamentId: tid ?? state.tournamentId,
     tournamentStatus: state.tournamentStatus ?? 'STANDBY',
     tournamentCountdown: state.tournamentCountdown ?? null,
+    archivedTournaments: state.archivedTournaments ?? [],
+    visibility: state.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
     updatedAt: Date.now(),
   };
   try {
@@ -476,6 +529,8 @@ export function registerTournamentTeamToManagement(opts: {
     bracket: freshBracket,
     targetScore: opts.targetScore,
     roomCodesByMatchId: current.roomCodesByMatchId,
+    archivedTournaments: current.archivedTournaments,
+    visibility: current.visibility,
     lastRegisteredTeam: cleanName,
   };
   saveAndBroadcastTournamentState(nextState);
@@ -548,6 +603,8 @@ export function unregisterTournamentTeamFromManagement(
     bracket: freshBracket,
     targetScore: current.targetScore,
     roomCodesByMatchId: current.roomCodesByMatchId,
+    archivedTournaments: current.archivedTournaments,
+    visibility: current.visibility,
   };
   saveAndBroadcastTournamentState(nextState);
   return nextState;
@@ -631,6 +688,8 @@ export function register1v1InstantMatch(opts: {
         bracket: freshBracket,
         targetScore: opts.targetScore,
         roomCodesByMatchId: current.roomCodesByMatchId,
+        archivedTournaments: current.archivedTournaments,
+        visibility: current.visibility,
         lastRegisteredTeam: safeAway,
       };
       saveAndBroadcastTournamentState(nextState);
@@ -659,6 +718,8 @@ export function register1v1InstantMatch(opts: {
         bracket: freshBracket,
         targetScore: opts.targetScore,
         roomCodesByMatchId: current.roomCodesByMatchId,
+        archivedTournaments: current.archivedTournaments,
+        visibility: current.visibility,
         lastRegisteredTeam: cleanHome,
       };
       saveAndBroadcastTournamentState(nextState);
@@ -713,6 +774,8 @@ export function register1v1InstantMatch(opts: {
         bracket: freshBracket,
         targetScore: opts.targetScore,
         roomCodesByMatchId: current.roomCodesByMatchId,
+        archivedTournaments: current.archivedTournaments,
+        visibility: current.visibility,
         lastRegisteredTeam: assignedAwayName,
       };
       saveAndBroadcastTournamentState(nextState);
@@ -762,6 +825,8 @@ export function register1v1InstantMatch(opts: {
     bracket: freshBracket,
     targetScore: opts.targetScore,
     roomCodesByMatchId: current.roomCodesByMatchId,
+    archivedTournaments: current.archivedTournaments,
+    visibility: current.visibility,
     lastRegisteredTeam: cleanHome,
   };
   saveAndBroadcastTournamentState(nextState);
@@ -837,6 +902,8 @@ export function syncTeamPlayersAndRandomEnemy(opts: {
     bracket: freshBracket,
     targetScore: current.targetScore,
     roomCodesByMatchId: current.roomCodesByMatchId,
+    archivedTournaments: current.archivedTournaments,
+    visibility: current.visibility,
     lastRegisteredTeam: target,
   };
   saveAndBroadcastTournamentState(nextState);

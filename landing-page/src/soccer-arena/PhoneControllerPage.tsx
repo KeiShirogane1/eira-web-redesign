@@ -1070,13 +1070,14 @@ export function PhoneControllerPage({
     const now = performance.now();
     if (force || now - lastSendAtRef.current >= 20) {
       lastSendAtRef.current = now;
-      // Strictly freeze robot during 3 · 2 · 1 countdown (both Tournament Start & Match Kickoff)!
-      const inCountdown =
+      // Strictly freeze robot during PAUSED or 3 · 2 · 1 countdown (both Tournament Start & Match Kickoff)!
+      const isFrozen =
+        effectiveMatchPhaseRef.current === 'PAUSED' ||
         effectiveMatchPhaseRef.current === 'COUNTDOWN' ||
         (lobbyRef.current?.tournamentCountdown !== null &&
           lobbyRef.current?.tournamentCountdown !== undefined &&
           lobbyRef.current.tournamentCountdown > 0);
-      if (inCountdown) {
+      if (isFrozen) {
         clientRef.current?.sendDrive(0, 0, effectiveSpeedRef.current, false, 'car');
         return;
       }
@@ -4042,23 +4043,28 @@ export function PhoneControllerPage({
           </div>
         )}
 
-      {/* MATCH PAUSED Calm Non-Blocking Overlay */}
+      {/* MATCH PAUSED Unmistakable Overlay */}
       {connState === 'connected' &&
-        effectiveMatchPhase === 'PAUSED' &&
+        (frameHud?.phase === 'PAUSED' ||
+          lobby?.matchPhase === 'PAUSED' ||
+          effectiveMatchPhase === 'PAUSED') &&
         !settingsOpen &&
         !pendingTransfer &&
         !transferringInfo &&
         !isReconnecting && (
-          <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center bg-slate-950/45 backdrop-blur-[2px]">
-            <div className="pointer-events-auto flex flex-col items-center gap-2 rounded-3xl border border-slate-600/80 bg-slate-900/95 px-6 py-4 text-center shadow-2xl">
-              <div className="flex items-center gap-2 font-display text-lg font-extrabold tracking-wider text-white">
-                <Pause className="h-5 w-5 text-amber-300" />
-                MATCH PAUSED
+          <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-[3px]">
+            <div className="pointer-events-auto flex flex-col items-center gap-2 rounded-3xl border-2 border-amber-400/80 bg-slate-900/95 px-7 py-5 text-center shadow-2xl shadow-amber-500/20">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-3 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.22em] text-amber-300">
+                <Pause className="h-3.5 w-3.5" />
+                {canPlayerPause ? 'MATCH PAUSED' : 'MATCH PAUSED BY MANAGEMENT'}
               </div>
-              <p className="font-mono text-[10px] text-slate-300">
+              <p className="font-display text-4xl font-black tracking-widest text-white">
+                PAUSED
+              </p>
+              <p className="font-mono text-[11px] text-slate-300">
                 {canPlayerPause
                   ? 'Tap Resume below or open Settings.'
-                  : 'Waiting for Room Manager to resume.'}
+                  : 'Stand by — a 3 · 2 · 1 countdown will play when Management resumes.'}
               </p>
               {canPlayerPause && (
                 <button

@@ -154,6 +154,64 @@ type PhoneBoostMode = 'hold' | 'toggle';
 const PRACTICE_CONTROL_STYLE_KEY = 'erovoutika-practice-control-style';
 const PHONE_BOOST_MODE_KEY = 'erovoutika-phone-boost-mode';
 const PHONE_INVERT_STEER_KEY = 'erovoutika-phone-invert-steer';
+const LIVE_ROOMS_STORAGE_KEY = 'erovoutika_live_rooms_v1';
+const LIVE_ROOMS_CHANNEL = 'erovoutika-live-rooms-v1';
+const LIVE_ROOM_STALE_MS = 12_000;
+
+interface LiveRoomDirectoryEntry {
+  roomCode: string;
+  category: 'pvp' | 'practice';
+  mode: GameMode;
+  homeName: string;
+  awayName: string;
+  scoreHome: number;
+  scoreAway: number;
+  phase: MatchPhase;
+  updatedAt: number;
+}
+
+function upsertPracticeLiveRoom(entry: LiveRoomDirectoryEntry, channel: BroadcastChannel | null): void {
+  try {
+    const raw = window.localStorage.getItem(LIVE_ROOMS_STORAGE_KEY);
+    const record: Record<string, LiveRoomDirectoryEntry> = raw ? JSON.parse(raw) : {};
+    const now = entry.updatedAt;
+    for (const [code, item] of Object.entries(record)) {
+      if (!item || typeof item.updatedAt !== 'number' || now - item.updatedAt > LIVE_ROOM_STALE_MS) {
+        delete record[code];
+      }
+    }
+    record[entry.roomCode] = entry;
+    window.localStorage.setItem(LIVE_ROOMS_STORAGE_KEY, JSON.stringify(record));
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    channel?.postMessage({ type: 'upsert', room: entry });
+  } catch {
+    // ignore channel errors
+  }
+}
+
+function removePracticeLiveRoom(roomCode: string, channel: BroadcastChannel | null): void {
+  if (!roomCode) return;
+  try {
+    const raw = window.localStorage.getItem(LIVE_ROOMS_STORAGE_KEY);
+    if (raw) {
+      const record: Record<string, LiveRoomDirectoryEntry> = JSON.parse(raw);
+      if (roomCode in record) {
+        delete record[roomCode];
+        window.localStorage.setItem(LIVE_ROOMS_STORAGE_KEY, JSON.stringify(record));
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    channel?.postMessage({ type: 'remove', roomCode });
+  } catch {
+    // ignore channel errors
+  }
+}
 
 function loadTouchControlStyle(): TouchControlStyle {
   try {
@@ -398,6 +456,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const phoneHostRef = useRef<ArenaWirelessHost | null>(null);
   const smoothInputRef = useRef<{ throttle: number; turn: number }>({ throttle: 0, turn: 0 });
   const smoothP2InputRef = useRef<{ throttle: number; turn: number }>({ throttle: 0, turn: 0 });
+  const lastP1ControlModeRef = useRef<'arcade' | 'car'>('arcade');
+  const lastP2ControlModeRef = useRef<'arcade' | 'car'>('arcade');
   const povDragRef = useRef<{ pointerId: number | null; lastX: number; lastY: number }>({
     pointerId: null,
     lastX: 0,
@@ -1293,6 +1353,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       },
     });
     phoneHostRef.current = host;
+    host.updateLobbyMeta(currentMode, teamNames, matchRef.current.phase, {
+      cameraMode: cameraModeRef.current,
+      flippedOverhead: flippedOverheadRef.current,
+    });
 
     const url = buildRoomJoinUrl(host.roomCode, currentMode);
     void QRCode.toDataURL(url, {
@@ -1468,6 +1532,43 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     }
   }, [phoneModalOpen, ensureWirelessHost, teamNames, hud.mode]);
 
+  // Publish active Practice room to Spectator Hub directory (localStorage + BroadcastChannel every 1.5s)
+  useEffect(() => {
+    if (!nearViewport || hud.phase === 'MODE_SELECT') return;
+    const host = ensureWirelessHost();
+    const roomCode = host.roomCode;
+    const channel =
+      typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(LIVE_ROOMS_CHANNEL) : null;
+
+    const publish = () => {
+      const s = matchRef.current;
+      if (s.phase === 'MODE_SELECT') return;
+      const defaults = defaultTeamNamesForMode(s.mode);
+      upsertPracticeLiveRoom(
+        {
+          roomCode,
+          category: 'practice',
+          mode: s.mode,
+          homeName: teamNamesRef.current.home.trim() || defaults.home,
+          awayName: teamNamesRef.current.away.trim() || defaults.away,
+          scoreHome: s.scoreHome,
+          scoreAway: s.scoreAway,
+          phase: s.phase,
+          updatedAt: Date.now(),
+        },
+        channel,
+      );
+    };
+
+    publish();
+    const id = window.setInterval(publish, 1500);
+    return () => {
+      window.clearInterval(id);
+      removePracticeLiveRoom(roomCode, channel);
+      channel?.close();
+    };
+  }, [nearViewport, hud.phase, ensureWirelessHost]);
+
   const handleOpenPhoneHub = useCallback(() => {
     setActiveColorWheel(null);
     setBoardMinimized(false);
@@ -1571,6 +1672,27 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         p1Turn *= steerSign;
       }
 
+      const p1KbActive =
+        keys.has('KeyW') ||
+        keys.has('KeyS') ||
+        keys.has('KeyA') ||
+        keys.has('KeyD') ||
+        (!isTwoPlayer &&
+          (keys.has('ArrowUp') ||
+            keys.has('ArrowDown') ||
+            keys.has('ArrowLeft') ||
+            keys.has('ArrowRight')));
+      if (remoteSlotsRef.current.p1.active) {
+        lastP1ControlModeRef.current = remoteSlotsRef.current.p1.controlMode;
+      } else if (joystickRef.current.active) {
+        lastP1ControlModeRef.current = 'arcade';
+      } else if (erovoutikaActive || erovoutikaBoostOnly) {
+        lastP1ControlModeRef.current = 'car';
+      } else if (p1KbActive) {
+        lastP1ControlModeRef.current = resolvedKbMode;
+      }
+      const resolvedP1ControlMode = lastP1ControlModeRef.current;
+
       // Exponential low-pass filter on drive inputs so thumb/key transitions feel silky smooth
       const inputAlpha = 1 - Math.exp(-15 * dt);
       smoothInputRef.current.throttle += (p1Throttle - smoothInputRef.current.throttle) * inputAlpha;
@@ -1582,6 +1704,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       if (isTwoPlayer) {
         let p2Throttle = 0;
         let p2Turn = 0;
+        const p2KbActive =
+          keys.has('ArrowUp') ||
+          keys.has('ArrowDown') ||
+          keys.has('ArrowLeft') ||
+          keys.has('ArrowRight');
         if (keys.has('ArrowUp')) p2Throttle += 1;
         if (keys.has('ArrowDown')) p2Throttle -= 1;
         if (keys.has('ArrowLeft')) p2Turn += 1;
@@ -1595,6 +1722,14 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         if (remoteSlotsRef.current.p2.active) {
           p2Throttle = remoteSlotsRef.current.p2.throttle;
           p2Turn = remoteSlotsRef.current.p2.turn;
+        }
+
+        if (remoteSlotsRef.current.p2.active) {
+          lastP2ControlModeRef.current = remoteSlotsRef.current.p2.controlMode;
+        } else if (joystickP2Ref.current.active) {
+          lastP2ControlModeRef.current = 'arcade';
+        } else if (p2KbActive) {
+          lastP2ControlModeRef.current = resolvedKbMode;
         }
 
         smoothP2InputRef.current.throttle +=
@@ -1614,11 +1749,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             : remoteSlotsRef.current.p2.connected
               ? remoteSlotsRef.current.p2.speedLevel
               : speedLevelRef.current,
-          controlMode: (remoteSlotsRef.current.p2.active
-            ? remoteSlotsRef.current.p2.controlMode
-            : joystickP2Ref.current.active
-              ? 'arcade'
-              : resolvedKbMode) as 'arcade' | 'car',
+          controlMode: lastP2ControlModeRef.current,
         };
       }
 
@@ -1640,14 +1771,14 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         }
       });
 
-      // Also allow PC / Laptop keyboard players (WASD / Arrows) to drive & position their cars during READY warmup!
+      // Also allow PC / Laptop keyboard & touch joystick players to drive & position their cars during READY warmup!
       if (matchRef.current.phase === 'READY') {
         if (!remoteInputs.p1 && (Math.abs(smoothInputRef.current.throttle) > 0 || Math.abs(smoothInputRef.current.turn) > 0)) {
           remoteInputs.p1 = {
             throttle: smoothInputRef.current.throttle,
             turn: smoothInputRef.current.turn,
             speedLevel: p1Boost ? 9 : speedLevelRef.current,
-            controlMode: resolvedKbMode,
+            controlMode: resolvedP1ControlMode,
           };
         }
         if (
@@ -1682,13 +1813,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             : p1Boost
               ? BOOST_SPEED_LEVEL
               : speedLevelRef.current,
-          controlMode: remoteSlotsRef.current.p1.active
-            ? remoteSlotsRef.current.p1.controlMode
-            : joystickRef.current.active
-              ? 'arcade'
-              : erovoutikaActive || erovoutikaBoostOnly
-                ? 'car'
-                : resolvedKbMode,
+          controlMode: resolvedP1ControlMode,
         },
         p2Input,
         dt,
@@ -2310,9 +2435,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           )}
 
           {/* Chase POV Rotation Hint */}
-          {/* Floating Broadcast Scoreboard & Center Match Clock — sleek & compact on mobile/cockpit so it never overlaps stadium corners */}
+          {/* Floating Broadcast Scoreboard & Center Match Clock — mirrors Left/Right when Overhead POV is Flipped 180° */}
           <div
             className={`pointer-events-none absolute z-20 flex items-center justify-between gap-2 ${
+              flippedOverhead && cameraMode === 'overhead' ? 'flex-row-reverse' : 'flex-row'
+            } ${
               isCompactHud ? 'inset-x-2 top-1.5' : 'inset-x-4 top-3 sm:inset-x-6 sm:top-4'
             }`}
           >

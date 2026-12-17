@@ -277,7 +277,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                   <button
                     type="button"
                     onClick={() => setPublicChoice('queue')}
-                    className="group relative flex min-h-[212px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-[#F05A1A]/35 bg-[#0c1629]/95 p-6 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F05A1A]/75 hover:bg-[#101e36] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
+                    className="group relative flex min-h-[212px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-[#F05A1A]/35 bg-[#0c1629]/95 p-6 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F05A1A]/80 hover:bg-[#101e36] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
                   >
                     <span
                       className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F05A1A]"
@@ -288,10 +288,10 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                         <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#F05A1A]/30 bg-[#F05A1A]/12 text-[#F05A1A]">
                           <Zap className="h-5 w-5" aria-hidden="true" />
                         </span>
-                        <span className="text-[13px] font-medium text-[#9eb0c9]">Online 1v1</span>
+                        <span className="text-[13px] font-medium text-[#f6a57f]">Online 1v1</span>
                       </div>
                       <h2 className="mt-4 font-display text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]">
-                        Queue
+                        PVP Online
                       </h2>
                       <p className="mt-1.5 text-[14px] leading-[1.55] text-[#a4b6cf]">
                         Match against the next online player in a live 1v1 with PC keyboard or phone
@@ -300,7 +300,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                     </div>
                     <div className="mt-5">
                       <span className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-[background-color,transform] duration-150 ease-out group-hover:bg-[#F05A1A] group-active:scale-[0.985]">
-                        <span>Find 1v1 match</span>
+                        <span>Find PVP match</span>
                         <ArrowRight
                           className="h-4 w-4 transition-transform duration-150 ease-out group-hover:translate-x-[3px]"
                           aria-hidden="true"
@@ -312,14 +312,18 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                   <button
                     type="button"
                     onClick={() => setPublicChoice('tournament')}
-                    className="group flex min-h-[212px] cursor-pointer flex-col justify-between rounded-xl border border-white/[0.11] bg-[#0c1526]/95 p-6 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-white/[0.24] hover:bg-[#111e35] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
+                    className="group relative flex min-h-[212px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-[#F59E0B]/30 bg-[#0c1526]/95 p-6 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F59E0B]/75 hover:bg-[#111e35] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
                   >
+                    <span
+                      className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
+                      aria-hidden="true"
+                    />
                     <div>
                       <div className="flex items-center justify-between gap-3">
-                        <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.04] text-[#dce7f7] transition-colors duration-150 group-hover:border-white/[0.18] group-hover:bg-white/[0.08] group-hover:text-white">
+                        <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/12 text-[#F59E0B] transition-colors duration-150 group-hover:border-[#F59E0B]/55 group-hover:bg-[#F59E0B]/18">
                           <Trophy className="h-5 w-5" aria-hidden="true" />
                         </span>
-                        <span className="text-[13px] font-medium text-[#7e93b0]">Team bracket</span>
+                        <span className="text-[13px] font-medium text-[#fcd34d]/90">Team bracket</span>
                       </div>
                       <h2 className="mt-4 font-display text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]">
                         Tournament
@@ -330,10 +334,10 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                       </p>
                     </div>
                     <div className="mt-5">
-                      <span className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-white/[0.14] bg-white/[0.04] px-4 text-[14px] font-medium text-[#edf3fc] transition-[background-color,border-color,transform] duration-150 ease-out group-hover:border-white/[0.28] group-hover:bg-white/[0.09] group-active:scale-[0.985]">
+                      <span className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/12 px-4 text-[14px] font-semibold text-[#fef3c7] transition-[background-color,border-color,transform] duration-150 ease-out group-hover:border-[#F59E0B]/75 group-hover:bg-[#F59E0B]/22 group-active:scale-[0.985]">
                         <span>Enter tournament</span>
                         <ArrowRight
-                          className="h-4 w-4 text-[#9eb0c9] transition-transform duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-white"
+                          className="h-4 w-4 text-[#F59E0B] transition-transform duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-[#fde68a]"
                           aria-hidden="true"
                         />
                       </span>
@@ -346,9 +350,13 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                   <button
                     type="button"
                     onClick={() => setPublicChoice('spectator')}
-                    className="group flex min-h-[88px] cursor-pointer items-center gap-4 rounded-xl border border-white/[0.09] bg-[#0a1222]/95 px-5 py-4 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-white/[0.22] hover:bg-[#101c32] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
+                    className="group relative flex min-h-[88px] cursor-pointer items-center gap-4 overflow-hidden rounded-xl border border-[#0EA5E9]/25 bg-[#0a1222]/95 px-5 py-4 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#0EA5E9]/70 hover:bg-[#101c32] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
                   >
-                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/[0.09] bg-white/[0.04] text-[#b8c8df] transition-colors duration-150 group-hover:border-white/[0.18] group-hover:bg-white/[0.08] group-hover:text-white">
+                    <span
+                      className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#0EA5E9]/85"
+                      aria-hidden="true"
+                    />
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#0EA5E9]/30 bg-[#0EA5E9]/12 text-[#38bdf8] transition-colors duration-150 group-hover:border-[#0EA5E9]/55 group-hover:bg-[#0EA5E9]/18">
                       <Eye className="h-5 w-5" aria-hidden="true" />
                     </span>
                     <div className="min-w-0 flex-1">
@@ -356,11 +364,11 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                         Spectator
                       </h2>
                       <p className="mt-0.5 text-[13.5px] leading-[1.45] text-[#94a8c4]">
-                        Watch live 3D matches in Overhead or Chase POV for P1–P6.
+                        Browse Tournament brackets, PVP Online, and Practice rooms in 3D.
                       </p>
                     </div>
                     <ArrowRight
-                      className="h-4 w-4 shrink-0 text-[#6d82a1] transition-[transform,color] duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-[#F05A1A]"
+                      className="h-4 w-4 shrink-0 text-[#38bdf8]/75 transition-[transform,color] duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-[#38bdf8]"
                       aria-hidden="true"
                     />
                   </button>
@@ -368,9 +376,13 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                   <button
                     type="button"
                     onClick={() => setPublicChoice('quick')}
-                    className="group flex min-h-[88px] cursor-pointer items-center gap-4 rounded-xl border border-white/[0.09] bg-[#0a1222]/95 px-5 py-4 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-white/[0.22] hover:bg-[#101c32] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
+                    className="group relative flex min-h-[88px] cursor-pointer items-center gap-4 overflow-hidden rounded-xl border border-[#10B981]/25 bg-[#0a1222]/95 px-5 py-4 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#10B981]/70 hover:bg-[#101c32] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
                   >
-                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/[0.09] bg-white/[0.04] text-[#b8c8df] transition-colors duration-150 group-hover:border-white/[0.18] group-hover:bg-white/[0.08] group-hover:text-white">
+                    <span
+                      className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#10B981]/85"
+                      aria-hidden="true"
+                    />
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#10B981]/30 bg-[#10B981]/12 text-[#34d399] transition-colors duration-150 group-hover:border-[#10B981]/55 group-hover:bg-[#10B981]/18">
                       <Swords className="h-5 w-5" aria-hidden="true" />
                     </span>
                     <div className="min-w-0 flex-1">
@@ -382,7 +394,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                       </p>
                     </div>
                     <ArrowRight
-                      className="h-4 w-4 shrink-0 text-[#6d82a1] transition-[transform,color] duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-[#F05A1A]"
+                      className="h-4 w-4 shrink-0 text-[#34d399]/75 transition-[transform,color] duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-[#34d399]"
                       aria-hidden="true"
                     />
                   </button>
@@ -390,50 +402,54 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               </div>
             ) : (
               <div className="flex flex-col gap-3">
-                {/* Mobile Spectator */}
+                {/* Mobile Spectator (Broadcast Sky) */}
                 <button
                   type="button"
                   onClick={() => setPublicChoice('spectator')}
-                  className="group flex w-full cursor-pointer flex-col gap-3 rounded-xl border border-white/[0.11] bg-[#0c1526]/95 p-5 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-white/[0.24] hover:bg-[#111e35] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
+                  className="group relative flex w-full cursor-pointer flex-col gap-3 overflow-hidden rounded-xl border border-[#0EA5E9]/30 bg-[#0c1526]/95 p-5 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#0EA5E9]/75 hover:bg-[#111e35] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
                 >
+                  <span
+                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#0EA5E9]"
+                    aria-hidden="true"
+                  />
                   <div className="flex items-center justify-between gap-3">
-                    <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.04] text-[#dce7f7]">
+                    <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#0EA5E9]/30 bg-[#0EA5E9]/12 text-[#38bdf8]">
                       <Eye className="h-5 w-5" aria-hidden="true" />
                     </span>
-                    <span className="text-[13px] font-medium text-[#7e93b0]">Live 3D view</span>
+                    <span className="text-[13px] font-medium text-[#7dd3fc]">Live 3D view</span>
                   </div>
                   <div>
                     <h2 className="font-display text-[20px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]">
                       Spectator
                     </h2>
                     <p className="mt-1 text-[14px] leading-[1.5] text-[#a4b6cf]">
-                      Watch live 3D matches in Overhead or Chase POV and follow P1–P6.
+                      Browse live Tournament brackets, PVP Online, and Practice rooms in 3D.
                     </p>
                   </div>
-                  <span className="inline-flex min-h-[44px] w-full items-center justify-between rounded-lg border border-white/[0.14] bg-white/[0.04] px-4 text-[14px] font-medium text-[#edf3fc] transition-colors duration-150 group-hover:border-white/[0.26] group-hover:bg-white/[0.08]">
-                    <span>Watch live 3D</span>
+                  <span className="inline-flex min-h-[44px] w-full items-center justify-between rounded-lg border border-[#0EA5E9]/40 bg-[#0EA5E9]/12 px-4 text-[14px] font-semibold text-[#e0f2fe] transition-colors duration-150 group-hover:border-[#0EA5E9]/75 group-hover:bg-[#0EA5E9]/22">
+                    <span>Browse live matches</span>
                     <ArrowRight
-                      className="h-4 w-4 text-[#9eb0c9] transition-transform duration-150 group-hover:translate-x-[3px] group-hover:text-white"
+                      className="h-4 w-4 text-[#38bdf8] transition-transform duration-150 group-hover:translate-x-[3px] group-hover:text-[#bae6fd]"
                       aria-hidden="true"
                     />
                   </span>
                 </button>
 
-                {/* Mobile Practice (Primary mobile play mode) */}
+                {/* Mobile Practice (Arena Emerald) */}
                 <button
                   type="button"
                   onClick={() => setPublicChoice('quick')}
-                  className="group relative flex w-full cursor-pointer flex-col gap-3 overflow-hidden rounded-xl border border-[#F05A1A]/35 bg-[#0c1629]/95 p-5 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F05A1A]/75 hover:bg-[#101e36] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
+                  className="group relative flex w-full cursor-pointer flex-col gap-3 overflow-hidden rounded-xl border border-[#10B981]/35 bg-[#0c1629]/95 p-5 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#10B981]/80 hover:bg-[#101e36] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
                 >
                   <span
-                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F05A1A]"
+                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#10B981]"
                     aria-hidden="true"
                   />
                   <div className="flex items-center justify-between gap-3">
-                    <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#F05A1A]/30 bg-[#F05A1A]/12 text-[#F05A1A]">
+                    <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#10B981]/30 bg-[#10B981]/12 text-[#34d399]">
                       <Swords className="h-5 w-5" aria-hidden="true" />
                     </span>
-                    <span className="text-[13px] font-medium text-[#9eb0c9]">Touch controls</span>
+                    <span className="text-[13px] font-medium text-[#6ee7b7]">Touch controls</span>
                   </div>
                   <div>
                     <h2 className="font-display text-[20px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]">
@@ -443,7 +459,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                       Play 1vCPU, 1v1, 2v2, or 3v3 vs AI with Touch Joystick and Erovoutika Pad.
                     </p>
                   </div>
-                  <span className="inline-flex min-h-[44px] w-full items-center justify-between rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-colors duration-150 group-hover:bg-[#F05A1A]">
+                  <span className="inline-flex min-h-[44px] w-full items-center justify-between rounded-lg bg-[#059669] px-4 text-[14px] font-semibold text-white transition-colors duration-150 group-hover:bg-[#10B981]">
                     <span>Start practice</span>
                     <ArrowRight
                       className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-[3px]"
@@ -471,7 +487,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                 </button>
 
                 <p className="pt-0.5 text-center text-[13px] text-[#7e93b0]">
-                  Queue and Tournament require a desktop browser.
+                  PVP Online and Tournament require a desktop browser.
                 </p>
               </div>
             )}

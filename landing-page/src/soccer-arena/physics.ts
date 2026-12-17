@@ -982,33 +982,121 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
   };
 }
 
+const MAX_ROBOT_PUSH_SPEED = MAX_LINEAR_SPEED * 1.42;
+
+function clampRobotSpeed(r: RobotState): void {
+  if (!Number.isFinite(r.vx) || !Number.isFinite(r.vz)) {
+    r.vx = 0;
+    r.vz = 0;
+    return;
+  }
+  const spd = Math.hypot(r.vx, r.vz);
+  if (spd > MAX_ROBOT_PUSH_SPEED) {
+    const s = MAX_ROBOT_PUSH_SPEED / spd;
+    r.vx *= s;
+    r.vz *= s;
+  }
+}
+
+function clampBallSpeed(ball: BallState): void {
+  if (!Number.isFinite(ball.x) || !Number.isFinite(ball.z)) {
+    ball.x = 0;
+    ball.z = 0;
+  }
+  if (!Number.isFinite(ball.vx) || !Number.isFinite(ball.vz)) {
+    ball.vx = 0;
+    ball.vz = 0;
+    return;
+  }
+  const spd = Math.hypot(ball.vx, ball.vz);
+  if (spd > BALL_MAX_SPEED) {
+    const s = BALL_MAX_SPEED / spd;
+    ball.vx *= s;
+    ball.vz *= s;
+  }
+}
+
 function resolveRobotVsRobot(a: RobotState, b: RobotState): void {
   const dx = b.x - a.x;
   const dz = b.z - a.z;
   const dist = Math.hypot(dx, dz);
   const minDist = ARENA_DIM.robotRadius * 2 + 0.02;
 
-  if (dist > 0.0001 && dist < minDist) {
-    const nx = dx / dist;
-    const nz = dz / dist;
-    const overlap = (minDist - dist) * 0.5;
+  if (dist < minDist) {
+    const nx = dist > 0.0001 ? dx / dist : 1;
+    const nz = dist > 0.0001 ? dz / dist : 0;
+    const totalOverlap = minDist - dist;
 
-    a.x -= nx * overlap;
-    a.z -= nz * overlap;
-    b.x += nx * overlap;
-    b.z += nz * overlap;
+    // Estimate each robot's active motor drive along the collision normal
+    const aFwdX = Math.cos(a.heading);
+    const aFwdZ = -Math.sin(a.heading);
+    const aMotorLin = (((a.pwmLeft + a.pwmRight) * 0.5) / 255) * MAX_LINEAR_SPEED;
+    const aMotorN = Math.max(0, aFwdX * aMotorLin * nx + aFwdZ * aMotorLin * nz);
+    const aVelN = Math.max(0, a.vx * nx + a.vz * nz);
+    const aBoosting = Math.max(Math.abs(a.pwmLeft), Math.abs(a.pwmRight)) > 255;
 
+    const bFwdX = Math.cos(b.heading);
+    const bFwdZ = -Math.sin(b.heading);
+    const bMotorLin = (((b.pwmLeft + b.pwmRight) * 0.5) / 255) * MAX_LINEAR_SPEED;
+    const bMotorN = Math.max(0, -(bFwdX * bMotorLin * nx + bFwdZ * bMotorLin * nz));
+    const bVelN = Math.max(0, -(b.vx * nx + b.vz * nz));
+    const bBoosting = Math.max(Math.abs(b.pwmLeft), Math.abs(b.pwmRight)) > 255;
+
+    // Momentum- & thrust-weighted separation: a driving robot smoothly pushes a slower/parked robot,
+    // and a boosting robot clearly overpowers a non-boosting robot without jitter or teleporting.
+    const aPower = 0.35 + aMotorN * (aBoosting ? 1.55 : 1.0) + aVelN * 0.45;
+    const bPower = 0.35 + bMotorN * (bBoosting ? 1.55 : 1.0) + bVelN * 0.45;
+    const bShare = clamp(aPower / (aPower + bPower), 0.16, 0.86);
+    const aShare = 1 - bShare;
+
+    a.x -= nx * totalOverlap * aShare;
+    a.z -= nz * totalOverlap * aShare;
+    b.x += nx * totalOverlap * bShare;
+    b.z += nz * totalOverlap * bShare;
+
+    // Low-restitution weighted impulse prevents bounce jitter while transferring momentum cleanly
     const rvx = b.vx - a.vx;
     const rvz = b.vz - a.vz;
     const vn = rvx * nx + rvz * nz;
     if (vn < 0) {
-      const impulse = -vn * 0.6;
-      a.vx -= nx * impulse;
-      a.vz -= nz * impulse;
-      b.vx += nx * impulse;
-      b.vz += nz * impulse;
+      const j = clamp(-(1 + 0.08) * vn, 0, 3.6);
+      a.vx -= nx * j * aShare;
+      a.vz -= nz * j * aShare;
+      b.vx += nx * j * bShare;
+      b.vz += nz * j * bShare;
     }
 
+    // Sustained push transfer: counteracts opposing robot's linear damping when actively shoved
+    const aEffPush = aMotorN * (aBoosting ? 1.25 : 1.0);
+    const bEffPush = bMotorN * (bBoosting ? 1.25 : 1.0);
+    if (aEffPush > bEffPush + 0.12) {
+      const shoveTarget = clamp(
+        (aEffPush - bEffPush) * (aBoosting ? 0.92 : 0.74),
+        0,
+        aBoosting ? 3.1 : 2.2,
+      );
+      const bCurN = b.vx * nx + b.vz * nz;
+      if (bCurN < shoveTarget) {
+        const dv = (shoveTarget - bCurN) * 0.48;
+        b.vx += nx * dv;
+        b.vz += nz * dv;
+      }
+    } else if (bEffPush > aEffPush + 0.12) {
+      const shoveTarget = clamp(
+        (bEffPush - aEffPush) * (bBoosting ? 0.92 : 0.74),
+        0,
+        bBoosting ? 3.1 : 2.2,
+      );
+      const aCurNegN = -(a.vx * nx + a.vz * nz);
+      if (aCurNegN < shoveTarget) {
+        const dv = (shoveTarget - aCurNegN) * 0.48;
+        a.vx -= nx * dv;
+        a.vz -= nz * dv;
+      }
+    }
+
+    clampRobotSpeed(a);
+    clampRobotSpeed(b);
     clampCircleToOvalArena(a, ARENA_DIM.robotRadius, 0.05, false);
     clampCircleToOvalArena(b, ARENA_DIM.robotRadius, 0.05, false);
   }
@@ -1032,7 +1120,7 @@ function resolveCircleBallCollision(
   if (dist < minDist) {
     const nx = dist > 0.0001 ? dx / dist : 1;
     const nz = dist > 0.0001 ? dz / dist : 0;
-    const overlap = minDist - dist;
+    const overlap = Math.min(minDist - dist, 0.12);
 
     if (pushRobotBack) {
       ball.x += nx * overlap * 0.55;
@@ -1048,9 +1136,10 @@ function resolveCircleBallCollision(
     const vn = rvx * nx + rvz * nz;
 
     if (vn < 0) {
-      const j = clamp(-(1 + restitution) * vn, 0, 2.2);
+      const j = clamp(-(1 + restitution) * vn, 0, 2.0);
       ball.vx += nx * j;
       ball.vz += nz * j;
+      clampBallSpeed(ball);
     }
     return { hit: true, nx, nz };
   }
@@ -1134,6 +1223,7 @@ function resolveRobotVsBall(
 
     ball.vx = fx * newFwd + rx * newLat;
     ball.vz = fz * newFwd + rz * newLat;
+    clampBallSpeed(ball);
   }
 }
 
@@ -1151,25 +1241,34 @@ function resolveWallPinch(
       const b = contacts[j];
       if (a.source === b.source) continue;
 
-      const isWallPinch = a.team === 'wall' || b.team === 'wall';
-      if (!isWallPinch) continue;
-
       const dot = a.nx * b.nx + a.nz * b.nz;
-      if (dot < -0.5) {
+      if (dot < -0.52) {
         const px1 = -a.nz;
         const pz1 = a.nx;
         const px2 = a.nz;
         const pz2 = -a.nx;
 
-        const toCenterX = -ball.x;
-        const toCenterZ = -ball.z;
-        const useFirst = px1 * toCenterX + pz1 * toCenterZ >= px2 * toCenterX + pz2 * toCenterZ;
+        const isWallPinch = a.team === 'wall' || b.team === 'wall';
+        // Prefer tangent direction toward arena center (or matching current tangential momentum)
+        const refX = -ball.x + ball.vx * 0.35;
+        const refZ = -ball.z + ball.vz * 0.35;
+        const useFirst = px1 * refX + pz1 * refZ >= px2 * refX + pz2 * refZ;
         const ex = useFirst ? px1 : px2;
         const ez = useFirst ? pz1 : pz2;
 
-        // Smooth tangent slide instead of jarring teleport snap
-        ball.vx += ex * 3.2 * dt;
-        ball.vz += ez * 3.2 * dt;
+        if (isWallPinch) {
+          // Smooth tangent slide along wall instead of jarring teleport snap
+          ball.vx += ex * 3.0 * dt;
+          ball.vz += ez * 3.0 * dt;
+        } else {
+          // Multi-robot squeeze: smoothly eject perpendicular to the pinch so ball never tunnels into a chassis
+          ball.vx += ex * 2.6 * dt;
+          ball.vz += ez * 2.6 * dt;
+          ball.x += ex * 0.006;
+          ball.z += ez * 0.006;
+        }
+        clampCircleToOvalArena(ball, ball.radius, 0, true);
+        clampBallSpeed(ball);
         return;
       }
     }
@@ -1229,10 +1328,13 @@ function popBallToCenterLine(state: MatchState): void {
 }
 
 /**
- * On goal: respawn the ball right at the exact center (0, 0) whenever clear;
- * if a robot is occupying the center, place it just to the side of that robot along x = 0.
+ * On goal:
+ * - In 1v1 modes (`1v1-cpu`, `2p-1v1`) when `randomize1v1` is true, randomly spawn the ball along
+ *   the center line (x = 0, z in [-pitchHalfZ * 0.68, +pitchHalfZ * 0.68]) clear of robots.
+ * - In 2v2 / 3v3 (or initial kickoff), respawn at exact center (0, 0) whenever clear;
+ *   if a robot is occupying the center, place it just to the side of that robot along x = 0.
  */
-function respawnBallAfterGoal(state: MatchState): void {
+function respawnBallAfterGoal(state: MatchState, randomize1v1 = false): void {
   const { ball, robots } = state;
   const safeClearance = ARENA_DIM.robotRadius + ball.radius + 0.14;
   const maxZ = ARENA_DIM.pitchHalfZ - 0.32;
@@ -1247,10 +1349,27 @@ function respawnBallAfterGoal(state: MatchState): void {
     return minD;
   };
 
-  // 1. Prefer exact center (0, 0) if clear
   let chosenZ = 0;
-  if (minRobotDistAt(0) < safeClearance) {
-    // 2. Robot is in the middle — try closest side offsets along the center line (x = 0)
+  const is1v1Mode = state.mode === '1v1-cpu' || state.mode === '2p-1v1';
+  if (randomize1v1 && is1v1Mode) {
+    const halfSpan = ARENA_DIM.pitchHalfZ * 0.68;
+    let bestZ = 0;
+    let bestDist = -1;
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const candidateZ = (Math.random() * 2 - 1) * halfSpan;
+      const d = minRobotDistAt(candidateZ);
+      if (d >= safeClearance) {
+        bestZ = candidateZ;
+        break;
+      }
+      if (d > bestDist) {
+        bestDist = d;
+        bestZ = candidateZ;
+      }
+    }
+    chosenZ = clamp(bestZ, -maxZ, maxZ);
+  } else if (minRobotDistAt(0) < safeClearance) {
+    // Robot is in the middle — try closest side offsets along the center line (x = 0)
     const offsets = [0.55, -0.55, 0.85, -0.85, 1.15, -1.15, 1.45, -1.45];
     let foundClear = false;
     let bestZ = 0;
@@ -1686,6 +1805,7 @@ export function stepMatchPhysics(
         const blend = 1 - Math.exp(-16 * subDt);
         state.ball.vx += (sumVx / count - state.ball.vx) * blend;
         state.ball.vz += (sumVz / count - state.ball.vz) * blend;
+        clampBallSpeed(state.ball);
       }
     }
 
@@ -1699,7 +1819,7 @@ export function stepMatchPhysics(
   if (inGoalRipple) {
     state.goalRespawnTimer = Math.max(0, state.goalRespawnTimer - dt);
     if (state.goalRespawnTimer === 0) {
-      respawnBallAfterGoal(state);
+      respawnBallAfterGoal(state, true);
     }
     const p1Pwm = pwms[0] ?? { pwmLeft: 0, pwmRight: 0 };
     state.telemetry.pwmLeft = p1Pwm.pwmLeft;

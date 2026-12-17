@@ -96,6 +96,64 @@ interface KeyboardBindings {
 
 const QUEUE_PREFS_KEY = 'eira_queue_player_prefs_v1';
 const QUEUE_TARGET_SCORE = 7;
+const LIVE_ROOMS_STORAGE_KEY = 'erovoutika_live_rooms_v1';
+const LIVE_ROOMS_CHANNEL = 'erovoutika-live-rooms-v1';
+const LIVE_ROOM_STALE_MS = 12_000;
+
+interface LiveRoomDirectoryEntry {
+  roomCode: string;
+  category: 'pvp' | 'practice';
+  mode: '1v1-cpu' | '2p-1v1' | '2v2-cpu' | '3v3-cpu';
+  homeName: string;
+  awayName: string;
+  scoreHome: number;
+  scoreAway: number;
+  phase: MatchPhase;
+  updatedAt: number;
+}
+
+function upsertLiveRoomEntry(entry: LiveRoomDirectoryEntry, channel: BroadcastChannel | null): void {
+  try {
+    const raw = window.localStorage.getItem(LIVE_ROOMS_STORAGE_KEY);
+    const record: Record<string, LiveRoomDirectoryEntry> = raw ? JSON.parse(raw) : {};
+    const now = entry.updatedAt;
+    for (const [code, item] of Object.entries(record)) {
+      if (!item || typeof item.updatedAt !== 'number' || now - item.updatedAt > LIVE_ROOM_STALE_MS) {
+        delete record[code];
+      }
+    }
+    record[entry.roomCode] = entry;
+    window.localStorage.setItem(LIVE_ROOMS_STORAGE_KEY, JSON.stringify(record));
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+  try {
+    channel?.postMessage({ type: 'upsert', room: entry });
+  } catch {
+    // ignore channel errors
+  }
+}
+
+function removeLiveRoomEntry(roomCode: string, channel: BroadcastChannel | null): void {
+  if (!roomCode) return;
+  try {
+    const raw = window.localStorage.getItem(LIVE_ROOMS_STORAGE_KEY);
+    if (raw) {
+      const record: Record<string, LiveRoomDirectoryEntry> = JSON.parse(raw);
+      if (roomCode in record) {
+        delete record[roomCode];
+        window.localStorage.setItem(LIVE_ROOMS_STORAGE_KEY, JSON.stringify(record));
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    channel?.postMessage({ type: 'remove', roomCode });
+  } catch {
+    // ignore channel errors
+  }
+}
 
 const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
   low: 5,
@@ -471,9 +529,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         return;
       }
       const side = matchInfoRef.current?.side ?? 'home';
-      const base: KeyboardBindings = customKeybindsRef.current
-        ? { ...customKeybindsRef.current }
-        : { ...(side === 'away' ? RIGHT_SIDE_DEFAULT_BINDS : LEFT_SIDE_DEFAULT_BINDS) };
+      const base: KeyboardBindings = { ...getActiveBindings(side) };
       base[capturingAction] = e.code;
       setCustomKeybinds(base);
       customKeybindsRef.current = base;
@@ -481,7 +537,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     };
     window.addEventListener('keydown', onCapture, true);
     return () => window.removeEventListener('keydown', onCapture, true);
-  }, [capturingAction]);
+  }, [capturingAction, getActiveBindings]);
 
   // Helper: spin up a Pre-Queue Phone Standby Host (used both in Setup AND for seamless zero-rescan Queue Again!)
   const createStandbyPreQueueHost = useCallback(() => {
@@ -533,7 +589,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     setPreQueueRoomCode(host.roomCode);
     host.updateLobbyMeta('2p-1v1', { home: cleanName, away: 'QUEUE' }, 'READY', {
       waitingForOpponent: true,
-      roomLabel: '1v1 Queue Standby',
+      roomLabel: '1v1 PVP Online Standby',
       allowPlayerPause: false,
       tournamentStarted: false,
       isQueueMatch: true,
@@ -678,7 +734,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     (phase: MatchPhase, guestQueueSignal?: 'queue_again' | 'queue_menu' | null) => {
       hostRef.current?.updateLobbyMeta('2p-1v1', hostTeamNamesRef.current, phase, {
         waitingForOpponent: false,
-        roomLabel: '1v1 Queue Match',
+        roomLabel: '1v1 PVP Online Match',
         allowPlayerPause: false,
         tournamentStarted: true,
         isQueueMatch: true,
@@ -1655,6 +1711,41 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     }
   }, [cameraMode, flippedOverhead, matchInfo]);
 
+  // Publish active PVP Online room to Spectator Hub directory (localStorage + BroadcastChannel every 1.5s)
+  useEffect(() => {
+    if (stage !== 'arena' || !matchInfo || matchInfo.role !== 'host') return;
+    const roomCode = matchInfo.roomCode;
+    const channel =
+      typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(LIVE_ROOMS_CHANNEL) : null;
+
+    const publish = () => {
+      const m = hostMatchRef.current;
+      if (!m) return;
+      upsertLiveRoomEntry(
+        {
+          roomCode,
+          category: 'pvp',
+          mode: '2p-1v1',
+          homeName: hostTeamNamesRef.current.home || matchInfo.homeName,
+          awayName: hostTeamNamesRef.current.away || matchInfo.awayName,
+          scoreHome: m.scoreHome,
+          scoreAway: m.scoreAway,
+          phase: m.phase,
+          updatedAt: Date.now(),
+        },
+        channel,
+      );
+    };
+
+    publish();
+    const id = window.setInterval(publish, 1500);
+    return () => {
+      window.clearInterval(id);
+      removeLiveRoomEntry(roomCode, channel);
+      channel?.close();
+    };
+  }, [stage, matchInfo]);
+
   // Fullscreen listener
   useEffect(() => {
     const onFs = () => {
@@ -1794,7 +1885,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
   // Reusable Keyboard-Exclusive Keybinding Editor
   const renderKeybindEditor = (sidePreview: 'home' | 'away') => {
-    const curBinds = customKeybinds ?? (sidePreview === 'away' ? RIGHT_SIDE_DEFAULT_BINDS : LEFT_SIDE_DEFAULT_BINDS);
+    const curBinds = getActiveBindings(sidePreview);
     return (
       <div className="flex flex-col gap-2 rounded-2xl border border-sky-400/35 bg-slate-950/90 p-3">
         <div className="flex items-center justify-between gap-2">
@@ -1872,9 +1963,9 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             Back
           </button>
           <div className="flex items-center gap-2">
-            <Zap className="h-4 w-4 text-violet-400" />
+            <Zap className="h-4 w-4 text-[#F05A1A]" />
             <span className="font-display text-sm font-extrabold tracking-tight text-white">
-              EROVOUTIKA · ONLINE 1v1 QUEUE
+              EROVOUTIKA · PVP ONLINE 1v1
             </span>
           </div>
           <div className="w-16" />
@@ -1882,12 +1973,12 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
         <main className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-4 py-3">
           <div className="text-center">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-400/45 bg-violet-500/15 px-3 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-violet-300">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F05A1A]/45 bg-[#F05A1A]/15 px-3 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-orange-300">
               <Swords className="h-3 w-3" />
-              Online 1v1 Matchmaking · Race to {QUEUE_TARGET_SCORE}
+              PVP Online 1v1 · Race to {QUEUE_TARGET_SCORE}
             </span>
             <h1 className="mt-1.5 font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
-              Enter Match Queue
+              PVP Online 1v1
             </h1>
             <p className="mt-0.5 font-mono text-[11px] text-slate-400">
               Enter your name, choose <strong className="text-white">PC Keyboard</strong> or{' '}
@@ -1897,7 +1988,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
           <form
             onSubmit={handleSetupSubmit}
-            className={`grid w-full gap-4 rounded-3xl border border-violet-400/35 bg-slate-900/95 p-4 shadow-2xl sm:p-5 ${
+            className={`grid w-full gap-4 rounded-3xl border border-[#F05A1A]/35 bg-slate-900/95 p-4 shadow-2xl sm:p-5 ${
               inputMode === 'phone' ? 'max-w-3xl grid-cols-1 md:grid-cols-12' : 'max-w-lg grid-cols-1'
             }`}
           >
@@ -1918,7 +2009,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                   }}
                   placeholder="e.g. MARK, KENJI, NEO"
                   maxLength={12}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 font-mono text-sm font-extrabold uppercase tracking-wider text-white outline-none focus:border-violet-400"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 font-mono text-sm font-extrabold uppercase tracking-wider text-white outline-none focus:border-[#F05A1A]"
                 />
                 {nameError && (
                   <span className="font-mono text-[11px] font-bold text-rose-400">{nameError}</span>
@@ -2069,7 +2160,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 disabled={!canStartQueue}
                 className={`mt-1 inline-flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 font-display text-base font-extrabold tracking-wide shadow-lg transition-all ${
                   canStartQueue
-                    ? 'cursor-pointer bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white shadow-violet-500/30 hover:brightness-110 active:scale-[0.98]'
+                    ? 'cursor-pointer bg-[#F05A1A] text-white shadow-[#F05A1A]/30 hover:brightness-110 active:scale-[0.98]'
                     : 'cursor-not-allowed border border-amber-400/40 bg-slate-800 text-amber-200/80'
                 }`}
               >
@@ -2167,22 +2258,22 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           </button>
           <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/15 px-3 py-1 font-mono text-[10px] font-bold uppercase text-emerald-300">
             <Wifi className="h-3 w-3" />
-            {queueOnline ? 'Queue Online' : 'Connecting…'}
+            {queueOnline ? 'PVP Online' : 'Connecting…'}
           </span>
         </header>
 
         <main className="mx-auto my-auto flex w-full max-w-md flex-col items-center gap-5 px-4 text-center">
           <div className="relative flex h-32 w-32 items-center justify-center">
-            <div className="absolute inset-0 animate-ping rounded-full border-2 border-violet-400/35" />
-            <div className="absolute inset-3 animate-pulse rounded-full border-2 border-sky-400/50 bg-violet-500/10" />
-            <div className="relative flex h-20 w-20 items-center justify-center rounded-full border-2 border-violet-400 bg-slate-900 shadow-2xl shadow-violet-500/30">
-              <Loader2 className="h-9 w-9 animate-spin text-violet-300" />
+            <div className="absolute inset-0 animate-ping rounded-full border-2 border-[#F05A1A]/35" />
+            <div className="absolute inset-3 animate-pulse rounded-full border-2 border-sky-400/50 bg-[#F05A1A]/10" />
+            <div className="relative flex h-20 w-20 items-center justify-center rounded-full border-2 border-[#F05A1A] bg-slate-900 shadow-2xl shadow-[#F05A1A]/30">
+              <Loader2 className="h-9 w-9 animate-spin text-orange-300" />
             </div>
           </div>
 
           <div className="flex flex-col items-center gap-1.5">
-            <p className="font-mono text-xs font-bold uppercase tracking-[0.25em] text-violet-300">
-              Online 1v1 Matchmaking
+            <p className="font-mono text-xs font-bold uppercase tracking-[0.25em] text-orange-300">
+              PVP Online 1v1 Matchmaking
             </p>
             <h1 className="font-display text-3xl font-extrabold tracking-tight text-white">
               SEARCHING FOR OPPONENT…
@@ -2190,7 +2281,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             <p className="font-mono text-xs text-slate-400">{queueStatusText}</p>
           </div>
 
-          <div className="flex flex-col items-center gap-1 rounded-2xl border border-violet-400/45 bg-slate-900/95 px-8 py-4 shadow-2xl">
+          <div className="flex flex-col items-center gap-1 rounded-2xl border border-[#F05A1A]/45 bg-slate-900/95 px-8 py-4 shadow-2xl">
             <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">
               <Clock className="h-3.5 w-3.5 text-amber-300" />
               Queue Time
@@ -2233,7 +2324,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   // ============================================================================
   if (stage === 'vs_intro' && matchInfo) {
     return (
-      <div className="flex h-[100dvh] flex-col items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_center,_rgba(139,92,246,0.22),_#060d19_68%)] px-4 text-slate-100">
+      <div className="flex h-[100dvh] flex-col items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_center,_rgba(240,90,26,0.22),_#060d19_68%)] px-4 text-slate-100">
         <div className="flex w-full max-w-3xl flex-col items-center gap-6 text-center">
           <div className="inline-flex items-center gap-2 rounded-full border border-emerald-400/60 bg-emerald-500/20 px-4 py-1.5 font-mono text-xs font-extrabold uppercase tracking-[0.25em] text-emerald-300 shadow-lg shadow-emerald-500/20">
             <Swords className="h-4 w-4" />
@@ -2325,8 +2416,8 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             <ArrowLeft className="h-3.5 w-3.5" />
             Leave
           </button>
-          <span className="hidden rounded-full border border-violet-400/40 bg-violet-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-violet-300 sm:inline-flex">
-            1v1 Queue · FT {QUEUE_TARGET_SCORE}
+          <span className="hidden rounded-full border border-[#F05A1A]/40 bg-[#F05A1A]/15 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-orange-300 sm:inline-flex">
+            PVP Online · FT {QUEUE_TARGET_SCORE}
           </span>
         </div>
 
@@ -2540,7 +2631,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                       startQueue(playerName, false);
                     }
                   }}
-                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-violet-500 py-2.5 font-display text-xs font-extrabold text-white hover:bg-violet-400"
+                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#F05A1A] py-2.5 font-display text-xs font-extrabold text-white hover:brightness-110"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   Queue Again
@@ -2584,7 +2675,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 <button
                   type="button"
                   onClick={handleQueueAgain}
-                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-violet-500 to-fuchsia-500 py-3 font-display text-sm font-extrabold text-white shadow-lg hover:brightness-110"
+                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#F05A1A] py-3 font-display text-sm font-extrabold text-white shadow-lg hover:brightness-110"
                 >
                   <Zap className="h-4 w-4" />
                   Queue Again
@@ -2911,7 +3002,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 }}
                 placeholder="PLAYER NAME"
                 maxLength={12}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold uppercase text-white outline-none focus:border-violet-400"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold uppercase text-white outline-none focus:border-[#F05A1A]"
               />
             </div>
 

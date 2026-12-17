@@ -6,6 +6,8 @@ import {
   Copy,
   Crown,
   Eye,
+  EyeOff,
+  History,
   Maximize2,
   Minimize2,
   Pause,
@@ -90,6 +92,13 @@ import {
   type SeedRoomConfig,
   type TournamentStartStatus,
 } from './tournamentTypes';
+import {
+  archiveCurrentTournament,
+  computeTournamentLeaderboard,
+  DEFAULT_TOURNAMENT_VISIBILITY,
+  type ArchivedTournamentRecord,
+  type TournamentVisibilitySettings,
+} from './tournamentEngine';
 
 const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
 
@@ -381,6 +390,21 @@ export function TournamentHubPage() {
   const [tournamentCountdown, setTournamentCountdown] = useState<3 | 2 | 1 | 0 | null>(
     initialSaved.current.tournamentCountdown ?? null,
   );
+  const [archivedTournaments, setArchivedTournaments] = useState<ArchivedTournamentRecord[]>(
+    initialSaved.current.archivedTournaments ?? [],
+  );
+  const [visibility, setVisibility] = useState<TournamentVisibilitySettings>(
+    initialSaved.current.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
+  );
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [historyModalTab, setHistoryModalTab] = useState<'leaderboard' | 'history'>('leaderboard');
+  const [historyLeaderboardFilter, setHistoryLeaderboardFilter] = useState<GameMode | 'all'>('all');
+  const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(null);
+
+  const archivedTournamentsRef = useRef<ArchivedTournamentRecord[]>(archivedTournaments);
+  archivedTournamentsRef.current = archivedTournaments;
+  const visibilityRef = useRef<TournamentVisibilitySettings>(visibility);
+  visibilityRef.current = visibility;
   const tournamentStatusRef = useRef<TournamentStartStatus>(tournamentStatus);
   tournamentStatusRef.current = tournamentStatus;
   const tournamentCountdownRef = useRef<3 | 2 | 1 | 0 | null>(tournamentCountdown);
@@ -417,9 +441,42 @@ export function TournamentHubPage() {
       bracket: bracketRef.current,
       targetScore: targetScoreRef.current,
       roomCodesByMatchId,
+      archivedTournaments: archivedTournamentsRef.current,
+      visibility: visibilityRef.current,
       updatedAt: Date.now(),
     };
   }, [tournamentId]);
+
+  const toggleGlobalVisibility = useCallback(
+    (key: keyof TournamentVisibilitySettings) => {
+      const next: TournamentVisibilitySettings = {
+        ...visibilityRef.current,
+        [key]: !visibilityRef.current[key],
+      };
+      visibilityRef.current = next;
+      setVisibility(next);
+      const st = buildCurrentSavedState();
+      st.visibility = next;
+      mgmtHubServerRef.current?.broadcastState(st);
+      saveAndBroadcastTournamentState(st, tournamentId);
+    },
+    [buildCurrentSavedState, tournamentId],
+  );
+
+  const toggleArchivePublicVisibility = useCallback(
+    (archiveId: string) => {
+      const next = archivedTournamentsRef.current.map((rec) =>
+        rec.id === archiveId ? { ...rec, visibleToPublic: !rec.visibleToPublic } : rec,
+      );
+      archivedTournamentsRef.current = next;
+      setArchivedTournaments(next);
+      const st = buildCurrentSavedState();
+      st.archivedTournaments = next;
+      mgmtHubServerRef.current?.broadcastState(st);
+      saveAndBroadcastTournamentState(st, tournamentId);
+    },
+    [buildCurrentSavedState, tournamentId],
+  );
 
   const syncTournamentGateToAllRooms = useCallback(
     (started: boolean, countdown: 3 | 2 | 1 | 0 | null) => {
@@ -557,13 +614,23 @@ export function TournamentHubPage() {
     state.seedRooms = seedRooms;
     state.bracket = bracket;
     state.targetScore = targetScoreState;
+    state.archivedTournaments = archivedTournaments;
+    state.visibility = visibility;
     mgmtHubServerRef.current?.broadcastState(state);
     if (skipNextBroadcastRef.current) {
       skipNextBroadcastRef.current = false;
       return;
     }
     saveAndBroadcastTournamentState(state, tournamentId);
-  }, [seedRooms, bracket, targetScoreState, tournamentId, buildCurrentSavedState]);
+  }, [
+    seedRooms,
+    bracket,
+    targetScoreState,
+    archivedTournaments,
+    visibility,
+    tournamentId,
+    buildCurrentSavedState,
+  ]);
 
   const applyRobotProfileToManagement = useCallback(
     (payload: {
@@ -882,6 +949,14 @@ export function TournamentHubPage() {
       if (incoming.targetScore !== undefined) {
         setTargetScoreState(incoming.targetScore);
       }
+      if (Array.isArray(incoming.archivedTournaments)) {
+        archivedTournamentsRef.current = incoming.archivedTournaments;
+        setArchivedTournaments(incoming.archivedTournaments);
+      }
+      if (incoming.visibility) {
+        visibilityRef.current = incoming.visibility;
+        setVisibility(incoming.visibility);
+      }
     };
 
     const onStorage = (e: StorageEvent) => {
@@ -1047,7 +1122,8 @@ export function TournamentHubPage() {
     if (rt.match.phase === 'PLAYING' || rt.match.phase === 'COUNTDOWN') {
       rt.match.phase = 'PAUSED';
     } else if (rt.match.phase === 'PAUSED') {
-      rt.match.phase = rt.match.countdownTimer > 0 ? 'COUNTDOWN' : 'PLAYING';
+      // Resume with an in-place 3 · 2 · 1 countdown before unlocking PLAYING!
+      startCountdownInPlace(rt.match);
     }
     rt.lastLobbyPhase = rt.match.phase;
     metaVersionRef.current += 1;
@@ -1055,7 +1131,12 @@ export function TournamentHubPage() {
       waitingForOpponent: rt.waitingForOpponent,
       roomLabel: rt.label,
       allowPlayerPause: false,
+      tournamentStarted: tournamentStatusRef.current === 'STARTED',
+      tournamentCountdown: tournamentCountdownRef.current,
     });
+    const matchNode = bracketRef.current.find((bm) => bm.id === rt.matchId);
+    rt.lastBroadcastAt = performance.now();
+    rt.host.broadcastSpectatorFrame(buildSnapshot(rt, matchNode));
   }, []);
 
   const resetRoomMatch = useCallback(
@@ -1768,9 +1849,22 @@ export function TournamentHubPage() {
         if (spotlightRoomRef.current === roomId) {
           playChampionFanfare();
         }
+        // Automatically snapshot this completed tournament into Previous Tournaments history!
+        const snapshotState = buildCurrentSavedState();
+        snapshotState.bracket = bracketRef.current;
+        const archived = archiveCurrentTournament(snapshotState);
+        if (
+          archived.archivedTournaments &&
+          archived.archivedTournaments.length !== archivedTournamentsRef.current.length
+        ) {
+          archivedTournamentsRef.current = archived.archivedTournaments;
+          setArchivedTournaments(archived.archivedTournaments);
+          mgmtHubServerRef.current?.broadcastState(archived);
+          saveAndBroadcastTournamentState(archived, tournamentId);
+        }
       }
     },
-    [clearTransferTimer, ensureRoomRuntime],
+    [buildCurrentSavedState, clearTransferTimer, ensureRoomRuntime, tournamentId],
   );
 
   // Lazily sync non-BYE bracket matches with live RoomRuntimes (empty TBD waiting rounds stay unhosted until a team arrives or selected)
@@ -2265,6 +2359,16 @@ export function TournamentHubPage() {
     ) {
       return;
     }
+    // Archive current tournament first if a Champion has been crowned so history is never lost!
+    const currentSnapshot = buildCurrentSavedState();
+    const withArchive = archiveCurrentTournament(currentSnapshot);
+    if (
+      withArchive.archivedTournaments &&
+      withArchive.archivedTournaments.length !== archivedTournamentsRef.current.length
+    ) {
+      archivedTournamentsRef.current = withArchive.archivedTournaments;
+      setArchivedTournaments(withArchive.archivedTournaments);
+    }
     clearAllTransferTimers();
     const freshBracket = buildDynamicBracket(seedRooms);
     bracketRef.current = freshBracket;
@@ -2711,6 +2815,50 @@ export function TournamentHubPage() {
             </button>
           </div>
 
+          {/* Compact Admin Public Visibility Toggles (Bracket / Leaderboard / History) */}
+          <div className="flex items-center gap-0.5 rounded-lg border border-slate-700 bg-slate-950 p-0.5 font-mono text-[10px]">
+            {(
+              [
+                { key: 'showBracket', label: 'Bracket' },
+                { key: 'showLeaderboard', label: 'Board' },
+                { key: 'showHistory', label: 'History' },
+              ] as const
+            ).map((item) => {
+              const on = visibility[item.key];
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => toggleGlobalVisibility(item.key)}
+                  title={`${on ? 'Hide' : 'Show'} ${item.label} for Players & Spectators`}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 font-bold transition-colors ${
+                    on
+                      ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                      : 'text-slate-500 hover:bg-slate-800 hover:text-slate-300'
+                  }`}
+                >
+                  {on ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setHistoryModalOpen(true)}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 px-2.5 py-1.5 font-bold text-amber-200 hover:bg-amber-500/25"
+            title="View Overall Leaderboard & Previous Tournaments"
+          >
+            <History className="h-3.5 w-3.5" />
+            <span>Rankings &amp; History</span>
+            {archivedTournaments.length > 0 && (
+              <span className="rounded bg-amber-400 px-1 py-0.2 text-[9px] font-extrabold text-slate-950">
+                {archivedTournaments.length}
+              </span>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={handleResetBracket}
@@ -2737,7 +2885,7 @@ export function TournamentHubPage() {
                 [
                   { id: 'all', label: 'All', active: 'bg-slate-200 text-slate-950' },
                   { id: '2p-1v1', label: '1v1', active: 'bg-sky-500 text-slate-950' },
-                  { id: '2v2-cpu', label: '2v2', active: 'bg-violet-500 text-white' },
+                  { id: '2v2-cpu', label: '2v2', active: 'bg-emerald-500 text-slate-950' },
                   { id: '3v3-cpu', label: '3v3', active: 'bg-[#F05A1A] text-white' },
                 ] as const
               ).map((cat) => (
@@ -2854,6 +3002,33 @@ export function TournamentHubPage() {
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                {spotSummary &&
+                  (spotSummary.phase === 'PLAYING' ||
+                    spotSummary.phase === 'COUNTDOWN' ||
+                    spotSummary.phase === 'PAUSED') && (
+                    <button
+                      type="button"
+                      onClick={() => togglePauseRoom(spotSummary.roomId)}
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-[10px] font-extrabold transition-colors ${
+                        spotSummary.phase === 'PAUSED'
+                          ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                          : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                      }`}
+                    >
+                      {spotSummary.phase === 'PAUSED' ? (
+                        <>
+                          <Play className="h-3 w-3 fill-current" />
+                          Resume (3·2·1)
+                        </>
+                      ) : (
+                        <>
+                          <Pause className="h-3 w-3" />
+                          Pause
+                        </>
+                      )}
+                    </button>
+                  )}
+
                 <div className="flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 font-mono text-[10px]">
                   <button
                     type="button"
@@ -2991,22 +3166,26 @@ export function TournamentHubPage() {
 
               {/* MATCH PAUSED Overlay */}
               {spotMatchState && spotMatchState.phase === 'PAUSED' && spotSummary && (
-                <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/55 backdrop-blur-[2px]">
-                  <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-amber-400/60 bg-slate-950/92 px-6 py-4 text-center shadow-2xl">
-                    <p className="font-mono text-[10px] font-extrabold uppercase tracking-[0.22em] text-amber-300">
+                <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/65 backdrop-blur-[2px]">
+                  <div className="flex flex-col items-center gap-2.5 rounded-2xl border-2 border-amber-400/75 bg-slate-950/95 px-7 py-5 text-center shadow-2xl">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-3 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.22em] text-amber-300">
+                      <Pause className="h-3 w-3" />
                       MATCH PAUSED
+                    </span>
+                    <p className="font-display text-3xl font-black tracking-widest text-white">
+                      PAUSED
                     </p>
-                    <p className="font-display text-lg font-extrabold text-white">
+                    <p className="font-mono text-xs font-bold text-slate-300">
                       {spotSummary.teamHome} {spotSummary.scoreHome} – {spotSummary.scoreAway}{' '}
                       {spotSummary.teamAway}
                     </p>
                     <button
                       type="button"
                       onClick={() => togglePauseRoom(spotSummary.roomId)}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-emerald-500 px-5 py-1.5 font-mono text-xs font-extrabold text-slate-950 shadow-lg hover:bg-emerald-400"
+                      className="mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-emerald-500 px-5 py-1.5 font-mono text-xs font-extrabold text-slate-950 shadow-lg hover:bg-emerald-400"
                     >
                       <Play className="h-3.5 w-3.5 fill-current" />
-                      Resume Match
+                      Resume Match (3 · 2 · 1)
                     </button>
                   </div>
                 </div>
@@ -3737,6 +3916,333 @@ export function TournamentHubPage() {
               >
                 Cancel
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* HISTORY & OVERALL LEADERBOARD MODAL (Admin Visibility + Previous Tournaments) */}
+      {historyModalOpen && (
+        <div
+          onClick={() => setHistoryModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md sm:p-5"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[90dvh] w-full max-w-4xl flex-col gap-3 overflow-hidden rounded-3xl border border-amber-400/40 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Trophy className="h-5 w-5 text-amber-400" />
+                <h2 className="font-display text-lg font-extrabold text-white">
+                  Tournament Rankings &amp; History
+                </h2>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                <div className="flex rounded-xl border border-slate-700 bg-slate-950 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setHistoryModalTab('leaderboard')}
+                    className={`cursor-pointer rounded-lg px-3 py-1 font-extrabold transition-colors ${
+                      historyModalTab === 'leaderboard'
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Live Leaderboard
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryModalTab('history')}
+                    className={`cursor-pointer rounded-lg px-3 py-1 font-extrabold transition-colors ${
+                      historyModalTab === 'history'
+                        ? 'bg-sky-400 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Previous Tournaments ({archivedTournaments.length})
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setHistoryModalOpen(false)}
+                  aria-label="Close Rankings and History"
+                  className="cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Global Public Visibility Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-950/75 px-3.5 py-2 font-mono text-[11px]">
+              <span className="font-bold uppercase tracking-wider text-slate-400">
+                Public Visibility (Players &amp; Spectators)
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { key: 'showBracket', label: 'Show Bracket' },
+                    { key: 'showLeaderboard', label: 'Show Leaderboard' },
+                    { key: 'showHistory', label: 'Show History' },
+                  ] as const
+                ).map((item) => {
+                  const on = visibility[item.key];
+                  return (
+                    <button
+                      key={`modal-${item.key}`}
+                      type="button"
+                      onClick={() => toggleGlobalVisibility(item.key)}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[10px] font-extrabold transition-colors ${
+                        on
+                          ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                          : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {on ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+              {historyModalTab === 'leaderboard' ? (
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-bold text-slate-300">
+                      Current Tournament Standings
+                    </span>
+                    <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950 p-0.5 font-mono text-[10px]">
+                      {(
+                        [
+                          { id: 'all', label: 'All' },
+                          { id: '2p-1v1', label: '1v1' },
+                          { id: '2v2-cpu', label: '2v2' },
+                          { id: '3v3-cpu', label: '3v3' },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setHistoryLeaderboardFilter(tab.id)}
+                          className={`cursor-pointer rounded-lg px-2.5 py-1 font-extrabold uppercase ${
+                            historyLeaderboardFilter === tab.id
+                              ? 'bg-amber-400 text-slate-950'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const board = computeTournamentLeaderboard(bracket, historyLeaderboardFilter);
+                    if (board.length === 0) {
+                      return (
+                        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-950/60 p-8 text-center font-mono text-xs text-slate-400">
+                          No teams in this bracket yet. Standings update live as matches are played.
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="overflow-x-auto rounded-2xl border border-slate-800 bg-slate-950/80">
+                        <table className="w-full text-left font-mono text-xs">
+                          <thead className="border-b border-slate-800 bg-slate-900/90 text-[10px] uppercase tracking-wider text-slate-400">
+                            <tr>
+                              <th className="px-3 py-2">#</th>
+                              <th className="px-3 py-2">Team / Player</th>
+                              <th className="px-3 py-2 text-center">W - L</th>
+                              <th className="px-3 py-2 text-center">GF</th>
+                              <th className="px-3 py-2 text-center">GA</th>
+                              <th className="px-3 py-2 text-center">GD</th>
+                              <th className="px-3 py-2 text-right">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/70">
+                            {board.map((row) => (
+                              <tr key={row.teamName} className="hover:bg-slate-900/60">
+                                <td className="px-3 py-2 font-extrabold text-amber-300">
+                                  {row.rank}
+                                </td>
+                                <td className="px-3 py-2 font-bold text-white">{row.teamName}</td>
+                                <td className="px-3 py-2 text-center font-bold text-slate-200">
+                                  {row.wins} - {row.losses}
+                                </td>
+                                <td className="px-3 py-2 text-center text-emerald-300">
+                                  {row.goalsFor}
+                                </td>
+                                <td className="px-3 py-2 text-center text-slate-400">
+                                  {row.goalsAgainst}
+                                </td>
+                                <td
+                                  className={`px-3 py-2 text-center font-bold ${
+                                    row.goalDiff > 0
+                                      ? 'text-emerald-300'
+                                      : row.goalDiff < 0
+                                        ? 'text-rose-400'
+                                        : 'text-slate-400'
+                                  }`}
+                                >
+                                  {row.goalDiff > 0 ? `+${row.goalDiff}` : row.goalDiff}
+                                </td>
+                                <td className="px-3 py-2 text-right">
+                                  <span
+                                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                                      row.status === 'CHAMPION'
+                                        ? 'bg-amber-400/20 text-amber-300'
+                                        : row.status === 'FINALIST'
+                                          ? 'bg-sky-500/20 text-sky-300'
+                                          : row.status === 'ACTIVE'
+                                            ? 'bg-emerald-500/20 text-emerald-300'
+                                            : 'bg-slate-800 text-slate-400'
+                                    }`}
+                                  >
+                                    {row.status === 'CHAMPION' && <Crown className="h-3 w-3" />}
+                                    {row.status}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })()}
+                </div>
+              ) : archivedTournaments.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-950/60 p-8 text-center font-mono text-xs text-slate-400">
+                  No completed tournaments archived yet. Finished Grand Finals are saved here
+                  automatically (and preserved across bracket resets).
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {archivedTournaments.map((rec) => {
+                    const isOpen = selectedArchiveId === rec.id;
+                    return (
+                      <div
+                        key={rec.id}
+                        className="flex flex-col gap-2.5 rounded-2xl border border-slate-800 bg-slate-950/85 p-3.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/20 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-300">
+                              <Crown className="h-3 w-3" />
+                              {rec.championName}
+                            </span>
+                            <span className="font-display text-sm font-extrabold text-white">
+                              {rec.label}
+                            </span>
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#F05A1A]">
+                              {modeShortLabel(rec.format)}
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-400">
+                              Runner-up: <strong className="text-slate-200">{rec.runnerUpName}</strong> ·{' '}
+                              {new Date(rec.completedAt).toLocaleString()}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                            <button
+                              type="button"
+                              onClick={() => toggleArchivePublicVisibility(rec.id)}
+                              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-extrabold ${
+                                rec.visibleToPublic
+                                  ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                                  : 'border-slate-700 bg-slate-900 text-slate-400'
+                              }`}
+                            >
+                              {rec.visibleToPublic ? (
+                                <Eye className="h-3 w-3" />
+                              ) : (
+                                <EyeOff className="h-3 w-3" />
+                              )}
+                              {rec.visibleToPublic ? 'Public' : 'Hidden'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedArchiveId(isOpen ? null : rec.id)}
+                              className="cursor-pointer rounded-lg border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 font-extrabold text-sky-300 hover:bg-sky-500/25"
+                            >
+                              {isOpen ? 'Hide Details' : 'View Bracket & Board'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {isOpen && (
+                          <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-3 lg:grid-cols-2">
+                            <div className="flex flex-col gap-1.5">
+                              <span className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
+                                Bracket Results
+                              </span>
+                              <div className="flex flex-col gap-1.5">
+                                {rec.matches.map((m) => (
+                                  <div
+                                    key={`${rec.id}-${m.id}`}
+                                    className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 font-mono text-[11px]"
+                                  >
+                                    <span className="text-slate-400">{m.label}</span>
+                                    <span className="font-bold text-white">
+                                      <span className={m.winner === 'home' ? 'text-emerald-300' : ''}>
+                                        {m.homeTeam}
+                                      </span>{' '}
+                                      {m.scoreHome} – {m.scoreAway}{' '}
+                                      <span className={m.winner === 'away' ? 'text-emerald-300' : ''}>
+                                        {m.awayTeam}
+                                      </span>
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="flex flex-col gap-1.5">
+                              <span className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                                Final Leaderboard
+                              </span>
+                              <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/70">
+                                <table className="w-full text-left font-mono text-[11px]">
+                                  <thead className="border-b border-slate-800 text-[9px] uppercase text-slate-400">
+                                    <tr>
+                                      <th className="px-2 py-1.5">#</th>
+                                      <th className="px-2 py-1.5">Team</th>
+                                      <th className="px-2 py-1.5 text-center">W-L</th>
+                                      <th className="px-2 py-1.5 text-center">GF/GA</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-800/60">
+                                    {rec.leaderboard.map((row) => (
+                                      <tr key={`${rec.id}-${row.teamName}`}>
+                                        <td className="px-2 py-1.5 font-bold text-amber-300">
+                                          {row.rank}
+                                        </td>
+                                        <td className="px-2 py-1.5 font-bold text-white">
+                                          {row.teamName}
+                                        </td>
+                                        <td className="px-2 py-1.5 text-center text-slate-200">
+                                          {row.wins}-{row.losses}
+                                        </td>
+                                        <td className="px-2 py-1.5 text-center text-slate-300">
+                                          {row.goalsFor}/{row.goalsAgainst}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         </div>
