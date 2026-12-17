@@ -834,6 +834,12 @@ export function TournamentHubPage() {
     unlockAudio();
     clearTournamentCountdownTimers();
 
+    // Auto-lock joining once the tournament starts (Management can still manually unlock)
+    if (!tournamentLockedRef.current) {
+      tournamentLockedRef.current = true;
+      setTournamentLocked(true);
+    }
+
     // Clear any stale ready flags so players explicitly tap READY after tournament starts
     for (const rt of roomsRef.current.values()) {
       rt.host.resetReadyStates();
@@ -853,6 +859,17 @@ export function TournamentHubPage() {
       const st = buildCurrentSavedState();
       st.tournamentStatus = status;
       st.tournamentCountdown = cd;
+      st.tournamentLocked = tournamentLockedRef.current;
+      if ((status === 'COUNTDOWN' && cd === 3) || (status === 'STARTED' && cd === 0)) {
+        const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, st);
+        tournamentSlotsRef.current = updatedBundle.slots;
+        setTournamentSlots(updatedBundle.slots);
+        st.availableTournaments = buildPublicTournamentSummaries(
+          updatedBundle.slots,
+          activeSlotIdRef.current,
+        );
+      }
+      lastSelfBroadcastAtRef.current = Date.now();
       mgmtHubServerRef.current?.broadcastState(st);
       saveAndBroadcastTournamentState(st, tournamentId);
     };
@@ -1467,7 +1484,24 @@ export function TournamentHubPage() {
       roomLabel: rt.label,
       allowPlayerPause: false,
     });
-  }, []);
+    // Auto-lock tournament joining as soon as any match starts
+    if (!tournamentLockedRef.current) {
+      tournamentLockedRef.current = true;
+      setTournamentLocked(true);
+      const st = buildCurrentSavedState();
+      st.tournamentLocked = true;
+      const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, st);
+      tournamentSlotsRef.current = updatedBundle.slots;
+      setTournamentSlots(updatedBundle.slots);
+      st.availableTournaments = buildPublicTournamentSummaries(
+        updatedBundle.slots,
+        activeSlotIdRef.current,
+      );
+      lastSelfBroadcastAtRef.current = Date.now();
+      mgmtHubServerRef.current?.broadcastState(st);
+      saveAndBroadcastTournamentState(st, tournamentId);
+    }
+  }, [buildCurrentSavedState, tournamentId]);
 
   const togglePauseRoom = useCallback((roomId: number) => {
     const rt = roomsRef.current.get(roomId);
