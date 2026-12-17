@@ -1555,6 +1555,17 @@ export function TournamentHubPage() {
             currentState: currentAuthState,
           });
         } else if (cmd.kind === 'unregister_team') {
+          const hasStartedOrProgress =
+            tournamentStatusRef.current === 'STARTED' ||
+            tournamentStatusRef.current === 'PAUSED' ||
+            tournamentStatusRef.current === 'FINISHED' ||
+            currentAuthState.bracket.some(
+              (bm) => !bm.isBye && (bm.status === 'FINISHED' || bm.status === 'LIVE'),
+            );
+          if (hasStartedOrProgress) {
+            server.broadcastState(currentAuthState);
+            return;
+          }
           nextState = unregisterTournamentTeamFromManagement(cmd.teamName, {
             clientId: cmd.clientId,
             currentState: currentAuthState,
@@ -2315,6 +2326,10 @@ export function TournamentHubPage() {
       const winner: 'home' | 'away' = forcedWinner ?? (scoreHome >= scoreAway ? 'home' : 'away');
       const loser: 'home' | 'away' = winner === 'home' ? 'away' : 'home';
       const winnerName = winner === 'home' ? finishedMatch.homeTeam : finishedMatch.awayTeam;
+      const winnerClientId =
+        winner === 'home' ? finishedMatch.homeClientId : finishedMatch.awayClientId;
+      const winnerPlayers =
+        winner === 'home' ? finishedMatch.homePlayers : finishedMatch.awayPlayers;
 
       const { passedByeIds, destMatch, destSide } = resolveDestinationAfterWin(
         currentBracket,
@@ -2326,6 +2341,10 @@ export function TournamentHubPage() {
         destSide: loserDestSide,
       } = resolveDestinationAfterLoss(currentBracket, finishedMatch.id);
       const loserNameForBracket = winner === 'home' ? finishedMatch.awayTeam : finishedMatch.homeTeam;
+      const loserClientId =
+        winner === 'home' ? finishedMatch.awayClientId : finishedMatch.homeClientId;
+      const loserPlayers =
+        winner === 'home' ? finishedMatch.awayPlayers : finishedMatch.homePlayers;
 
       // Synchronously compute and commit nextBracket to bracketRef BEFORE calling setBracket / ensureRoomRuntime
       // so two rooms finishing in the same rAF tick never overwrite each other back to 'TBD'!
@@ -2334,20 +2353,54 @@ export function TournamentHubPage() {
           return { ...m, scoreHome, scoreAway, status: 'FINISHED', winner };
         }
         if (passedByeIds.includes(m.id)) {
-          return { ...m, homeTeam: winnerName, status: 'FINISHED', winner: 'home' };
+          return {
+            ...m,
+            homeTeam: winnerName,
+            homeClientId: winnerClientId,
+            homePlayers: winnerPlayers,
+            status: 'FINISHED',
+            winner: 'home',
+          };
         }
         if (loserPassedByeIds.includes(m.id)) {
-          return { ...m, homeTeam: loserNameForBracket, status: 'FINISHED', winner: 'home' };
+          return {
+            ...m,
+            homeTeam: loserNameForBracket,
+            homeClientId: loserClientId,
+            homePlayers: loserPlayers,
+            status: 'FINISHED',
+            winner: 'home',
+          };
         }
         if (destMatch && destSide && m.id === destMatch.id) {
           return destSide === 'home'
-            ? { ...m, homeTeam: winnerName }
-            : { ...m, awayTeam: winnerName };
+            ? {
+                ...m,
+                homeTeam: winnerName,
+                homeClientId: winnerClientId,
+                homePlayers: winnerPlayers,
+              }
+            : {
+                ...m,
+                awayTeam: winnerName,
+                awayClientId: winnerClientId,
+                awayPlayers: winnerPlayers,
+              };
         }
         if (loserDestMatch && loserDestSide && m.id === loserDestMatch.id) {
           return loserDestSide === 'home'
-            ? { ...m, homeTeam: loserNameForBracket }
-            : { ...m, awayTeam: loserNameForBracket };
+            ? {
+                ...m,
+                homeTeam: loserNameForBracket,
+                homeClientId: loserClientId,
+                homePlayers: loserPlayers,
+              }
+            : {
+                ...m,
+                awayTeam: loserNameForBracket,
+                awayClientId: loserClientId,
+                awayPlayers: loserPlayers,
+              };
         }
         return m;
       });
@@ -2396,6 +2449,16 @@ export function TournamentHubPage() {
         : null;
       if (updatedLoserDest && loserDestSide && updatedLoserDest.roomId !== null) {
         loserDestRt = ensureRoomRuntime(updatedLoserDest);
+      }
+
+      // Immediately broadcast the updated bracket + new roomCodesByMatchId over the Management Hub WebSocket
+      // so every team PC immediately sees the win, advances to its next stage room, and links to destRt!
+      {
+        const latestState = buildCurrentSavedState();
+        latestState.bracket = bracketRef.current;
+        lastSelfBroadcastAtRef.current = Date.now();
+        mgmtHubServerRef.current?.broadcastState(latestState);
+        saveAndBroadcastTournamentState(latestState, tournamentId);
       }
 
       const loserName = winner === 'home' ? finishedMatch.awayTeam : finishedMatch.homeTeam;
@@ -2751,6 +2814,7 @@ export function TournamentHubPage() {
     let rafId = 0;
     let lastTime = performance.now();
     let hudTimer = 0;
+    let lastSummariesSig = '';
 
     const stepAllRooms = (now: number, render3D: boolean) => {
       // Catch-up sub-stepping up to 0.45s so even if a browser tab throttles briefly, robots NEVER move in slow motion!
@@ -2837,16 +2901,24 @@ export function TournamentHubPage() {
           });
         }
 
-        if (rt.match.phase === 'GAME_OVER' && !rt.finishedReported) {
-          rt.finishedReported = true;
-          handleMatchComplete(rt.roomId, rt.match.scoreHome, rt.match.scoreAway);
-          directoryCache = null;
-          bracketCache = null;
-          bracketById = new Map(bracketRef.current.map((bm) => [bm.id, bm]));
+        if (rt.match.phase === 'GAME_OVER') {
+          const currentMatchNode = bracketById.get(rt.matchId);
+          const needsCompletionSync =
+            !rt.finishedReported ||
+            (currentMatchNode !== undefined && currentMatchNode.status !== 'FINISHED');
+          if (needsCompletionSync) {
+            rt.finishedReported = true;
+            handleMatchComplete(rt.roomId, rt.match.scoreHome, rt.match.scoreAway);
+            directoryCache = null;
+            bracketCache = null;
+            bracketById = new Map(bracketRef.current.map((bm) => [bm.id, bm]));
+          }
         }
 
-        // Send lean 30Hz frame whenever ANY player phone OR spectator is connected
-        if (rt.host.getTotalConnectionCount() > 0 && now - rt.lastBroadcastAt >= 32) {
+        // Adaptive broadcast cadence: ~45Hz (22ms) for live PLAYING/COUNTDOWN rooms, ~18Hz (55ms) for READY warmup
+        const roomBroadcastInterval =
+          rt.match.phase === 'PLAYING' || rt.match.phase === 'COUNTDOWN' ? 22 : 55;
+        if (rt.host.getTotalConnectionCount() > 0 && now - rt.lastBroadcastAt >= roomBroadcastInterval) {
           rt.lastBroadcastAt = now;
           const matchNode =
             bracketById.get(rt.matchId) ?? bracketRef.current.find((bm) => bm.id === rt.matchId);
@@ -2866,10 +2938,10 @@ export function TournamentHubPage() {
         }
       }
 
-      // Spotlight room 3D sync + Web Audio cues (fires ONLY for spotlight room!)
+      // Spotlight room 3D sync + Web Audio cues (ONLY render WebGL when floating Live Camera modal is open!)
       const spot = roomsRef.current.get(spotlightRoomRef.current);
       if (spot) {
-        if (render3D) {
+        if (render3D && liveCameraOpenRef.current) {
           scene.syncState(spot.match, dt);
         }
         const m = spot.match;
@@ -2918,9 +2990,10 @@ export function TournamentHubPage() {
       }
 
       hudTimer += dt;
-      if (hudTimer >= 0.16) {
+      if (hudTimer >= 0.35) {
         hudTimer = 0;
         const summaries: RoomRuntimeSummary[] = [];
+        let sig = '';
         for (const m of bracketRef.current) {
           if (m.roomId === null) continue;
           const rt = roomsRef.current.get(m.roomId);
@@ -2929,6 +3002,8 @@ export function TournamentHubPage() {
           const eff = getEffectiveSlotFlags(rt);
           const connectedCount = avail.filter((s) => eff.connectedSlots[s]).length;
           const readyCount = avail.filter((s) => eff.connectedSlots[s] && eff.readySlots[s]).length;
+          const sec = Math.floor(rt.match.matchTimeRemaining);
+          sig += `${rt.roomId}:${rt.match.phase}:${rt.match.scoreHome}-${rt.match.scoreAway}:${sec}:${connectedCount}/${readyCount}:${rt.host.getSpectatorCount()}|`;
           summaries.push({
             roomId: rt.roomId,
             roomCode: rt.host.roomCode,
@@ -2951,7 +3026,10 @@ export function TournamentHubPage() {
             spectatorCount: rt.host.getSpectatorCount(),
           });
         }
-        setRoomSummaries(summaries);
+        if (sig !== lastSummariesSig) {
+          lastSummariesSig = sig;
+          setRoomSummaries(summaries);
+        }
       }
     };
 
@@ -2963,12 +3041,12 @@ export function TournamentHubPage() {
       stepAllRooms(now, true);
     };
 
-    // Unthrottled inline Web Worker ticker + fallback interval so all rooms keep running & streaming
-    // EVEN when the Management tab is in the background!
+    // Unthrottled 60Hz inline Web Worker ticker + fallback interval so all rooms keep running & streaming
+    // at full speed EVEN when the Management tab is in the background!
     let bgWorker: Worker | null = null;
     let bgWorkerUrl: string | null = null;
     try {
-      const blob = new Blob(['setInterval(() => postMessage(0), 25);'], {
+      const blob = new Blob(['setInterval(() => postMessage(0), 16);'], {
         type: 'application/javascript',
       });
       bgWorkerUrl = URL.createObjectURL(blob);
@@ -4731,7 +4809,7 @@ export function TournamentHubPage() {
                       className="cursor-pointer"
                       title={`Open Live Camera for ${summary.label}`}
                     >
-                      {!specFullscreen ? (
+                      {!specFullscreen && !liveCameraOpen ? (
                         <MiniPitchPreview
                           getState={() => roomsRef.current.get(summary.roomId)?.match}
                           active={isSpot}

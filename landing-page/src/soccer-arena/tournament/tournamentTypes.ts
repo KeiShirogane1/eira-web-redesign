@@ -786,12 +786,14 @@ export function loadSavedTournamentState(
             (r) => isPlaceholderTeamName(r.homeTeam) && isPlaceholderTeamName(r.awayTeam),
           );
         const cleanSeeds = allPlaceholders ? [] : parsed.seedRooms;
+        const topPlacers = parsed.topPlacersCount;
+        const freshCount = buildDynamicBracket(cleanSeeds, topPlacers).length;
         const bracket =
           !allPlaceholders &&
           Array.isArray(parsed.bracket) &&
-          parsed.bracket.length === buildDynamicBracket(cleanSeeds).length
+          parsed.bracket.length === freshCount
             ? parsed.bracket
-            : buildDynamicBracket(cleanSeeds);
+            : buildDynamicBracket(cleanSeeds, topPlacers);
         return {
           tournamentId: parsed.tournamentId ?? tid ?? undefined,
           tournamentStatus: cleanSeeds.length === 0 ? 'STANDBY' : (parsed.tournamentStatus ?? 'STANDBY'),
@@ -799,6 +801,7 @@ export function loadSavedTournamentState(
           seedRooms: cleanSeeds,
           bracket,
           targetScore: parsed.targetScore !== undefined ? parsed.targetScore : defaultTargetScore,
+          topPlacersCount: topPlacers,
           roomCodesByMatchId: allPlaceholders ? {} : parsed.roomCodesByMatchId,
           archivedTournaments: Array.isArray(parsed.archivedTournaments)
             ? parsed.archivedTournaments
@@ -968,7 +971,7 @@ export function registerTournamentTeamToManagement(opts: {
     }
   }
 
-  const freshBracket = buildDynamicBracket(nextSeeds);
+  const freshBracket = buildDynamicBracket(nextSeeds, current.topPlacersCount);
   const nextState: SavedTournamentState = {
     tournamentId: current.tournamentId,
     tournamentStatus: current.tournamentStatus,
@@ -976,6 +979,7 @@ export function registerTournamentTeamToManagement(opts: {
     seedRooms: nextSeeds,
     bracket: freshBracket,
     targetScore: opts.targetScore,
+    topPlacersCount: current.topPlacersCount,
     roomCodesByMatchId: current.roomCodesByMatchId,
     archivedTournaments: current.archivedTournaments,
     visibility: current.visibility,
@@ -1044,7 +1048,7 @@ export function unregisterTournamentTeamFromManagement(
     }
   }
 
-  const freshBracket = buildDynamicBracket(nextSeeds);
+  const freshBracket = buildDynamicBracket(nextSeeds, current.topPlacersCount);
   const nextState: SavedTournamentState = {
     tournamentId: current.tournamentId,
     tournamentStatus: current.tournamentStatus,
@@ -1052,6 +1056,7 @@ export function unregisterTournamentTeamFromManagement(
     seedRooms: nextSeeds,
     bracket: freshBracket,
     targetScore: current.targetScore,
+    topPlacersCount: current.topPlacersCount,
     roomCodesByMatchId: current.roomCodesByMatchId,
     archivedTournaments: current.archivedTournaments,
     visibility: current.visibility,
@@ -1131,7 +1136,7 @@ export function register1v1InstantMatch(opts: {
         awayTeam: safeAway,
         awayClientId: cid ?? existing.awayClientId,
       };
-      const freshBracket = buildDynamicBracket(nextSeeds);
+      const freshBracket = buildDynamicBracket(nextSeeds, current.topPlacersCount);
       const nextState: SavedTournamentState = {
         tournamentId: current.tournamentId,
         tournamentStatus: current.tournamentStatus,
@@ -1139,6 +1144,7 @@ export function register1v1InstantMatch(opts: {
         seedRooms: nextSeeds,
         bracket: freshBracket,
         targetScore: opts.targetScore,
+        topPlacersCount: current.topPlacersCount,
         roomCodesByMatchId: current.roomCodesByMatchId,
         archivedTournaments: current.archivedTournaments,
         visibility: current.visibility,
@@ -1163,7 +1169,7 @@ export function register1v1InstantMatch(opts: {
         homeTeam: cleanHome,
         homeClientId: cid ?? existing.homeClientId,
       };
-      const freshBracket = buildDynamicBracket(nextSeeds);
+      const freshBracket = buildDynamicBracket(nextSeeds, current.topPlacersCount);
       const nextState: SavedTournamentState = {
         tournamentId: current.tournamentId,
         tournamentStatus: current.tournamentStatus,
@@ -1171,6 +1177,7 @@ export function register1v1InstantMatch(opts: {
         seedRooms: nextSeeds,
         bracket: freshBracket,
         targetScore: opts.targetScore,
+        topPlacersCount: current.topPlacersCount,
         roomCodesByMatchId: current.roomCodesByMatchId,
         archivedTournaments: current.archivedTournaments,
         visibility: current.visibility,
@@ -1221,7 +1228,7 @@ export function register1v1InstantMatch(opts: {
             ? { ...r, awayTeam: assignedAwayName, awayClientId: cid }
             : r,
         );
-      const freshBracket = buildDynamicBracket(nextSeeds);
+      const freshBracket = buildDynamicBracket(nextSeeds, current.topPlacersCount);
       const nextState: SavedTournamentState = {
         tournamentId: current.tournamentId,
         tournamentStatus: current.tournamentStatus,
@@ -1229,6 +1236,7 @@ export function register1v1InstantMatch(opts: {
         seedRooms: nextSeeds,
         bracket: freshBracket,
         targetScore: opts.targetScore,
+        topPlacersCount: current.topPlacersCount,
         roomCodesByMatchId: current.roomCodesByMatchId,
         archivedTournaments: current.archivedTournaments,
         visibility: current.visibility,
@@ -1274,7 +1282,7 @@ export function register1v1InstantMatch(opts: {
     });
   }
 
-  const freshBracket = buildDynamicBracket(nextSeeds);
+  const freshBracket = buildDynamicBracket(nextSeeds, current.topPlacersCount);
   const nextState: SavedTournamentState = {
     tournamentId: current.tournamentId,
     tournamentStatus: current.tournamentStatus,
@@ -1282,6 +1290,7 @@ export function register1v1InstantMatch(opts: {
     seedRooms: nextSeeds,
     bracket: freshBracket,
     targetScore: opts.targetScore,
+    topPlacersCount: current.topPlacersCount,
     roomCodesByMatchId: current.roomCodesByMatchId,
     archivedTournaments: current.archivedTournaments,
     visibility: current.visibility,
@@ -1320,48 +1329,73 @@ export function syncTeamPlayersAndRandomEnemy(opts: {
     return r;
   });
 
-  // If this team is currently waiting (awayTeam === TBD) and has at least 1 connected phone,
-  // check if another same-format/same-rule team is also waiting and randomly pair them!
-  const myRoomIdx = nextSeeds.findIndex(
-    (r) =>
-      r.mode === opts.mode &&
-      r.homeTeam.trim().toUpperCase() === target &&
-      isPlaceholderTeamName(r.awayTeam),
-  );
-  if (myRoomIdx >= 0 && cleanPlayers.length > 0) {
-    const waitingEnemies = nextSeeds.filter(
-      (r, idx) =>
-        idx !== myRoomIdx &&
+  const tournamentInProgress =
+    current.tournamentStatus === 'STARTED' ||
+    current.tournamentStatus === 'PAUSED' ||
+    current.tournamentStatus === 'FINISHED' ||
+    current.bracket.some((m) => !m.isBye && (m.status === 'FINISHED' || m.status === 'LIVE'));
+
+  // Only attempt random pairing of solo waiting rooms BEFORE the tournament starts!
+  // Never rebuild the bracket once matches are LIVE or FINISHED (that would wipe scores & SF/Final advancements!).
+  let didPairRooms = false;
+  if (!tournamentInProgress) {
+    const myRoomIdx = nextSeeds.findIndex(
+      (r) =>
         r.mode === opts.mode &&
-        (r.targetScore ?? defaultRaceTargetForMode(r.mode)) ===
-          (opts.targetScore === null ? null : opts.targetScore) &&
-        !isPlaceholderTeamName(r.homeTeam) &&
+        r.homeTeam.trim().toUpperCase() === target &&
         isPlaceholderTeamName(r.awayTeam),
     );
-    if (waitingEnemies.length > 0) {
-      const picked = waitingEnemies[Math.floor(Math.random() * waitingEnemies.length)];
-      nextSeeds = nextSeeds
-        .filter((r) => r.roomId !== picked.roomId)
-        .map((r) =>
-          r.homeTeam.trim().toUpperCase() === target
-            ? {
-                ...r,
-                awayTeam: picked.homeTeam,
-                awayPlayers: picked.homePlayers,
-              }
-            : r,
-        );
+    if (myRoomIdx >= 0 && cleanPlayers.length > 0) {
+      const waitingEnemies = nextSeeds.filter(
+        (r, idx) =>
+          idx !== myRoomIdx &&
+          r.mode === opts.mode &&
+          (r.targetScore ?? defaultRaceTargetForMode(r.mode)) ===
+            (opts.targetScore === null ? null : opts.targetScore) &&
+          !isPlaceholderTeamName(r.homeTeam) &&
+          isPlaceholderTeamName(r.awayTeam),
+      );
+      if (waitingEnemies.length > 0) {
+        const picked = waitingEnemies[Math.floor(Math.random() * waitingEnemies.length)];
+        nextSeeds = nextSeeds
+          .filter((r) => r.roomId !== picked.roomId)
+          .map((r) =>
+            r.homeTeam.trim().toUpperCase() === target
+              ? {
+                  ...r,
+                  awayTeam: picked.homeTeam,
+                  awayClientId: picked.homeClientId,
+                  awayPlayers: picked.homePlayers,
+                }
+              : r,
+          );
+        didPairRooms = true;
+      }
     }
   }
 
-  const freshBracket = buildDynamicBracket(nextSeeds);
+  // Patch player rosters in-place on existing bracket nodes unless we paired two waiting rooms in STANDBY!
+  const nextBracket = didPairRooms
+    ? buildDynamicBracket(nextSeeds, current.topPlacersCount)
+    : current.bracket.map((bm) => {
+        const matchHome = bm.homeTeam.trim().toUpperCase() === target;
+        const matchAway = bm.awayTeam.trim().toUpperCase() === target;
+        if (!matchHome && !matchAway) return bm;
+        return {
+          ...bm,
+          homePlayers: matchHome ? cleanPlayers : bm.homePlayers,
+          awayPlayers: matchAway ? cleanPlayers : bm.awayPlayers,
+        };
+      });
+
   const nextState: SavedTournamentState = {
     tournamentId: current.tournamentId,
     tournamentStatus: current.tournamentStatus,
     tournamentCountdown: current.tournamentCountdown,
     seedRooms: nextSeeds,
-    bracket: freshBracket,
+    bracket: nextBracket,
     targetScore: current.targetScore,
+    topPlacersCount: current.topPlacersCount,
     roomCodesByMatchId: current.roomCodesByMatchId,
     archivedTournaments: current.archivedTournaments,
     visibility: current.visibility,

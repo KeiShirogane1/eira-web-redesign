@@ -485,7 +485,8 @@ function isHostPacket(data: unknown): data is HostPacket {
 }
 
 const BACKPRESSURE_LIMIT_BYTES = 65536;
-const PLAYER_FRAME_MIN_INTERVAL_MS = 66; // ~15Hz mini-pitch updates (60fps client interpolation keeps it silky smooth)
+const PLAYER_FRAME_MIN_INTERVAL_MS = 50; // 20Hz lean mini-pitch updates on phones
+const SPECTATOR_FRAME_MIN_INTERVAL_MS = 22; // ~45Hz crisp live 3D updates for Team PCs & Spectators
 
 function isWsBackpressured(ws: WebSocket | null): boolean {
   return !ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > BACKPRESSURE_LIMIT_BYTES;
@@ -1038,7 +1039,7 @@ export function createArenaWirelessHost(callbacks: {
       const stateChanged = motionSig !== lastFrameMotionSig;
 
       // Skip redundant frames when stationary (idle READY, PAUSED, GAME_OVER) — keep 1Hz keepalive only!
-      const spectatorInterval = stateChanged ? 42 : 1200;
+      const spectatorInterval = stateChanged ? SPECTATOR_FRAME_MIN_INTERVAL_MS : 1200;
       const playerInterval = stateChanged ? PLAYER_FRAME_MIN_INTERVAL_MS : 1500;
 
       // 1. Single edge-fanned message to all spectators (~24Hz active, ~0.8Hz idle)

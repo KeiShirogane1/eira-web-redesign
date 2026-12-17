@@ -1125,11 +1125,11 @@ export function PhoneControllerPage({
     driveRef.current = { throttle: 0, turn: 0, leftHeld: false, rightHeld: false, joyHeld: false };
   }, []);
 
+  const lastDriveSigRef = useRef<string>('');
   const emitDrive = useCallback((force = false) => {
     if (connStateRef.current !== 'connected') return;
     const now = performance.now();
-    if (force || now - lastSendAtRef.current >= 20) {
-      lastSendAtRef.current = now;
+    if (force || now - lastSendAtRef.current >= 16) {
       // Strictly freeze robot during PAUSED or 3 · 2 · 1 countdown (both Tournament Start & Match Kickoff)!
       const isFrozen =
         effectiveMatchPhaseRef.current === 'PAUSED' ||
@@ -1138,6 +1138,12 @@ export function PhoneControllerPage({
           lobbyRef.current?.tournamentCountdown !== undefined &&
           lobbyRef.current.tournamentCountdown > 0);
       if (isFrozen) {
+        const frozenSig = `0|0|${effectiveSpeedRef.current}|0|car`;
+        if (!force && frozenSig === lastDriveSigRef.current && now - lastSendAtRef.current < 250) {
+          return;
+        }
+        lastSendAtRef.current = now;
+        lastDriveSigRef.current = frozenSig;
         clientRef.current?.sendDrive(0, 0, effectiveSpeedRef.current, false, 'car');
         return;
       }
@@ -1188,13 +1194,17 @@ export function PhoneControllerPage({
         );
       }
 
-      clientRef.current?.sendDrive(
-        Number(finalThrottle.toFixed(3)),
-        Number(finalTurn.toFixed(3)),
-        effectiveSpeedRef.current,
-        active,
-        driveControlMode,
-      );
+      const qT = Number(finalThrottle.toFixed(3));
+      const qR = Number(finalTurn.toFixed(3));
+      const spd = effectiveSpeedRef.current;
+      const sig = `${qT}|${qR}|${spd}|${active ? 1 : 0}|${driveControlMode}`;
+      // Skip duplicate idle packets (keep 250ms heartbeat) so 6 phones never flood the edge relay!
+      if (!force && !active && sig === lastDriveSigRef.current && now - lastSendAtRef.current < 250) {
+        return;
+      }
+      lastSendAtRef.current = now;
+      lastDriveSigRef.current = sig;
+      clientRef.current?.sendDrive(qT, qR, spd, active, driveControlMode);
     }
   }, []);
 
