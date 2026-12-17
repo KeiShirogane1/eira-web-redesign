@@ -845,6 +845,10 @@ export function TournamentHubPage() {
           } else {
             tournamentSlotsRef.current = res.slots;
             setTournamentSlots(res.slots);
+            if (Array.isArray(res.nextState.archivedTournaments)) {
+              archivedTournamentsRef.current = res.nextState.archivedTournaments;
+              setArchivedTournaments(res.nextState.archivedTournaments);
+            }
             lastSelfBroadcastAtRef.current = Date.now();
             mgmtHubServerRef.current?.broadcastState(res.nextState);
           }
@@ -960,6 +964,31 @@ export function TournamentHubPage() {
       st.archivedTournaments = next;
       mgmtHubServerRef.current?.broadcastState(st);
       saveAndBroadcastTournamentState(st, tournamentId);
+    },
+    [buildCurrentSavedState, tournamentId],
+  );
+
+  const handleDeleteArchivedTournament = useCallback(
+    (rec: ArchivedTournamentRecord) => {
+      const name = rec.eventName || rec.label || 'Tournament';
+      setConfirmDialog({
+        eyebrow: 'Management Only · Delete History',
+        title: `Delete "${name}" from Previous Tournaments?`,
+        message: `This will permanently delete "${name}" (Champion: ${rec.championName || '—'}) from Previous Tournaments for Management, Players, and Spectators. This cannot be undone.`,
+        confirmLabel: 'Delete Permanently',
+        tone: 'danger',
+        onConfirm: () => {
+          const next = archivedTournamentsRef.current.filter((item) => item.id !== rec.id);
+          archivedTournamentsRef.current = next;
+          setArchivedTournaments(next);
+          setSelectedArchiveId((prev) => (prev === rec.id ? null : prev));
+          const st = buildCurrentSavedState();
+          st.archivedTournaments = next;
+          lastSelfBroadcastAtRef.current = Date.now();
+          mgmtHubServerRef.current?.broadcastState(st);
+          saveAndBroadcastTournamentState(st, tournamentId);
+        },
+      });
     },
     [buildCurrentSavedState, tournamentId],
   );
@@ -5308,6 +5337,15 @@ export function TournamentHubPage() {
                               className="cursor-pointer rounded-lg border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 font-extrabold text-sky-300 hover:bg-sky-500/25"
                             >
                               {isOpen ? 'Hide Details' : 'View Bracket & Board'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteArchivedTournament(rec)}
+                              title={`Delete "${rec.eventName || rec.label}" from Previous Tournaments (Management only)`}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-500/45 bg-rose-500/12 px-2 py-1 font-extrabold text-rose-300 transition-colors hover:bg-rose-500/25 hover:text-rose-200"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Delete
                             </button>
                           </div>
                         </div>

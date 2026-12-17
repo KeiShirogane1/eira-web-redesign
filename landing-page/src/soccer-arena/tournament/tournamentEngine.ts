@@ -529,8 +529,27 @@ export function deleteTournamentSlot(
   nextState: SavedTournamentState;
 } | null {
   const savedBundle = upsertTournamentSlot(currentSlotId, currentState);
+  const deletedSlot = savedBundle.slots.find((s) => s.id === targetSlotId);
+  if (!deletedSlot) return null;
   const remaining = savedBundle.slots.filter((s) => s.id !== targetSlotId);
-  if (remaining.length === savedBundle.slots.length) return null;
+
+  // Also prune matching archived history records for the deleted tournament so it is truly removed everywhere
+  const deletedName = (deletedSlot.eventMeta.eventName || '').trim().toUpperCase();
+  const deletedDate = (deletedSlot.eventMeta.eventDate || '').trim();
+  const deletedStart = (deletedSlot.eventMeta.startTime || '').trim();
+  const deletedEnd = (deletedSlot.eventMeta.endTime || '').trim();
+  const prunedArchives = (currentState.archivedTournaments ?? []).filter((rec) => {
+    const recName = (rec.eventName || rec.label || '').trim().toUpperCase();
+    const recDate = (rec.eventDate || '').trim();
+    const recStart = (rec.startTime || '').trim();
+    const recEnd = (rec.endTime || '').trim();
+    const sameEvent =
+      recName === deletedName &&
+      (!deletedDate || !recDate || recDate === deletedDate) &&
+      (!deletedStart || !recStart || recStart === deletedStart) &&
+      (!deletedEnd || !recEnd || recEnd === deletedEnd);
+    return !sameEvent;
+  });
 
   // If the user deleted the last remaining tournament, initialize a fresh empty Tournament 1
   if (remaining.length === 0) {
@@ -544,7 +563,7 @@ export function deleteTournamentSlot(
       bracket: buildDynamicBracket([]),
       targetScore: currentState.targetScore ?? 7,
       roomCodesByMatchId: {},
-      archivedTournaments: currentState.archivedTournaments ?? [],
+      archivedTournaments: prunedArchives,
       visibility: currentState.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
       eventMeta: freshMeta,
       tournamentLocked: false,
@@ -571,6 +590,7 @@ export function deleteTournamentSlot(
     const updatedCurrent: SavedTournamentState = {
       ...currentState,
       activeSlotId: currentSlotId,
+      archivedTournaments: prunedArchives,
       availableTournaments: buildPublicTournamentSummaries(remaining, currentSlotId),
       updatedAt: Date.now(),
     };
@@ -592,7 +612,7 @@ export function deleteTournamentSlot(
     })),
     targetScore: nextActive.targetScore,
     roomCodesByMatchId: {},
-    archivedTournaments: currentState.archivedTournaments ?? [],
+    archivedTournaments: prunedArchives,
     visibility: nextActive.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
     eventMeta: nextActive.eventMeta,
     tournamentLocked: nextActive.tournamentLocked,
