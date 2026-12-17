@@ -298,7 +298,7 @@ function ControllerLivePitch({
   deadlockCount,
   idleCountdown,
   flippedOverhead = false,
-  layout = 'erovoutika-land',
+  layout: _layout = 'erovoutika-land',
 }: {
   frameRef: MutableRefObject<SpectatorStateSnapshot | null>;
   mySlot: PlayerSlot;
@@ -540,16 +540,11 @@ function ControllerLivePitch({
     return () => window.cancelAnimationFrame(rafId);
   }, [frameRef, mySlot]);
 
-  const canvasSizeClass =
-    layout === 'side'
-      ? 'mx-auto aspect-[3/2] max-h-full max-w-full object-contain'
-      : layout === 'portrait-top'
-        ? 'mx-auto aspect-[3/2] max-h-full max-w-full object-contain'
-        : 'mx-auto aspect-[3/2] max-h-full max-w-full object-contain';
+  const canvasSizeClass = 'mx-auto h-full w-auto max-h-full max-w-full aspect-[3/2] object-contain';
 
   return (
     <div
-      className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-sky-500/45 bg-slate-950/95 p-1 shadow-inner"
+      className="relative flex min-h-[88px] flex-1 flex-col overflow-hidden rounded-xl border border-sky-500/45 bg-slate-950/95 p-1 shadow-inner"
     >
       <div className="mb-0.5 flex shrink-0 items-center justify-between gap-1.5 rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[8.5px] font-bold uppercase text-sky-300">
         <span className="inline-flex items-center gap-1 truncate">
@@ -561,7 +556,7 @@ function ControllerLivePitch({
         </span>
       </div>
 
-      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg bg-[#081327]">
+      <div className="relative flex min-h-[64px] flex-1 items-center justify-center overflow-hidden rounded-lg bg-[#081327]">
         <canvas
           ref={canvasRef}
           width={480}
@@ -751,6 +746,12 @@ export function PhoneControllerPage({
   const iosHintTimerRef = useRef<number | null>(null);
   const [isPortrait, setIsPortrait] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
+  );
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? (window.innerHeight <= 440 && window.innerWidth > window.innerHeight) ||
+        window.innerHeight <= 680
+      : false,
   );
 
   // Dual E-Robot split pad visuals (direct GPU DOM refs = ZERO 120Hz React re-renders while driving!)
@@ -1001,7 +1002,11 @@ export function PhoneControllerPage({
   }, []);
 
   useEffect(() => {
-    const onResize = () => setIsPortrait(window.innerHeight > window.innerWidth);
+    const onResize = () => {
+      const portrait = window.innerHeight > window.innerWidth;
+      setIsPortrait(portrait);
+      setIsCompactViewport((!portrait && window.innerHeight <= 440) || window.innerHeight <= 680);
+    };
     const onFsChange = () => {
       // Never re-open a blocking fullscreen modal when fullscreen exits!
       setIsFullscreen(Boolean(document.fullscreenElement));
@@ -3469,38 +3474,39 @@ export function PhoneControllerPage({
   // SHARED CENTER CONTROLS PANEL (Used in Erovoutika, Joystick & Keyboard layouts)
   // ============================================================================
   const renderMiddleControls = (layout: 'erovoutika-land' | 'side' | 'portrait-top', hideBoost = false) => {
+    const isShortLand = !isPortrait && isCompactViewport;
     const colClass =
       layout === 'portrait-top'
-        ? 'w-full max-h-[54%] shrink-0'
+        ? 'w-full min-h-[52%] max-h-[58%] flex-1'
         : layout === 'side'
           ? 'col-span-7 h-full'
           : 'min-w-0 h-full';
 
     return (
       <div
-        className={`flex min-h-0 flex-col justify-between gap-1 overflow-hidden rounded-2xl border border-slate-700/80 bg-[#040914] p-1.5 shadow-xl sm:gap-1.5 sm:p-2 ${colClass}`}
+        className={`flex min-h-0 flex-col justify-between gap-1 overflow-hidden rounded-2xl border border-slate-700/80 bg-[#040914] p-1 shadow-xl sm:gap-1.5 sm:p-2 ${colClass}`}
       >
         {/* Top Bar: Player + LIVE + MiniPitch Toggle + Settings + Sleek Fullscreen Pill */}
-        <div className="flex shrink-0 items-center justify-between gap-1 border-b border-slate-800 pb-1">
-          <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center justify-between gap-1 border-b border-slate-800 pb-0.5 sm:pb-1">
+          <div className="flex min-w-0 items-center gap-1">
             <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: bodyHex }} />
             <span
               className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/60"
               style={{ backgroundColor: armHex }}
             />
-            <span className="truncate font-mono text-[10px] font-bold uppercase tracking-wider text-white">
+            <span className="truncate font-mono text-[9.5px] font-bold uppercase tracking-wider text-white sm:text-[10px]">
               {displayPlayerName}
             </span>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
             {frameHud?.overtime && effectiveMatchPhase === 'PLAYING' ? (
               <span className="inline-flex animate-pulse items-center gap-1 rounded-full border border-amber-400/70 bg-amber-500/20 px-1.5 py-0.5 font-mono text-[8px] font-extrabold text-amber-200">
-                OT · GOLDEN GOAL
+                OT
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-300">
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-emerald-300 sm:text-[9px]">
                 <Wifi className="h-2.5 w-2.5" />
-                LIVE
+                {!isShortLand && 'LIVE'}
               </span>
             )}
             <button
@@ -3509,7 +3515,7 @@ export function PhoneControllerPage({
                 unlockAudioOnce();
                 sendAction('camera');
               }}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-1 font-mono text-[9px] font-bold transition-colors ${
+              className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9px] font-bold transition-colors sm:py-1 ${
                 (lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'chase'
                   ? 'border-amber-400/70 bg-amber-500/25 text-amber-200'
                   : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
@@ -3517,11 +3523,13 @@ export function PhoneControllerPage({
               title="Switch Desktop Camera (Overhead / Chase)"
             >
               <Camera className="h-3 w-3" />
-              <span>
-                {(lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'chase'
-                  ? 'Chase'
-                  : 'Overhead'}
-              </span>
+              {!isShortLand && (
+                <span>
+                  {(lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'chase'
+                    ? 'Chase'
+                    : 'Overhead'}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -3529,7 +3537,7 @@ export function PhoneControllerPage({
                 unlockAudioOnce();
                 sendAction('flip_camera');
               }}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-1 font-mono text-[9px] font-bold transition-colors ${
+              className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9px] font-bold transition-colors sm:py-1 ${
                 Boolean(lobby?.flippedOverheadBySlot?.[selectedSlot] ?? lobby?.flippedOverhead)
                   ? 'border-sky-400/70 bg-sky-500/25 text-sky-200'
                   : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
@@ -3537,7 +3545,7 @@ export function PhoneControllerPage({
               title="Flip Desktop Overhead Camera (Mirror Left / Right)"
             >
               <FlipHorizontal2 className="h-3 w-3" />
-              <span className="hidden xs:inline">Flip</span>
+              {!isShortLand && <span className="hidden xs:inline">Flip</span>}
             </button>
             <button
               type="button"
@@ -3565,7 +3573,7 @@ export function PhoneControllerPage({
             <button
               type="button"
               onClick={() => void toggleFullscreen()}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[9px] font-bold text-slate-200 hover:bg-slate-800"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-200 hover:bg-slate-800 sm:px-2 sm:py-1"
               title="Toggle Fullscreen"
             >
               {isFullscreen ? (
@@ -3578,8 +3586,8 @@ export function PhoneControllerPage({
           </div>
         </div>
 
-        {/* Team & Slot Badge (hidden in iOS compact immersive mode to maximize live arena + touch space) */}
-        {!isFullscreen && (
+        {/* Team & Slot Badge (hidden on short landscape phones & fullscreen so Live Arena gets max space!) */}
+        {!isFullscreen && !isShortLand && (
           <div className="flex shrink-0 items-center justify-between rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[8.5px] uppercase text-slate-300">
             <span className="truncate">
               {lobby?.roomLabel ? `${lobby.roomLabel} · ` : ''}
@@ -3647,141 +3655,160 @@ export function PhoneControllerPage({
         {/* PRE-MATCH POSITIONING READY / FIX SETUP BUTTONS (Always pops up in READY or Standby!) */}
         {(effectiveMatchPhase === 'READY' || lobby?.tournamentStarted === false) && (
           <div className="flex shrink-0 flex-col gap-0.5">
-            <div className="flex items-center justify-between font-mono text-[8.5px] uppercase text-sky-300">
-              <span className="truncate">
-                {lobby?.tournamentStarted === false
-                  ? lobby?.roomLabel === '1v1 Queue Standby'
-                    ? 'In Queue · Waiting for Next Opponent'
-                    : 'Standby · Waiting for Management to Start'
-                  : isReady
-                    ? 'Ready! Waiting for others'
-                    : 'Fix Setup & Position, Then Ready'}
-              </span>
-              <span className="shrink-0 font-bold text-emerald-300">
-                {readyCount}/{Math.max(connectedCount, 1)} Ready
-              </span>
-            </div>
+            {!isShortLand && (
+              <div className="flex items-center justify-between font-mono text-[8.5px] uppercase text-sky-300">
+                <span className="truncate">
+                  {lobby?.tournamentStarted === false
+                    ? lobby?.roomLabel === '1v1 Queue Standby'
+                      ? 'In Queue · Waiting for Next Opponent'
+                      : 'Standby · Waiting for Management to Start'
+                    : isReady
+                      ? 'Ready! Waiting for others'
+                      : 'Fix Setup & Position, Then Ready'}
+                </span>
+                <span className="shrink-0 font-bold text-emerald-300">
+                  {readyCount}/{Math.max(connectedCount, 1)} Ready
+                </span>
+              </div>
+            )}
             <div className="flex items-stretch gap-1">
               <button
                 type="button"
                 onClick={() => {
-                      unlockAudioOnce();
-                      setActiveWheel(null);
-                      setFixSetupOpen(true);
-                    }}
-                    className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-xl border border-sky-400/60 bg-sky-500/15 px-2 py-1.5 font-mono text-[9.5px] font-extrabold text-sky-200 transition-colors hover:bg-sky-500/25 active:scale-95"
-                    title="Customize name, team, colors & controller before kickoff"
-                  >
-                    <Palette className="h-3 w-3" />
-                    <span>Fix Setup</span>
-                  </button>
+                  unlockAudioOnce();
+                  setActiveWheel(null);
+                  setFixSetupOpen(true);
+                }}
+                className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-xl border border-sky-400/60 bg-sky-500/15 px-2 py-1 font-mono text-[9px] font-extrabold text-sky-200 transition-colors hover:bg-sky-500/25 active:scale-95 sm:py-1.5 sm:text-[9.5px]"
+                title="Customize name, team, colors & controller before kickoff"
+              >
+                <Palette className="h-3 w-3" />
+                <span>{isShortLand ? 'Setup' : 'Fix Setup'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={lobby?.tournamentStarted === false}
+                onClick={handleToggleReady}
+                className={`flex flex-1 items-center justify-center gap-1 rounded-xl border-2 py-1 font-display text-[10.5px] font-extrabold tracking-wider transition-all sm:py-1.5 sm:text-[11px] ${
+                  lobby?.tournamentStarted === false
+                    ? 'cursor-not-allowed border-amber-500/50 bg-amber-500/15 text-amber-200 opacity-90'
+                    : isReady
+                      ? 'cursor-pointer border-red-400/80 bg-red-500/20 text-red-200 hover:bg-red-500/30 active:scale-95'
+                      : 'animate-pulse cursor-pointer border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35 hover:bg-emerald-400 active:scale-95'
+                }`}
+              >
+                {lobby?.tournamentStarted === false ? (
+                  <>
+                    <Lock className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
+                    <span className="truncate">
+                      {lobby?.roomLabel === '1v1 Queue Standby'
+                        ? 'IN QUEUE…'
+                        : isShortLand
+                          ? 'STANDBY'
+                          : 'STANDBY · WAIT FOR START'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {isReady ? <X className="h-3 w-3 sm:h-3.5 sm:w-3.5" /> : <CheckCircle2 className="h-3 w-3 sm:h-3.5 sm:w-3.5" />}
+                    {isReady
+                      ? `CANCEL (${readyCount}/${Math.max(connectedCount, 1)})`
+                      : isShortLand
+                        ? `READY (${readyCount}/${Math.max(connectedCount, 1)})`
+                        : justEnteredTurnRoom
+                          ? 'TAP WHEN READY'
+                          : 'READY'}
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Speed Selector + HOLD BOOST (Combined into ONE compact row on short landscape phones so Live Arena stays large!) */}
+        <div
+          className={`flex shrink-0 ${
+            isShortLand && !hideBoost ? 'flex-row items-stretch gap-1' : 'flex-col gap-1'
+          }`}
+        >
+          <div className={`flex flex-col gap-0.5 ${isShortLand && !hideBoost ? 'flex-1' : 'w-full'}`}>
+            {!isShortLand && (
+              <div className="flex items-center justify-between font-mono text-[8.5px] uppercase tracking-wider text-slate-400">
+                <span>Speed</span>
+                <span className={boostHeld ? 'font-bold text-amber-300' : 'text-slate-200'}>
+                  {boostHeld ? `BOOST · ${pwmValue} PWM` : `${pwmValue} PWM`}
+                </span>
+              </div>
+            )}
+            <div className="grid h-full grid-cols-3 gap-0.5 rounded-xl bg-slate-950 p-0.5">
+              {(['low', 'med', 'high'] as const).map((preset) => {
+                const active = speedPreset === preset && !boostHeld;
+                return (
                   <button
+                    key={preset}
                     type="button"
-                    disabled={lobby?.tournamentStarted === false}
-                    onClick={handleToggleReady}
-                    className={`flex flex-1 items-center justify-center gap-1 rounded-xl border-2 py-1.5 font-display text-[11px] font-extrabold tracking-wider transition-all ${
-                      lobby?.tournamentStarted === false
-                        ? 'cursor-not-allowed border-amber-500/50 bg-amber-500/15 text-amber-200 opacity-90'
-                        : isReady
-                          ? 'cursor-pointer border-red-400/80 bg-red-500/20 text-red-200 hover:bg-red-500/30 active:scale-95'
-                          : 'animate-pulse cursor-pointer border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35 hover:bg-emerald-400 active:scale-95'
+                    onClick={() => {
+                      unlockAudioOnce();
+                      setSpeedPreset(preset);
+                      speedPresetRef.current = preset;
+                      if (!boostHeldRef.current) {
+                        effectiveSpeedRef.current = SPEED_PRESET_LEVEL[preset];
+                      }
+                    }}
+                    style={active ? { backgroundColor: bodyHex, color: bodyInk } : undefined}
+                    className={`cursor-pointer rounded-lg py-1 font-mono text-[9px] font-bold uppercase transition-colors sm:text-[9.5px] ${
+                      active ? 'shadow' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {lobby?.tournamentStarted === false ? (
-                      <>
-                        <Lock className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">
-                          {lobby?.roomLabel === '1v1 Queue Standby'
-                            ? 'IN QUEUE · MATCHING…'
-                            : 'STANDBY · WAIT FOR START'}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        {isReady ? <X className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                        {isReady ? 'CANCEL READY' : justEnteredTurnRoom ? 'TAP WHEN READY' : 'READY'}
-                      </>
-                    )}
+                    {isShortLand ? preset[0].toUpperCase() : preset}
                   </button>
-                </div>
-          </div>
-        )}
-
-        {/* 3-Way Speed Selector (High-Contrast Text on Bright Custom Colors!) */}
-        <div className="flex shrink-0 flex-col gap-0.5">
-          <div className="flex items-center justify-between font-mono text-[8.5px] uppercase tracking-wider text-slate-400">
-            <span>Speed</span>
-            <span className={boostHeld ? 'font-bold text-amber-300' : 'text-slate-200'}>
-              {boostHeld ? `BOOST · ${pwmValue} PWM` : `${pwmValue} PWM`}
-            </span>
-          </div>
-          <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950 p-0.5">
-            {(['low', 'med', 'high'] as const).map((preset) => {
-              const active = speedPreset === preset && !boostHeld;
-              return (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => {
-                    unlockAudioOnce();
-                    setSpeedPreset(preset);
-                    speedPresetRef.current = preset;
-                    if (!boostHeldRef.current) {
-                      effectiveSpeedRef.current = SPEED_PRESET_LEVEL[preset];
-                    }
-                  }}
-                  style={active ? { backgroundColor: bodyHex, color: bodyInk } : undefined}
-                  className={`cursor-pointer rounded-lg py-1 font-mono text-[9.5px] font-bold uppercase transition-colors ${
-                    active ? 'shadow' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {preset}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* HOLD BOOST + Live Boost Energy Bar (ALWAYS visible in-view — zero scroll!) */}
-        {!hideBoost && (
-          <button
-            type="button"
-            onPointerDown={handleBoostPointerDown}
-            onPointerUp={handleBoostPointerUp}
-            onPointerCancel={handleBoostPointerUp}
-            onLostPointerCapture={(e) => releaseBoost(e.pointerId)}
-            style={{ touchAction: 'none' }}
-            className={`flex shrink-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 px-2 py-1.5 font-display text-[11px] font-extrabold tracking-wider transition-colors ${
-              boostHeld && boostEnergy > 0
-                ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/40'
-                : 'border-amber-400/50 bg-amber-500/15 text-amber-300'
-            }`}
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <Zap className="h-3.5 w-3.5" />
-              <span ref={boostLabelRef}>
-                {boostEnergy <= 0
-                  ? 'BOOST EMPTY'
-                  : boostHeld
-                    ? 'BOOSTING!'
-                    : `BOOST ${boostEnergy}%`}
-              </span>
-            </span>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-950/80">
-              <div
-                ref={boostBarFillRef}
-                className={`h-full rounded-full ${
-                  boostEnergy <= 15
-                    ? 'bg-rose-500'
-                    : boostHeld
-                      ? 'bg-white'
-                      : 'bg-gradient-to-r from-amber-400 to-emerald-400'
-                }`}
-                style={{ width: `${Math.max(0, Math.min(100, boostEnergy))}%` }}
-              />
+                );
+              })}
             </div>
-          </button>
-        )}
+          </div>
+
+          {!hideBoost && (
+            <button
+              type="button"
+              onPointerDown={handleBoostPointerDown}
+              onPointerUp={handleBoostPointerUp}
+              onPointerCancel={handleBoostPointerUp}
+              onLostPointerCapture={(e) => releaseBoost(e.pointerId)}
+              style={{ touchAction: 'none' }}
+              className={`flex shrink-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 px-2 py-1 font-display text-[10px] font-extrabold tracking-wider transition-colors sm:gap-1 sm:py-1.5 sm:text-[11px] ${
+                isShortLand ? 'min-w-[44%]' : 'w-full'
+              } ${
+                boostHeld && boostEnergy > 0
+                  ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/40'
+                  : 'border-amber-400/50 bg-amber-500/15 text-amber-300'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1">
+                <Zap className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+                <span ref={boostLabelRef}>
+                  {boostEnergy <= 0
+                    ? 'EMPTY'
+                    : boostHeld
+                      ? 'BOOST!'
+                      : `BOOST ${boostEnergy}%`}
+                </span>
+              </span>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-950/80">
+                <div
+                  ref={boostBarFillRef}
+                  className={`h-full rounded-full ${
+                    boostEnergy <= 15
+                      ? 'bg-rose-500'
+                      : boostHeld
+                        ? 'bg-white'
+                        : 'bg-gradient-to-r from-amber-400 to-emerald-400'
+                  }`}
+                  style={{ width: `${Math.max(0, Math.min(100, boostEnergy))}%` }}
+                />
+              </div>
+            </button>
+          )}
+        </div>
       </div>
     );
   };

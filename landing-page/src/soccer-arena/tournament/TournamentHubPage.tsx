@@ -1623,16 +1623,24 @@ export function TournamentHubPage() {
             if (!isHome && !isAway) continue;
 
             const aiSide: 'home' | 'away' = rt.teamNames.away === 'TBD' ? 'away' : 'home';
+            const humanSide: 'home' | 'away' = aiSide === 'away' ? 'home' : 'away';
             const aiSlots = teamSlotsForSide(rt.match.mode, aiSide);
+            const humanSlots = teamSlotsForSide(rt.match.mode, humanSide);
+            const eff = getEffectiveSlotFlags(rt);
             if (cmd.enabled) {
               rt.byeAiActive = true;
               rt.finishedReported = false;
+              rt.match.cpuDifficulty = 'hard';
               resetFullMatch(rt.match);
               for (const r of rt.match.robots) {
                 r.hidden = false;
                 if (r.team === aiSide) {
                   const idx = Math.max(1, aiSlots.indexOf(r.slot) + 1);
                   r.playerName = rt.match.mode === '2p-1v1' ? 'EIRA AI' : `AI BOT ${idx}`;
+                } else if (!eff.connectedSlots[r.slot]) {
+                  // Fill missing teammate slot(s) on the BYE team with mid-hard CPU bots!
+                  const tIdx = Math.max(1, humanSlots.indexOf(r.slot) + 1);
+                  r.playerName = `CPU BOT ${tIdx}`;
                 }
               }
               rt.match.phase = 'PLAYING';
@@ -1651,10 +1659,17 @@ export function TournamentHubPage() {
             } else {
               rt.byeAiActive = false;
               rt.finishedReported = false;
+              rt.match.cpuDifficulty = 'medium';
               resetFullMatch(rt.match);
               for (const r of rt.match.robots) {
                 r.hidden = r.team === aiSide;
-                if (r.team === aiSide) r.playerName = '';
+                if (
+                  r.team === aiSide ||
+                  r.playerName?.startsWith('CPU BOT') ||
+                  r.playerName?.startsWith('EIRA AI')
+                ) {
+                  r.playerName = '';
+                }
               }
               rt.match.phase = 'READY';
               rt.lastLobbyPhase = 'READY';
@@ -2060,9 +2075,14 @@ export function TournamentHubPage() {
         if (enemyJustArrived && existing.byeAiActive) {
           existing.byeAiActive = false;
           existing.finishedReported = false;
+          existing.match.cpuDifficulty = 'medium';
           resetFullMatch(existing.match);
           for (const r of existing.match.robots) {
-            if (r.playerName?.startsWith('EIRA AI') || r.playerName?.startsWith('AI BOT')) {
+            if (
+              r.playerName?.startsWith('EIRA AI') ||
+              r.playerName?.startsWith('AI BOT') ||
+              r.playerName?.startsWith('CPU BOT')
+            ) {
               r.playerName = '';
             }
           }
@@ -2835,6 +2855,33 @@ export function TournamentHubPage() {
           }
         }, 2200);
         spectatorTransferTimersRef.current.set(roomId, timerId);
+
+        // If the opposing side of updatedDest is fed by a solo Round-1 BYE room (even if still playing BYE vs AI!),
+        // automatically end their AI warmup and transfer that BYE team directly into updatedDest right now!
+        if (updatedDest.homeTeam === 'TBD' || updatedDest.awayTeam === 'TBD') {
+          const soloByeFeeder = bracketRef.current.find(
+            (bm) =>
+              bm.id !== finishedMatch.id &&
+              bm.roundIndex === 0 &&
+              !bm.isBye &&
+              bm.status !== 'FINISHED' &&
+              bm.roomId !== null &&
+              bm.homeTeam !== 'TBD' &&
+              bm.awayTeam === 'TBD' &&
+              resolveDestinationAfterWin(bracketRef.current, bm.id).destMatch?.id === updatedDest.id,
+          );
+          if (soloByeFeeder && soloByeFeeder.roomId !== null) {
+            const byeRoomId = soloByeFeeder.roomId;
+            const byeRt = roomsRef.current.get(byeRoomId);
+            if (byeRt) {
+              byeRt.byeAiActive = false;
+              byeRt.match.cpuDifficulty = 'medium';
+            }
+            window.setTimeout(() => {
+              handleMatchComplete(byeRoomId, 0, 0, 'home');
+            }, 150);
+          }
+        }
       } else {
         // Check if this was the true Grand Final vs a Placement Match (3rd/5th/7th Place)
         const isGrandFinalMatch =
