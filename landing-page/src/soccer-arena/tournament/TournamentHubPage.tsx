@@ -465,6 +465,110 @@ export function TournamentHubPage() {
   );
   const [exportModalTab, setExportModalTab] = useState<'standings' | 'matches'>('standings');
 
+  // Interactive Zoom (Ctrl + Scroll) & Drag-Pan state for the Tournament Bracket canvas
+  const [bracketViewportEl, setBracketViewportEl] = useState<HTMLDivElement | null>(null);
+  const [bracketZoom, setBracketZoom] = useState<number>(1);
+  const [bracketPan, setBracketPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [bracketDragging, setBracketDragging] = useState<boolean>(false);
+  const bracketZoomRef = useRef<number>(1);
+  bracketZoomRef.current = bracketZoom;
+  const bracketPanRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  bracketPanRef.current = bracketPan;
+  const bracketDragRef = useRef<{
+    active: boolean;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  }>({ active: false, pointerId: -1, startX: 0, startY: 0, origX: 0, origY: 0 });
+
+  useEffect(() => {
+    const el = bracketViewportEl;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const cx = e.clientX - rect.left - rect.width / 2;
+      const cy = e.clientY - rect.top - rect.height / 2;
+      const prevZoom = bracketZoomRef.current;
+      const factor = Math.exp(-e.deltaY * 0.0022);
+      const nextZoom = Math.min(2.25, Math.max(0.45, Number((prevZoom * factor).toFixed(3))));
+      if (nextZoom === prevZoom) return;
+      const ratio = nextZoom / prevZoom;
+      const prevPan = bracketPanRef.current;
+      const nextPan = {
+        x: cx - (cx - prevPan.x) * ratio,
+        y: cy - (cy - prevPan.y) * ratio,
+      };
+      bracketZoomRef.current = nextZoom;
+      bracketPanRef.current = nextPan;
+      setBracketZoom(nextZoom);
+      setBracketPan(nextPan);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [bracketViewportEl]);
+
+  const handleBracketPointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, button, select, textarea, a')) return;
+    bracketDragRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: bracketPanRef.current.x,
+      origY: bracketPanRef.current.y,
+    };
+    setBracketDragging(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore pointer capture errors
+    }
+  }, []);
+
+  const handleBracketPointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!bracketDragRef.current.active) return;
+    const dx = e.clientX - bracketDragRef.current.startX;
+    const dy = e.clientY - bracketDragRef.current.startY;
+    const nextPan = {
+      x: bracketDragRef.current.origX + dx,
+      y: bracketDragRef.current.origY + dy,
+    };
+    bracketPanRef.current = nextPan;
+    setBracketPan(nextPan);
+  }, []);
+
+  const handleBracketPointerEnd = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!bracketDragRef.current.active) return;
+    bracketDragRef.current.active = false;
+    setBracketDragging(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const resetBracketView = useCallback(() => {
+    bracketZoomRef.current = 1;
+    bracketPanRef.current = { x: 0, y: 0 };
+    setBracketZoom(1);
+    setBracketPan({ x: 0, y: 0 });
+  }, []);
+
+  const stepBracketZoom = useCallback((delta: number) => {
+    const next = Math.min(2.25, Math.max(0.45, Number((bracketZoomRef.current + delta).toFixed(2))));
+    bracketZoomRef.current = next;
+    setBracketZoom(next);
+  }, []);
+
   const archivedTournamentsRef = useRef<ArchivedTournamentRecord[]>(archivedTournaments);
   archivedTournamentsRef.current = archivedTournaments;
   const visibilityRef = useRef<TournamentVisibilitySettings>(visibility);
@@ -3178,170 +3282,172 @@ export function TournamentHubPage() {
       onPointerDown={ensureAudioUnlocked}
       className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2.5 sm:p-3"
     >
-      {/* Tournament Settings Strip (4 Teams / 8 Teams toggle REMOVED — grows dynamically from added rooms!) */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-900/80 px-3.5 py-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Trophy className="h-4 w-4 shrink-0 text-amber-400" />
-          <button
-            type="button"
-            onClick={() => {
-              setSwitcherTab('switch');
-              setSwitcherModalOpen(true);
-            }}
-            title="Switch tournament or edit schedule"
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/10 px-2 py-0.5 text-left transition-colors hover:border-amber-400/80 hover:bg-amber-500/20"
-          >
-            <span className="max-w-[135px] truncate font-display text-xs font-extrabold uppercase tracking-wider text-white">
-              {eventMeta.eventName}
-            </span>
-            <span className="hidden items-center gap-1 font-mono text-[10px] font-bold text-amber-300 md:inline-flex">
-              <Calendar className="h-3 w-3" />
-              {formatEventDate(eventMeta.eventDate)} ·{' '}
-              {formatScheduleWindow(eventMeta.startTime, eventMeta.endTime)}
-            </span>
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-          </button>
-
-          <button
-            type="button"
-            onClick={handleOpenCreateTournament}
-            title="Create a new tournament (saves current tournament first)"
-            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-2 py-1 font-mono text-[10px] font-extrabold uppercase text-emerald-200 transition-colors hover:bg-emerald-500/25"
-          >
-            <Plus className="h-3 w-3" />
-            New
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleTournamentLock}
-            title={
-              tournamentLocked
-                ? 'Tournament Locked (Joining Closed) — Click to Unlock'
-                : 'Tournament Open — Click to Lock Joining'
-            }
-            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] font-extrabold uppercase transition-colors ${
-              tournamentLocked
-                ? 'border-rose-500/70 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
-                : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-amber-400/50 hover:text-white'
-            }`}
-          >
-            {tournamentLocked ? (
-              <>
-                <Lock className="h-3 w-3 text-rose-400" />
-                Locked
-              </>
-            ) : (
-              <>
-                <Unlock className="h-3 w-3 text-emerald-400" />
-                Lock
-              </>
-            )}
-          </button>
-
-          {/* Single Unified Management Hub Status + Take Over / Copy Tournament Link */}
-          {hubReplaced ? (
+      {/* Tournament Command Bar (2 balanced rows, equal left/right edges) */}
+      <div className="flex w-full shrink-0 flex-col gap-2 rounded-2xl border border-white/[0.09] bg-[#0b1324] px-3.5 py-2.5 shadow-[0_10px_30px_-18px_rgba(0,0,0,0.85)]">
+        {/* Row 1: Identity & Access (Left) | Live Link & Lifecycle Actions (Right) */}
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setHubReconnectEpoch((n) => n + 1)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-amber-400/70 bg-amber-500/20 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200 hover:bg-amber-500/30"
-              title="Another Management tab took over — click to take control here"
+              onClick={() => {
+                setSwitcherTab('switch');
+                setSwitcherModalOpen(true);
+              }}
+              title="Switch tournament or edit schedule"
+              className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2.5 text-left transition-colors hover:border-[#F59E0B]/75 hover:bg-[#F59E0B]/18"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-              ANOTHER TAB ACTIVE · TAKE OVER
+              <Trophy className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
+              <span className="max-w-[150px] truncate font-display text-xs font-bold uppercase tracking-wide text-white">
+                {eventMeta.eventName}
+              </span>
+              <span className="hidden items-center gap-1 border-l border-white/10 pl-2 font-mono text-[10.5px] font-medium text-[#fcd34d] md:inline-flex">
+                <Calendar className="h-3 w-3" />
+                {formatEventDate(eventMeta.eventDate)} ·{' '}
+                {formatScheduleWindow(eventMeta.startTime, eventMeta.endTime)}
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#fcd34d]" />
             </button>
-          ) : (
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-extrabold ${
-                hubOnline
-                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                  : 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+
+            <button
+              type="button"
+              onClick={handleOpenCreateTournament}
+              title="Create a new tournament (saves current tournament first)"
+              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-[#10B981]/45 bg-[#10B981]/12 px-2.5 font-mono text-[10.5px] font-bold uppercase text-[#6ee7b7] transition-colors hover:bg-[#10B981]/22"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              New
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleTournamentLock}
+              title={
+                tournamentLocked
+                  ? 'Tournament Locked (Joining Closed) — Click to Unlock'
+                  : 'Tournament Open — Click to Lock Joining'
+              }
+              className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 font-mono text-[10.5px] font-bold uppercase transition-colors ${
+                tournamentLocked
+                  ? 'border-rose-500/60 bg-rose-500/18 text-rose-200 hover:bg-rose-500/28'
+                  : 'border-white/[0.12] bg-[#070d19] text-[#cbd5e1] hover:border-[#F59E0B]/50 hover:text-white'
               }`}
             >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  hubOnline ? 'bg-emerald-400' : 'animate-pulse bg-amber-400'
-                }`}
-              />
-              {hubOnline ? 'HUB ONLINE' : 'CONNECTING…'}
-            </span>
-          )}
+              {tournamentLocked ? (
+                <>
+                  <Lock className="h-3 w-3 text-rose-400" />
+                  Locked
+                </>
+              ) : (
+                <>
+                  <Unlock className="h-3 w-3 text-[#10B981]" />
+                  Open
+                </>
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              navigator.clipboard?.writeText(onlineTournamentJoinUrl);
-              setCopiedTournamentLink(true);
-              window.setTimeout(() => setCopiedTournamentLink(false), 1800);
-            }}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-sky-500/50 bg-sky-500/15 px-2.5 py-1 font-mono text-[10px] font-bold text-sky-200 hover:bg-sky-500/25"
-            title={onlineTournamentJoinUrl}
-          >
-            {copiedTournamentLink ? (
-              <Check className="h-3 w-3 text-emerald-300" />
+            {hubReplaced ? (
+              <button
+                type="button"
+                onClick={() => setHubReconnectEpoch((n) => n + 1)}
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-500/15 px-2.5 font-mono text-[10.5px] font-bold text-amber-200 hover:bg-amber-500/25"
+                title="Another Management tab took over — click to take control here"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                Take Over Hub
+              </button>
             ) : (
-              <Copy className="h-3 w-3" />
+              <span
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 font-mono text-[10.5px] font-bold ${
+                  hubOnline
+                    ? 'border-[#10B981]/35 bg-[#10B981]/10 text-[#6ee7b7]'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    hubOnline ? 'bg-[#10B981]' : 'animate-pulse bg-amber-400'
+                  }`}
+                />
+                {hubOnline ? 'Hub Online' : 'Connecting…'}
+              </span>
             )}
-            {copiedTournamentLink ? 'Link Copied!' : 'Copy Tournament Link'}
-          </button>
 
-          {/* Start / Pause / Resume / Finished Status */}
-          {tournamentStatus === 'FINISHED' ? (
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/55 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
-              <Crown className="h-3.5 w-3.5 text-amber-300" />
-              Tournament Finished
-            </span>
-          ) : tournamentStatus === 'STANDBY' ? (
+            {championName && (
+              <span className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/15 px-2.5 font-mono text-[10.5px] font-bold text-[#fcd34d]">
+                <Crown className="h-3.5 w-3.5" />
+                {championName}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={handleStartTournament}
-              title="Start the tournament with a 3 · 2 · 1 countdown and unlock READY on all phones"
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 shadow-lg shadow-emerald-500/25 transition-transform hover:bg-emerald-400 active:scale-95"
+              onClick={() => {
+                navigator.clipboard?.writeText(onlineTournamentJoinUrl);
+                setCopiedTournamentLink(true);
+                window.setTimeout(() => setCopiedTournamentLink(false), 1800);
+              }}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#0EA5E9]/45 bg-[#0EA5E9]/12 px-3 font-mono text-[10.5px] font-bold text-[#bae6fd] transition-colors hover:bg-[#0EA5E9]/22"
+              title={onlineTournamentJoinUrl}
             >
-              <Play className="h-3.5 w-3.5 fill-current" />
-              Start Tournament
+              {copiedTournamentLink ? (
+                <Check className="h-3.5 w-3.5 text-[#6ee7b7]" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              {copiedTournamentLink ? 'Copied!' : 'Copy Link'}
             </button>
-          ) : tournamentStatus === 'COUNTDOWN' ? (
-            <span className="inline-flex animate-pulse items-center gap-1.5 rounded-lg border border-amber-400/70 bg-amber-500/25 px-3 py-1 font-mono text-[11px] font-extrabold uppercase text-amber-200">
-              STARTING IN {tournamentCountdown ?? 3}…
-            </span>
-          ) : tournamentStatus === 'PAUSED' ? (
-            <button
-              type="button"
-              onClick={handleResumeTournament}
-              title="Resume all paused tournament rooms with a 3 · 2 · 1 countdown"
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 shadow-lg shadow-emerald-500/25 transition-transform hover:bg-emerald-400 active:scale-95"
-            >
-              <Play className="h-3.5 w-3.5 fill-current" />
-              Resume Tournament
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handlePauseTournament}
-              title="Pause all active tournament rooms and freeze connected robots"
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 shadow-lg shadow-amber-500/25 transition-transform hover:bg-amber-400 active:scale-95"
-            >
-              <Pause className="h-3.5 w-3.5" />
-              Pause Tournament
-            </button>
-          )}
 
-          {championName && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-300">
-              <Crown className="h-3.5 w-3.5" />
-              CHAMPION: {championName}
-            </span>
-          )}
+            {/* Primary Match Lifecycle: Start / Pause / Resume / Finished */}
+            {tournamentStatus === 'FINISHED' ? (
+              <span className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#10B981]/45 bg-[#10B981]/12 px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-[#6ee7b7]">
+                <Crown className="h-3.5 w-3.5 text-[#fcd34d]" />
+                Finished
+              </span>
+            ) : tournamentStatus === 'STANDBY' ? (
+              <button
+                type="button"
+                onClick={handleStartTournament}
+                title="Start the tournament with a 3 · 2 · 1 countdown and unlock READY on all phones"
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[#10B981] px-3.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-emerald-400 active:scale-[0.98]"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Start Tournament
+              </button>
+            ) : tournamentStatus === 'COUNTDOWN' ? (
+              <span className="inline-flex h-8 animate-pulse items-center gap-1.5 rounded-lg border border-amber-400/70 bg-amber-500/20 px-3 font-mono text-[11px] font-extrabold uppercase text-amber-200">
+                Starting in {tournamentCountdown ?? 3}…
+              </span>
+            ) : tournamentStatus === 'PAUSED' ? (
+              <button
+                type="button"
+                onClick={handleResumeTournament}
+                title="Resume all paused tournament rooms with a 3 · 2 · 1 countdown"
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[#10B981] px-3.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-emerald-400 active:scale-[0.98]"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Resume Tournament
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handlePauseTournament}
+                title="Pause all active tournament rooms and freeze connected robots"
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[#F59E0B] px-3.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-amber-400 active:scale-[0.98]"
+              >
+                <Pause className="h-3.5 w-3.5" />
+                Pause Tournament
+              </button>
+            )}
 
-          {/* Right-side Finish Tournament -> Export Results button */}
-          <div className="ml-auto flex items-center gap-1.5">
+            {/* Right-edge anchor: Finish Tournament -> Export Results */}
             {tournamentStatus === 'FINISHED' ? (
               <button
                 type="button"
                 onClick={handleOpenCurrentExport}
                 title="View Official Standings and export results to PDF, Excel, or Docs"
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#D94A10] px-3 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider text-white shadow-lg shadow-orange-600/25 transition-colors hover:bg-[#F05A1A] active:scale-95"
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[#D94A10] px-3.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-white transition-colors hover:bg-[#F05A1A] active:scale-[0.98]"
               >
                 <Download className="h-3.5 w-3.5" />
                 Export Results
@@ -3351,7 +3457,7 @@ export function TournamentHubPage() {
                 type="button"
                 onClick={handleFinishTournament}
                 title="Conclude this tournament, archive results, and export PDF / Excel / Docs"
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-rose-500/55 bg-rose-500/15 px-3 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider text-rose-200 transition-colors hover:border-rose-400 hover:bg-rose-500/25 hover:text-white active:scale-95"
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-rose-500/55 bg-rose-500/15 px-3.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-rose-200 transition-colors hover:border-rose-400 hover:bg-rose-500/25 hover:text-white active:scale-[0.98]"
               >
                 <Flag className="h-3.5 w-3.5" />
                 Finish Tournament
@@ -3360,113 +3466,121 @@ export function TournamentHubPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-          {/* Custom Scoring Input OR Deathmatch (3:00) */}
-          <div className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 p-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                const n = Math.max(1, Math.min(99, parseInt(globalScoreInput, 10) || 5));
-                setGlobalScoreInput(String(n));
-                applyGlobalWinRule(n);
-              }}
-              className={`cursor-pointer rounded-md px-2 py-1 font-bold ${
-                targetScoreState !== null
-                  ? 'bg-amber-400 text-slate-950'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              First to
-            </button>
-            <input
-              type="number"
-              min={1}
-              max={99}
-              value={globalScoreInput}
-              onChange={(e) => {
-                const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
-                setGlobalScoreInput(raw);
-                const parsed = parseInt(raw, 10);
-                if (!Number.isNaN(parsed) && parsed >= 1) {
-                  applyGlobalWinRule(Math.min(99, parsed));
-                }
-              }}
-              aria-label="Custom target score"
-              className="w-11 rounded-md border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-center font-mono text-xs font-extrabold text-amber-300 outline-none focus:border-amber-400"
-            />
-            <button
-              type="button"
-              onClick={() => applyGlobalWinRule(null)}
-              className={`cursor-pointer rounded-md px-2 py-1 font-bold ${
-                targetScoreState === null
-                  ? 'bg-[#F05A1A] text-white'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Deathmatch (3:00)
-            </button>
-          </div>
+        {/* Row 2: Match Rules & Public Visibility (Left) | Rankings & Reset (Right) */}
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-2 font-mono text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Custom Scoring Input OR Deathmatch (3:00) */}
+            <div className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.1] bg-[#070d19] p-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const n = Math.max(1, Math.min(99, parseInt(globalScoreInput, 10) || 5));
+                  setGlobalScoreInput(String(n));
+                  applyGlobalWinRule(n);
+                }}
+                className={`h-full cursor-pointer rounded-md px-2.5 text-[10.5px] font-bold transition-colors ${
+                  targetScoreState !== null
+                    ? 'bg-[#F59E0B] text-slate-950'
+                    : 'text-[#8da2bf] hover:text-white'
+                }`}
+              >
+                First to
+              </button>
+              <input
+                type="number"
+                min={1}
+                max={99}
+                value={globalScoreInput}
+                onChange={(e) => {
+                  const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
+                  setGlobalScoreInput(raw);
+                  const parsed = parseInt(raw, 10);
+                  if (!Number.isNaN(parsed) && parsed >= 1) {
+                    applyGlobalWinRule(Math.min(99, parsed));
+                  }
+                }}
+                aria-label="Custom target score"
+                className="h-6 w-10 rounded-md border border-white/[0.12] bg-[#0b1324] text-center font-mono text-xs font-extrabold tabular-nums text-[#fcd34d] outline-none focus:border-[#F59E0B]"
+              />
+              <button
+                type="button"
+                onClick={() => applyGlobalWinRule(null)}
+                className={`h-full cursor-pointer rounded-md px-2.5 text-[10.5px] font-bold transition-colors ${
+                  targetScoreState === null
+                    ? 'bg-[#D94A10] text-white'
+                    : 'text-[#8da2bf] hover:text-white'
+                }`}
+              >
+                Deathmatch (3:00)
+              </button>
+            </div>
 
-          {/* Compact Admin Public Visibility Toggles (Bracket / Leaderboard / History) */}
-          <div className="flex items-center gap-0.5 rounded-lg border border-slate-700 bg-slate-950 p-0.5 font-mono text-[10px]">
-            {(
-              [
-                { key: 'showBracket', label: 'Bracket', full: 'Live Bracket' },
-                { key: 'showLeaderboard', label: 'Board', full: 'Overall Leaderboard' },
-                { key: 'showHistory', label: 'History', full: 'Previous Tournaments' },
-              ] as const
-            ).map((item) => {
-              const on = visibility[item.key];
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => toggleGlobalVisibility(item.key)}
-                  title={`${item.full}: ${on ? 'Visible (click to hide from Players & Spectators)' : 'Hidden (click to show to Players & Spectators)'}`}
-                  className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 font-bold transition-colors ${
-                    on
-                      ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
-                      : 'bg-rose-500/15 text-rose-300 line-through hover:bg-rose-500/25'
-                  }`}
-                >
-                  {on ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setHistoryModalOpen(true)}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 px-2.5 py-1.5 font-bold text-amber-200 hover:bg-amber-500/25"
-            title="Open Overall Leaderboard, Previous Tournaments & Visibility Controls"
-          >
-            <History className="h-3.5 w-3.5" />
-            <span>Rankings &amp; History</span>
-            {archivedTournaments.length > 0 && (
-              <span className="rounded bg-amber-400 px-1 py-0.2 text-[9px] font-extrabold text-slate-950">
-                {archivedTournaments.length}
+            {/* Public Visibility Toggles (Bracket / Board / History) */}
+            <div className="inline-flex h-8 items-center gap-0.5 rounded-lg border border-white/[0.1] bg-[#070d19] p-0.5 text-[10.5px]">
+              <span className="hidden px-2 text-[9.5px] font-bold uppercase tracking-wider text-[#64748b] lg:inline">
+                Public
               </span>
-            )}
-          </button>
+              {(
+                [
+                  { key: 'showBracket', label: 'Bracket', full: 'Live Bracket' },
+                  { key: 'showLeaderboard', label: 'Board', full: 'Overall Leaderboard' },
+                  { key: 'showHistory', label: 'History', full: 'Previous Tournaments' },
+                ] as const
+              ).map((item) => {
+                const on = visibility[item.key];
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => toggleGlobalVisibility(item.key)}
+                    title={`${item.full}: ${on ? 'Visible (click to hide from Players & Spectators)' : 'Hidden (click to show to Players & Spectators)'}`}
+                    className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-md px-2 font-bold transition-colors ${
+                      on
+                        ? 'bg-[#10B981]/18 text-[#6ee7b7] hover:bg-[#10B981]/28'
+                        : 'bg-rose-500/15 text-rose-300 line-through hover:bg-rose-500/25'
+                    }`}
+                  >
+                    {on ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-          <button
-            type="button"
-            onClick={handleResetBracket}
-            title="Archive any finished champion and reset all match scores to 0-0"
-            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-bold text-slate-300 hover:bg-slate-800 hover:text-white"
-          >
-            <RotateCcw className="h-3 w-3" />
-            Reset Bracket
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setHistoryModalOpen(true)}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/12 px-3 text-[10.5px] font-bold text-[#fde68a] transition-colors hover:bg-[#F59E0B]/22"
+              title="Open Overall Leaderboard, Previous Tournaments & Visibility Controls"
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>Rankings &amp; History</span>
+              {archivedTournaments.length > 0 && (
+                <span className="rounded bg-[#F59E0B] px-1.5 py-0.5 text-[9.5px] font-extrabold text-slate-950">
+                  {archivedTournaments.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleResetBracket}
+              title="Archive any finished champion and reset all match scores to 0-0"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#070d19] px-3 text-[10.5px] font-bold text-[#cbd5e1] transition-colors hover:border-white/[0.25] hover:bg-white/[0.06] hover:text-white"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Reset Bracket
+            </button>
+          </div>
         </div>
       </div>
 
       {/* MAIN 3-PANEL LAYOUT (fits 100dvh with zero page scroll!) */}
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 overflow-hidden xl:grid-cols-12">
-        {/* LEFT PANEL (5 cols): DYNAMIC TOURNAMENT BRACKET */}
-        <section className="flex min-h-0 flex-col gap-2.5 overflow-auto rounded-2xl border border-slate-800 bg-slate-950/75 p-3 xl:col-span-5">
+        {/* LEFT PANEL (5 cols): DYNAMIC TOURNAMENT BRACKET (Ctrl+Scroll Zoom & Drag Pan) */}
+        <section className="flex min-h-0 flex-col gap-2.5 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#070d19]/90 p-3 xl:col-span-5">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
             <h2 className="font-mono text-xs font-extrabold uppercase tracking-[0.2em] text-sky-300">
               Tournament Bracket
@@ -3553,23 +3667,73 @@ export function TournamentHubPage() {
             </div>
           ) : (
             <div
-              className="grid flex-1 items-center justify-center gap-3"
-              style={{
-                gridTemplateColumns: `repeat(${Math.max(rounds.length, 1)}, minmax(168px, ${rounds.length === 1 ? '270px' : '1fr'}))`,
-              }}
+              ref={setBracketViewportEl}
+              onPointerDown={handleBracketPointerDown}
+              onPointerMove={handleBracketPointerMove}
+              onPointerUp={handleBracketPointerEnd}
+              onPointerCancel={handleBracketPointerEnd}
+              onDoubleClick={resetBracketView}
+              title="Ctrl + Scroll to zoom · Drag to pan · Double-click to reset view"
+              className={`relative flex min-h-0 flex-1 select-none items-center justify-center overflow-hidden rounded-xl border border-white/[0.06] bg-[#060b16]/70 ${
+                bracketDragging ? 'cursor-grabbing' : 'cursor-grab'
+              }`}
             >
-              {rounds.map((roundMatches, rIdx) => (
-                <div key={rIdx} className="flex flex-col justify-around gap-3">
-                  <span
-                    className={`text-center font-mono text-[10px] font-bold uppercase ${
-                      rIdx === rounds.length - 1 ? 'text-amber-400' : 'text-slate-500'
-                    }`}
-                  >
-                    {roundMatches[0]?.roundTitle ?? `Round ${rIdx + 1}`}
-                  </span>
-                  {roundMatches.map(renderBracketCard)}
-                </div>
-              ))}
+              <div
+                className="grid items-center justify-center gap-3 p-4 will-change-transform"
+                style={{
+                  transform: `translate3d(${bracketPan.x}px, ${bracketPan.y}px, 0) scale(${bracketZoom})`,
+                  transformOrigin: 'center center',
+                  transition: bracketDragging ? 'none' : 'transform 60ms ease-out',
+                  gridTemplateColumns: `repeat(${Math.max(rounds.length, 1)}, minmax(175px, ${rounds.length === 1 ? '270px' : '220px'}))`,
+                }}
+              >
+                {rounds.map((roundMatches, rIdx) => (
+                  <div key={rIdx} className="flex flex-col justify-around gap-3">
+                    <span
+                      className={`text-center font-mono text-[10px] font-bold uppercase ${
+                        rIdx === rounds.length - 1 ? 'text-amber-400' : 'text-slate-500'
+                      }`}
+                    >
+                      {roundMatches[0]?.roundTitle ?? `Round ${rIdx + 1}`}
+                    </span>
+                    {roundMatches.map(renderBracketCard)}
+                  </div>
+                ))}
+              </div>
+
+              {/* Floating Zoom & Pan Controls Pill */}
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute bottom-2.5 right-2.5 flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#0b1324]/95 p-1 font-mono text-[10px] text-[#cbd5e1] shadow-lg backdrop-blur-md"
+              >
+                <span className="hidden px-1.5 text-[9.5px] text-[#7e93b0] sm:inline">
+                  Ctrl+Scroll · Drag
+                </span>
+                <button
+                  type="button"
+                  onClick={() => stepBracketZoom(-0.15)}
+                  title="Zoom out bracket"
+                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] font-bold text-white hover:bg-white/[0.1]"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  onClick={resetBracketView}
+                  title="Reset bracket zoom & position to 100%"
+                  className="inline-flex h-6 min-w-[44px] cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] px-1.5 font-bold tabular-nums text-[#fcd34d] hover:bg-white/[0.1]"
+                >
+                  {Math.round(bracketZoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stepBracketZoom(0.15)}
+                  title="Zoom in bracket"
+                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] font-bold text-white hover:bg-white/[0.1]"
+                >
+                  +
+                </button>
+              </div>
             </div>
           )}
         </section>
