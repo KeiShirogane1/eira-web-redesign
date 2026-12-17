@@ -83,6 +83,7 @@ import {
   type TransferSlotMeta,
   type WirelessHostStatus,
 } from '../wirelessLink';
+import { BracketConnectorOverlay } from './BracketConnectorOverlay';
 import { MiniPitchPreview } from './MiniPitchPreview';
 import {
   buildDynamicBracket,
@@ -467,6 +468,7 @@ export function TournamentHubPage() {
 
   // Interactive Zoom (Ctrl + Scroll) & Drag-Pan state for the Tournament Bracket canvas
   const [bracketViewportEl, setBracketViewportEl] = useState<HTMLDivElement | null>(null);
+  const bracketStageRef = useRef<HTMLDivElement | null>(null);
   const [bracketZoom, setBracketZoom] = useState<number>(1);
   const [bracketPan, setBracketPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [bracketDragging, setBracketDragging] = useState<boolean>(false);
@@ -3101,6 +3103,7 @@ export function TournamentHubPage() {
     return (
       <div
         key={m.id}
+        data-bracket-match-id={m.id}
         onClick={() => {
           if (m.roomId !== null) setSpotlightRoomId(m.roomId);
         }}
@@ -3679,7 +3682,8 @@ export function TournamentHubPage() {
               }`}
             >
               <div
-                className="grid items-center justify-center gap-3 p-4 will-change-transform"
+                ref={bracketStageRef}
+                className="relative grid items-center justify-center gap-x-10 gap-y-3 p-4 will-change-transform"
                 style={{
                   transform: `translate3d(${bracketPan.x}px, ${bracketPan.y}px, 0) scale(${bracketZoom})`,
                   transformOrigin: 'center center',
@@ -3687,8 +3691,13 @@ export function TournamentHubPage() {
                   gridTemplateColumns: `repeat(${Math.max(rounds.length, 1)}, minmax(175px, ${rounds.length === 1 ? '270px' : '220px'}))`,
                 }}
               >
+                <BracketConnectorOverlay
+                  containerRef={bracketStageRef}
+                  matches={rounds.flat()}
+                  layoutKey={`${bracketCategoryFilter}-${rounds.length}-${bracket.length}`}
+                />
                 {rounds.map((roundMatches, rIdx) => (
-                  <div key={rIdx} className="flex flex-col justify-around gap-3">
+                  <div key={rIdx} className="relative z-10 flex flex-col justify-around gap-3">
                     <span
                       className={`text-center font-mono text-[10px] font-bold uppercase ${
                         rIdx === rounds.length - 1 ? 'text-amber-400' : 'text-slate-500'

@@ -69,6 +69,7 @@ import {
   loadSavedTournamentState,
   type SavedTournamentState,
 } from './tournamentTypes';
+import { BracketConnectorOverlay } from './BracketConnectorOverlay';
 import {
   computeTournamentLeaderboard,
   DEFAULT_TOURNAMENT_VISIBILITY,
@@ -389,6 +390,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   const [tournamentSubView, setTournamentSubView] = useState<'live' | 'history'>('live');
   const [historyDateFilter, setHistoryDateFilter] = useState<string>('all');
   const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(null);
+  const specBracketStageRef = useRef<HTMLDivElement | null>(null);
   const [liveRooms, setLiveRooms] = useState<LiveRoomDirectoryEntry[]>(() =>
     readLiveRoomsFromStorage(),
   );
@@ -1698,13 +1700,19 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                 ) : (
                   <div className="flex-1 overflow-x-auto pb-2">
                     <div
-                      className="grid min-h-full items-center gap-4"
+                      ref={specBracketStageRef}
+                      className="relative grid min-h-full items-center gap-x-10 gap-y-4"
                       style={{
                         gridTemplateColumns: `repeat(${hubBracketRounds.length}, minmax(205px, 1fr))`,
                       }}
                     >
+                      <BracketConnectorOverlay
+                        containerRef={specBracketStageRef}
+                        matches={activeHubMatches}
+                        layoutKey={`${tournamentSubView}-${formatFilter}-${hubBracketRounds.length}-${activeHubMatches.length}`}
+                      />
                       {hubBracketRounds.map((roundList, rIdx) => (
-                        <div key={rIdx} className="flex flex-col justify-around gap-3">
+                        <div key={rIdx} className="relative z-10 flex flex-col justify-around gap-3">
                           <span
                             className={`text-center font-mono text-[11px] font-bold uppercase tracking-wider ${
                               rIdx === hubBracketRounds.length - 1
@@ -1726,6 +1734,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                             return (
                               <button
                                 key={m.id}
+                                data-bracket-match-id={m.id}
                                 type="button"
                                 disabled={!canWatch}
                                 onClick={() => {
