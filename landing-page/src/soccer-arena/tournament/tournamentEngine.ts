@@ -529,10 +529,39 @@ export function deleteTournamentSlot(
   nextState: SavedTournamentState;
 } | null {
   const savedBundle = upsertTournamentSlot(currentSlotId, currentState);
-  if (savedBundle.slots.length <= 1) return null;
-
   const remaining = savedBundle.slots.filter((s) => s.id !== targetSlotId);
   if (remaining.length === savedBundle.slots.length) return null;
+
+  // If the user deleted the last remaining tournament, initialize a fresh empty Tournament 1
+  if (remaining.length === 0) {
+    const freshId = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const freshMeta: TournamentEventSchedule = getDefaultTournamentEventMeta();
+    const freshState: SavedTournamentState = {
+      tournamentId: currentState.tournamentId,
+      tournamentStatus: 'STANDBY',
+      tournamentCountdown: null,
+      seedRooms: [],
+      bracket: buildDynamicBracket([]),
+      targetScore: currentState.targetScore ?? 7,
+      roomCodesByMatchId: {},
+      archivedTournaments: currentState.archivedTournaments ?? [],
+      visibility: currentState.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
+      eventMeta: freshMeta,
+      tournamentLocked: false,
+      activeSlotId: freshId,
+      updatedAt: Date.now(),
+    };
+    const freshSlot = buildSlotFromState(freshId, freshState);
+    const freshSlots = [freshSlot];
+    freshState.availableTournaments = buildPublicTournamentSummaries(freshSlots, freshId);
+    const freshBundle: StoredTournamentsBundle = {
+      activeTournamentId: freshId,
+      slots: freshSlots,
+    };
+    persistTournamentsBundle(freshBundle);
+    saveAndBroadcastTournamentState(freshState, tournamentId);
+    return { ...freshBundle, nextState: freshState };
+  }
 
   if (targetSlotId !== currentSlotId) {
     const nextBundle: StoredTournamentsBundle = {

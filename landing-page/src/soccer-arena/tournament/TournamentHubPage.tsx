@@ -18,7 +18,9 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  MoreVertical,
   Pause,
+  Pencil,
   Play,
   Plus,
   Printer,
@@ -450,6 +452,7 @@ export function TournamentHubPage() {
   const tournamentSlotsRef = useRef<SavedTournamentSlot[]>(tournamentSlots);
   tournamentSlotsRef.current = tournamentSlots;
   const [switcherModalOpen, setSwitcherModalOpen] = useState(false);
+  const [openSlotMenuId, setOpenSlotMenuId] = useState<string | null>(null);
   const [switcherTab, setSwitcherTab] = useState<'switch' | 'create'>('switch');
   const [switcherDateFilter, setSwitcherDateFilter] = useState<string>('all');
   const [newTournamentDraft, setNewTournamentDraft] = useState<TournamentEventSchedule>(() => ({
@@ -818,14 +821,17 @@ export function TournamentHubPage() {
 
   const handleDeleteTournamentSlot = useCallback(
     (slot: SavedTournamentSlot) => {
-      if (tournamentSlots.length <= 1) return;
+      const isOnlySlot = tournamentSlots.length <= 1;
       setConfirmDialog({
         eyebrow: 'Delete Tournament',
         title: `Delete "${slot.eventMeta.eventName}"?`,
-        message: `This will permanently remove "${slot.eventMeta.eventName}" and its ${slot.seedRooms.length} room${slot.seedRooms.length === 1 ? '' : 's'}. This action cannot be undone.`,
+        message: isOnlySlot
+          ? `This will permanently remove "${slot.eventMeta.eventName}" and its ${slot.seedRooms.length} room${slot.seedRooms.length === 1 ? '' : 's'}, then reset to a fresh empty Tournament 1.`
+          : `This will permanently remove "${slot.eventMeta.eventName}" and its ${slot.seedRooms.length} room${slot.seedRooms.length === 1 ? '' : 's'}. This action cannot be undone.`,
         confirmLabel: 'Delete Tournament',
         tone: 'danger',
         onConfirm: () => {
+          setOpenSlotMenuId(null);
           const curState = buildCurrentSavedState();
           const res = deleteTournamentSlot(
             slot.id,
@@ -5498,11 +5504,17 @@ export function TournamentHubPage() {
       {/* MULTI-TOURNAMENT SWITCHER & + NEW TOURNAMENT CREATOR MODAL */}
       {switcherModalOpen && (
         <div
-          onClick={() => setSwitcherModalOpen(false)}
+          onClick={() => {
+            setOpenSlotMenuId(null);
+            setSwitcherModalOpen(false);
+          }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md sm:p-5"
         >
           <div
-            onClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (openSlotMenuId) setOpenSlotMenuId(null);
+            }}
             className="flex max-h-[90dvh] w-full max-w-3xl flex-col gap-3.5 overflow-hidden rounded-3xl border border-amber-400/45 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
@@ -5686,16 +5698,18 @@ export function TournamentHubPage() {
 
                     {filteredSlots.map((slot) => {
                       const isActive = slot.id === activeSlotId;
+                      const isFinished = slot.tournamentStatus === 'FINISHED' || Boolean(slot.championName);
+                      const isMenuOpen = openSlotMenuId === slot.id;
                       return (
                         <div
                           key={slot.id}
-                          className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3.5 transition-colors ${
+                          className={`relative flex items-center justify-between gap-3 rounded-2xl border p-3.5 transition-colors ${
                             isActive
                               ? 'border-amber-400/70 bg-amber-500/10'
                               : 'border-slate-800 bg-slate-950/85 hover:border-slate-700'
-                          }`}
+                          } ${isMenuOpen ? 'z-20' : 'z-0'}`}
                         >
-                          <div className="flex min-w-0 flex-col gap-1">
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="font-display text-sm font-extrabold text-white">
                                 {slot.eventMeta.eventName}
@@ -5705,10 +5719,12 @@ export function TournamentHubPage() {
                                   Active
                                 </span>
                               )}
-                              {slot.tournamentStatus === 'FINISHED' || slot.championName ? (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-emerald-300">
+                              {isFinished ? (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-0.5 font-mono text-[9.5px] font-extrabold text-emerald-200">
                                   <Crown className="h-3 w-3 text-amber-300" />
-                                  {slot.championName ? `FINISHED · ${slot.championName}` : 'FINISHED'}
+                                  {slot.championName
+                                    ? `TOURNAMENT FINISHED · ${slot.championName}`
+                                    : 'TOURNAMENT FINISHED'}
                                 </span>
                               ) : slot.tournamentStatus === 'PAUSED' ? (
                                 <span className="rounded-full bg-amber-500/20 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-amber-300">
@@ -5746,85 +5762,118 @@ export function TournamentHubPage() {
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
-                            {(slot.tournamentStatus === 'FINISHED' || slot.championName) && (
+                          <div className="relative flex shrink-0 items-center gap-2 font-mono text-[10.5px]">
+                            {!isActive && (
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setSwitcherModalOpen(false);
-                                  handleOpenSlotExport(slot);
+                                  setOpenSlotMenuId(null);
+                                  handleSwitchTournament(slot.id);
                                 }}
-                                title={`Export official results for ${slot.eventMeta.eventName} (PDF, Excel, Docs)`}
-                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#D94A10] px-2.5 py-1.5 font-extrabold text-white hover:bg-[#F05A1A]"
+                                title={`Switch active Management view to ${slot.eventMeta.eventName}`}
+                                className="cursor-pointer rounded-xl bg-emerald-500 px-3 py-1.5 font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
                               >
-                                <Download className="h-3 w-3" />
-                                Export
+                                Open
                               </button>
                             )}
                             <button
                               type="button"
-                              onClick={() => handleToggleSlotLock(slot)}
-                              title={
-                                slot.tournamentLocked
-                                  ? `Unlock ${slot.eventMeta.eventName} (allow players to join)`
-                                  : `Lock ${slot.eventMeta.eventName} (prevent new players from joining)`
-                              }
-                              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 font-bold transition-colors ${
-                                slot.tournamentLocked
-                                  ? 'border-rose-500/60 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
-                                  : 'border-emerald-500/40 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/22'
+                              aria-label={`Actions for ${slot.eventMeta.eventName}`}
+                              aria-haspopup="menu"
+                              aria-expanded={isMenuOpen}
+                              title="Tournament actions"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpenSlotMenuId((prev) => (prev === slot.id ? null : slot.id));
+                              }}
+                              className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border transition-colors ${
+                                isMenuOpen
+                                  ? 'border-amber-400 bg-slate-800 text-amber-300'
+                                  : 'border-slate-700 bg-slate-900/90 text-slate-300 hover:border-slate-500 hover:bg-slate-800 hover:text-white'
                               }`}
                             >
-                              {slot.tournamentLocked ? (
-                                <>
-                                  <Lock className="h-3 w-3" />
-                                  Locked
-                                </>
-                              ) : (
-                                <>
-                                  <Unlock className="h-3 w-3" />
-                                  Open
-                                </>
-                              )}
+                              <MoreVertical className="h-4 w-4" />
                             </button>
-                            {!isActive && (
-                              <button
-                                type="button"
-                                onClick={() => handleSwitchTournament(slot.id)}
-                                title={`Switch active Management view to ${slot.eventMeta.eventName}`}
-                                className="cursor-pointer rounded-lg bg-emerald-500 px-3 py-1.5 font-extrabold text-slate-950 hover:bg-emerald-400"
+
+                            {isMenuOpen && (
+                              <div
+                                role="menu"
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute right-0 top-11 z-40 w-52 overflow-hidden rounded-2xl border border-slate-700 bg-slate-950 p-1.5 text-left font-mono text-[11px] shadow-2xl"
                               >
-                                Switch Here
-                              </button>
-                            )}
-                            {isActive && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSwitcherModalOpen(false);
-                                  setDraftEventMeta(eventMeta);
-                                  setEventModalOpen(true);
-                                }}
-                                title="Edit name, date, and start–end time for this tournament"
-                                className="cursor-pointer rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1.5 font-bold text-amber-200 hover:bg-amber-500/25"
-                              >
-                                Edit Schedule
-                              </button>
-                            )}
-                            {tournamentSlots.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteTournamentSlot(slot)}
-                                title={`Delete ${slot.eventMeta.eventName}`}
-                                className="cursor-pointer rounded-lg border border-rose-500/40 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/25"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                                {isFinished && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setOpenSlotMenuId(null);
+                                      setSwitcherModalOpen(false);
+                                      handleOpenSlotExport(slot);
+                                    }}
+                                    className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-bold text-amber-300 transition-colors hover:bg-amber-500/15"
+                                  >
+                                    <Download className="h-3.5 w-3.5" />
+                                    Export Results
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenSlotMenuId(null);
+                                    handleToggleSlotLock(slot);
+                                  }}
+                                  className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-bold text-slate-200 transition-colors hover:bg-slate-800"
+                                >
+                                  {slot.tournamentLocked ? (
+                                    <>
+                                      <Unlock className="h-3.5 w-3.5 text-emerald-400" />
+                                      Unlock Joining
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Lock className="h-3.5 w-3.5 text-rose-400" />
+                                      Lock Joining
+                                    </>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenSlotMenuId(null);
+                                    if (!isActive) {
+                                      handleSwitchTournament(slot.id);
+                                    }
+                                    setSwitcherModalOpen(false);
+                                    setDraftEventMeta(slot.eventMeta);
+                                    setEventModalOpen(true);
+                                  }}
+                                  className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-bold text-slate-200 transition-colors hover:bg-slate-800"
+                                >
+                                  <Pencil className="h-3.5 w-3.5 text-sky-400" />
+                                  Edit Schedule
+                                </button>
+                                <div className="my-1 border-t border-slate-800" />
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenSlotMenuId(null);
+                                    handleDeleteTournamentSlot(slot);
+                                  }}
+                                  className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-bold text-rose-300 transition-colors hover:bg-rose-500/20 hover:text-rose-200"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Delete Tournament
+                                </button>
+                              </div>
                             )}
                           </div>
                         </div>
                       );
                     })}
+                    {openSlotMenuId && <div className="h-36 shrink-0" />}
                   </div>
                 );
               })()}
