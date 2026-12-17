@@ -26,68 +26,68 @@ interface CameraPreset {
 const CAMERA_ANGLES: CameraPreset[] = [
   {
     id: 'hero',
-    label: 'Yanshee Humanoid',
-    angleTag: 'Front 3/4 Studio',
-    summary: '17-DOF programmable humanoid built for Python, ROS, and real-time computer vision.',
-    camPos: [-0.92, 0.62, 3.55],
-    lookAt: [0.06, 0.14, 0.0],
-    robotYaw: 0.42,
-    headYaw: -0.16,
-    headPitch: 0.02,
-    armR: 0.08,
-    armL: -0.05,
+    label: 'Yanshee Vision Head',
+    angleTag: 'Head Zoom · Visor Optics',
+    summary: 'Integrated HD camera, glowing optical visor, dual microphones, and stereo speakers.',
+    camPos: [0.0, 1.24, 1.24],
+    lookAt: [0.0, 1.20, 0.0],
+    robotYaw: 0.0,
+    headYaw: 0.0,
+    headPitch: 0.0,
+    armR: 0.0,
+    armL: 0.0,
   },
   {
-    id: 'visor',
-    label: 'Optical Vision Head',
-    angleTag: 'Visor Close-Up',
-    summary: 'Integrated HD camera, dual microphones, and stereo speakers for voice and vision labs.',
-    camPos: [0.42, 0.96, 1.92],
-    lookAt: [0.0, 0.88, 0.0],
-    robotYaw: -0.26,
-    headYaw: 0.14,
-    headPitch: -0.02,
-    armR: 0.18,
-    armL: -0.06,
+    id: 'core',
+    label: 'Yanshee Core & Torso',
+    angleTag: 'Dynamic 3/4 Sweep',
+    summary: 'Pearl-white aluminum chassis with glowing blue core medallion and 17 smart digital servos.',
+    camPos: [-1.18, 0.52, 3.25],
+    lookAt: [0.18, 0.28, 0.0],
+    robotYaw: 0.46,
+    headYaw: -0.16,
+    headPitch: 0.02,
+    armR: 0.0,
+    armL: 0.0,
   },
   {
     id: 'profile',
     label: 'Precision Side Profile',
     angleTag: '90° Orthographic Profile',
-    summary: 'Balanced center-of-gravity chassis with articulated shoulder, elbow, hip, and ankle servos.',
-    camPos: [0.0, 0.12, 3.85],
-    lookAt: [0.0, 0.06, 0.0],
+    summary: 'Balanced center-of-gravity humanoid frame built for smooth bipedal kinematics.',
+    camPos: [0.0, 0.08, 4.95],
+    lookAt: [0.0, 0.05, 0.0],
     robotYaw: Math.PI * 0.5,
     headYaw: 0.0,
     headPitch: 0.0,
-    armR: 0.22,
-    armL: -0.14,
+    armR: 0.0,
+    armL: 0.0,
   },
   {
-    id: 'spine',
-    label: 'Rear Actuator Spine',
-    angleTag: 'Rear 3/4 Orbit',
-    summary: 'Open Raspberry Pi compute bay and modular bus wiring ready for hands-on diagnostics.',
-    camPos: [0.85, 0.34, 3.65],
-    lookAt: [0.0, 0.08, 0.0],
-    robotYaw: 2.48,
-    headYaw: -0.08,
-    headPitch: 0.02,
-    armR: 0.12,
-    armL: -0.08,
+    id: 'orbit',
+    label: 'Dynamic Low-Angle Orbit',
+    angleTag: 'Gallery Orbit View',
+    summary: 'Open Raspberry Pi compute bay and modular bus wiring ready for hands-on Python & ROS labs.',
+    camPos: [1.25, 0.12, 5.45],
+    lookAt: [0.0, 0.98, 0.0],
+    robotYaw: -0.52,
+    headYaw: 0.14,
+    headPitch: 0.0,
+    armR: 0.0,
+    armL: 0.0,
   },
   {
     id: 'showcase',
     label: 'Yanshee Humanoid',
     angleTag: 'Full Studio View',
     summary: 'Train on real hardware in EIRA cohorts, earn CompTIA & PRC credentials, and compete nationwide.',
-    camPos: [0.0, 0.16, 4.15],
-    lookAt: [0.0, -0.18, 0.0],
-    robotYaw: 0.24,
+    camPos: [0.0, 0.08, 5.15],
+    lookAt: [0.0, -0.32, 0.0],
+    robotYaw: 0.22,
     headYaw: 0.0,
     headPitch: 0.0,
-    armR: 0.06,
-    armL: -0.06,
+    armR: 0.0,
+    armL: 0.0,
   },
 ];
 
@@ -153,6 +153,96 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+function splitChestMedallionTriangles(
+  mesh: THREE.Mesh,
+  origMat: THREE.MeshStandardMaterial,
+  emblemMat: THREE.MeshStandardMaterial,
+): boolean {
+  const geo = mesh.geometry;
+  const pos = geo.getAttribute('position');
+  const indexAttr = geo.getIndex();
+  if (!pos || !indexAttr) return false;
+
+  const isMedallionVert = (idx: number) => {
+    const x = pos.getX(idx);
+    const y = pos.getY(idx);
+    const z = pos.getZ(idx);
+    return z > 0.0582 && Math.abs(x) < 0.0165 && y > 0.327 && y < 0.361;
+  };
+
+  const rest: number[] = [];
+  const emblem: number[] = [];
+  for (let i = 0; i < indexAttr.count; i += 3) {
+    const a = indexAttr.getX(i);
+    const b = indexAttr.getX(i + 1);
+    const c = indexAttr.getX(i + 2);
+    if (isMedallionVert(a) && isMedallionVert(b) && isMedallionVert(c)) {
+      emblem.push(a, b, c);
+    } else {
+      rest.push(a, b, c);
+    }
+  }
+  if (emblem.length === 0) return false;
+  geo.setIndex([...rest, ...emblem]);
+  geo.clearGroups();
+  geo.addGroup(0, rest.length, 0);
+  geo.addGroup(rest.length, emblem.length, 1);
+  mesh.material = [origMat, emblemMat];
+  return true;
+}
+
+function stripArmElbowSidePlate(mesh: THREE.Mesh): void {
+  const geo = mesh.geometry;
+  const pos = geo.getAttribute('position');
+  const indexAttr = geo.getIndex();
+  if (!pos || !indexAttr) return;
+
+  const isSidePlateVert = (vi: number) => {
+    const x = Math.abs(pos.getX(vi));
+    const y = pos.getY(vi);
+    const z = Math.abs(pos.getZ(vi));
+    return x >= 0.1084 && x <= 0.1122 && y >= 0.2679 && y <= 0.2972 && z <= 0.0182;
+  };
+
+  const kept: number[] = [];
+  for (let i = 0; i < indexAttr.count; i += 3) {
+    const a = indexAttr.getX(i);
+    const b = indexAttr.getX(i + 1);
+    const c = indexAttr.getX(i + 2);
+    if (isSidePlateVert(a) && isSidePlateVert(b) && isSidePlateVert(c)) continue;
+    kept.push(a, b, c);
+  }
+  if (kept.length !== indexAttr.count) {
+    geo.setIndex(kept);
+  }
+}
+
+function stripTorsoGreyPin(mesh: THREE.Mesh): void {
+  const geo = mesh.geometry;
+  const pos = geo.getAttribute('position');
+  const indexAttr = geo.getIndex();
+  if (!pos || !indexAttr) return;
+
+  const isGreyPinVert = (vi: number) => {
+    const x = pos.getX(vi);
+    const y = pos.getY(vi);
+    const z = pos.getZ(vi);
+    return x >= -0.036 && x <= -0.032 && y >= 0.352 && y <= 0.356 && z >= 0.053;
+  };
+
+  const kept: number[] = [];
+  for (let i = 0; i < indexAttr.count; i += 3) {
+    const a = indexAttr.getX(i);
+    const b = indexAttr.getX(i + 1);
+    const c = indexAttr.getX(i + 2);
+    if (isGreyPinVert(a) && isGreyPinVert(b) && isGreyPinVert(c)) continue;
+    kept.push(a, b, c);
+  }
+  if (kept.length !== indexAttr.count) {
+    geo.setIndex(kept);
+  }
 }
 
 export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) {
@@ -276,24 +366,31 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     camera.position.set(...CAMERA_ANGLES[0].camPos);
     camera.lookAt(...CAMERA_ANGLES[0].lookAt);
 
-    // Lightweight, zero-stall studio lighting (no synchronous PMREM freeze on software WebGL)
-    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 1.15);
+    // Bright, crisp 360-degree studio lighting so pearl-white Yanshee never looks dark grey/black
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.72);
+    scene.add(ambientLight);
+
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0xdbeafe, 1.35);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.65);
-    keyLight.position.set(2.4, 5.2, 4.0);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.85);
+    keyLight.position.set(2.4, 4.8, 4.6);
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.85);
-    fillLight.position.set(-4.2, 2.0, 2.8);
+    const fillLight = new THREE.DirectionalLight(0xf0f7ff, 1.15);
+    fillLight.position.set(-4.0, 2.2, 3.2);
     scene.add(fillLight);
 
-    const orangeRim = new THREE.DirectionalLight(0xf05a1a, 1.75);
-    orangeRim.position.set(-2.6, 2.4, -3.6);
+    const backFill = new THREE.DirectionalLight(0xf8fafc, 1.05);
+    backFill.position.set(0.0, 2.6, -4.4);
+    scene.add(backFill);
+
+    const orangeRim = new THREE.DirectionalLight(0xf05a1a, 1.15);
+    orangeRim.position.set(-3.0, 2.0, -3.2);
     scene.add(orangeRim);
 
-    const cobaltRim = new THREE.DirectionalLight(0x38bdf8, 1.35);
-    cobaltRim.position.set(2.8, 1.2, -3.2);
+    const cobaltRim = new THREE.DirectionalLight(0x38bdf8, 1.05);
+    cobaltRim.position.set(3.0, 1.2, -3.0);
     scene.add(cobaltRim);
 
     // Subtle grounded shadow disk (fades in on pure white gallery chapters)
@@ -328,6 +425,14 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       depthWrite: false,
     });
 
+    const chestEmblemMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#2563eb'),
+      emissive: new THREE.Color('#3b82f6'),
+      emissiveIntensity: 1.75,
+      roughness: 0.2,
+      metalness: 0.1,
+    });
+
     const loader = new GLTFLoader();
     loader.load(
       `${import.meta.env.BASE_URL}yanshee/yanshee-robot.glb`,
@@ -346,10 +451,13 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         model.position.set(-center.x, -scaledBox.min.y - 1.43, -center.z);
 
         let visorMesh: THREE.Mesh | null = null;
+        let torsoNode: THREE.Object3D | null = null;
         model.traverse((child) => {
           if (child.name === 'Head') {
             headNode = child;
             baseHeadRot.copy(child.rotation);
+          } else if (child.name === 'Torso') {
+            torsoNode = child;
           } else if (child.name === 'Arm_R') {
             armRNode = child;
             baseArmRRot.copy(child.rotation);
@@ -362,14 +470,45 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             const mat = m.material as THREE.MeshStandardMaterial | undefined;
             if (mat && mat.name === 'Mat_Visor_Glass') {
               visorMesh = m;
+              mat.color = new THREE.Color('#090d16');
               mat.roughness = 0.08;
-              mat.metalness = 0.2;
+              mat.metalness = 0.15;
             } else if (mat && mat.name === 'Mat_Aluminum_Silver') {
-              mat.roughness = 0.26;
-              mat.metalness = 0.82;
+              // Crisp pearl-white Yanshee shell (low metalness so it stays bright white without PMREM)
+              mat.color = new THREE.Color('#eef2f7');
+              mat.roughness = 0.34;
+              mat.metalness = 0.14;
+            } else if (mat && mat.name === 'Mat_Ear_Bezel') {
+              mat.color = new THREE.Color('#e2e8f0');
+              mat.roughness = 0.32;
+              mat.metalness = 0.18;
             }
           }
         });
+
+        // Clean torso pin + apply glowing royal-blue chest core medallion!
+        if (torsoNode) {
+          (torsoNode as THREE.Object3D).traverse((sub) => {
+            if ((sub as THREE.Mesh).isMesh) {
+              const sm = sub as THREE.Mesh;
+              const mat = sm.material as THREE.MeshStandardMaterial | undefined;
+              if (mat && mat.name === 'Mat_Aluminum_Silver') {
+                stripTorsoGreyPin(sm);
+                splitChestMedallionTriangles(sm, mat, chestEmblemMat);
+              }
+            }
+          });
+        }
+
+        // Clean protruding elbow side plates on both arms
+        for (const armObj of [armRNode, armLNode]) {
+          if (!armObj) continue;
+          (armObj as THREE.Object3D).traverse((sub) => {
+            if ((sub as THREE.Mesh).isMesh) {
+              stripArmElbowSidePlate(sub as THREE.Mesh);
+            }
+          });
+        }
 
         // Attach subtle glowing cyan optical eyes on visor front
         if (visorMesh) {
@@ -517,20 +656,23 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         headNode.rotation.y = baseHeadRot.y + curHeadYaw;
         headNode.rotation.x = baseHeadRot.x + curHeadPitch;
       }
+      // Keep arms cleanly seated in shoulder sockets with subtle natural living sway only
+      const armSway = reducedMotion ? 0 : Math.sin(now * 0.0014) * 0.025;
       if (armRNode) {
-        armRNode.rotation.x = baseArmRRot.x - curArmR;
+        armRNode.rotation.x = baseArmRRot.x + armSway;
       }
       if (armLNode) {
-        armLNode.rotation.x = baseArmLRot.x + curArmL;
+        armLNode.rotation.x = baseArmLRot.x - armSway;
       }
 
       // Adapt lighting smoothly from dark dramatic rim (p < 0.36) to bright gallery studio (p > 0.48)
       const lightPhase = smoothstep(0.32, 0.48, p);
-      hemiLight.intensity = lerp(1.05, 1.45, lightPhase);
-      keyLight.intensity = lerp(1.65, 2.05, lightPhase);
-      fillLight.intensity = lerp(0.82, 1.25, lightPhase);
-      orangeRim.intensity = lerp(1.75, 0.55, lightPhase);
-      cobaltRim.intensity = lerp(1.35, 0.45, lightPhase);
+      ambientLight.intensity = lerp(0.62, 0.92, lightPhase);
+      hemiLight.intensity = lerp(1.15, 1.55, lightPhase);
+      keyLight.intensity = lerp(1.75, 2.05, lightPhase);
+      fillLight.intensity = lerp(1.0, 1.3, lightPhase);
+      orangeRim.intensity = lerp(1.25, 0.35, lightPhase);
+      cobaltRim.intensity = lerp(1.15, 0.35, lightPhase);
       shadowMat.opacity = lerp(0.0, 0.85, lightPhase);
 
       camera.position.copy(curCamPos);
@@ -548,6 +690,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       shadowMat.dispose();
       eyeTex.dispose();
       eyeMat.dispose();
+      chestEmblemMat.dispose();
       renderer.dispose();
     };
   }, []);
@@ -621,12 +764,14 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       }}
       className="relative h-[540vh] w-full overflow-x-clip font-sans antialiased"
     >
-      {/* Top Minimal Avelon-Style Fixed Navigation Bar */}
+      {/* Top Minimal Avelon-Style Fixed Navigation Bar (always legible over dark or white) */}
       <header
         style={{
           color: isLightTheme ? '#0A0A0A' : '#FFFFFF',
+          backgroundColor: isLightTheme ? 'rgba(255, 255, 255, 0.88)' : 'rgba(0, 0, 0, 0.65)',
+          borderColor: isLightTheme ? 'rgba(10, 10, 10, 0.08)' : 'rgba(255, 255, 255, 0.08)',
         }}
-        className="fixed inset-x-0 top-0 z-40 h-16 transition-colors duration-300 sm:h-[72px]"
+        className="fixed inset-x-0 top-0 z-40 h-16 border-b backdrop-blur-md transition-colors duration-300 sm:h-[72px]"
       >
         <div className="mx-auto flex h-full max-w-[1360px] items-center justify-between px-5 sm:px-8 lg:px-10">
           {/* Left: Clean EIRA Brand Lockup */}
@@ -808,13 +953,13 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           </div>
         )}
 
-        {/* ACT III: Centered Scroll-Driven Word-by-Word Blur-to-Sharp Manifesto on Pure White */}
+        {/* ACT III: Centered Scroll-Driven Word-by-Word Blur-to-Sharp Manifesto in Pure Upper White Space */}
         {manifestoOpacity > 0.01 && (
           <div
             style={{ opacity: manifestoOpacity }}
-            className="pointer-events-none absolute inset-x-0 top-[11vh] z-20 mx-auto max-w-3xl px-6 text-center sm:top-[13vh]"
+            className="pointer-events-none absolute inset-x-0 top-[92px] z-20 mx-auto max-w-2xl px-6 text-center sm:top-[104px]"
           >
-            <p className="font-display text-[clamp(1.35rem,3.1vw,2.65rem)] font-medium leading-[1.18] tracking-[-0.03em] text-[#0A0A0A]">
+            <p className="font-display text-[clamp(1.2rem,2.35vw,2.05rem)] font-medium leading-[1.24] tracking-[-0.025em] text-[#0A0A0A]">
               {MANIFESTO_WORDS.map((word, idx) => {
                 const wordStart = (idx / MANIFESTO_WORDS.length) * 0.85;
                 const wordT = clamp((manifestoWordProgress - wordStart) / 0.16, 0, 1);
