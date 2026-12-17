@@ -1645,6 +1645,12 @@ export type ManagementHubCommand =
       slot: PlayerSlot;
       ready: boolean;
       clientId?: string;
+    }
+  | {
+      kind: 'toggle_bye_ai';
+      teamName: string;
+      enabled: boolean;
+      clientId?: string;
     };
 
 export interface ManagementHubServer {

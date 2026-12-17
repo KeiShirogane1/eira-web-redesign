@@ -418,6 +418,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const lastDriveRelayBySlotRef = useRef<Partial<Record<PlayerSlot, number>>>({});
   const localDrivesBySlotRef = useRef<Partial<Record<PlayerSlot, DriveInput>>>({});
   const [teamArenaOpen, setTeamArenaOpen] = useState<boolean>(false);
+  /** Optional BYE warmup mode (only for BYE teams when tournament has STARTED): 'prompt' | 'ai' | 'wait' */
+  const [byeAiChoice, setByeAiChoice] = useState<'prompt' | 'ai' | 'wait'>('prompt');
   const activeTeamNameRef = useRef<string>('');
   const portalClientIdRef = useRef<string>(getOrCreatePortalClientId());
   const mgmtLinkedRef = useRef<boolean>(false);
@@ -734,6 +736,44 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         ? resolveTeamBracketProgress(formatBracket, activeTeamName, portalClientIdRef.current)
         : null,
     [formatBracket, activeTeamName, step],
+  );
+
+  // Strictly identify BYE teams (Round-1 solo room with TBD opponent OR team that passed a BYE node and is waiting)
+  const isByeTeam = useMemo(() => {
+    if (!progress?.waitingForOpponent || progress.isEliminated || progress.isChampion || !progress.currentMatch) {
+      return false;
+    }
+    if (progress.currentMatch.roundIndex === 0) return true;
+    const clean = (progress.myTeamName || activeTeamName).trim().toUpperCase();
+    if (!clean) return false;
+    return formatBracket.some(
+      (m) =>
+        m.isBye &&
+        (m.homeTeam.trim().toUpperCase() === clean || m.awayTeam.trim().toUpperCase() === clean),
+    );
+  }, [progress, formatBracket, activeTeamName]);
+
+  // Reset BYE AI choice whenever a real opponent arrives or tournament returns to STANDBY
+  useEffect(() => {
+    if (!isByeTeam || tournamentState.tournamentStatus !== 'STARTED') {
+      setByeAiChoice('prompt');
+    }
+  }, [isByeTeam, tournamentState.tournamentStatus, progress?.currentMatch?.id]);
+
+  const handleSetByeAi = useCallback(
+    (enabled: boolean) => {
+      setByeAiChoice(enabled ? 'ai' : 'wait');
+      if (enabled && step === 'screen' && !teamArenaOpen) {
+        setTeamArenaOpen(true);
+      }
+      mgmtClientRef.current?.sendCommand({
+        kind: 'toggle_bye_ai',
+        teamName: progress?.myTeamName || activeTeamName,
+        enabled,
+        clientId: portalClientIdRef.current,
+      });
+    },
+    [step, teamArenaOpen, progress?.myTeamName, activeTeamName],
   );
 
   // If Management auto-disambiguated duplicate team names (e.g. two "PLAYER 1" -> "PLAYER 2"), adopt it cleanly!
@@ -1482,8 +1522,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 const rawVx = (sr.x - prev.x) / dtSec;
                 const rawVz = (sr.z - prev.z) / dtSec;
                 if (Math.hypot(sr.x - prev.x, sr.z - prev.z) < 0.9) {
-                  prev.vx = prev.vx * 0.35 + rawVx * 0.65;
-                  prev.vz = prev.vz * 0.35 + rawVz * 0.65;
+                  const clampedVx = Math.max(-4.2, Math.min(4.2, rawVx));
+                  const clampedVz = Math.max(-4.2, Math.min(4.2, rawVz));
+                  prev.vx = prev.vx * 0.35 + clampedVx * 0.65;
+                  prev.vz = prev.vz * 0.35 + clampedVz * 0.65;
                 } else {
                   prev.vx = 0;
                   prev.vz = 0;
@@ -1628,11 +1670,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
       if (m) {
         if (liveMgmt) {
-          // 60fps/120fps dead-reckoning + exponential catch-up (cuts perceived network latency in half for 2v2 & 3v3!)
-          const alpha = 1 - Math.exp(-28 * dt);
+          // 60fps/120fps tight dead-reckoning + crisp catch-up (zero rubber-banding at 340 PWM boost!)
+          const alpha = 1 - Math.exp(-34 * dt);
           const leadSec =
             liveMgmt.phase === 'PLAYING'
-              ? Math.min(0.042, Math.max(0, (now - mgmtSpecFrameAtRef.current) / 1000))
+              ? Math.min(0.032, Math.max(0, (now - mgmtSpecFrameAtRef.current) / 1000))
               : 0;
           m.phase = liveMgmt.phase;
           m.scoreHome = liveMgmt.scoreHome;
@@ -3304,8 +3346,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           >
             <div ref={duelCanvasRef} className="h-full w-full will-change-transform" />
 
-            {/* Live Top Scoreboard HUD (1v1, 2v2, 3v3) */}
-            {liveDuelHud && !(progress?.waitingForOpponent ?? true) && (
+            {/* Live Top Scoreboard HUD (1v1, 2v2, 3v3 — also shown during BYE vs AI warmup!) */}
+            {liveDuelHud && (!(progress?.waitingForOpponent ?? true) || byeAiChoice === 'ai') && (
               <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex items-center justify-between px-4">
                 <div className="inline-flex items-center gap-2 rounded-xl border border-sky-400/40 bg-sky-950/85 px-3 py-1.5 font-mono text-xs font-extrabold text-sky-300 shadow-lg backdrop-blur-sm">
                   <span className="max-w-[130px] truncate uppercase">{liveDuelHud.teamHome}</span>
@@ -3313,18 +3355,33 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                     {liveDuelHud.scoreHome}
                   </span>
                 </div>
-                <div className="rounded-xl border border-white/15 bg-slate-950/85 px-3.5 py-1.5 font-mono text-xs font-extrabold text-white shadow-lg backdrop-blur-sm">
-                  {liveDuelHud.overtime
-                    ? 'OT · GOLDEN GOAL'
-                    : `${Math.floor(liveDuelHud.timeRemaining / 60)}:${String(
-                        Math.floor(liveDuelHud.timeRemaining % 60),
-                      ).padStart(2, '0')}`}
+                <div className="flex items-center gap-2">
+                  <div className="rounded-xl border border-white/15 bg-slate-950/85 px-3.5 py-1.5 font-mono text-xs font-extrabold text-white shadow-lg backdrop-blur-sm">
+                    {liveDuelHud.overtime
+                      ? 'OT · GOLDEN GOAL'
+                      : `${Math.floor(liveDuelHud.timeRemaining / 60)}:${String(
+                          Math.floor(liveDuelHud.timeRemaining % 60),
+                        ).padStart(2, '0')}`}
+                  </div>
+                  {isByeTeam && byeAiChoice === 'ai' && (
+                    <button
+                      type="button"
+                      onClick={() => handleSetByeAi(false)}
+                      className="pointer-events-auto cursor-pointer rounded-xl border border-amber-400/60 bg-amber-500/20 px-3 py-1.5 font-mono text-[10px] font-extrabold uppercase text-amber-200 shadow-lg backdrop-blur-sm hover:bg-amber-500/30"
+                    >
+                      Stop AI · Keep Waiting
+                    </button>
+                  )}
                 </div>
                 <div className="inline-flex items-center gap-2 rounded-xl border border-[#F05A1A]/45 bg-[#26120b]/85 px-3 py-1.5 font-mono text-xs font-extrabold text-[#F05A1A] shadow-lg backdrop-blur-sm">
                   <span className="rounded bg-slate-950/80 px-2 py-0.5 text-sm text-white">
                     {liveDuelHud.scoreAway}
                   </span>
-                  <span className="max-w-[130px] truncate uppercase">{liveDuelHud.teamAway}</span>
+                  <span className="max-w-[130px] truncate uppercase">
+                    {byeAiChoice === 'ai' && liveDuelHud.teamAway === 'TBD'
+                      ? 'EIRA AI (BYE)'
+                      : liveDuelHud.teamAway}
+                  </span>
                 </div>
               </div>
             )}
@@ -3435,12 +3492,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                   )}
                 </div>
               </div>
-            ) : liveDuelPhase === 'PAUSED' ? (
-              <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
+            ) : liveDuelPhase === 'PAUSED' || tournamentState.tournamentStatus === 'PAUSED' ? (
+              <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
                 <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-amber-400/80 bg-slate-900/95 px-10 py-7 text-center shadow-2xl shadow-amber-500/20">
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-3 py-0.5 font-mono text-xs font-extrabold uppercase tracking-[0.22em] text-amber-300">
                     <Pause className="h-3.5 w-3.5" />
-                    Match Paused by Management
+                    Tournament Paused by Management
                   </span>
                   <span className="font-display text-5xl font-black tracking-widest text-white sm:text-6xl">
                     PAUSED
@@ -3559,17 +3616,110 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 </div>
               </div>
             ) : (progress?.waitingForOpponent ?? true) ? (
-              <div className="pointer-events-none absolute inset-x-0 top-5 z-20 flex justify-center px-4">
-                <div className="flex flex-col items-center gap-1 rounded-2xl border-2 border-amber-400/70 bg-slate-950/90 px-6 py-3 text-center shadow-2xl backdrop-blur-md">
-                  <span className="animate-pulse font-display text-xl font-extrabold tracking-wider text-amber-300 sm:text-2xl">
-                    WAITING FOR OPPONENT
-                  </span>
-                  <span className="font-mono text-[11px] text-slate-300">
-                    Drive &amp; warm up with your phone — your match starts as soon as an opponent
-                    joins!
-                  </span>
+              isByeTeam && tournamentState.tournamentStatus === 'STARTED' ? (
+                byeAiChoice === 'prompt' ? (
+                  <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+                    <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border-2 border-amber-400/75 bg-slate-900/95 px-7 py-6 text-center shadow-2xl shadow-amber-500/15">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-500/15 px-3 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300">
+                        BYE ROUND · AUTO-ADVANCE
+                      </span>
+                      <h2 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+                        Play vs AI While Waiting?
+                      </h2>
+                      <p className="font-mono text-xs leading-relaxed text-slate-300">
+                        Your team has a <strong className="text-amber-300">BYE</strong> this round.
+                        Play a warmup match against AI bots while waiting —{' '}
+                        <strong className="text-emerald-300">
+                          even if you lose to the AI, you still keep your BYE!
+                        </strong>
+                      </p>
+                      <div className="mt-1 flex w-full flex-col gap-2 sm:flex-row">
+                        <button
+                          type="button"
+                          onClick={() => handleSetByeAi(true)}
+                          className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 font-mono text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                        >
+                          Play vs AI
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSetByeAi(false)}
+                          className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800"
+                        >
+                          Keep Waiting
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : byeAiChoice === 'ai' && liveDuelPhase === 'GAME_OVER' ? (
+                  <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+                    <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border-2 border-emerald-400/75 bg-slate-900/95 px-7 py-6 text-center shadow-2xl">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-500/15 px-3 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300">
+                        STILL BYE · BRACKET SAFE
+                      </span>
+                      <h2 className="font-display text-2xl font-extrabold text-white sm:text-3xl">
+                        AI Warmup Finished
+                      </h2>
+                      {liveDuelHud && (
+                        <p className="font-mono text-sm font-bold text-slate-200">
+                          {liveDuelHud.teamHome} {liveDuelHud.scoreHome} – {liveDuelHud.scoreAway}{' '}
+                          EIRA AI
+                        </p>
+                      )}
+                      <p className="font-mono text-xs text-emerald-300">
+                        Win or lose vs AI, you still keep your BYE and will advance as soon as your
+                        real opponent arrives.
+                      </p>
+                      <div className="mt-1 flex w-full flex-col gap-2 sm:flex-row">
+                        <button
+                          type="button"
+                          onClick={() => handleSetByeAi(true)}
+                          className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 font-mono text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                        >
+                          Play AI Again
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSetByeAi(false)}
+                          className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800"
+                        >
+                          Keep Waiting
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : byeAiChoice === 'ai' ? null : (
+                  <div className="pointer-events-none absolute inset-x-0 top-5 z-20 flex justify-center px-4">
+                    <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-amber-400/70 bg-slate-950/90 px-6 py-3 text-center shadow-2xl backdrop-blur-md">
+                      <span className="animate-pulse font-display text-xl font-extrabold tracking-wider text-amber-300 sm:text-2xl">
+                        BYE · WAITING FOR OPPONENT
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-300">
+                        You keep your BYE automatically — or warm up against AI while waiting.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleSetByeAi(true)}
+                        className="pointer-events-auto cursor-pointer rounded-xl bg-emerald-500 px-4 py-1.5 font-mono text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400"
+                      >
+                        Play vs AI While Waiting
+                      </button>
+                    </div>
+                  </div>
+                )
+              ) : (
+                <div className="pointer-events-none absolute inset-x-0 top-5 z-20 flex justify-center px-4">
+                  <div className="flex flex-col items-center gap-1 rounded-2xl border-2 border-amber-400/70 bg-slate-950/90 px-6 py-3 text-center shadow-2xl backdrop-blur-md">
+                    <span className="animate-pulse font-display text-xl font-extrabold tracking-wider text-amber-300 sm:text-2xl">
+                      WAITING FOR OPPONENT
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-300">
+                      Drive &amp; warm up with your phone — your match starts as soon as an opponent
+                      joins!
+                    </span>
+                  </div>
                 </div>
-              </div>
+              )
             ) : tournamentState.tournamentStatus !== 'STARTED' ? (
               <div className="pointer-events-none absolute inset-x-0 top-5 z-20 flex justify-center px-4">
                 <div className="flex flex-col items-center gap-1 rounded-2xl border-2 border-amber-400/70 bg-slate-950/90 px-6 py-3 text-center shadow-2xl backdrop-blur-md">
@@ -3591,7 +3741,23 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       {/* STEP 4: DEDICATED TEAM SCREEN (AUTO-TRANSFER + WAITING FOR OPPONENT) */}
       {/* ==================================================================== */}
       {step === 'screen' && !teamArenaOpen && progress && (
-        <main className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-2.5 overflow-hidden px-4 py-2.5">
+        <main className="relative mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-2.5 overflow-hidden px-4 py-2.5">
+          {tournamentState.tournamentStatus === 'PAUSED' && (
+            <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+              <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-amber-400/80 bg-slate-900/95 px-10 py-7 text-center shadow-2xl shadow-amber-500/20">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-3 py-0.5 font-mono text-xs font-extrabold uppercase tracking-[0.22em] text-amber-300">
+                  <Pause className="h-3.5 w-3.5" />
+                  Tournament Paused by Management
+                </span>
+                <span className="font-display text-5xl font-black tracking-widest text-white sm:text-6xl">
+                  PAUSED
+                </span>
+                <span className="font-mono text-xs text-slate-300">
+                  Stand by — Management will resume the tournament shortly.
+                </span>
+              </div>
+            </div>
+          )}
           {/* Auto-Transfer Celebratory Toast Banner */}
           {transferBanner && (
             <div className="flex shrink-0 items-center justify-between gap-3 rounded-xl border border-emerald-400/60 bg-emerald-500/15 px-3.5 py-2 font-mono text-xs font-bold text-emerald-200 shadow-lg">
@@ -3704,6 +3870,20 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                       </>
                     )}
                   </p>
+                  {isByeTeam && tournamentState.tournamentStatus === 'STARTED' && (
+                    <div className="mt-1.5 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleSetByeAi(true)}
+                        className="cursor-pointer rounded-xl bg-emerald-500 px-4 py-1.5 font-mono text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400"
+                      >
+                        Play vs AI (BYE Warmup)
+                      </button>
+                      <span className="font-mono text-[10px] text-emerald-300/90">
+                        Even if you lose to AI, you still keep your BYE!
+                      </span>
+                    </div>
+                  )}
                 </div>
               );
             })()

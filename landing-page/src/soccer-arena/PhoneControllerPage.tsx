@@ -30,6 +30,7 @@ import {
   Pause,
   Play,
   RefreshCw,
+  ScanLine,
   Settings,
   SlidersHorizontal,
   Trophy,
@@ -41,6 +42,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import jsQR from 'jsqr';
 import { ColorWheelPicker } from './ColorWheelPicker';
 import { BOOST_SPEED_LEVEL, getArenaDimForMode, SPEED_PWM_TABLE } from './physics';
 import {
@@ -598,6 +600,10 @@ export function PhoneControllerPage({
   const savedPrefs = useRef<StoredControllerPrefs>(loadStoredPrefs());
 
   const [roomInput, setRoomInput] = useState<string>(startRoom);
+  const [qrScanOpen, setQrScanOpen] = useState<boolean>(false);
+  const [qrScanError, setQrScanError] = useState<string | null>(null);
+  const qrVideoRef = useRef<HTMLVideoElement | null>(null);
+  const qrCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [connectedRoomCode, setConnectedRoomCode] = useState<string>('');
   const [connState, setConnState] = useState<ConnState>('idle');
   const [statusMsg, setStatusMsg] = useState<string>(
@@ -747,17 +753,20 @@ export function PhoneControllerPage({
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
   );
 
-  // Dual E-Robot split pad visuals
-  const [leftKnobDy, setLeftKnobDy] = useState(0);
+  // Dual E-Robot split pad visuals (direct GPU DOM refs = ZERO 120Hz React re-renders while driving!)
   const [leftActive, setLeftActive] = useState(false);
-  const [rightKnobDx, setRightKnobDx] = useState(0);
   const [rightActive, setRightActive] = useState(false);
+  const leftKnobElRef = useRef<HTMLDivElement | null>(null);
+  const rightKnobElRef = useRef<HTMLDivElement | null>(null);
+  const leftPadRectRef = useRef<DOMRect | null>(null);
+  const rightPadRectRef = useRef<DOMRect | null>(null);
 
-  // Single 360° Mobile Legends-style dynamic floating Joystick visuals
-  const [joyOrigin, setJoyOrigin] = useState<{ x: number; y: number } | null>(null);
-  const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  // Single 360° Mobile Legends-style dynamic floating Joystick visuals (zero re-render DOM refs!)
   const [joyActive, setJoyActive] = useState(false);
   const joyOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const joyRingElRef = useRef<HTMLDivElement | null>(null);
+  const joyKnobElRef = useRef<HTMLDivElement | null>(null);
+  const joyPadRectRef = useRef<DOMRect | null>(null);
 
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const audioUnlockedRef = useRef<boolean>(false);
@@ -855,6 +864,8 @@ export function PhoneControllerPage({
   boostHeldRef.current = boostHeld;
   const [boostEnergy, setBoostEnergy] = useState<number>(100);
   const boostEnergyRef = useRef<number>(100);
+  const boostBarFillRef = useRef<HTMLDivElement | null>(null);
+  const boostLabelRef = useRef<HTMLSpanElement | null>(null);
 
   const driveRef = useRef<{
     throttle: number;
@@ -1117,10 +1128,13 @@ export function PhoneControllerPage({
     setLeftActive(false);
     setRightActive(false);
     setJoyActive(false);
-    setJoyOrigin(null);
-    setLeftKnobDy(0);
-    setRightKnobDx(0);
-    setJoyKnob({ x: 0, y: 0 });
+    if (leftKnobElRef.current) leftKnobElRef.current.style.transform = 'translate3d(0, 0px, 0)';
+    if (rightKnobElRef.current) rightKnobElRef.current.style.transform = 'translate3d(0px, 0, 0)';
+    if (joyKnobElRef.current) joyKnobElRef.current.style.transform = 'translate3d(0px, 0px, 0)';
+    if (joyRingElRef.current) {
+      joyRingElRef.current.style.left = '50%';
+      joyRingElRef.current.style.top = '50%';
+    }
     setBoostHeld(false);
     driveRef.current = { throttle: 0, turn: 0, leftHeld: false, rightHeld: false, joyHeld: false };
   }, []);
@@ -2066,11 +2080,28 @@ export function PhoneControllerPage({
       } else if (!boostHeldRef.current && prev < 100) {
         next = Math.min(100, prev + 16 * dt);
       }
-      if (Math.round(next) !== Math.round(prev)) {
-        boostEnergyRef.current = next;
-        setBoostEnergy(Math.round(next));
-      } else {
-        boostEnergyRef.current = next;
+      boostEnergyRef.current = next;
+      const prevInt = Math.round(prev);
+      const nextInt = Math.round(next);
+      if (nextInt !== prevInt) {
+        // Direct DOM update = ZERO 20Hz React re-renders while boosting or recharging!
+        if (boostBarFillRef.current) {
+          boostBarFillRef.current.style.width = `${Math.max(0, Math.min(100, nextInt))}%`;
+        }
+        if (boostLabelRef.current && !boostHeldRef.current) {
+          boostLabelRef.current.textContent =
+            nextInt <= 0 ? 'EMPTY' : `BOOST ${nextInt}%`;
+        }
+        // Only trigger React state when crossing key visual thresholds (0 empty, 15 low, 100 full)
+        const crossedThreshold =
+          (prevInt > 0 && nextInt <= 0) ||
+          (prevInt <= 0 && nextInt > 0) ||
+          (prevInt > 15 && nextInt <= 15) ||
+          (prevInt <= 15 && nextInt > 15) ||
+          (prevInt < 100 && nextInt >= 100);
+        if (crossedThreshold) {
+          setBoostEnergy(nextInt);
+        }
       }
     }, 50);
     return () => window.clearInterval(id);
@@ -2457,11 +2488,112 @@ export function PhoneControllerPage({
     unlockAudioOnce,
   ]);
 
-  // --- EROVOUTIKA DUAL-PAD HANDLERS (Clamped Relative Touch Origin + PreventDefault + LostCapture Safety) ---
+  // Live Camera QR Scanner (works on iOS Safari & Android Chrome via jsQR)
+  useEffect(() => {
+    if (!qrScanOpen) {
+      setQrScanError(null);
+      return;
+    }
+    let cancelled = false;
+    let rafId = 0;
+    let stream: MediaStream | null = null;
+    let lastScanAt = 0;
+
+    const parseAndJoinQr = (rawText: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed) return false;
+      let code = '';
+      let scannedTeam = '';
+      try {
+        const parsedUrl = new URL(trimmed);
+        code = sanitizeRoomCode(parsedUrl.searchParams.get('room') || '');
+        scannedTeam = (parsedUrl.searchParams.get('team') || '').trim().toUpperCase().slice(0, 14);
+      } catch {
+        code = sanitizeRoomCode(trimmed);
+      }
+      if (code.length < 4) return false;
+      setQrScanOpen(false);
+      setRoomInput(code);
+      roomInputRef.current = code;
+      if (scannedTeam) {
+        setGroupName(scannedTeam);
+      }
+      unlockAudioOnce();
+      fireHaptic('ready');
+      handleConnectRoom(code, false);
+      return true;
+    };
+
+    const startCamera = async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setQrScanError('Camera access is not supported on this browser. Type the 4-letter code manually.');
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false,
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        const video = qrVideoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        video.setAttribute('playsinline', 'true');
+        await video.play().catch(() => {});
+
+        const scanLoop = (now: number) => {
+          if (cancelled) return;
+          rafId = window.requestAnimationFrame(scanLoop);
+          if (now - lastScanAt < 110) return;
+          lastScanAt = now;
+          const v = qrVideoRef.current;
+          const c = qrCanvasRef.current;
+          if (!v || !c || v.readyState < 2 || v.videoWidth === 0 || v.videoHeight === 0) return;
+          const targetW = Math.min(480, v.videoWidth);
+          const scale = targetW / v.videoWidth;
+          const targetH = Math.max(1, Math.round(v.videoHeight * scale));
+          if (c.width !== targetW || c.height !== targetH) {
+            c.width = targetW;
+            c.height = targetH;
+          }
+          const ctx = c.getContext('2d', { willReadFrequently: true });
+          if (!ctx) return;
+          ctx.drawImage(v, 0, 0, targetW, targetH);
+          const imgData = ctx.getImageData(0, 0, targetW, targetH);
+          const decoded = jsQR(imgData.data, targetW, targetH, { inversionAttempts: 'dontInvert' });
+          if (decoded?.data && parseAndJoinQr(decoded.data)) {
+            cancelled = true;
+          }
+        };
+        rafId = window.requestAnimationFrame(scanLoop);
+      } catch {
+        if (!cancelled) {
+          setQrScanError('Camera permission denied or unavailable. Allow camera access or type the room code.');
+        }
+      }
+    };
+
+    void startCamera();
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+      }
+      if (qrVideoRef.current) {
+        qrVideoRef.current.srcObject = null;
+      }
+    };
+  }, [qrScanOpen, fireHaptic, handleConnectRoom, unlockAudioOnce]);
+
+  // --- EROVOUTIKA DUAL-PAD HANDLERS (Zero Re-Render GPU DOM Refs + Cached Rects) ---
   const updateLeftThrottle = (clientY: number, force = false) => {
     const pad = leftPadRef.current;
     if (!pad) return;
-    const rect = pad.getBoundingClientRect();
+    const rect = leftPadRectRef.current ?? pad.getBoundingClientRect();
     const maxTravel = Math.min(PAD_MAX_TRAVEL, Math.max(36, rect.height * 0.32));
     const originY = leftOriginYRef.current ?? rect.top + rect.height / 2;
     const dy = Math.max(-maxTravel, Math.min(maxTravel, clientY - originY));
@@ -2472,7 +2604,9 @@ export function PhoneControllerPage({
         ? Number((Math.sign(norm) * ((mag - PAD_DEADZONE) / (1 - PAD_DEADZONE))).toFixed(3))
         : 0;
 
-    setLeftKnobDy(dy);
+    if (leftKnobElRef.current) {
+      leftKnobElRef.current.style.transform = `translate3d(0, ${dy}px, 0)`;
+    }
     driveRef.current.throttle = throttle;
     driveRef.current.leftHeld = true;
     emitDrive(force);
@@ -2487,10 +2621,10 @@ export function PhoneControllerPage({
     } catch {
       // ignore
     }
-    const rect = leftPadRef.current?.getBoundingClientRect();
+    const rect = leftPadRef.current?.getBoundingClientRect() ?? null;
+    leftPadRectRef.current = rect;
     if (rect) {
       const maxTravel = Math.min(PAD_MAX_TRAVEL, Math.max(36, rect.height * 0.32));
-      // Clamped relative origin: resting near middle grabs smoothly at 0; tapping top/bottom arrows responds immediately!
       const minOrigin = rect.top + maxTravel;
       const maxOrigin = rect.bottom - maxTravel;
       leftOriginYRef.current =
@@ -2513,8 +2647,9 @@ export function PhoneControllerPage({
     if (leftPointerRef.current !== pointerId) return;
     leftPointerRef.current = null;
     leftOriginYRef.current = null;
+    leftPadRectRef.current = null;
     setLeftActive(false);
-    setLeftKnobDy(0);
+    if (leftKnobElRef.current) leftKnobElRef.current.style.transform = 'translate3d(0, 0px, 0)';
     driveRef.current.throttle = 0;
     driveRef.current.leftHeld = false;
     emitDrive(true);
@@ -2536,7 +2671,7 @@ export function PhoneControllerPage({
   const updateRightSteer = (clientX: number, force = false) => {
     const pad = rightPadRef.current;
     if (!pad) return;
-    const rect = pad.getBoundingClientRect();
+    const rect = rightPadRectRef.current ?? pad.getBoundingClientRect();
     const maxTravel = Math.min(PAD_MAX_TRAVEL, Math.max(36, rect.width * 0.32));
     const originX = rightOriginXRef.current ?? rect.left + rect.width / 2;
     const dx = Math.max(-maxTravel, Math.min(maxTravel, clientX - originX));
@@ -2547,7 +2682,9 @@ export function PhoneControllerPage({
         ? Number((Math.sign(norm) * ((mag - PAD_DEADZONE) / (1 - PAD_DEADZONE))).toFixed(3))
         : 0;
 
-    setRightKnobDx(dx);
+    if (rightKnobElRef.current) {
+      rightKnobElRef.current.style.transform = `translate3d(${dx}px, 0, 0)`;
+    }
     driveRef.current.turn = turn;
     driveRef.current.rightHeld = true;
     emitDrive(force);
@@ -2562,7 +2699,8 @@ export function PhoneControllerPage({
     } catch {
       // ignore
     }
-    const rect = rightPadRef.current?.getBoundingClientRect();
+    const rect = rightPadRef.current?.getBoundingClientRect() ?? null;
+    rightPadRectRef.current = rect;
     if (rect) {
       const maxTravel = Math.min(PAD_MAX_TRAVEL, Math.max(36, rect.width * 0.32));
       const minOrigin = rect.left + maxTravel;
@@ -2587,8 +2725,9 @@ export function PhoneControllerPage({
     if (rightPointerRef.current !== pointerId) return;
     rightPointerRef.current = null;
     rightOriginXRef.current = null;
+    rightPadRectRef.current = null;
     setRightActive(false);
-    setRightKnobDx(0);
+    if (rightKnobElRef.current) rightKnobElRef.current.style.transform = 'translate3d(0px, 0, 0)';
     driveRef.current.turn = 0;
     driveRef.current.rightHeld = false;
     emitDrive(true);
@@ -2607,13 +2746,13 @@ export function PhoneControllerPage({
     releaseRightPad(e.pointerId);
   };
 
-  // --- 360° MOBILE LEGENDS-STYLE DYNAMIC FLOATING JOYSTICK HANDLERS ---
+  // --- 360° MOBILE LEGENDS-STYLE DYNAMIC FLOATING JOYSTICK HANDLERS (Zero Re-Render GPU DOM Refs!) ---
   const JOY_FOLLOW_THRESHOLD = 76;
 
   const updateJoystick = (clientX: number, clientY: number, force = false) => {
     const pad = joyPadRef.current;
     if (!pad) return;
-    const rect = pad.getBoundingClientRect();
+    const rect = joyPadRectRef.current ?? pad.getBoundingClientRect();
     const localX = clientX - rect.left;
     const localY = clientY - rect.top;
     const maxR = Math.min(JOY_MAX_RADIUS, Math.min(rect.width, rect.height) * 0.34);
@@ -2634,7 +2773,10 @@ export function PhoneControllerPage({
         Math.min(rect.height - margin, joyOriginRef.current.y + (dy / rawDist) * pull),
       );
       joyOriginRef.current = { x: nextX, y: nextY };
-      setJoyOrigin({ x: nextX, y: nextY });
+      if (joyRingElRef.current) {
+        joyRingElRef.current.style.left = `${nextX}px`;
+        joyRingElRef.current.style.top = `${nextY}px`;
+      }
       dx = localX - nextX;
       dy = localY - nextY;
     }
@@ -2657,7 +2799,9 @@ export function PhoneControllerPage({
       turn = Number(((normX / mag) * Math.min(1, scaledMag)).toFixed(3));
     }
 
-    setJoyKnob({ x: dx, y: dy });
+    if (joyKnobElRef.current) {
+      joyKnobElRef.current.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+    }
     driveRef.current.throttle = throttle;
     driveRef.current.turn = turn;
     driveRef.current.joyHeld = true;
@@ -2678,12 +2822,18 @@ export function PhoneControllerPage({
     joyPointerRef.current = e.pointerId;
 
     const rect = pad.getBoundingClientRect();
+    joyPadRectRef.current = rect;
     const margin = 56;
     const clampedX = Math.max(margin, Math.min(rect.width - margin, e.clientX - rect.left));
     const clampedY = Math.max(margin, Math.min(rect.height - margin, e.clientY - rect.top));
     joyOriginRef.current = { x: clampedX, y: clampedY };
-    setJoyOrigin({ x: clampedX, y: clampedY });
-    setJoyKnob({ x: 0, y: 0 });
+    if (joyRingElRef.current) {
+      joyRingElRef.current.style.left = `${clampedX}px`;
+      joyRingElRef.current.style.top = `${clampedY}px`;
+    }
+    if (joyKnobElRef.current) {
+      joyKnobElRef.current.style.transform = 'translate3d(0px, 0px, 0)';
+    }
     setJoyActive(true);
     driveRef.current.throttle = 0;
     driveRef.current.turn = 0;
@@ -2700,9 +2850,15 @@ export function PhoneControllerPage({
   const releaseJoyPad = (pointerId: number) => {
     if (joyPointerRef.current !== pointerId) return;
     joyPointerRef.current = null;
+    joyPadRectRef.current = null;
     setJoyActive(false);
-    setJoyOrigin(null);
-    setJoyKnob({ x: 0, y: 0 });
+    if (joyRingElRef.current) {
+      joyRingElRef.current.style.left = '50%';
+      joyRingElRef.current.style.top = '50%';
+    }
+    if (joyKnobElRef.current) {
+      joyKnobElRef.current.style.transform = 'translate3d(0px, 0px, 0)';
+    }
     driveRef.current.throttle = 0;
     driveRef.current.turn = 0;
     driveRef.current.joyHeld = false;
@@ -2882,6 +3038,15 @@ export function PhoneControllerPage({
                 autoComplete="off"
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-center font-mono text-sm font-bold uppercase tracking-widest text-white outline-none focus:border-sky-400"
               />
+              <button
+                type="button"
+                onClick={() => setQrScanOpen(true)}
+                title="Scan Room QR Code with Camera"
+                aria-label="Scan Room QR Code with Camera"
+                className="inline-flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-xl border border-sky-400/50 bg-sky-500/15 text-sky-300 transition-colors hover:bg-sky-500/25 hover:text-white"
+              >
+                <ScanLine className="h-4 w-4" />
+              </button>
               {(connState !== 'lobby' || roomEditedWhileConnected) && (
                 <button
                   type="submit"
@@ -2893,6 +3058,54 @@ export function PhoneControllerPage({
                 </button>
               )}
             </div>
+
+            {/* Camera QR Scanner Modal */}
+            {qrScanOpen && (
+              <div
+                onClick={() => setQrScanOpen(false)}
+                className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-md"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="flex w-full max-w-sm flex-col gap-3 rounded-3xl border border-sky-400/50 bg-slate-900 p-4 text-slate-100 shadow-2xl"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <ScanLine className="h-4 w-4 text-sky-400" />
+                      <h3 className="font-display text-sm font-extrabold text-white">
+                        Scan Room QR Code
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setQrScanOpen(false)}
+                      className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-300 hover:bg-slate-800"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="relative aspect-square w-full overflow-hidden rounded-2xl border border-slate-700 bg-black">
+                    <video
+                      ref={qrVideoRef}
+                      muted
+                      playsInline
+                      className="h-full w-full object-cover"
+                    />
+                    <canvas ref={qrCanvasRef} className="hidden" />
+                    <div className="pointer-events-none absolute inset-6 rounded-2xl border-2 border-sky-400/80 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)]" />
+                  </div>
+                  {qrScanError ? (
+                    <p className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-2 font-mono text-[11px] text-rose-200">
+                      {qrScanError}
+                    </p>
+                  ) : (
+                    <p className="text-center font-mono text-[11px] text-slate-300">
+                      Point your camera at the Arena or Team Screen QR code to join automatically.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Always render statusMsg clearly across disconnected / connecting / lobby */}
             <div
@@ -3546,15 +3759,18 @@ export function PhoneControllerPage({
           >
             <span className="inline-flex items-center gap-1.5">
               <Zap className="h-3.5 w-3.5" />
-              {boostEnergy <= 0
-                ? 'BOOST EMPTY'
-                : boostHeld
-                  ? 'BOOSTING!'
-                  : `BOOST · ${boostEnergy}%`}
+              <span ref={boostLabelRef}>
+                {boostEnergy <= 0
+                  ? 'BOOST EMPTY'
+                  : boostHeld
+                    ? 'BOOSTING!'
+                    : `BOOST ${boostEnergy}%`}
+              </span>
             </span>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-950/80">
               <div
-                className={`h-full rounded-full transition-[width] duration-75 ${
+                ref={boostBarFillRef}
+                className={`h-full rounded-full ${
                   boostEnergy <= 15
                     ? 'bg-rose-500'
                     : boostHeld
@@ -3674,13 +3890,14 @@ export function PhoneControllerPage({
                 <div className="pointer-events-none relative flex flex-1 items-center justify-center">
                   <div className="h-24 w-1.5 rounded-full bg-slate-800/90" />
                   <div
-                    className="absolute flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 shadow-2xl"
+                    ref={leftKnobElRef}
+                    className="absolute flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 shadow-2xl will-change-transform"
                     style={{
                       backgroundColor: bodyHex,
                       color: bodyInk,
                       borderColor:
                         bodyInk === '#0f172a' ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.85)',
-                      transform: `translateY(${leftKnobDy}px)`,
+                      transform: 'translate3d(0, 0px, 0)',
                     }}
                   >
                     <ChevronUp className="h-4 w-4 -mb-0.5" />
@@ -3711,13 +3928,14 @@ export function PhoneControllerPage({
                 <div className="pointer-events-none relative flex flex-1 items-center justify-center">
                   <div className="h-1.5 w-24 rounded-full bg-slate-800/90" />
                   <div
-                    className="absolute flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl"
+                    ref={rightKnobElRef}
+                    className="absolute flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl will-change-transform"
                     style={{
                       backgroundColor: armHex,
                       color: armInk,
                       borderColor:
                         armInk === '#0f172a' ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.85)',
-                      transform: `translateX(${rightKnobDx}px)`,
+                      transform: 'translate3d(0px, 0, 0)',
                     }}
                   >
                     <ChevronLeft className="h-4 w-4 -mr-0.5" />
@@ -3753,13 +3971,14 @@ export function PhoneControllerPage({
               <div className="pointer-events-none relative flex flex-1 items-center justify-center">
                 <div className="h-28 w-1.5 rounded-full bg-slate-800/90" />
                 <div
-                  className="absolute flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 shadow-2xl sm:h-20 sm:w-20"
+                  ref={leftKnobElRef}
+                  className="absolute flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 shadow-2xl will-change-transform sm:h-20 sm:w-20"
                   style={{
                     backgroundColor: bodyHex,
                     color: bodyInk,
                     borderColor:
                       bodyInk === '#0f172a' ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.85)',
-                    transform: `translateY(${leftKnobDy}px)`,
+                    transform: 'translate3d(0, 0px, 0)',
                   }}
                 >
                   <ChevronUp className="h-4 w-4 -mb-0.5" />
@@ -3794,13 +4013,14 @@ export function PhoneControllerPage({
               <div className="pointer-events-none relative flex flex-1 items-center justify-center">
                 <div className="h-1.5 w-28 rounded-full bg-slate-800/90" />
                 <div
-                  className="absolute flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl sm:h-20 sm:w-20"
+                  ref={rightKnobElRef}
+                  className="absolute flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl will-change-transform sm:h-20 sm:w-20"
                   style={{
                     backgroundColor: armHex,
                     color: armInk,
                     borderColor:
                       armInk === '#0f172a' ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.85)',
-                    transform: `translateX(${rightKnobDx}px)`,
+                    transform: 'translate3d(0px, 0, 0)',
                   }}
                 >
                   <ChevronLeft className="h-4 w-4 -mr-0.5" />
@@ -3832,10 +4052,11 @@ export function PhoneControllerPage({
                 style={{ touchAction: 'none', borderColor: joyActive ? bodyHex : `${bodyHex}66` }}
               >
                 <div
+                  ref={joyRingElRef}
                   className="pointer-events-none absolute flex h-36 w-36 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60"
                   style={{
-                    left: joyOrigin ? `${joyOrigin.x}px` : '50%',
-                    top: joyOrigin ? `${joyOrigin.y}px` : '50%',
+                    left: '50%',
+                    top: '50%',
                     transform: 'translate(-50%, -50%)',
                     opacity: joyActive ? 1 : 0.78,
                   }}
@@ -3845,13 +4066,14 @@ export function PhoneControllerPage({
                   <span className="absolute left-2 font-mono text-[9px] font-bold text-slate-400">◀</span>
                   <span className="absolute right-2 font-mono text-[9px] font-bold text-slate-400">▶</span>
                   <div
-                    className="flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl"
+                    ref={joyKnobElRef}
+                    className="flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl will-change-transform"
                     style={{
                       backgroundColor: bodyHex,
                       color: bodyInk,
                       borderColor:
                         bodyInk === '#0f172a' ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.85)',
-                      transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)`,
+                      transform: 'translate3d(0px, 0px, 0)',
                     }}
                   >
                     <Gamepad2 className="h-6 w-6 opacity-90" />
@@ -3872,7 +4094,7 @@ export function PhoneControllerPage({
                 }`}
               >
                 <Zap className="h-7 w-7" />
-                <span>
+                <span ref={boostLabelRef}>
                   {boostEnergy <= 0
                     ? 'EMPTY'
                     : boostHeld
@@ -3881,7 +4103,8 @@ export function PhoneControllerPage({
                 </span>
                 <div className="h-2 w-full overflow-hidden rounded-full bg-slate-950/80">
                   <div
-                    className={`h-full rounded-full transition-[width] duration-75 ${
+                    ref={boostBarFillRef}
+                    className={`h-full rounded-full ${
                       boostEnergy <= 15
                         ? 'bg-rose-500'
                         : boostHeld
@@ -3908,10 +4131,11 @@ export function PhoneControllerPage({
               style={{ touchAction: 'none', borderColor: joyActive ? bodyHex : `${bodyHex}66` }}
             >
               <div
+                ref={joyRingElRef}
                 className="pointer-events-none absolute flex h-40 w-40 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60 sm:h-48 sm:w-48"
                 style={{
-                  left: joyOrigin ? `${joyOrigin.x}px` : '50%',
-                  top: joyOrigin ? `${joyOrigin.y}px` : '50%',
+                  left: '50%',
+                  top: '50%',
                   transform: 'translate(-50%, -50%)',
                   opacity: joyActive ? 1 : 0.78,
                 }}
@@ -3922,13 +4146,14 @@ export function PhoneControllerPage({
                 <span className="absolute right-2.5 font-mono text-[10px] font-bold text-slate-400">▶</span>
 
                 <div
-                  className="flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl sm:h-20 sm:w-20"
+                  ref={joyKnobElRef}
+                  className="flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl will-change-transform sm:h-20 sm:w-20"
                   style={{
                     backgroundColor: bodyHex,
                     color: bodyInk,
                     borderColor:
                       bodyInk === '#0f172a' ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.85)',
-                    transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)`,
+                    transform: 'translate3d(0px, 0px, 0)',
                   }}
                 >
                   <Gamepad2 className="h-6 w-6 opacity-90" />
