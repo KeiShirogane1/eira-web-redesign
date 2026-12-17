@@ -891,61 +891,69 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   return (
     <div
       className={`flex flex-col bg-[#060d19] text-slate-100 ${
-        managerTab === 'tournament' ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
+        managerTab === 'tournament'
+          ? 'min-h-[100dvh] xl:h-[100dvh] xl:overflow-hidden'
+          : 'min-h-screen'
       }`}
     >
-      <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/90 px-4 py-2 backdrop-blur-md">
-        <div className="flex items-center gap-3">
+      <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.09] bg-[#070d19]/95 px-3 py-2 backdrop-blur-md sm:px-4">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <a
             href={`${import.meta.env.BASE_URL}?view=landing`}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] font-bold text-slate-300 hover:bg-slate-800 hover:text-white"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#0b1324] px-2.5 font-mono text-[11px] font-bold text-slate-300 transition-colors hover:border-white/[0.24] hover:text-white"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            EIRA Home
+            <span className="hidden sm:inline">EIRA Home</span>
+            <span className="sm:hidden">Home</span>
           </a>
-          <div className="flex items-center gap-2">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#F05A1A]" />
-            <span className="font-display text-sm font-extrabold tracking-tight text-white sm:text-base">
-              EROVOUTIKA · ROOM MANAGEMENT
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-[#F05A1A]" />
+            <span className="truncate font-display text-[13px] font-extrabold tracking-tight text-white sm:text-base">
+              <span className="hidden sm:inline">EROVOUTIKA · ROOM MANAGEMENT</span>
+              <span className="sm:hidden">MANAGEMENT</span>
             </span>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-xl border border-slate-700 bg-slate-900 p-0.5 font-mono text-xs">
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex rounded-lg border border-white/[0.12] bg-[#0b1324] p-0.5 font-mono text-[11px] sm:text-xs">
             <button
               type="button"
               onClick={() => setManagerTab('tournament')}
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition-colors ${
+              className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 font-bold transition-colors sm:px-3 ${
                 managerTab === 'tournament'
-                  ? 'bg-[#F05A1A] text-white shadow'
+                  ? 'bg-[#D94A10] text-white shadow'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
               <Trophy className="h-3.5 w-3.5" />
-              Tournament &amp; Rooms
+              <span className="hidden sm:inline">Tournament &amp; Rooms</span>
+              <span className="sm:hidden">Tournament</span>
             </button>
             <button
               type="button"
               onClick={() => setManagerTab('quick')}
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition-colors ${
+              className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 font-bold transition-colors sm:px-3 ${
                 managerTab === 'quick'
-                  ? 'bg-[#F05A1A] text-white shadow'
+                  ? 'bg-[#D94A10] text-white shadow'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
               <Gamepad2 className="h-3.5 w-3.5" />
-              Quick Match
+              <span className="hidden sm:inline">Quick Match</span>
+              <span className="sm:hidden">Quick</span>
             </button>
           </div>
 
           <button
             type="button"
             onClick={() => setMgmtQrOpen(true)}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/15 px-3 py-1.5 font-mono text-xs font-bold text-sky-300 hover:bg-sky-500/25"
+            title="Show Organizer Management QR Code"
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#0EA5E9]/45 bg-[#0EA5E9]/12 px-2.5 font-mono text-[11px] font-bold text-[#bae6fd] transition-colors hover:bg-[#0EA5E9]/22 sm:px-3 sm:text-xs"
           >
             <QrCode className="h-3.5 w-3.5" />
-            Management QR
+            <span className="hidden sm:inline">Management QR</span>
+            <span className="sm:hidden">QR</span>
           </button>
         </div>
       </header>
