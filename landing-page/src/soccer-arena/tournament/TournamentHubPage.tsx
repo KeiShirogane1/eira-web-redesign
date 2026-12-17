@@ -467,6 +467,23 @@ export function TournamentHubPage() {
   const [exportModalTab, setExportModalTab] = useState<'standings' | 'matches'>('standings');
   const [mobilePanel, setMobilePanel] = useState<'bracket' | 'live' | 'rooms'>('bracket');
   const [mobileToolsOpen, setMobileToolsOpen] = useState<boolean>(false);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    eyebrow: string;
+    title: string;
+    message: string;
+    confirmLabel: string;
+    tone: 'danger' | 'amber' | 'emerald';
+    onConfirm: () => void;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!confirmDialog) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfirmDialog(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmDialog]);
 
   // Interactive Zoom (Ctrl + Scroll) & Drag-Pan state for the Tournament Bracket canvas
   const [bracketViewportEl, setBracketViewportEl] = useState<HTMLDivElement | null>(null);
@@ -802,29 +819,31 @@ export function TournamentHubPage() {
   const handleDeleteTournamentSlot = useCallback(
     (slot: SavedTournamentSlot) => {
       if (tournamentSlots.length <= 1) return;
-      if (
-        !window.confirm(
-          `Delete "${slot.eventMeta.eventName}" (${slot.seedRooms.length} rooms)? This cannot be undone.`,
-        )
-      ) {
-        return;
-      }
-      const curState = buildCurrentSavedState();
-      const res = deleteTournamentSlot(
-        slot.id,
-        activeSlotIdRef.current,
-        curState,
-        tournamentId,
-      );
-      if (!res) return;
-      if (slot.id === activeSlotIdRef.current) {
-        applySwitchedTournamentState(res.activeTournamentId, res.slots, res.nextState);
-      } else {
-        tournamentSlotsRef.current = res.slots;
-        setTournamentSlots(res.slots);
-        lastSelfBroadcastAtRef.current = Date.now();
-        mgmtHubServerRef.current?.broadcastState(res.nextState);
-      }
+      setConfirmDialog({
+        eyebrow: 'Delete Tournament',
+        title: `Delete "${slot.eventMeta.eventName}"?`,
+        message: `This will permanently remove "${slot.eventMeta.eventName}" and its ${slot.seedRooms.length} room${slot.seedRooms.length === 1 ? '' : 's'}. This action cannot be undone.`,
+        confirmLabel: 'Delete Tournament',
+        tone: 'danger',
+        onConfirm: () => {
+          const curState = buildCurrentSavedState();
+          const res = deleteTournamentSlot(
+            slot.id,
+            activeSlotIdRef.current,
+            curState,
+            tournamentId,
+          );
+          if (!res) return;
+          if (slot.id === activeSlotIdRef.current) {
+            applySwitchedTournamentState(res.activeTournamentId, res.slots, res.nextState);
+          } else {
+            tournamentSlotsRef.current = res.slots;
+            setTournamentSlots(res.slots);
+            lastSelfBroadcastAtRef.current = Date.now();
+            mgmtHubServerRef.current?.broadcastState(res.nextState);
+          }
+        },
+      });
     },
     [applySwitchedTournamentState, buildCurrentSavedState, tournamentId, tournamentSlots.length],
   );
@@ -1044,14 +1063,7 @@ export function TournamentHubPage() {
     setExportReportModalData(report);
   }, []);
 
-  const handleFinishTournament = useCallback(() => {
-    if (
-      !window.confirm(
-        `Finish "${eventMetaRef.current.eventName}" now?\n\nThis will conclude the tournament, lock joining, archive the official results into Previous Tournaments, and open the PDF / Excel / Docs export summary.`,
-      )
-    ) {
-      return;
-    }
+  const executeFinishTournament = useCallback(() => {
     clearTournamentCountdownTimers();
     for (const rt of roomsRef.current.values()) {
       if (rt.autoStartTimer !== null) {
@@ -1108,6 +1120,18 @@ export function TournamentHubPage() {
     setExportModalTab('standings');
     setExportReportModalData(report);
   }, [buildCurrentSavedState, clearTournamentCountdownTimers, tournamentId]);
+
+  const handleFinishTournament = useCallback(() => {
+    setConfirmDialog({
+      eyebrow: 'Finish Tournament',
+      title: `Finish "${eventMetaRef.current.eventName}"?`,
+      message:
+        'This will conclude the tournament, lock joining, archive the official standings into Previous Tournaments, and open the PDF / Excel / Docs export summary.',
+      confirmLabel: 'Finish & Export',
+      tone: 'amber',
+      onConfirm: executeFinishTournament,
+    });
+  }, [executeFinishTournament]);
 
   const handleResetStandby = useCallback(() => {
     clearTournamentCountdownTimers();
@@ -2873,20 +2897,25 @@ export function TournamentHubPage() {
       const matchNode = bracketRef.current.find((m) => m.roomId === roomId && m.status !== 'FINISHED');
       if (!rt || !matchNode || rt.waitingForOpponent) return;
       const winnerTeam = winnerSide === 'home' ? matchNode.homeTeam : matchNode.awayTeam;
-      const ok = window.confirm(
-        `Award walkover win in ${matchNode.label} to ${winnerTeam}? This ends the match and advances ${winnerTeam}.`,
-      );
-      if (!ok) return;
-      const finalHome =
-        winnerSide === 'home'
-          ? Math.max(rt.match.scoreHome, rt.match.scoreAway + 1)
-          : rt.match.scoreHome;
-      const finalAway =
-        winnerSide === 'away'
-          ? Math.max(rt.match.scoreAway, rt.match.scoreHome + 1)
-          : rt.match.scoreAway;
-      setWalkoverRoomId(null);
-      handleMatchComplete(roomId, finalHome, finalAway, winnerSide);
+      setConfirmDialog({
+        eyebrow: 'Walkover Decision',
+        title: `Award win to ${winnerTeam}?`,
+        message: `Award a walkover victory in ${matchNode.label} to ${winnerTeam}? This ends the match immediately and advances ${winnerTeam} to the next stage.`,
+        confirmLabel: `Advance ${winnerTeam}`,
+        tone: 'emerald',
+        onConfirm: () => {
+          const finalHome =
+            winnerSide === 'home'
+              ? Math.max(rt.match.scoreHome, rt.match.scoreAway + 1)
+              : rt.match.scoreHome;
+          const finalAway =
+            winnerSide === 'away'
+              ? Math.max(rt.match.scoreAway, rt.match.scoreHome + 1)
+              : rt.match.scoreAway;
+          setWalkoverRoomId(null);
+          handleMatchComplete(roomId, finalHome, finalAway, winnerSide);
+        },
+      });
     },
     [handleMatchComplete],
   );
@@ -2903,15 +2932,7 @@ export function TournamentHubPage() {
     setAddRoomModalOpen(true);
   };
 
-  const handleConfirmAddRoom = () => {
-    if (
-      hasLiveOrFinishedMatches() &&
-      !window.confirm(
-        'Adding a new room will rebuild the tournament bracket and reset live/finished progress. Continue?',
-      )
-    ) {
-      return;
-    }
+  const executeAddRoom = () => {
     const nextRoomId = seedRooms.length > 0 ? Math.max(...seedRooms.map((r) => r.roomId)) + 1 : 1;
     const parsedScore = Math.max(1, Math.min(99, parseInt(newRoomScoreInput, 10) || 5));
     const roomTarget: number | null = newRoomRule === 'deathmatch' ? null : parsedScore;
@@ -2934,6 +2955,22 @@ export function TournamentHubPage() {
     resetAllRetainedRuntimes();
     setSpotlightRoomId(nextRoomId);
     setAddRoomModalOpen(false);
+  };
+
+  const handleConfirmAddRoom = () => {
+    if (hasLiveOrFinishedMatches()) {
+      setConfirmDialog({
+        eyebrow: 'Rebuild Bracket',
+        title: 'Add room and reset progress?',
+        message:
+          'Adding a new room will rebuild the tournament bracket and reset live or finished match scores. Do you want to continue?',
+        confirmLabel: 'Rebuild & Add Room',
+        tone: 'amber',
+        onConfirm: executeAddRoom,
+      });
+      return;
+    }
+    executeAddRoom();
   };
 
   const applyGlobalWinRule = (nextTarget: number | null) => {
@@ -2960,15 +2997,7 @@ export function TournamentHubPage() {
     setDeleteRoomConfirm(null);
   };
 
-  const handleResetBracket = () => {
-    if (
-      hasLiveOrFinishedMatches() &&
-      !window.confirm(
-        'Reset the entire tournament bracket and clear all live/finished match scores?',
-      )
-    ) {
-      return;
-    }
+  const executeResetBracket = () => {
     // Archive current tournament first if a Champion has been crowned so history is never lost!
     const currentSnapshot = buildCurrentSavedState();
     const withArchive = archiveCurrentTournament(currentSnapshot);
@@ -2986,6 +3015,18 @@ export function TournamentHubPage() {
     setWalkoverRoomId(null);
     setBracket(freshBracket);
     resetAllRetainedRuntimes();
+  };
+
+  const handleResetBracket = () => {
+    setConfirmDialog({
+      eyebrow: 'Reset Bracket',
+      title: 'Reset tournament bracket?',
+      message:
+        'Reset the entire tournament bracket and clear all live and finished match scores back to 0 - 0? Any completed champion will be archived first.',
+      confirmLabel: 'Reset Bracket',
+      tone: 'danger',
+      onConfirm: executeResetBracket,
+    });
   };
 
   const handleEditTeamName = (matchId: string, side: 'home' | 'away', val: string) => {
@@ -6075,6 +6116,97 @@ export function TournamentHubPage() {
                   </tbody>
                 </table>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* STYLED IN-APP CONFIRMATION MODAL (replaces all native browser confirm dialogs) */}
+      {confirmDialog && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mgmt-confirm-title"
+          onClick={() => setConfirmDialog(null)}
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-[#040812]/80 p-4 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`relative flex w-full max-w-[430px] flex-col gap-4 overflow-hidden rounded-2xl border bg-[#0b1324] p-6 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.92)] ${
+              confirmDialog.tone === 'danger'
+                ? 'border-rose-500/45'
+                : confirmDialog.tone === 'emerald'
+                  ? 'border-[#10B981]/45'
+                  : 'border-[#F59E0B]/45'
+            }`}
+          >
+            <span
+              className={`pointer-events-none absolute inset-x-0 top-0 h-[2px] ${
+                confirmDialog.tone === 'danger'
+                  ? 'bg-rose-500'
+                  : confirmDialog.tone === 'emerald'
+                    ? 'bg-[#10B981]'
+                    : 'bg-[#F59E0B]'
+              }`}
+              aria-hidden="true"
+            />
+
+            <button
+              type="button"
+              onClick={() => setConfirmDialog(null)}
+              aria-label="Cancel"
+              className="absolute right-4 top-4 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.04] text-[#9eb0c9] transition-colors hover:border-white/[0.24] hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+
+            <div className="pr-8">
+              <div
+                className={`font-mono text-[10.5px] font-bold uppercase tracking-wider ${
+                  confirmDialog.tone === 'danger'
+                    ? 'text-rose-400'
+                    : confirmDialog.tone === 'emerald'
+                      ? 'text-[#6ee7b7]'
+                      : 'text-[#F59E0B]'
+                }`}
+              >
+                {confirmDialog.eyebrow}
+              </div>
+              <h3
+                id="mgmt-confirm-title"
+                className="mt-1 font-display text-[20px] font-semibold leading-snug tracking-[-0.02em] text-[#f1f5fb]"
+              >
+                {confirmDialog.title}
+              </h3>
+              <p className="mt-2 text-[13.5px] leading-relaxed text-[#9eb0c9]">
+                {confirmDialog.message}
+              </p>
+            </div>
+
+            <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={() => setConfirmDialog(null)}
+                className="inline-flex min-h-[42px] cursor-pointer items-center justify-center rounded-xl border border-white/[0.14] bg-white/[0.04] px-5 font-mono text-xs font-bold text-[#cbd5e1] transition-colors hover:border-white/[0.26] hover:bg-white/[0.08] hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = confirmDialog.onConfirm;
+                  setConfirmDialog(null);
+                  fn();
+                }}
+                className={`inline-flex min-h-[42px] cursor-pointer items-center justify-center rounded-xl px-5 font-display text-[13.5px] font-extrabold transition-colors active:scale-[0.98] ${
+                  confirmDialog.tone === 'danger'
+                    ? 'bg-rose-500 text-white hover:bg-rose-400'
+                    : confirmDialog.tone === 'emerald'
+                      ? 'bg-[#10B981] text-slate-950 hover:bg-emerald-400'
+                      : 'bg-[#F59E0B] text-slate-950 hover:bg-amber-400'
+                }`}
+              >
+                {confirmDialog.confirmLabel}
+              </button>
             </div>
           </div>
         </div>
