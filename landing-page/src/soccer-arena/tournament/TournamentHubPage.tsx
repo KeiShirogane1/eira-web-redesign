@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   Award,
+  Bot,
   Calendar,
   Camera,
   Check,
@@ -177,6 +178,8 @@ interface RoomRuntime {
   byeAiActive: boolean;
   /** Phase remembered before Management paused the tournament so Resume restores PLAYING vs READY accurately */
   prePausePhase: MatchPhase | null;
+  /** Manually added CPU bot slots by Management (replaces missing players on chosen team) */
+  cpuFilledSlots: Partial<Record<PlayerSlot, boolean>>;
 }
 
 const AUTO_START_DELAY_MS = 1500;
@@ -212,10 +215,12 @@ function getEffectiveSlotFlags(rt: RoomRuntime): {
   const connectedSlots = {} as Record<PlayerSlot, boolean>;
   const readySlots = {} as Record<PlayerSlot, boolean>;
   for (const s of ALL_SLOTS) {
-    const conn = Boolean(rt.status?.connectedSlots[s] || rt.relayedConnectedSlots[s]);
+    const isHumanConn = Boolean(rt.status?.connectedSlots[s] || rt.relayedConnectedSlots[s]);
+    const isCpu = !isHumanConn && Boolean(rt.cpuFilledSlots[s]);
+    const conn = isHumanConn || isCpu;
     connectedSlots[s] = conn;
     readySlots[s] =
-      conn && Boolean(rt.status?.readySlots[s] || rt.relayedReadySlots[s]);
+      isCpu || (isHumanConn && Boolean(rt.status?.readySlots[s] || rt.relayedReadySlots[s]));
   }
   return { connectedSlots, readySlots };
 }
@@ -362,6 +367,7 @@ function buildSnapshot(
     connectedCount,
     readyCount,
     maxSlots: avail.length,
+    spectatorCount: rt.host.getSpectatorCount(),
     targetScore: s.targetScore,
     teamNames: { ...rt.teamNames },
     lastScorer: s.lastScorer,
@@ -1864,6 +1870,8 @@ export function TournamentHubPage() {
 
   const [roomSummaries, setRoomSummaries] = useState<RoomRuntimeSummary[]>([]);
   const [qrModalRoomId, setQrModalRoomId] = useState<number | null>(null);
+  const [cpuModalRoomId, setCpuModalRoomId] = useState<number | null>(null);
+  const [cpuModalNonce, setCpuModalNonce] = useState(0);
   const [qrBlurred, setQrBlurred] = useState<{ player: boolean; spectator: boolean }>({
     player: false,
     spectator: false,
@@ -2204,6 +2212,7 @@ export function TournamentHubPage() {
         finishedReported: false,
         byeAiActive: false,
         prePausePhase: null,
+        cpuFilledSlots: {},
       };
 
       const roomId = m.roomId;
@@ -3098,7 +3107,9 @@ export function TournamentHubPage() {
 
         for (let k = 0; k < subStepCount; k++) {
           stepMatchPhysics(rt.match, p1Fallback, p2Fallback, stepDt, remoteInputs, {
-            allowUnconnectedCpuFallback: true,
+            allowUnconnectedCpuFallback: rt.byeAiActive,
+            manualCpuOnly: !rt.byeAiActive,
+            cpuControlledSlots: rt.cpuFilledSlots,
           });
         }
 
@@ -5009,12 +5020,40 @@ export function TournamentHubPage() {
                         )}
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
+                        {(() => {
+                          const rtObj = roomsRef.current.get(summary.roomId);
+                          const cpuCount = rtObj
+                            ? Object.values(rtObj.cpuFilledSlots).filter(Boolean).length
+                            : 0;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => setCpuModalRoomId(summary.roomId)}
+                              title="Add or remove CPU Robot AI to fill missing player(s) on a team"
+                              className={`inline-flex cursor-pointer items-center gap-0.5 rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold transition-colors ${
+                                cpuCount > 0
+                                  ? 'border-sky-400/70 bg-sky-500/20 text-sky-200 hover:bg-sky-500/30'
+                                  : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-sky-400/60 hover:text-sky-300'
+                              }`}
+                            >
+                              <Bot className="h-3 w-3" />
+                              {cpuCount > 0 && <span>+{cpuCount}</span>}
+                            </button>
+                          );
+                        })()}
                         <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-slate-300">
                           <Users className="h-3 w-3 text-emerald-400" />
                           {summary.connectedCount}/{summary.maxSlots}
                           {summary.phase === 'READY' && summary.connectedCount > 0 && (
                             <span className="text-emerald-300">({summary.readyCount}✓)</span>
                           )}
+                        </span>
+                        <span
+                          title="Live spectators watching this room"
+                          className="inline-flex items-center gap-0.5 font-mono text-[10px] text-sky-300"
+                        >
+                          <Eye className="h-3 w-3" />
+                          {summary.spectatorCount}
                         </span>
                         {!summary.isWaitingStage && (
                           <button
@@ -6946,6 +6985,160 @@ export function TournamentHubPage() {
           </div>
         </div>
       )}
+
+      {/* MANUAL CPU ROBOT AI MODAL (Choose which team gets CPU bot(s) to replace missing players!) */}
+      {cpuModalRoomId !== null && (() => {
+        const rt = roomsRef.current.get(cpuModalRoomId);
+        if (!rt) return null;
+        void cpuModalNonce;
+        const homeSlots = teamSlotsForSide(rt.match.mode, 'home');
+        const awaySlots = teamSlotsForSide(rt.match.mode, 'away');
+        const toggleSlotCpu = (slot: PlayerSlot, enabled: boolean) => {
+          const isHuman = Boolean(rt.status?.connectedSlots[slot] || rt.relayedConnectedSlots[slot]);
+          if (isHuman && enabled) return;
+          rt.cpuFilledSlots[slot] = enabled;
+          const robot = rt.match.robots.find((r) => r.slot === slot);
+          if (robot) {
+            if (enabled) {
+              robot.hidden = false;
+              robot.isReady = true;
+              robot.playerName = `CPU ${slot.toUpperCase()}`;
+              rt.match.cpuDifficulty = 'hard';
+            } else {
+              robot.isReady = false;
+              if (robot.playerName?.startsWith('CPU ')) robot.playerName = '';
+            }
+          }
+          const bm = bracketRef.current.find((m) => m.id === rt.matchId);
+          if (rt.host.getTotalConnectionCount() > 0) {
+            rt.lastBroadcastAt = performance.now();
+            rt.host.broadcastSpectatorFrame(buildSnapshot(rt, bm));
+          }
+          setCpuModalNonce((n) => n + 1);
+        };
+        const fillMissingSide = (side: 'home' | 'away', enabled: boolean) => {
+          const slots = side === 'home' ? homeSlots : awaySlots;
+          for (const s of slots) {
+            const isHuman = Boolean(rt.status?.connectedSlots[s] || rt.relayedConnectedSlots[s]);
+            if (!isHuman) toggleSlotCpu(s, enabled);
+          }
+        };
+        return (
+          <div
+            onClick={() => setCpuModalRoomId(null)}
+            className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex w-full max-w-md flex-col gap-3 rounded-3xl border border-sky-400/50 bg-slate-900 p-5 text-slate-100 shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <Bot className="h-5 w-5 text-sky-400" />
+                  <div>
+                    <h3 className="font-display text-base font-extrabold text-white">
+                      Add CPU Robot · {rt.label}
+                    </h3>
+                    <p className="font-mono text-[10px] text-slate-400">
+                      Choose which team gets a mid-hard CPU bot to replace missing players
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCpuModalRoomId(null)}
+                  className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-300 hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {(
+                [
+                  { side: 'home' as const, label: rt.teamNames.home, slots: homeSlots, accent: 'sky' },
+                  { side: 'away' as const, label: rt.teamNames.away, slots: awaySlots, accent: 'orange' },
+                ] as const
+              ).map(({ side, label, slots, accent }) => {
+                const cpuOnSide = slots.filter((s) => Boolean(rt.cpuFilledSlots[s])).length;
+                return (
+                  <div
+                    key={side}
+                    className={`flex flex-col gap-2 rounded-2xl border p-3 ${
+                      accent === 'sky'
+                        ? 'border-sky-400/35 bg-sky-950/20'
+                        : 'border-[#F05A1A]/35 bg-[#26120b]/25'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`truncate font-mono text-xs font-extrabold uppercase ${
+                          accent === 'sky' ? 'text-sky-300' : 'text-[#F05A1A]'
+                        }`}
+                      >
+                        {side === 'home' ? 'Blue / Home' : 'Orange / Away'} · {label}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => fillMissingSide(side, true)}
+                          className="cursor-pointer rounded-lg bg-emerald-500 px-2.5 py-1 font-mono text-[10px] font-extrabold text-slate-950 hover:bg-emerald-400"
+                        >
+                          + Fill Missing
+                        </button>
+                        {cpuOnSide > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => fillMissingSide(side, false)}
+                            className="cursor-pointer rounded-lg border border-rose-500/50 bg-rose-500/15 px-2 py-1 font-mono text-[10px] font-bold text-rose-200 hover:bg-rose-500/25"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {slots.map((slot) => {
+                        const isHuman = Boolean(
+                          rt.status?.connectedSlots[slot] || rt.relayedConnectedSlots[slot],
+                        );
+                        const isCpu = !isHuman && Boolean(rt.cpuFilledSlots[slot]);
+                        return (
+                          <button
+                            key={slot}
+                            type="button"
+                            disabled={isHuman}
+                            onClick={() => toggleSlotCpu(slot, !isCpu)}
+                            className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border px-2 py-2 font-mono text-[10px] font-bold transition-colors ${
+                              isHuman
+                                ? 'cursor-not-allowed border-emerald-500/40 bg-emerald-500/10 text-emerald-300 opacity-80'
+                                : isCpu
+                                  ? 'cursor-pointer border-sky-400 bg-sky-500/25 text-sky-100'
+                                  : 'cursor-pointer border-slate-700 bg-slate-950 text-slate-300 hover:border-sky-400/60'
+                            }`}
+                          >
+                            <span className="uppercase">{slot}</span>
+                            <span className="text-[9px] font-extrabold">
+                              {isHuman ? 'PLAYER' : isCpu ? 'CPU ON' : '+ ADD CPU'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() => setCpuModalRoomId(null)}
+                className="w-full cursor-pointer rounded-xl bg-sky-500 py-2 font-display text-sm font-extrabold text-slate-950 hover:bg-sky-400"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

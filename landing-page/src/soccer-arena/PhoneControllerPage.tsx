@@ -132,6 +132,7 @@ interface ControllerFrameHud {
   clockSec: number;
   overtime: boolean;
   countdownInt: number;
+  spectatorCount: number;
   startFlash: boolean;
   goalBanner: boolean;
   lastScorer: TeamSide | null;
@@ -1386,7 +1387,8 @@ export function PhoneControllerPage({
               cur.isGrandFinal === Boolean(frame.isGrandFinal) &&
               cur.championName === (frame.championName ?? null) &&
               cur.teamNames.home === frame.teamNames.home &&
-              cur.teamNames.away === frame.teamNames.away
+              cur.teamNames.away === frame.teamNames.away &&
+              cur.spectatorCount === (frame.spectatorCount ?? 0)
             ) {
               return cur;
             }
@@ -1399,6 +1401,7 @@ export function PhoneControllerPage({
               clockSec,
               overtime: Boolean(frame.overtime),
               countdownInt,
+              spectatorCount: frame.spectatorCount ?? 0,
               startFlash,
               goalBanner,
               lastScorer: frame.lastScorer,
@@ -2932,7 +2935,7 @@ export function PhoneControllerPage({
   const liveScoreHud = frameHud
     ? `${frameHud.scoreHome} - ${frameHud.scoreAway} · ${
         frameHud.overtime ? 'OT' : formatMiniClock(frameHud.clockSec)
-      }`
+      } · 👁 ${frameHud.spectatorCount}`
     : '0 - 0 · 3:00';
 
   const keepControllerShell =

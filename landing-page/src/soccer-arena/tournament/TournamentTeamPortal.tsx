@@ -398,6 +398,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     overtime: boolean;
     teamHome: string;
     teamAway: string;
+    spectatorCount: number;
   } | null>(null);
   const [verifiedMgmtRoomCode, setVerifiedMgmtRoomCode] = useState<string>('');
   const [pcOutcomeModal, setPcOutcomeModal] = useState<{
@@ -1568,6 +1569,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           const sec = Math.floor(frame.matchTimeRemaining || 0);
           const fHome = frame.teamNames?.home || 'HOME';
           const fAway = frame.teamNames?.away || 'AWAY';
+          const specCount = frame.spectatorCount ?? 0;
           setLiveDuelHud((prev) =>
             prev &&
             prev.scoreHome === frame.scoreHome &&
@@ -1575,7 +1577,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             prev.timeRemaining === sec &&
             prev.overtime === Boolean(frame.overtime) &&
             prev.teamHome === fHome &&
-            prev.teamAway === fAway
+            prev.teamAway === fAway &&
+            prev.spectatorCount === specCount
               ? prev
               : {
                   scoreHome: frame.scoreHome,
@@ -1584,6 +1587,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                   overtime: Boolean(frame.overtime),
                   teamHome: fHome,
                   teamAway: fAway,
+                  spectatorCount: specCount,
                 },
           );
         },
@@ -3393,6 +3397,13 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                         : `${Math.floor(liveDuelHud.timeRemaining / 60)}:${String(
                             Math.floor(liveDuelHud.timeRemaining % 60),
                           ).padStart(2, '0')}`}
+                    </div>
+                    <div
+                      title="Live spectators watching this match"
+                      className="inline-flex items-center gap-1 rounded-xl border border-sky-400/35 bg-slate-950/85 px-2.5 py-1.5 font-mono text-[11px] font-extrabold text-sky-300 shadow-lg backdrop-blur-sm"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      <span>{liveDuelHud.spectatorCount}</span>
                     </div>
                     {isByeTeam && byeAiChoice === 'ai' && (
                       <button

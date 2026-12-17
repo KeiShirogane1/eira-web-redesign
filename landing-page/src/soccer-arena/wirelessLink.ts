@@ -172,6 +172,8 @@ export interface SpectatorStateSnapshot {
   connectedCount?: number;
   readyCount?: number;
   maxSlots?: number;
+  /** Live count of spectators currently watching this room */
+  spectatorCount?: number;
   targetScore: number | null;
   teamNames: { home: string; away: string };
   lastScorer: TeamSide | null;

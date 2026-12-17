@@ -2565,6 +2565,12 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
         )}
 
         {/* Countdown Banner (3 · 2 · 1 · START!) */}
+        {frameHud && bracketView === 'hidden' && (
+          <div className="pointer-events-none absolute right-3 top-3 z-25 inline-flex items-center gap-1 rounded-xl border border-sky-400/40 bg-slate-950/85 px-2.5 py-1 font-mono text-[11px] font-extrabold text-sky-300 shadow-lg backdrop-blur-sm">
+            <Eye className="h-3.5 w-3.5" />
+            <span>{frameHud.spectatorCount ?? 1} Viewers</span>
+          </div>
+        )}
         {countdownLabel && bracketView === 'hidden' && (
           <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
             <div

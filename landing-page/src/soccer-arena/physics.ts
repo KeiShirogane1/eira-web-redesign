@@ -1391,22 +1391,16 @@ function respawnBallAfterGoal(state: MatchState, randomize1v1 = false): void {
   let chosenZ = 0;
   const is1v1Mode = state.mode === '1v1-cpu' || state.mode === '2p-1v1';
   if (randomize1v1 && is1v1Mode) {
-    const halfSpan = dim.pitchHalfZ * 0.68;
-    let bestZ = 0;
-    let bestDist = -1;
-    for (let attempt = 0; attempt < 16; attempt++) {
-      const candidateZ = (Math.random() * 2 - 1) * halfSpan;
-      const d = minRobotDistAt(candidateZ);
-      if (d >= safeClearance) {
-        bestZ = candidateZ;
-        break;
-      }
-      if (d > bestDist) {
-        bestDist = d;
-        bestZ = candidateZ;
-      }
+    // Sample along the full center line (x = 0) and randomly pick among the spots FARTHEST from all robots!
+    const candidates: Array<{ z: number; dist: number }> = [];
+    for (let i = 0; i < 24; i++) {
+      const candidateZ = (Math.random() * 2 - 1) * maxZ;
+      candidates.push({ z: candidateZ, dist: minRobotDistAt(candidateZ) });
     }
-    chosenZ = clamp(bestZ, -maxZ, maxZ);
+    candidates.sort((a, b) => b.dist - a.dist);
+    const farPool = candidates.slice(0, 6);
+    const picked = farPool[Math.floor(Math.random() * farPool.length)] ?? candidates[0];
+    chosenZ = clamp(picked.z, -maxZ, maxZ);
   } else if (minRobotDistAt(0) < safeClearance) {
     // Robot is in the middle — try closest side offsets along the center line (x = 0)
     const offsets = [0.55, -0.55, 0.85, -0.85, 1.15, -1.15, 1.45, -1.45];
@@ -1513,6 +1507,10 @@ function stepBallPhysics(
 export interface StepMatchPhysicsOptions {
   /** When true, any non-hidden robot slot missing from remoteInputs (including p1/p2) falls back to CPU AI */
   allowUnconnectedCpuFallback?: boolean;
+  /** When true, ONLY slots explicitly enabled in cpuControlledSlots run CPU AI; other unconnected slots stay parked */
+  manualCpuOnly?: boolean;
+  /** Slots explicitly assigned to CPU AI (e.g. Management manual Add CPU Bot or BYE vs AI) */
+  cpuControlledSlots?: Partial<Record<PlayerSlot, boolean>>;
   /** Per-slot Chase View flag: enables smooth Chase-Camera-relative steering (fixes Joystick Left/Right in Chase POV!) */
   chaseSlots?: Partial<Record<PlayerSlot, boolean>>;
   /** Per-slot 180° Flipped Overhead POV flag: rotates 360° Arcade/Joystick screen directions so Blue/Away plays Left -> Right! */
@@ -1726,6 +1724,14 @@ export function stepMatchPhysics(
     const isFlipped = Boolean(options?.flippedOverheadSlots?.[robot.slot]);
     if (remote) {
       return computePlayerPwm(robot, applyBoostGauge(robot, remote), isChase, isFlipped);
+    }
+    if (options?.manualCpuOnly) {
+      robot.boostEnergy = Math.min(100, (robot.boostEnergy ?? 100) + BOOST_RECHARGE_PER_SEC * dt);
+      if (!options.cpuControlledSlots?.[robot.slot]) {
+        return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
+      }
+      const cpuIn = computeCpuInput(robot, state, idx);
+      return computeDifferentialPwm(cpuIn.throttle, cpuIn.turn, cpuIn.speedLevel, false);
     }
     if (!options?.allowUnconnectedCpuFallback) {
       if (robot.controller === 'player1') {
