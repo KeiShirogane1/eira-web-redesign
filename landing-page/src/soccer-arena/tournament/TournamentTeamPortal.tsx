@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Calendar,
@@ -261,6 +262,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   );
   const mgmtLinkedRef = useRef<boolean>(false);
   const mgmtStateSyncedRef = useRef<boolean>(false);
+  const joinedDisconnectEpochRef = useRef<number>(tournamentState.disconnectAllEpoch ?? 0);
+  const joinedSlotIdRef = useRef<string>(tournamentState.activeSlotId ?? '');
+  const latestTournamentStateRef = useRef<SavedTournamentState>(tournamentState);
+  latestTournamentStateRef.current = tournamentState;
+  const [kickedNotice, setKickedNotice] = useState<string | null>(null);
   const stepRef = useRef<PortalStep>(step);
   stepRef.current = step;
   const selectedModeRef = useRef<GameMode>(selectedMode);
@@ -371,12 +377,64 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     };
   }, [destroyHost]);
 
+  const handleIncomingHubState = useCallback((incoming: SavedTournamentState) => {
+    if (!incoming || !Array.isArray(incoming.seedRooms)) return;
+    setTournamentState(incoming);
+
+    const isCurrentlyJoined =
+      stepRef.current === 'duel1v1' ||
+      stepRef.current === 'screen' ||
+      Boolean(activeTeamNameRef.current);
+
+    if (!isCurrentlyJoined) {
+      joinedDisconnectEpochRef.current =
+        incoming.disconnectAllEpoch ?? joinedDisconnectEpochRef.current;
+      joinedSlotIdRef.current = incoming.activeSlotId ?? joinedSlotIdRef.current;
+      return;
+    }
+
+    const incomingEpoch = incoming.disconnectAllEpoch ?? 0;
+    const epochAdvanced = incomingEpoch > 0 && incomingEpoch > joinedDisconnectEpochRef.current;
+    const slotChanged =
+      Boolean(joinedSlotIdRef.current) &&
+      Boolean(incoming.activeSlotId) &&
+      incoming.activeSlotId !== joinedSlotIdRef.current;
+
+    if (epochAdvanced || slotChanged) {
+      joinedDisconnectEpochRef.current = Math.max(joinedDisconnectEpochRef.current, incomingEpoch);
+      joinedSlotIdRef.current = incoming.activeSlotId ?? '';
+
+      // Force-disconnect all local phone controllers & clear portal session — no auto-rejoin!
+      destroyHost();
+      try {
+        mgmtSpecClientRef.current?.disconnect();
+      } catch {
+        // ignore
+      }
+      mgmtSpecClientRef.current = null;
+
+      activeTeamNameRef.current = '';
+      setActiveTeamName('');
+      duelRegisteredRef.current = { p1: '' };
+      handedOffRoomKeyRef.current = '';
+      prevMatchIdRef.current = null;
+      setDuelP1Team('');
+      setDuelArenaOpen(false);
+      setLeaveConfirmOpen(false);
+      setStep('format');
+      setKickedNotice(
+        incoming.disconnectAllReason ||
+          'Tournament was deleted or canceled by Management. All players have been disconnected — rejoin when ready.',
+      );
+    }
+  }, [destroyHost]);
+
   // Live cross-tab sync with Management (?view=management&tid=XXXXXX) via BroadcastChannel + storage events
   useEffect(() => {
     const storageKey = getTournamentStorageKey(tournamentId);
     const syncChannel = getTournamentSyncChannel(tournamentId);
     const refreshFromStorage = () => {
-      setTournamentState(loadSavedTournamentState(7, tournamentId));
+      handleIncomingHubState(loadSavedTournamentState(7, tournamentId));
     };
 
     const onStorage = (e: StorageEvent) => {
@@ -392,7 +450,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         ch = new BroadcastChannel(syncChannel);
         ch.onmessage = (ev) => {
           if (ev.data?.type === 'TOURNAMENT_STATE_SYNC' && ev.data.payload) {
-            setTournamentState(ev.data.payload as SavedTournamentState);
+            handleIncomingHubState(ev.data.payload as SavedTournamentState);
           }
         };
       }
@@ -404,7 +462,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       window.removeEventListener('storage', onStorage);
       ch?.close();
     };
-  }, [tournamentId]);
+  }, [tournamentId, handleIncomingHubState]);
 
   // Cross-device live sync with Management (?view=management) via Cloudflare Edge WebSocket!
   useEffect(() => {
@@ -417,7 +475,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         const incoming = raw as SavedTournamentState;
         if (incoming && Array.isArray(incoming.seedRooms)) {
           mgmtStateSyncedRef.current = true;
-          setTournamentState(incoming);
+          handleIncomingHubState(incoming);
         }
       },
       onConnectedChange: (ok) => {
@@ -425,9 +483,20 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         setMgmtLinked(ok);
       },
       onHostOnline: () => {
-        // Management just opened, refreshed, or moved to a new tab/laptop — automatically re-register THIS live PC so Management NEVER shows "0 Rooms"!
+        // Only re-register if THIS PC is actively joined in the SAME tournament slot and was NOT disconnected by Management!
         const team = activeTeamNameRef.current;
-        if (!team) return;
+        const curState = latestTournamentStateRef.current;
+        if (!team || curState.tournamentLocked) return;
+        if (
+          joinedSlotIdRef.current &&
+          curState.activeSlotId &&
+          curState.activeSlotId !== joinedSlotIdRef.current
+        ) {
+          return;
+        }
+        if ((curState.disconnectAllEpoch ?? 0) > joinedDisconnectEpochRef.current) {
+          return;
+        }
         handedOffRoomKeyRef.current = '';
         const targetScore = ruleToTargetScore(selectedRuleRef.current, selectedModeRef.current);
         if (stepRef.current === 'duel1v1') {
@@ -1529,6 +1598,9 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     }
     setSelectedRule(rule);
     setFormError('');
+    setKickedNotice(null);
+    joinedDisconnectEpochRef.current = tournamentState.disconnectAllEpoch ?? 0;
+    joinedSlotIdRef.current = tournamentState.activeSlotId ?? '';
     if (selectedMode === '2p-1v1') {
       // 1v1: NO Create/Join Team — immediately show the 1v1 QR code!
       prevMatchIdRef.current = null;
@@ -1551,6 +1623,9 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       return;
     }
     setFormError('');
+    setKickedNotice(null);
+    joinedDisconnectEpochRef.current = tournamentState.disconnectAllEpoch ?? 0;
+    joinedSlotIdRef.current = tournamentState.activeSlotId ?? '';
 
     const targetScore: number | null = ruleToTargetScore(selectedRule, selectedMode);
 
@@ -1834,6 +1909,23 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           Open Bracket
         </button>
       </header>
+
+      {/* Disconnected by Management (Tournament Deleted / Canceled / Reset) Banner */}
+      {kickedNotice && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-400/45 bg-amber-950/65 px-4 py-2.5 font-mono text-xs text-amber-100">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
+            <span>{kickedNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setKickedNotice(null)}
+            className="cursor-pointer rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[10px] font-extrabold text-amber-200 hover:bg-amber-500/25"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Tournament Locked Banner (keeps Open Bracket & Spectate accessible) */}
       {tournamentState.tournamentLocked &&

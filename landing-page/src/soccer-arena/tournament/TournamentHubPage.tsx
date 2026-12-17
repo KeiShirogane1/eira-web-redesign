@@ -451,6 +451,10 @@ export function TournamentHubPage() {
   activeSlotIdRef.current = activeSlotId;
   const tournamentSlotsRef = useRef<SavedTournamentSlot[]>(tournamentSlots);
   tournamentSlotsRef.current = tournamentSlots;
+  const disconnectAllEpochRef = useRef<number>(initialSaved.current.disconnectAllEpoch ?? 0);
+  const disconnectAllReasonRef = useRef<string | undefined>(
+    initialSaved.current.disconnectAllReason,
+  );
   const [switcherModalOpen, setSwitcherModalOpen] = useState(false);
   const [openSlotMenuId, setOpenSlotMenuId] = useState<string | null>(null);
   const [switcherTab, setSwitcherTab] = useState<'switch' | 'create'>('switch');
@@ -647,6 +651,8 @@ export function TournamentHubPage() {
         tournamentSlotsRef.current,
         activeSlotIdRef.current,
       ),
+      disconnectAllEpoch: disconnectAllEpochRef.current || undefined,
+      disconnectAllReason: disconnectAllReasonRef.current,
       updatedAt: Date.now(),
     };
   }, [tournamentId]);
@@ -748,6 +754,13 @@ export function TournamentHubPage() {
       eventMetaRef.current = nextMeta;
       tournamentLockedRef.current = nextLocked;
       visibilityRef.current = nextVis;
+      if (typeof nextState.disconnectAllEpoch === 'number') {
+        disconnectAllEpochRef.current = Math.max(
+          disconnectAllEpochRef.current,
+          nextState.disconnectAllEpoch,
+        );
+        disconnectAllReasonRef.current = nextState.disconnectAllReason;
+      }
       if (Array.isArray(nextState.archivedTournaments)) {
         archivedTournamentsRef.current = nextState.archivedTournaments;
         setArchivedTournaments(nextState.archivedTournaments);
@@ -3044,12 +3057,31 @@ export function TournamentHubPage() {
       setArchivedTournaments(withArchive.archivedTournaments);
     }
     clearAllTransferTimers();
-    const freshBracket = buildDynamicBracket(seedRooms);
+    // Disconnect every live phone controller & force-disconnect all connected PC portals!
+    for (const rt of roomsRef.current.values()) {
+      if (rt.autoStartTimer !== null) {
+        window.clearTimeout(rt.autoStartTimer);
+        rt.autoStartTimer = null;
+      }
+      rt.host.destroy();
+    }
+    roomsRef.current.clear();
+    disconnectAllEpochRef.current = Date.now();
+    disconnectAllReasonRef.current =
+      'Tournament bracket was reset by Management. All players have been disconnected — rejoin when ready.';
+    const freshBracket = buildDynamicBracket([]);
+    seedRoomsRef.current = [];
     bracketRef.current = freshBracket;
     metaVersionRef.current += 1;
     setWalkoverRoomId(null);
+    setSeedRooms([]);
     setBracket(freshBracket);
-    resetAllRetainedRuntimes();
+    setSpotlightRoomId(0);
+    setRoomSummaries([]);
+    const st = buildCurrentSavedState();
+    lastSelfBroadcastAtRef.current = Date.now();
+    mgmtHubServerRef.current?.broadcastState(st);
+    saveAndBroadcastTournamentState(st, tournamentId);
   };
 
   const handleResetBracket = () => {

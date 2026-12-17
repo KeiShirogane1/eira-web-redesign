@@ -403,6 +403,10 @@ export interface SavedTournamentState {
   activeSlotId?: string;
   /** Public directory of all created tournaments so players can see choices & lock status */
   availableTournaments?: PublicTournamentSummary[];
+  /** Monotonic timestamp bumped on Tournament Delete or Reset/Cancel to force-disconnect all connected PCs & phones */
+  disconnectAllEpoch?: number;
+  /** Human-readable reason shown to disconnected players when disconnectAllEpoch advances */
+  disconnectAllReason?: string;
   updatedAt?: number;
   lastRegisteredTeam?: string;
 }

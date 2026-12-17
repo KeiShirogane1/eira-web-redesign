@@ -568,6 +568,8 @@ export function deleteTournamentSlot(
       eventMeta: freshMeta,
       tournamentLocked: false,
       activeSlotId: freshId,
+      disconnectAllEpoch: Date.now(),
+      disconnectAllReason: `Tournament "${deletedSlot.eventMeta.eventName}" was deleted by Management. All players have been disconnected — rejoin when ready.`,
       updatedAt: Date.now(),
     };
     const freshSlot = buildSlotFromState(freshId, freshState);
@@ -618,6 +620,8 @@ export function deleteTournamentSlot(
     tournamentLocked: nextActive.tournamentLocked,
     activeSlotId: nextActive.id,
     availableTournaments: buildPublicTournamentSummaries(remaining, nextActive.id),
+    disconnectAllEpoch: Date.now(),
+    disconnectAllReason: `Tournament "${deletedSlot.eventMeta.eventName}" was deleted by Management. All players have been disconnected — rejoin when ready.`,
     updatedAt: Date.now(),
   };
 
