@@ -350,6 +350,21 @@ export interface TournamentVisibilitySettings {
   showHistory: boolean;
 }
 
+export interface SavedTournamentSlot {
+  id: string;
+  eventMeta: TournamentEventSchedule;
+  seedRooms: SeedRoomConfig[];
+  bracket: BracketMatch[];
+  targetScore: number | null;
+  tournamentStatus: TournamentStartStatus;
+  tournamentLocked: boolean;
+  visibility: TournamentVisibilitySettings;
+  championName: string | null;
+  updatedAt: number;
+}
+
+export const TOURNAMENTS_LIST_STORAGE_KEY = 'erovoutika_tournaments_list_v1';
+
 export const DEFAULT_TOURNAMENT_VISIBILITY: TournamentVisibilitySettings = {
   showBracket: true,
   showLeaderboard: true,

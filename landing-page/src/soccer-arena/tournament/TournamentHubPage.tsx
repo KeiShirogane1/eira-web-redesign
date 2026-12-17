@@ -4,6 +4,7 @@ import {
   Calendar,
   Camera,
   Check,
+  ChevronDown,
   Clock,
   Copy,
   Crown,
@@ -99,12 +100,18 @@ import {
 import {
   archiveCurrentTournament,
   computeTournamentLeaderboard,
+  createNewTournamentSlot,
   DEFAULT_TOURNAMENT_VISIBILITY,
   defaultRaceTargetForMode,
+  deleteTournamentSlot,
   formatEventDate,
   formatScheduleWindow,
   getDefaultTournamentEventMeta,
+  loadAllTournaments,
+  switchActiveTournament,
+  upsertTournamentSlot,
   type ArchivedTournamentRecord,
+  type SavedTournamentSlot,
   type TournamentEventSchedule,
   type TournamentVisibilitySettings,
 } from './tournamentEngine';
@@ -413,6 +420,24 @@ export function TournamentHubPage() {
   );
   const [eventModalOpen, setEventModalOpen] = useState(false);
   const [draftEventMeta, setDraftEventMeta] = useState<TournamentEventSchedule>(eventMeta);
+
+  // Multi-Tournament Switcher & + New Tournament Creator state
+  const initialSlotsBundle = useRef(loadAllTournaments(initialSaved.current));
+  const [activeSlotId, setActiveSlotId] = useState<string>(
+    initialSlotsBundle.current.activeTournamentId,
+  );
+  const [tournamentSlots, setTournamentSlots] = useState<SavedTournamentSlot[]>(
+    initialSlotsBundle.current.slots,
+  );
+  const activeSlotIdRef = useRef<string>(activeSlotId);
+  activeSlotIdRef.current = activeSlotId;
+  const [switcherModalOpen, setSwitcherModalOpen] = useState(false);
+  const [switcherTab, setSwitcherTab] = useState<'switch' | 'create'>('switch');
+  const [switcherDateFilter, setSwitcherDateFilter] = useState<string>('all');
+  const [newTournamentDraft, setNewTournamentDraft] = useState<TournamentEventSchedule>(() => ({
+    ...getDefaultTournamentEventMeta(),
+    eventName: `Tournament ${initialSlotsBundle.current.slots.length + 1}`,
+  }));
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [historyModalTab, setHistoryModalTab] = useState<'leaderboard' | 'history'>('leaderboard');
   const [historyLeaderboardFilter, setHistoryLeaderboardFilter] = useState<GameMode | 'all'>('all');
@@ -494,11 +519,141 @@ export function TournamentHubPage() {
       setEventMeta(cleaned);
       const st = buildCurrentSavedState();
       st.eventMeta = cleaned;
+      lastSelfBroadcastAtRef.current = Date.now();
+      const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, st);
+      setTournamentSlots(updatedBundle.slots);
       mgmtHubServerRef.current?.broadcastState(st);
       saveAndBroadcastTournamentState(st, tournamentId);
       setEventModalOpen(false);
     },
     [buildCurrentSavedState, tournamentId],
+  );
+
+  const applySwitchedTournamentState = useCallback(
+    (nextSlotId: string, nextSlots: SavedTournamentSlot[], nextState: SavedTournamentState) => {
+      // Tear down old live room hosts cleanly so zero stale rooms carry over
+      for (const rt of roomsRef.current.values()) {
+        if (rt.autoStartTimer !== null) {
+          window.clearTimeout(rt.autoStartTimer);
+          rt.autoStartTimer = null;
+        }
+        rt.host.destroy();
+      }
+      roomsRef.current.clear();
+
+      activeSlotIdRef.current = nextSlotId;
+      setActiveSlotId(nextSlotId);
+      setTournamentSlots(nextSlots);
+
+      const nextStatus = nextState.tournamentStatus ?? 'STANDBY';
+      const nextMeta = nextState.eventMeta ?? getDefaultTournamentEventMeta();
+      const nextVis = nextState.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY };
+      const nextLocked = Boolean(nextState.tournamentLocked);
+
+      tournamentStatusRef.current = nextStatus;
+      tournamentCountdownRef.current = null;
+      seedRoomsRef.current = nextState.seedRooms;
+      bracketRef.current = nextState.bracket;
+      targetScoreRef.current = nextState.targetScore;
+      eventMetaRef.current = nextMeta;
+      tournamentLockedRef.current = nextLocked;
+      visibilityRef.current = nextVis;
+      if (Array.isArray(nextState.archivedTournaments)) {
+        archivedTournamentsRef.current = nextState.archivedTournaments;
+        setArchivedTournaments(nextState.archivedTournaments);
+      }
+
+      setTournamentStatus(nextStatus);
+      setTournamentCountdown(null);
+      setSeedRooms(nextState.seedRooms);
+      setBracket(nextState.bracket);
+      setTargetScoreState(nextState.targetScore);
+      setEventMeta(nextMeta);
+      setTournamentLocked(nextLocked);
+      setVisibility(nextVis);
+      setWalkoverRoomId(null);
+      metaVersionRef.current += 1;
+
+      lastSelfBroadcastAtRef.current = Date.now();
+      mgmtHubServerRef.current?.broadcastState(nextState);
+    },
+    [],
+  );
+
+  const handleOpenCreateTournament = useCallback(() => {
+    const base = getDefaultTournamentEventMeta();
+    setNewTournamentDraft({
+      eventName: `Tournament ${tournamentSlots.length + 1}`,
+      eventDate: eventMetaRef.current.eventDate || base.eventDate,
+      startTime: '13:00',
+      endTime: '15:00',
+    });
+    setSwitcherTab('create');
+    setSwitcherModalOpen(true);
+  }, [tournamentSlots.length]);
+
+  const handleCreateNewTournament = useCallback(() => {
+    const curState = buildCurrentSavedState();
+    const res = createNewTournamentSlot(
+      newTournamentDraft,
+      activeSlotIdRef.current,
+      curState,
+      tournamentId,
+    );
+    applySwitchedTournamentState(res.activeTournamentId, res.slots, res.nextState);
+    setSwitcherModalOpen(false);
+  }, [
+    applySwitchedTournamentState,
+    buildCurrentSavedState,
+    newTournamentDraft,
+    tournamentId,
+  ]);
+
+  const handleSwitchTournament = useCallback(
+    (targetSlotId: string) => {
+      if (targetSlotId === activeSlotIdRef.current) {
+        setSwitcherModalOpen(false);
+        return;
+      }
+      const curState = buildCurrentSavedState();
+      const res = switchActiveTournament(
+        targetSlotId,
+        activeSlotIdRef.current,
+        curState,
+        tournamentId,
+      );
+      if (!res) return;
+      applySwitchedTournamentState(res.activeTournamentId, res.slots, res.nextState);
+      setSwitcherModalOpen(false);
+    },
+    [applySwitchedTournamentState, buildCurrentSavedState, tournamentId],
+  );
+
+  const handleDeleteTournamentSlot = useCallback(
+    (slot: SavedTournamentSlot) => {
+      if (tournamentSlots.length <= 1) return;
+      if (
+        !window.confirm(
+          `Delete "${slot.eventMeta.eventName}" (${slot.seedRooms.length} rooms)? This cannot be undone.`,
+        )
+      ) {
+        return;
+      }
+      const curState = buildCurrentSavedState();
+      const res = deleteTournamentSlot(
+        slot.id,
+        activeSlotIdRef.current,
+        curState,
+        tournamentId,
+      );
+      if (!res) return;
+      if (slot.id === activeSlotIdRef.current) {
+        applySwitchedTournamentState(res.activeTournamentId, res.slots, res.nextState);
+      } else {
+        setTournamentSlots(res.slots);
+      }
+    },
+    [applySwitchedTournamentState, buildCurrentSavedState, tournamentId, tournamentSlots.length],
   );
 
   const toggleGlobalVisibility = useCallback(
@@ -744,6 +899,8 @@ export function TournamentHubPage() {
     state.visibility = visibility;
     state.eventMeta = eventMeta;
     state.tournamentLocked = tournamentLocked;
+    const syncedBundle = upsertTournamentSlot(activeSlotIdRef.current, state);
+    setTournamentSlots(syncedBundle.slots);
     mgmtHubServerRef.current?.broadcastState(state);
     if (skipNextBroadcastRef.current) {
       skipNextBroadcastRef.current = false;
@@ -2841,13 +2998,13 @@ export function TournamentHubPage() {
           <button
             type="button"
             onClick={() => {
-              setDraftEventMeta(eventMeta);
-              setEventModalOpen(true);
+              setSwitcherTab('switch');
+              setSwitcherModalOpen(true);
             }}
-            title="Edit Tournament Name, Date & Schedule"
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-left transition-colors hover:border-amber-400/70 hover:bg-amber-500/20"
+            title="Switch tournament or edit schedule"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/10 px-2 py-0.5 text-left transition-colors hover:border-amber-400/80 hover:bg-amber-500/20"
           >
-            <span className="max-w-[140px] truncate font-display text-xs font-extrabold uppercase tracking-wider text-white">
+            <span className="max-w-[135px] truncate font-display text-xs font-extrabold uppercase tracking-wider text-white">
               {eventMeta.eventName}
             </span>
             <span className="hidden items-center gap-1 font-mono text-[10px] font-bold text-amber-300 md:inline-flex">
@@ -2855,6 +3012,17 @@ export function TournamentHubPage() {
               {formatEventDate(eventMeta.eventDate)} ·{' '}
               {formatScheduleWindow(eventMeta.startTime, eventMeta.endTime)}
             </span>
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenCreateTournament}
+            title="Create a new tournament (saves current tournament first)"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-2 py-1 font-mono text-[10px] font-extrabold uppercase text-emerald-200 transition-colors hover:bg-emerald-500/25"
+          >
+            <Plus className="h-3 w-3" />
+            New
           </button>
 
           <button
@@ -4693,6 +4861,304 @@ export function TournamentHubPage() {
               >
                 Save Schedule
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MULTI-TOURNAMENT SWITCHER & + NEW TOURNAMENT CREATOR MODAL */}
+      {switcherModalOpen && (
+        <div
+          onClick={() => setSwitcherModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md sm:p-5"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[90dvh] w-full max-w-3xl flex-col gap-3.5 overflow-hidden rounded-3xl border border-amber-400/45 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Trophy className="h-5 w-5 text-amber-400" />
+                <h2 className="font-display text-lg font-extrabold text-white">
+                  Tournaments Switcher &amp; Creator
+                </h2>
+              </div>
+
+              <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                <div className="flex rounded-xl border border-slate-700 bg-slate-950 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSwitcherTab('switch')}
+                    title="Browse and switch between all saved tournaments"
+                    className={`cursor-pointer rounded-lg px-3 py-1 font-extrabold transition-colors ${
+                      switcherTab === 'switch'
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    All Tournaments ({tournamentSlots.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenCreateTournament}
+                    title="Create a fresh new tournament"
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-3 py-1 font-extrabold transition-colors ${
+                      switcherTab === 'create'
+                        ? 'bg-emerald-400 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    New Tournament
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSwitcherModalOpen(false)}
+                  aria-label="Close Tournament Switcher"
+                  title="Close"
+                  className="cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+              {switcherTab === 'create' ? (
+                <div className="flex flex-col gap-3.5 font-mono text-xs">
+                  <p className="text-slate-300">
+                    Your current tournament (<strong className="text-amber-300">{eventMeta.eventName}</strong>) is automatically saved before opening the new tournament.
+                  </p>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Tournament Name
+                    </span>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={newTournamentDraft.eventName}
+                      onChange={(e) =>
+                        setNewTournamentDraft((prev) => ({ ...prev, eventName: e.target.value }))
+                      }
+                      placeholder={`Tournament ${tournamentSlots.length + 1}`}
+                      className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold text-white outline-none focus:border-emerald-400"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Event Date
+                    </span>
+                    <input
+                      type="date"
+                      value={newTournamentDraft.eventDate}
+                      onChange={(e) =>
+                        setNewTournamentDraft((prev) => ({ ...prev, eventDate: e.target.value }))
+                      }
+                      className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold text-white outline-none focus:border-emerald-400"
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Start Time
+                      </span>
+                      <input
+                        type="time"
+                        value={newTournamentDraft.startTime}
+                        onChange={(e) =>
+                          setNewTournamentDraft((prev) => ({ ...prev, startTime: e.target.value }))
+                        }
+                        className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold text-white outline-none focus:border-emerald-400"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        End Time
+                      </span>
+                      <input
+                        type="time"
+                        value={newTournamentDraft.endTime}
+                        onChange={(e) =>
+                          setNewTournamentDraft((prev) => ({ ...prev, endTime: e.target.value }))
+                        }
+                        className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold text-white outline-none focus:border-emerald-400"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-[11px] text-emerald-200">
+                    New Tournament Preview:{' '}
+                    <strong className="text-white">
+                      {newTournamentDraft.eventName || `Tournament ${tournamentSlots.length + 1}`}
+                    </strong>{' '}
+                    · {formatEventDate(newTournamentDraft.eventDate)} ·{' '}
+                    {formatScheduleWindow(newTournamentDraft.startTime, newTournamentDraft.endTime)}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setSwitcherTab('switch')}
+                      className="cursor-pointer rounded-xl border border-slate-700 bg-slate-950 px-4 py-2 font-bold text-slate-300 hover:bg-slate-800"
+                    >
+                      Back to List
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCreateNewTournament}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500 px-5 py-2 font-display text-xs font-extrabold text-slate-950 shadow-lg hover:bg-emerald-400"
+                    >
+                      <Plus className="h-4 w-4" />
+                      Create &amp; Open Tournament
+                    </button>
+                  </div>
+                </div>
+              ) : (() => {
+                const uniqueDates = Array.from(
+                  new Set(tournamentSlots.map((s) => s.eventMeta.eventDate)),
+                ).sort((a, b) => b.localeCompare(a));
+                const filteredSlots =
+                  switcherDateFilter === 'all'
+                    ? tournamentSlots
+                    : tournamentSlots.filter((s) => s.eventMeta.eventDate === switcherDateFilter);
+
+                return (
+                  <div className="flex flex-col gap-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-950/80 px-3 py-2 font-mono text-[11px]">
+                      <label className="inline-flex items-center gap-1.5 text-slate-400">
+                        <Calendar className="h-3.5 w-3.5 text-amber-400" />
+                        <span>Filter Date:</span>
+                        <select
+                          value={switcherDateFilter}
+                          onChange={(e) => setSwitcherDateFilter(e.target.value)}
+                          className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-bold text-white outline-none focus:border-amber-400"
+                        >
+                          <option value="all">All Dates ({tournamentSlots.length})</option>
+                          {uniqueDates.map((d) => (
+                            <option key={`sw-date-${d}`} value={d}>
+                              {formatEventDate(d)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleOpenCreateTournament}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1 text-[10px] font-extrabold text-slate-950 hover:bg-emerald-400"
+                      >
+                        <Plus className="h-3 w-3" />
+                        + New Tournament
+                      </button>
+                    </div>
+
+                    {filteredSlots.map((slot) => {
+                      const isActive = slot.id === activeSlotId;
+                      return (
+                        <div
+                          key={slot.id}
+                          className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3.5 transition-colors ${
+                            isActive
+                              ? 'border-amber-400/70 bg-amber-500/10'
+                              : 'border-slate-800 bg-slate-950/85 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex min-w-0 flex-col gap-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-display text-sm font-extrabold text-white">
+                                {slot.eventMeta.eventName}
+                              </span>
+                              {isActive && (
+                                <span className="rounded-full bg-amber-400 px-2 py-0.5 font-mono text-[9.5px] font-extrabold uppercase text-slate-950">
+                                  Active
+                                </span>
+                              )}
+                              {slot.championName ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-emerald-300">
+                                  <Crown className="h-3 w-3 text-amber-300" />
+                                  FINISHED · {slot.championName}
+                                </span>
+                              ) : slot.tournamentStatus === 'PAUSED' ? (
+                                <span className="rounded-full bg-amber-500/20 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-amber-300">
+                                  PAUSED
+                                </span>
+                              ) : slot.tournamentStatus === 'STARTED' ? (
+                                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-emerald-300">
+                                  LIVE
+                                </span>
+                              ) : (
+                                <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[9.5px] font-bold text-slate-300">
+                                  STANDBY
+                                </span>
+                              )}
+                              {slot.tournamentLocked && (
+                                <span className="inline-flex items-center gap-0.5 rounded-full bg-rose-500/20 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-rose-300">
+                                  <Lock className="h-2.5 w-2.5" />
+                                  LOCKED
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
+                              <span className="inline-flex items-center gap-1 text-sky-300">
+                                <Calendar className="h-3 w-3" />
+                                {formatEventDate(slot.eventMeta.eventDate)} ·{' '}
+                                {formatScheduleWindow(
+                                  slot.eventMeta.startTime,
+                                  slot.eventMeta.endTime,
+                                )}
+                              </span>
+                              <span>
+                                · {slot.seedRooms.length} Room{slot.seedRooms.length === 1 ? '' : 's'}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
+                            {!isActive && (
+                              <button
+                                type="button"
+                                onClick={() => handleSwitchTournament(slot.id)}
+                                title={`Switch active Management view to ${slot.eventMeta.eventName}`}
+                                className="cursor-pointer rounded-lg bg-emerald-500 px-3 py-1.5 font-extrabold text-slate-950 hover:bg-emerald-400"
+                              >
+                                Switch Here
+                              </button>
+                            )}
+                            {isActive && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSwitcherModalOpen(false);
+                                  setDraftEventMeta(eventMeta);
+                                  setEventModalOpen(true);
+                                }}
+                                title="Edit name, date, and start–end time for this tournament"
+                                className="cursor-pointer rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1.5 font-bold text-amber-200 hover:bg-amber-500/25"
+                              >
+                                Edit Schedule
+                              </button>
+                            )}
+                            {tournamentSlots.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteTournamentSlot(slot)}
+                                title={`Delete ${slot.eventMeta.eventName}`}
+                                className="cursor-pointer rounded-lg border border-rose-500/40 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/25"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>

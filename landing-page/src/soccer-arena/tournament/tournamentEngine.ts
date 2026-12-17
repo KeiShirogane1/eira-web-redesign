@@ -2,6 +2,8 @@ import type { GameMode } from '../types';
 import {
   DEFAULT_TOURNAMENT_EVENT_META,
   DEFAULT_TOURNAMENT_VISIBILITY,
+  TOURNAMENTS_LIST_STORAGE_KEY,
+  buildDynamicBracket,
   defaultRaceTargetForMode,
   getDefaultTournamentEventMeta,
   getTodayIsoDate,
@@ -10,6 +12,7 @@ import {
   saveAndBroadcastTournamentState,
   type ArchivedTournamentRecord,
   type BracketMatch,
+  type SavedTournamentSlot,
   type SavedTournamentState,
   type TournamentEventSchedule,
   type TournamentLeaderboardEntry,
@@ -19,6 +22,7 @@ import {
 export {
   DEFAULT_TOURNAMENT_EVENT_META,
   DEFAULT_TOURNAMENT_VISIBILITY,
+  TOURNAMENTS_LIST_STORAGE_KEY,
   defaultRaceTargetForMode,
   getDefaultTournamentEventMeta,
   getTodayIsoDate,
@@ -27,6 +31,7 @@ export {
   saveAndBroadcastTournamentState,
   type ArchivedTournamentRecord,
   type BracketMatch,
+  type SavedTournamentSlot,
   type SavedTournamentState,
   type TournamentEventSchedule,
   type TournamentLeaderboardEntry,
@@ -283,4 +288,237 @@ export function archiveCurrentTournament(
     ...state,
     archivedTournaments: [record, ...existing].slice(0, 50),
   };
+}
+
+// ============================================================================
+// MULTI-TOURNAMENT SWITCHER & CREATOR STORAGE (erovoutika_tournaments_list_v1)
+// ============================================================================
+
+interface StoredTournamentsBundle {
+  activeTournamentId: string;
+  slots: SavedTournamentSlot[];
+}
+
+export function extractChampionName(bracket: BracketMatch[]): string | null {
+  const gf = bracket.find(
+    (m) => m.nextMatchId === null && m.status === 'FINISHED' && m.winner !== null && !m.isBye,
+  );
+  if (!gf || !gf.winner) return null;
+  const name = gf.winner === 'home' ? gf.homeTeam : gf.awayTeam;
+  return isRealCompetitor(name) ? name : null;
+}
+
+function buildSlotFromState(id: string, state: SavedTournamentState): SavedTournamentSlot {
+  return {
+    id,
+    eventMeta: state.eventMeta ?? getDefaultTournamentEventMeta(),
+    seedRooms: state.seedRooms.map((r) => ({ ...r })),
+    bracket: state.bracket.map((m) => ({
+      ...m,
+      homePlayers: m.homePlayers ? [...m.homePlayers] : undefined,
+      awayPlayers: m.awayPlayers ? [...m.awayPlayers] : undefined,
+    })),
+    targetScore: state.targetScore,
+    tournamentStatus: state.tournamentStatus ?? 'STANDBY',
+    tournamentLocked: Boolean(state.tournamentLocked),
+    visibility: state.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
+    championName: extractChampionName(state.bracket),
+    updatedAt: Date.now(),
+  };
+}
+
+function persistTournamentsBundle(bundle: StoredTournamentsBundle): void {
+  try {
+    localStorage.setItem(TOURNAMENTS_LIST_STORAGE_KEY, JSON.stringify(bundle));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadAllTournaments(fallbackState?: SavedTournamentState): StoredTournamentsBundle {
+  try {
+    const raw = localStorage.getItem(TOURNAMENTS_LIST_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<StoredTournamentsBundle>;
+      if (Array.isArray(parsed.slots) && parsed.slots.length > 0) {
+        const activeId =
+          parsed.activeTournamentId &&
+          parsed.slots.some((s) => s.id === parsed.activeTournamentId)
+            ? parsed.activeTournamentId
+            : parsed.slots[0].id;
+        return { activeTournamentId: activeId, slots: parsed.slots };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const seed = fallbackState ?? loadSavedTournamentState();
+  const initialId = 'slot-1';
+  const bundle: StoredTournamentsBundle = {
+    activeTournamentId: initialId,
+    slots: [buildSlotFromState(initialId, seed)],
+  };
+  persistTournamentsBundle(bundle);
+  return bundle;
+}
+
+export function upsertTournamentSlot(
+  slotId: string,
+  state: SavedTournamentState,
+): StoredTournamentsBundle {
+  const bundle = loadAllTournaments(state);
+  const updatedSlot = buildSlotFromState(slotId, state);
+  const exists = bundle.slots.some((s) => s.id === slotId);
+  const nextSlots = exists
+    ? bundle.slots.map((s) => (s.id === slotId ? updatedSlot : s))
+    : [updatedSlot, ...bundle.slots];
+  const nextBundle: StoredTournamentsBundle = {
+    activeTournamentId: slotId,
+    slots: nextSlots,
+  };
+  persistTournamentsBundle(nextBundle);
+  return nextBundle;
+}
+
+export function createNewTournamentSlot(
+  eventMeta: TournamentEventSchedule,
+  currentSlotId: string,
+  currentState: SavedTournamentState,
+  tournamentId?: string | null,
+): {
+  activeTournamentId: string;
+  slots: SavedTournamentSlot[];
+  nextState: SavedTournamentState;
+} {
+  // Archive completed current tournament first if it has a champion
+  const archivedCurrent = archiveCurrentTournament(currentState);
+  const savedBundle = upsertTournamentSlot(currentSlotId, archivedCurrent);
+
+  const newId = `slot-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+  const cleanedMeta: TournamentEventSchedule = {
+    eventName: eventMeta.eventName.trim().slice(0, 40) || `Tournament ${savedBundle.slots.length + 1}`,
+    eventDate: eventMeta.eventDate || getTodayIsoDate(),
+    startTime: eventMeta.startTime || '09:00',
+    endTime: eventMeta.endTime || '11:00',
+  };
+
+  const nextState: SavedTournamentState = {
+    tournamentId: currentState.tournamentId,
+    tournamentStatus: 'STANDBY',
+    tournamentCountdown: null,
+    seedRooms: [],
+    bracket: buildDynamicBracket([]),
+    targetScore: currentState.targetScore ?? 7,
+    roomCodesByMatchId: {},
+    archivedTournaments: archivedCurrent.archivedTournaments ?? [],
+    visibility: currentState.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
+    eventMeta: cleanedMeta,
+    tournamentLocked: false,
+    updatedAt: Date.now(),
+  };
+
+  const newSlot = buildSlotFromState(newId, nextState);
+  const nextBundle: StoredTournamentsBundle = {
+    activeTournamentId: newId,
+    slots: [newSlot, ...savedBundle.slots],
+  };
+  persistTournamentsBundle(nextBundle);
+  saveAndBroadcastTournamentState(nextState, tournamentId);
+  return { ...nextBundle, nextState };
+}
+
+export function switchActiveTournament(
+  targetSlotId: string,
+  currentSlotId: string,
+  currentState: SavedTournamentState,
+  tournamentId?: string | null,
+): {
+  activeTournamentId: string;
+  slots: SavedTournamentSlot[];
+  nextState: SavedTournamentState;
+} | null {
+  const savedBundle = upsertTournamentSlot(currentSlotId, currentState);
+  const target = savedBundle.slots.find((s) => s.id === targetSlotId);
+  if (!target) return null;
+
+  const nextState: SavedTournamentState = {
+    tournamentId: currentState.tournamentId,
+    tournamentStatus: target.tournamentStatus,
+    tournamentCountdown: null,
+    seedRooms: target.seedRooms.map((r) => ({ ...r })),
+    bracket: target.bracket.map((m) => ({
+      ...m,
+      homePlayers: m.homePlayers ? [...m.homePlayers] : undefined,
+      awayPlayers: m.awayPlayers ? [...m.awayPlayers] : undefined,
+    })),
+    targetScore: target.targetScore,
+    roomCodesByMatchId: {},
+    archivedTournaments: currentState.archivedTournaments ?? [],
+    visibility: target.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
+    eventMeta: target.eventMeta,
+    tournamentLocked: target.tournamentLocked,
+    updatedAt: Date.now(),
+  };
+
+  const nextBundle: StoredTournamentsBundle = {
+    activeTournamentId: target.id,
+    slots: savedBundle.slots,
+  };
+  persistTournamentsBundle(nextBundle);
+  saveAndBroadcastTournamentState(nextState, tournamentId);
+  return { ...nextBundle, nextState };
+}
+
+export function deleteTournamentSlot(
+  targetSlotId: string,
+  currentSlotId: string,
+  currentState: SavedTournamentState,
+  tournamentId?: string | null,
+): {
+  activeTournamentId: string;
+  slots: SavedTournamentSlot[];
+  nextState: SavedTournamentState;
+} | null {
+  const savedBundle = upsertTournamentSlot(currentSlotId, currentState);
+  if (savedBundle.slots.length <= 1) return null;
+
+  const remaining = savedBundle.slots.filter((s) => s.id !== targetSlotId);
+  if (remaining.length === savedBundle.slots.length) return null;
+
+  if (targetSlotId !== currentSlotId) {
+    const nextBundle: StoredTournamentsBundle = {
+      activeTournamentId: currentSlotId,
+      slots: remaining,
+    };
+    persistTournamentsBundle(nextBundle);
+    return { ...nextBundle, nextState: currentState };
+  }
+
+  const nextActive = remaining[0];
+  const nextState: SavedTournamentState = {
+    tournamentId: currentState.tournamentId,
+    tournamentStatus: nextActive.tournamentStatus,
+    tournamentCountdown: null,
+    seedRooms: nextActive.seedRooms.map((r) => ({ ...r })),
+    bracket: nextActive.bracket.map((m) => ({
+      ...m,
+      homePlayers: m.homePlayers ? [...m.homePlayers] : undefined,
+      awayPlayers: m.awayPlayers ? [...m.awayPlayers] : undefined,
+    })),
+    targetScore: nextActive.targetScore,
+    roomCodesByMatchId: {},
+    archivedTournaments: currentState.archivedTournaments ?? [],
+    visibility: nextActive.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
+    eventMeta: nextActive.eventMeta,
+    tournamentLocked: nextActive.tournamentLocked,
+    updatedAt: Date.now(),
+  };
+
+  const nextBundle: StoredTournamentsBundle = {
+    activeTournamentId: nextActive.id,
+    slots: remaining,
+  };
+  persistTournamentsBundle(nextBundle);
+  saveAndBroadcastTournamentState(nextState, tournamentId);
+  return { ...nextBundle, nextState };
 }
