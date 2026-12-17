@@ -1025,6 +1025,45 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
             lastHudSigRef.current = sig;
             if (frame.phase !== 'GAME_OVER') {
               setDismissedChampion(false);
+            } else if (transferTimerRef.current === null) {
+              // Backup auto-advance: if the watched room just finished and Management already opened
+              // the winning team's next room (or another active match), follow automatically so spectators never hang!
+              const rooms = availableRoomsRef.current;
+              const curCode = activeRoomCodeRef.current;
+              const winnerTeam =
+                frame.scoreHome >= frame.scoreAway
+                  ? frame.teamNames?.home
+                  : frame.teamNames?.away;
+              const winnerNorm = (winnerTeam || '').trim().toUpperCase();
+              const nextRoomWithWinner =
+                winnerNorm && winnerNorm !== 'TBD'
+                  ? rooms.find(
+                      (r) =>
+                        r.roomCode !== curCode &&
+                        r.phase !== 'GAME_OVER' &&
+                        (r.teamHome.trim().toUpperCase() === winnerNorm ||
+                          r.teamAway.trim().toUpperCase() === winnerNorm),
+                    )
+                  : undefined;
+              const fallbackLiveRoom = !nextRoomWithWinner
+                ? rooms.find(
+                    (r) =>
+                      r.roomCode !== curCode &&
+                      r.phase !== 'GAME_OVER' &&
+                      (r.teamHome !== 'TBD' || r.teamAway !== 'TBD'),
+                  )
+                : undefined;
+              const autoTarget = nextRoomWithWinner ?? fallbackLiveRoom;
+              if (autoTarget) {
+                const note = nextRoomWithWinner
+                  ? `${winnerTeam} won → Following to ${autoTarget.label}…`
+                  : `Match complete → Switching to ${autoTarget.label}…`;
+                setTransferToast(note);
+                transferTimerRef.current = window.setTimeout(() => {
+                  transferTimerRef.current = null;
+                  connectToRoomRef.current(autoTarget.roomCode, { label: autoTarget.label });
+                }, 2600);
+              }
             }
             setFrameHud(frame);
           }

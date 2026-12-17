@@ -465,6 +465,9 @@ export function TournamentHubPage() {
   );
   const [switcherModalOpen, setSwitcherModalOpen] = useState(false);
   const [openSlotMenuId, setOpenSlotMenuId] = useState<string | null>(null);
+  const [liveCameraOpen, setLiveCameraOpen] = useState(false);
+  const liveCameraOpenRef = useRef<boolean>(false);
+  liveCameraOpenRef.current = liveCameraOpen;
   const [switcherTab, setSwitcherTab] = useState<'switch' | 'create'>('switch');
   const [switcherDateFilter, setSwitcherDateFilter] = useState<string>('all');
   const [newTournamentDraft, setNewTournamentDraft] = useState<TournamentEventSchedule>(() => ({
@@ -2599,40 +2602,78 @@ export function TournamentHubPage() {
               setSpotlightRoomId(targetRoomId);
             }
           }
-        }, 2600);
+        }, 2200);
         spectatorTransferTimersRef.current.set(roomId, timerId);
       } else {
-        // GRAND FINAL! Celebrate the Tournament Champions across winning phones, spectators, and Management projector!
-        const champMsg = `🏆 ${winnerName} are the E-Robot Soccer Tournament Champions (${scoreHome} - ${scoreAway})!`;
-        for (const ws of winSrcSlots) {
-          sourceRt.host.notifyChampion(
-            ws,
-            winnerName,
-            scoreHome,
-            scoreAway,
-            champMsg,
-            sourceRt.host.roomCode,
-          );
+        // Check if this was the true Grand Final vs a Placement Match (3rd/5th/7th Place)
+        const isGrandFinalMatch =
+          finishedMatch.placementTier === 'grand-final' ||
+          (!finishedMatch.placementTier && finishedMatch.nextMatchId === null);
+
+        if (isGrandFinalMatch) {
+          // GRAND FINAL! Celebrate the Tournament Champions across winning phones, spectators, and Management projector!
+          const champMsg = `🏆 ${winnerName} are the E-Robot Soccer Tournament Champions (${scoreHome} - ${scoreAway})!`;
+          for (const ws of winSrcSlots) {
+            sourceRt.host.notifyChampion(
+              ws,
+              winnerName,
+              scoreHome,
+              scoreAway,
+              champMsg,
+              sourceRt.host.roomCode,
+            );
+          }
+          if (sourceRt.host.getTotalConnectionCount() > 0) {
+            sourceRt.lastBroadcastAt = performance.now();
+            sourceRt.host.broadcastSpectatorFrame(buildSnapshot(sourceRt, updatedFinished));
+          }
+          if (spotlightRoomRef.current === roomId) {
+            playChampionFanfare();
+          }
+          // Automatically snapshot this completed tournament into Previous Tournaments history!
+          const snapshotState = buildCurrentSavedState();
+          snapshotState.bracket = bracketRef.current;
+          const archived = archiveCurrentTournament(snapshotState);
+          if (
+            archived.archivedTournaments &&
+            archived.archivedTournaments.length !== archivedTournamentsRef.current.length
+          ) {
+            archivedTournamentsRef.current = archived.archivedTournaments;
+            setArchivedTournaments(archived.archivedTournaments);
+            mgmtHubServerRef.current?.broadcastState(archived);
+            saveAndBroadcastTournamentState(archived, tournamentId);
+          }
         }
-        if (sourceRt.host.getTotalConnectionCount() > 0) {
-          sourceRt.lastBroadcastAt = performance.now();
-          sourceRt.host.broadcastSpectatorFrame(buildSnapshot(sourceRt, updatedFinished));
-        }
-        if (spotlightRoomRef.current === roomId) {
-          playChampionFanfare();
-        }
-        // Automatically snapshot this completed tournament into Previous Tournaments history!
-        const snapshotState = buildCurrentSavedState();
-        snapshotState.bracket = bracketRef.current;
-        const archived = archiveCurrentTournament(snapshotState);
-        if (
-          archived.archivedTournaments &&
-          archived.archivedTournaments.length !== archivedTournamentsRef.current.length
-        ) {
-          archivedTournamentsRef.current = archived.archivedTournaments;
-          setArchivedTournaments(archived.archivedTournaments);
-          mgmtHubServerRef.current?.broadcastState(archived);
-          saveAndBroadcastTournamentState(archived, tournamentId);
+
+        // If another active/waiting tournament match still exists (e.g. Grand Final or Placement Match),
+        // auto-advance spectators after celebration so they are never left hanging on a finished room!
+        const nextRemaining = nextBracket.find(
+          (m) =>
+            !m.isBye &&
+            m.roomId !== null &&
+            m.roomId !== roomId &&
+            m.status !== 'FINISHED' &&
+            (m.homeTeam !== 'TBD' || m.awayTeam !== 'TBD'),
+        );
+        if (nextRemaining && nextRemaining.roomId !== null) {
+          const nextRemainingRt = ensureRoomRuntime(nextRemaining);
+          if (nextRemainingRt) {
+            clearTransferTimer(roomId);
+            const nextCode = nextRemainingRt.host.roomCode;
+            const nextLabel = nextRemainingRt.label;
+            const targetRoomId = nextRemainingRt.roomId;
+            const timerId = window.setTimeout(() => {
+              spectatorTransferTimersRef.current.delete(roomId);
+              const curSource = roomsRef.current.get(roomId);
+              if (curSource && curSource.match.phase === 'GAME_OVER') {
+                curSource.host.transferSpectators(nextCode, nextLabel);
+                if (spotlightRoomRef.current === roomId) {
+                  setSpotlightRoomId(targetRoomId);
+                }
+              }
+            }, isGrandFinalMatch ? 4200 : 2400);
+            spectatorTransferTimersRef.current.set(roomId, timerId);
+          }
         }
       }
     },
@@ -2966,6 +3007,21 @@ export function TournamentHubPage() {
   useEffect(() => {
     sceneRef.current?.setSpectateTarget(followTarget);
   }, [followTarget]);
+
+  // Resize 3D spectator canvas cleanly whenever the floating Live Camera modal opens
+  useEffect(() => {
+    if (!liveCameraOpen) return;
+    const raf = window.requestAnimationFrame(() => {
+      sceneRef.current?.resize();
+    });
+    const t = window.setTimeout(() => {
+      sceneRef.current?.resize();
+    }, 120);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
+  }, [liveCameraOpen, spotlightRoomId]);
 
   useEffect(() => {
     const onFs = () => {
@@ -3870,6 +3926,29 @@ export function TournamentHubPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => setLiveCameraOpen((o) => !o)}
+              className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-[10.5px] font-bold transition-colors ${
+                liveCameraOpen
+                  ? 'border-sky-400 bg-sky-500 text-slate-950 shadow-sm'
+                  : 'border-sky-400/45 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+              }`}
+              title="Open floating 3D Live Camera viewer on screen"
+            >
+              <Camera className="h-3.5 w-3.5" />
+              <span>Live Camera</span>
+              {spotSummary && (
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    spotSummary.phase === 'PLAYING'
+                      ? 'animate-pulse bg-emerald-400'
+                      : 'bg-sky-300/80'
+                  }`}
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setHistoryModalOpen(true)}
               className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/12 px-3 text-[10.5px] font-bold text-[#fde68a] transition-colors hover:bg-[#F59E0B]/22"
               title="Open Overall Leaderboard, Previous Tournaments & Visibility Controls"
@@ -3912,15 +3991,15 @@ export function TournamentHubPage() {
         </button>
         <button
           type="button"
-          onClick={() => setMobilePanel('live')}
+          onClick={() => setLiveCameraOpen(true)}
           className={`inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg font-bold transition-colors ${
-            mobilePanel === 'live'
+            liveCameraOpen
               ? 'bg-[#0EA5E9] text-slate-950'
               : 'text-[#9eb0c9] hover:text-white'
           }`}
         >
-          <Eye className="h-3.5 w-3.5" />
-          <span>Live View</span>
+          <Camera className="h-3.5 w-3.5" />
+          <span>Live Camera</span>
         </button>
         <button
           type="button"
@@ -4145,19 +4224,26 @@ export function TournamentHubPage() {
           )}
         </section>
 
-        {/* RIGHT COLUMN (7 cols): TOP SPECTATOR + BOTTOM MANAGEMENT */}
+        {/* RIGHT COLUMN (7 cols): FULL-HEIGHT MANAGEMENT ACTIVE ROOMS + WAITING AREAS */}
         <div
           className={`${
             mobilePanel === 'bracket' ? 'hidden xl:flex' : 'flex'
           } min-h-0 flex-col gap-2.5 xl:col-span-7 xl:overflow-hidden`}
         >
-          {/* TOP-RIGHT: LIVE 3D SPECTATOR VIEWPORT */}
-          <section
-            ref={spectatorWrapRef}
-            className={`${
-              mobilePanel === 'live' ? 'flex h-[56dvh] min-h-[320px]' : 'hidden xl:flex'
-            } min-h-0 flex-col overflow-hidden rounded-2xl border border-sky-500/40 bg-slate-950 shadow-2xl xl:h-auto xl:min-h-0 xl:flex-[1.15]`}
+          {/* FLOATING LIVE 3D CAMERA MODAL (Zero layout footprint when closed; instant toggle without WebGL teardown!) */}
+          <div
+            onClick={() => setLiveCameraOpen(false)}
+            className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-md transition-opacity duration-150 sm:p-6 ${
+              liveCameraOpen
+                ? 'pointer-events-auto visible opacity-100'
+                : 'pointer-events-none invisible opacity-0'
+            }`}
           >
+            <section
+              ref={spectatorWrapRef}
+              onClick={(e) => e.stopPropagation()}
+              className="flex h-[78dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-sky-500/50 bg-slate-950 shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
+            >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-3 py-2">
               <div className="flex items-center gap-2">
                 <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
@@ -4255,6 +4341,16 @@ export function TournamentHubPage() {
                   ) : (
                     <Maximize2 className="h-3.5 w-3.5" />
                   )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setLiveCameraOpen(false)}
+                  aria-label="Close Live Camera"
+                  title="Close floating Live Camera"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-500/45 bg-rose-500/15 px-2 py-1 font-mono text-[10px] font-bold text-rose-200 hover:bg-rose-500/25"
+                >
+                  <X className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
@@ -4521,12 +4617,13 @@ export function TournamentHubPage() {
                 </div>
               )}
             </div>
-          </section>
+            </section>
+          </div>
 
-          {/* BOTTOM-RIGHT: MANAGEMENT ROOMS + WAITING AREAS */}
+          {/* EXPANDED RIGHT PANEL: MANAGEMENT ROOMS + WAITING AREAS (Full height!) */}
           <section
             className={`${
-              mobilePanel === 'rooms' ? 'flex min-h-[58dvh]' : 'hidden xl:flex'
+              mobilePanel === 'rooms' ? 'flex min-h-[68dvh]' : 'hidden xl:flex'
             } min-h-0 flex-1 flex-col gap-2 overflow-hidden rounded-2xl border border-slate-800 bg-slate-950/75 p-3 xl:min-h-0`}
           >
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
@@ -4627,9 +4724,12 @@ export function TournamentHubPage() {
                     )}
 
                     <div
-                      onClick={() => setSpotlightRoomId(summary.roomId)}
+                      onClick={() => {
+                        setSpotlightRoomId(summary.roomId);
+                        setLiveCameraOpen(true);
+                      }}
                       className="cursor-pointer"
-                      title={`Spectate ${summary.label}`}
+                      title={`Open Live Camera for ${summary.label}`}
                     >
                       {!specFullscreen ? (
                         <MiniPitchPreview
@@ -4676,11 +4776,11 @@ export function TournamentHubPage() {
                         type="button"
                         onClick={() => {
                           setSpotlightRoomId(summary.roomId);
-                          setMobilePanel('live');
+                          setLiveCameraOpen(true);
                         }}
-                        title={`Watch ${summary.label} in the main 3D Spectator viewport`}
+                        title={`Open floating Live Camera for ${summary.label}`}
                         className={`inline-flex cursor-pointer items-center justify-center gap-0.5 rounded-lg border py-1.5 font-bold ${
-                          isSpot
+                          isSpot && liveCameraOpen
                             ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
                             : 'border-slate-700 bg-slate-950 text-slate-300 hover:text-white'
                         }`}
