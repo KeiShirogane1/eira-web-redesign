@@ -68,6 +68,7 @@ import {
 import {
   computeTournamentLeaderboard,
   DEFAULT_TOURNAMENT_VISIBILITY,
+  defaultRaceTargetForMode,
   formatEventDate,
   formatScheduleWindow,
   getDefaultTournamentEventMeta,
@@ -83,12 +84,12 @@ type PortalStep = 'format' | 'rule' | 'team' | 'screen' | 'duel1v1';
 type TeamTab = 'create' | 'join';
 type TournamentRule = 'race7' | 'deathmatch';
 
-function ruleLabel(rule: TournamentRule): string {
-  return rule === 'race7' ? 'Race to 7' : 'Team Deathmatch';
+function ruleLabel(rule: TournamentRule, mode: GameMode = '2p-1v1'): string {
+  return rule === 'race7' ? `Race to ${defaultRaceTargetForMode(mode)}` : 'Team Deathmatch';
 }
 
-function ruleToTargetScore(rule: TournamentRule): number | null {
-  return rule === 'race7' ? 7 : null;
+function ruleToTargetScore(rule: TournamentRule, mode: GameMode = '2p-1v1'): number | null {
+  return rule === 'race7' ? defaultRaceTargetForMode(mode) : null;
 }
 
 function formatLabel(mode: GameMode): string {
@@ -428,7 +429,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         const team = activeTeamNameRef.current;
         if (!team) return;
         handedOffRoomKeyRef.current = '';
-        const targetScore = ruleToTargetScore(selectedRuleRef.current);
+        const targetScore = ruleToTargetScore(selectedRuleRef.current, selectedModeRef.current);
         if (stepRef.current === 'duel1v1') {
           client.sendCommand({
             kind: 'register_1v1',
@@ -480,7 +481,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     };
   }, [tournamentId]);
 
-  const selectedTargetScore = ruleToTargetScore(selectedRule);
+  const selectedTargetScore = ruleToTargetScore(selectedRule, selectedMode);
 
   // Filter bracket strictly to the selected match format & rule (1v1 shows ONLY 1v1, 2v2 ONLY 2v2, 3v3 ONLY 3v3)
   const formatBracket = useMemo(
@@ -1256,7 +1257,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               scoreAway: m.scoreAway,
               matchTimeRemaining: m.matchTimeRemaining,
               overtime: m.overtime,
-              targetScore: ruleToTargetScore(meta.selectedRule),
+              targetScore: ruleToTargetScore(meta.selectedRule, '2p-1v1'),
               teamNames: {
                 home: meta.duelP1Team || meta.duelP1Name || 'PLAYER 1',
                 away:
@@ -1480,7 +1481,13 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
   useEffect(() => {
     const onFsChange = () => {
-      setDuelFullscreen(Boolean(document.fullscreenElement));
+      const fs = Boolean(document.fullscreenElement);
+      setDuelFullscreen(fs);
+      (
+        duelSceneRef.current as
+          | (SoccerArenaSceneController & { setFocusMode?: (focused: boolean) => void })
+          | null
+      )?.setFocusMode?.(fs);
       window.setTimeout(() => duelSceneRef.current?.resize(), 60);
     };
     document.addEventListener('fullscreenchange', onFsChange);
@@ -1521,7 +1528,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       }
       // 1v1: NO Create/Join Team — immediately show the 1v1 QR code!
       prevMatchIdRef.current = null;
-      start1v1InstantQrHost(ruleToTargetScore(rule));
+      start1v1InstantQrHost(ruleToTargetScore(rule, '2p-1v1'));
       setStep('duel1v1');
       return;
     }
@@ -1541,7 +1548,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     }
     setFormError('');
 
-    const targetScore: number | null = ruleToTargetScore(selectedRule);
+    const targetScore: number | null = ruleToTargetScore(selectedRule, selectedMode);
 
     // Automatically register into Management Bracket & broadcast live
     if (!mgmtLinkedRef.current) {
@@ -1681,7 +1688,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       const updated = syncTeamPlayersAndRandomEnemy({
         teamName: activeTeamName,
         mode: selectedMode,
-        targetScore: ruleToTargetScore(selectedRule),
+        targetScore: ruleToTargetScore(selectedRule, selectedMode),
         playerNames: myConnectedNames,
       });
       setTournamentState(updated);
@@ -1690,7 +1697,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       kind: 'sync_players',
       teamName: activeTeamName,
       mode: selectedMode,
-      targetScore: ruleToTargetScore(selectedRule),
+      targetScore: ruleToTargetScore(selectedRule, selectedMode),
       playerNames: myConnectedNames,
       clientId: portalClientIdRef.current,
     });
@@ -1793,7 +1800,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           )}
           {(step === 'team' || step === 'screen' || step === 'duel1v1') && (
             <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-amber-300">
-              {ruleLabel(selectedRule)}
+              {ruleLabel(selectedRule, selectedMode)}
             </span>
           )}
           <span className="inline-flex items-center gap-1 rounded-full border border-[#F05A1A]/40 bg-[#F05A1A]/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-[#F05A1A]">
@@ -1816,6 +1823,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         <button
           type="button"
           onClick={() => setBracketModalOpen(true)}
+          title="View live tournament bracket, standings, previous tournaments, and 3D spectate"
           className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-sky-400/45 bg-sky-500/15 px-3 py-1.5 font-mono text-xs font-bold text-sky-300 transition-colors hover:bg-sky-500/25"
         >
           <Trophy className="h-3.5 w-3.5" />
@@ -1945,29 +1953,39 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               Select Tournament Mode
             </h1>
             <p className="mt-2 text-sm text-slate-400">
-              Choose official <strong className="text-white">Race to 7</strong> or{' '}
-              <strong className="text-white">Team Deathmatch</strong> for your{' '}
+              Choose official{' '}
+              <strong className="text-white">
+                Race to {defaultRaceTargetForMode(selectedMode)}
+              </strong>{' '}
+              or <strong className="text-white">Team Deathmatch</strong> for your{' '}
               <strong className="text-sky-300">{formatLabel(selectedMode)}</strong> tournament.
             </p>
           </div>
 
           <div className="grid w-full grid-cols-1 gap-4 sm:grid-cols-2">
-            {/* RACE TO 7 */}
+            {/* FORMAT-SPECIFIC RACE TARGET (1v1: 7, 2v2: 11, 3v3: 15) */}
             <button
               type="button"
               onClick={() => handleSelectRule('race7')}
+              title={`First team to score ${defaultRaceTargetForMode(selectedMode)} goals wins`}
               className="group flex cursor-pointer flex-col items-center gap-3 rounded-3xl border-2 border-amber-400/55 bg-slate-900/90 p-7 text-center shadow-2xl transition-all hover:scale-[1.02] hover:border-amber-400 hover:bg-amber-500/10 active:scale-[0.98]"
             >
               <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400 transition-transform group-hover:scale-110">
                 <Trophy className="h-8 w-8" />
               </div>
-              <h2 className="font-display text-3xl font-extrabold text-white">Race to 7</h2>
+              <h2 className="font-display text-3xl font-extrabold text-white">
+                Race to {defaultRaceTargetForMode(selectedMode)}
+              </h2>
               <p className="flex-1 text-xs leading-relaxed text-slate-300">
-                First team to score <strong className="text-amber-300">7 goals</strong> wins the
-                match and automatically advances to the next round.
+                First team to score{' '}
+                <strong className="text-amber-300">
+                  {defaultRaceTargetForMode(selectedMode)} goals
+                </strong>{' '}
+                wins the match and automatically advances to the next round.
               </p>
               <span className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-amber-400 px-5 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-slate-950">
-                Select Race to 7 <ArrowRight className="h-3.5 w-3.5" />
+                Select Race to {defaultRaceTargetForMode(selectedMode)}{' '}
+                <ArrowRight className="h-3.5 w-3.5" />
               </span>
             </button>
 
@@ -2001,7 +2019,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-[#F05A1A]">
-                Step 3 of 4 · {formatLabel(selectedMode)} · {ruleLabel(selectedRule)}
+                Step 3 of 4 · {formatLabel(selectedMode)} · {ruleLabel(selectedRule, selectedMode)}
               </p>
               <h1 className="mt-0.5 font-display text-2xl font-extrabold tracking-tight text-white">
                 Create or Join Your Team Screen
@@ -2096,7 +2114,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                         : 'bg-[#F05A1A]/20 text-[#F05A1A]'
                     }`}
                   >
-                    {formatLabel(selectedMode)} · {ruleLabel(selectedRule)}
+                    {formatLabel(selectedMode)} · {ruleLabel(selectedRule, selectedMode)}
                   </span>
                 </div>
 
@@ -2316,7 +2334,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           <div className="flex w-full flex-col items-center gap-4 rounded-3xl border border-[#F05A1A]/50 bg-slate-900/95 p-6 shadow-2xl">
             <div className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/15 px-3 py-1 font-mono text-[10.5px] font-bold uppercase text-sky-300">
               <QrCode className="h-3.5 w-3.5" />
-              1v1 · {ruleLabel(selectedRule)}
+              1v1 · {ruleLabel(selectedRule, '2p-1v1')}
             </div>
 
             <h1 className="font-display text-2xl font-extrabold text-white">
@@ -3056,21 +3074,32 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         const publicHistory = (tournamentState.archivedTournaments ?? []).filter(
           (rec) => rec.visibleToPublic !== false,
         );
-        const availableTabs: Array<{
+        const allTabs: Array<{
           id: 'bracket' | 'leaderboard' | 'history';
           label: string;
-        }> = [];
-        if (vis.showBracket) availableTabs.push({ id: 'bracket', label: 'Live Bracket' });
-        if (vis.showLeaderboard) availableTabs.push({ id: 'leaderboard', label: 'Leaderboard' });
-        if (vis.showHistory) {
-          availableTabs.push({
+          visible: boolean;
+          tip: string;
+        }> = [
+          {
+            id: 'bracket',
+            label: 'Live Bracket',
+            visible: vis.showBracket,
+            tip: 'View live tournament matches and open 3D Spectate',
+          },
+          {
+            id: 'leaderboard',
+            label: 'Leaderboard',
+            visible: vis.showLeaderboard,
+            tip: 'View overall tournament standings, W-L, and Goals For/Against',
+          },
+          {
             id: 'history',
             label: `Previous Tournaments (${publicHistory.length})`,
-          });
-        }
-        const effectiveTab = availableTabs.some((t) => t.id === bracketViewTab)
-          ? bracketViewTab
-          : (availableTabs[0]?.id ?? 'bracket');
+            visible: vis.showHistory,
+            tip: 'Browse completed tournaments by date and time window',
+          },
+        ];
+        const effectiveTab = bracketViewTab;
 
         const filteredMatches =
           bracketCategoryTab === 'all'
@@ -3113,33 +3142,36 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
                 <div className="flex flex-wrap items-center gap-2">
                   {/* View Switcher Tabs */}
-                  {availableTabs.length > 0 && (
-                    <div className="flex items-center gap-0.5 rounded-xl border border-slate-700 bg-slate-950 p-0.5 font-mono text-[11px]">
-                      {availableTabs.map((tab) => (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => setBracketViewTab(tab.id)}
-                          className={`cursor-pointer rounded-lg px-2.5 py-1 font-extrabold transition-colors ${
-                            effectiveTab === tab.id
-                              ? tab.id === 'leaderboard'
-                                ? 'bg-amber-400 text-slate-950'
-                                : tab.id === 'history'
-                                  ? 'bg-emerald-400 text-slate-950'
-                                  : 'bg-sky-400 text-slate-950'
-                              : 'text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          {tab.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  <div className="flex items-center gap-0.5 rounded-xl border border-slate-700 bg-slate-950 p-0.5 font-mono text-[11px]">
+                    {allTabs.map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setBracketViewTab(tab.id)}
+                        title={tab.visible ? tab.tip : `${tab.label} is currently hidden by Management`}
+                        className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 font-extrabold transition-colors ${
+                          effectiveTab === tab.id
+                            ? tab.id === 'leaderboard'
+                              ? 'bg-amber-400 text-slate-950'
+                              : tab.id === 'history'
+                                ? 'bg-emerald-400 text-slate-950'
+                                : 'bg-sky-400 text-slate-950'
+                            : tab.visible
+                              ? 'text-slate-400 hover:text-white'
+                              : 'text-slate-600 hover:text-slate-400'
+                        }`}
+                      >
+                        {!tab.visible && <Lock className="h-3 w-3" />}
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
 
                   <button
                     type="button"
                     onClick={() => setBracketModalOpen(false)}
                     aria-label="Close Bracket"
+                    title="Close Tournament Hub"
                     className="cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
                   >
                     <X className="h-4 w-4" />
@@ -3148,7 +3180,9 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               </div>
 
               {/* Category Filter Tabs (All / 1v1 / 2v2 / 3v3) */}
-              {availableTabs.length > 0 && effectiveTab !== 'history' && (
+              {effectiveTab !== 'history' &&
+                ((effectiveTab === 'bracket' && vis.showBracket) ||
+                  (effectiveTab === 'leaderboard' && vis.showLeaderboard)) && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950 p-0.5 font-mono text-[11px]">
                     {(
@@ -3184,9 +3218,35 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
               {/* Modal Body */}
               <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
-                {availableTabs.length === 0 ? (
-                  <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-950/60 p-8 text-center font-mono text-xs text-slate-400">
-                    Public bracket, leaderboard, and history views are currently hidden by Management.
+                {effectiveTab === 'bracket' && !vis.showBracket ? (
+                  <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-rose-500/40 bg-slate-950/70 p-10 text-center font-mono text-xs text-slate-300">
+                    <Lock className="h-6 w-6 text-rose-400" />
+                    <strong className="text-sm text-white">
+                      Bracket is currently hidden by Management
+                    </strong>
+                    <span className="text-slate-400">
+                      Live bracket visibility has been paused by the tournament organizer.
+                    </span>
+                  </div>
+                ) : effectiveTab === 'leaderboard' && !vis.showLeaderboard ? (
+                  <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-rose-500/40 bg-slate-950/70 p-10 text-center font-mono text-xs text-slate-300">
+                    <Lock className="h-6 w-6 text-rose-400" />
+                    <strong className="text-sm text-white">
+                      Leaderboard is currently hidden by Management
+                    </strong>
+                    <span className="text-slate-400">
+                      Standings visibility has been paused by the tournament organizer.
+                    </span>
+                  </div>
+                ) : effectiveTab === 'history' && !vis.showHistory ? (
+                  <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-rose-500/40 bg-slate-950/70 p-10 text-center font-mono text-xs text-slate-300">
+                    <Lock className="h-6 w-6 text-rose-400" />
+                    <strong className="text-sm text-white">
+                      Previous Tournaments are currently hidden by Management
+                    </strong>
+                    <span className="text-slate-400">
+                      Tournament history visibility has been paused by the organizer.
+                    </span>
                   </div>
                 ) : effectiveTab === 'leaderboard' ? (
                   leaderboardEntries.length === 0 ? (
@@ -3200,10 +3260,42 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                           <tr>
                             <th className="px-3.5 py-2.5">Rank</th>
                             <th className="px-3.5 py-2.5">Team / Player</th>
-                            <th className="px-3.5 py-2.5 text-center">W - L</th>
-                            <th className="px-3.5 py-2.5 text-center">GF</th>
-                            <th className="px-3.5 py-2.5 text-center">GA</th>
-                            <th className="px-3.5 py-2.5 text-center">GD</th>
+                            <th
+                              className="group relative cursor-help px-3.5 py-2.5 text-center underline decoration-dotted underline-offset-4"
+                              title="Wins – Losses (Total matches won and lost)"
+                            >
+                              W - L
+                              <span className="pointer-events-none absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[10px] font-semibold normal-case tracking-normal text-slate-100 opacity-0 shadow-xl transition-opacity group-hover:opacity-100">
+                                Wins – Losses (Total matches won and lost)
+                              </span>
+                            </th>
+                            <th
+                              className="group relative cursor-help px-3.5 py-2.5 text-center underline decoration-dotted underline-offset-4"
+                              title="Goals For (Total goals scored)"
+                            >
+                              GF
+                              <span className="pointer-events-none absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[10px] font-semibold normal-case tracking-normal text-slate-100 opacity-0 shadow-xl transition-opacity group-hover:opacity-100">
+                                Goals For (Total goals scored)
+                              </span>
+                            </th>
+                            <th
+                              className="group relative cursor-help px-3.5 py-2.5 text-center underline decoration-dotted underline-offset-4"
+                              title="Goals Against (Total goals conceded)"
+                            >
+                              GA
+                              <span className="pointer-events-none absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[10px] font-semibold normal-case tracking-normal text-slate-100 opacity-0 shadow-xl transition-opacity group-hover:opacity-100">
+                                Goals Against (Total goals conceded)
+                              </span>
+                            </th>
+                            <th
+                              className="group relative cursor-help px-3.5 py-2.5 text-center underline decoration-dotted underline-offset-4"
+                              title="Goal Difference (Goals For minus Goals Against)"
+                            >
+                              GD
+                              <span className="pointer-events-none absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[10px] font-semibold normal-case tracking-normal text-slate-100 opacity-0 shadow-xl transition-opacity group-hover:opacity-100">
+                                Goal Difference (Goals For minus Goals Against)
+                              </span>
+                            </th>
                             <th className="px-3.5 py-2.5 text-right">Status</th>
                           </tr>
                         </thead>

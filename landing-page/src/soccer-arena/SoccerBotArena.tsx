@@ -274,6 +274,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const [inView, setInView] = useState(false);
   const [arenaFocused, setArenaFocused] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const fullscreenRef = useRef(false);
+  fullscreenRef.current = fullscreen;
   const [viewport, setViewport] = useState<{ w: number; h: number }>(() => {
     if (typeof window === 'undefined') return { w: 1280, h: 800 };
     const vv = window.visualViewport;
@@ -676,6 +678,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       onModelLoaded: (ok) => setGlbReady(ok),
     });
     sceneRef.current = controller;
+    controller.setFocusMode(fullscreenRef.current);
     controller.setSpectateTarget(
       practiceSolo && (matchRef.current.mode === '3v3-cpu' || matchRef.current.mode === '2v2-cpu')
         ? 'p1'
@@ -703,6 +706,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   useEffect(() => {
     sceneRef.current?.setTheme(darkMode);
   }, [darkMode]);
+
+  // Activate Three.js Focus Mode (sharp DPR cap for locked 60fps) whenever fullscreen is active
+  useEffect(() => {
+    sceneRef.current?.setFocusMode(fullscreen);
+  }, [fullscreen]);
 
   // Sync camera mode & 180° Flipped Overhead POV to 3D scene AND connected Phone Controllers
   useEffect(() => {
@@ -1561,7 +1569,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     };
 
     publish();
-    const id = window.setInterval(publish, 1500);
+    const id = window.setInterval(() => {
+      // Pause non-essential localStorage polling during Fullscreen Focus Mode so 100% CPU/GPU focuses on live 3D game
+      if (fullscreenRef.current) return;
+      publish();
+    }, 1500);
     return () => {
       window.clearInterval(id);
       removePracticeLiveRoom(roomCode, channel);
@@ -2114,9 +2126,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               : 'flex-col sm:flex-row sm:items-center sm:justify-between'
           } ${
             darkMode || fullscreen
-              ? 'border-white/10 bg-slate-950/85 text-slate-100'
-              : 'border-slate-900/10 bg-white/90 text-slate-900'
-          } backdrop-blur-md`}
+              ? fullscreen
+                ? 'border-white/10 bg-slate-950/95 text-slate-100'
+                : 'border-white/10 bg-slate-950/85 text-slate-100 backdrop-blur-md'
+              : 'border-slate-900/10 bg-white/90 text-slate-900 backdrop-blur-md'
+          }`}
         >
           {/* Arena Title + (non-fullscreen portrait mobile) top-right Fullscreen button */}
           <div className="flex shrink-0 items-center justify-between gap-2">
@@ -2147,6 +2161,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           <div className="flex min-w-0 flex-nowrap items-center gap-1 whitespace-nowrap sm:gap-1.5">
             <button
               type="button"
+              title={isPlaying ? 'Pause match (Space)' : 'Start or resume match (Space)'}
               onClick={(e) => {
                 e.stopPropagation();
                 handleTogglePlay();
@@ -2425,10 +2440,18 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-y-0 left-1/2 z-10 w-[2px] -translate-x-1/2 bg-white/30 shadow-[0_0_8px_rgba(255,255,255,0.4)]"
               />
-              <div className="pointer-events-none absolute left-3 top-2.5 z-10 rounded-md border border-[#F05A1A]/50 bg-slate-950/75 px-2 py-0.5 font-mono text-[10px] font-bold text-[#F05A1A] backdrop-blur-sm">
+              <div
+                className={`pointer-events-none absolute left-3 top-2.5 z-10 rounded-md border border-[#F05A1A]/50 px-2 py-0.5 font-mono text-[10px] font-bold text-[#F05A1A] ${
+                  fullscreen ? 'bg-slate-950/95' : 'bg-slate-950/75 backdrop-blur-sm'
+                }`}
+              >
                 P1 ORANGE
               </div>
-              <div className="pointer-events-none absolute right-3 top-2.5 z-10 rounded-md border border-sky-400/50 bg-slate-950/75 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-400 backdrop-blur-sm">
+              <div
+                className={`pointer-events-none absolute right-3 top-2.5 z-10 rounded-md border border-sky-400/50 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-400 ${
+                  fullscreen ? 'bg-slate-950/95' : 'bg-slate-950/75 backdrop-blur-sm'
+                }`}
+              >
                 P2 BLUE
               </div>
             </>
@@ -2445,7 +2468,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           >
             {/* Left: Home Score */}
             <div
-              className={`inline-flex items-center gap-1.5 rounded-xl border font-mono font-extrabold tracking-wider shadow-lg backdrop-blur-md ${
+              className={`inline-flex items-center gap-1.5 rounded-xl border font-mono font-extrabold tracking-wider shadow-lg ${
+                fullscreen ? '' : 'backdrop-blur-md'
+              } ${
                 isCompactHud ? 'px-2.5 py-0.5 text-xs' : 'gap-2 px-3.5 py-1.5 text-sm sm:text-lg'
               } ${
                 hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'
@@ -2473,7 +2498,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
             {/* Center: 3:00 Match Clock / Overtime Golden Goal Indicator */}
             <div
-              className={`inline-flex items-center justify-center rounded-xl border font-mono font-extrabold tracking-[0.14em] shadow-xl backdrop-blur-md ${
+              className={`inline-flex items-center justify-center rounded-xl border font-mono font-extrabold tracking-[0.14em] shadow-xl ${
+                fullscreen ? '' : 'backdrop-blur-md'
+              } ${
                 isCompactHud ? 'px-3 py-0.5 text-sm' : 'rounded-2xl px-5 py-1.5 text-lg sm:text-2xl'
               } ${
                 hud.overtime && hud.phase === 'PLAYING'
@@ -2490,7 +2517,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
             {/* Right: Away Score */}
             <div
-              className={`inline-flex items-center gap-1.5 rounded-xl border font-mono font-extrabold tracking-wider shadow-lg backdrop-blur-md ${
+              className={`inline-flex items-center gap-1.5 rounded-xl border font-mono font-extrabold tracking-wider shadow-lg ${
+                fullscreen ? '' : 'backdrop-blur-md'
+              } ${
                 isCompactHud ? 'px-2.5 py-0.5 text-xs' : 'gap-2 px-3.5 py-1.5 text-sm sm:text-lg'
               } ${
                 hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'
@@ -2532,7 +2561,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   const desc = getEffectiveSlot(rawDesc);
                   return (
                     <div key={desc.slot} className="relative border border-white/25">
-                      <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-slate-950/80 px-2 py-0.5 font-mono text-[9px] font-bold text-white backdrop-blur-sm">
+                      <span
+                        className={`absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[9px] font-bold text-white ${
+                          fullscreen ? 'bg-slate-950/95' : 'bg-slate-950/80 backdrop-blur-sm'
+                        }`}
+                      >
                         <span
                           className="h-2 w-2 rounded-full"
                           style={{ backgroundColor: resolveRobotHex(desc.body) }}
@@ -2553,7 +2586,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             ((hud.mode !== '3v3-cpu' && hud.mode !== '2v2-cpu') || practiceSolo) &&
             hud.phase !== 'READY' &&
             hud.phase !== 'MODE_SELECT' && (
-            <div className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-full border border-white/15 bg-slate-950/70 px-3 py-1 font-mono text-[10px] text-slate-200 backdrop-blur-md">
+            <div
+              className={`pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-full border border-white/15 px-3 py-1 font-mono text-[10px] text-slate-200 ${
+                fullscreen ? 'bg-slate-950/90' : 'bg-slate-950/70 backdrop-blur-md'
+              }`}
+            >
               {isMobileDevice
                 ? 'Drag to rotate POV · Double-tap to center'
                 : 'Drag or Q/E to rotate POV · Dbl-click/R to center'}
@@ -2562,10 +2599,16 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
           {/* Start / Pre-Match Ready Overlay (hidden when Player Board is minimized for car positioning!) */}
           {hud.phase === 'READY' && !phoneModalOpen && !boardMinimized && (
-            <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 overflow-y-auto bg-slate-950/35 p-2 text-center backdrop-blur-[1px] sm:p-4">
+            <div
+              className={`pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 overflow-y-auto bg-slate-950/35 p-2 text-center sm:p-4 ${
+                fullscreen ? '' : 'backdrop-blur-[1px]'
+              }`}
+            >
               {modePicked ? (
                 <div
-                  className={`pointer-events-auto my-auto flex max-h-full flex-col items-center overflow-y-auto rounded-2xl border border-white/15 bg-slate-950/92 shadow-2xl backdrop-blur-md ${
+                  className={`pointer-events-auto my-auto flex max-h-full flex-col items-center overflow-y-auto rounded-2xl border border-white/15 bg-slate-950/92 shadow-2xl ${
+                    fullscreen ? '' : 'backdrop-blur-md'
+                  } ${
                     isShortLandscape
                       ? 'w-[min(100%,580px)] gap-2 px-4 py-2.5'
                       : 'w-[min(100%,400px)] gap-2.5 px-4 py-3.5 sm:gap-3 sm:px-6 sm:py-4'
@@ -2628,6 +2671,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                           <button
                             key={opt.id}
                             type="button"
+                            title={`Set CPU opponent difficulty to ${opt.label}`}
                             onClick={(e) => {
                               e.stopPropagation();
                               handleChangeCpuDifficulty(opt.id);
@@ -2661,6 +2705,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       <div className="grid w-full max-w-[320px] grid-cols-2 gap-1.5">
                         <button
                           type="button"
+                          title="Use dual-side Erovoutika Throttle and Steer touch pads"
                           onClick={(e) => {
                             e.stopPropagation();
                             setTouchControlStyle('erovoutika');
@@ -2682,6 +2727,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                         </button>
                         <button
                           type="button"
+                          title="Use 360-degree virtual touch joystick"
                           onClick={(e) => {
                             e.stopPropagation();
                             setTouchControlStyle('joystick');
@@ -2772,6 +2818,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       </div>
                       <button
                         type="button"
+                        title="Play a 3-minute timed deathmatch (most goals wins)"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleChangeTargetScore(null);
@@ -2810,6 +2857,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       )}
                     <button
                       type="button"
+                      title="Start match kickoff countdown"
                       onClick={(e) => {
                         e.stopPropagation();
                         handleStartGameFromHub();
@@ -2827,6 +2875,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       <div className="flex flex-wrap items-center justify-center gap-2">
                         <button
                           type="button"
+                          title="Open QR code hub to pair phones as wireless controllers"
                           onClick={(e) => {
                             e.stopPropagation();
                             handleOpenPhoneHub();
@@ -2846,6 +2895,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                         </button>
                         <button
                           type="button"
+                          title="Configure PC keyboard steering style, motor speed, and sound"
                           onClick={(e) => {
                             e.stopPropagation();
                             setKbControlsOpen(true);
@@ -2862,6 +2912,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     {isMobileDevice && (
                       <button
                         type="button"
+                        title="Configure touch control style, boost mode, motor speed, and sound"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleOpenPhoneSettings();
@@ -2874,6 +2925,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     )}
                     <button
                       type="button"
+                      title="Switch between 1vCPU, 1v1, 2v2, and 3v3 game modes"
                       onClick={(e) => {
                         e.stopPropagation();
                         handleOpenModeSelect();
@@ -2888,6 +2940,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 <>
                   <button
                     type="button"
+                    title="Choose a game mode and start playing"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleOpenModeSelect();
@@ -2910,7 +2963,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           {/* Minimized Player Board Bar — Unobstructed Pitch for Pre-Match Car Positioning! */}
           {hud.phase === 'READY' && !phoneModalOpen && boardMinimized && (
             <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center px-3">
-              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-emerald-400/45 bg-slate-950/90 px-3.5 py-2 text-white shadow-2xl backdrop-blur-md">
+              <div
+                className={`pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-emerald-400/45 bg-slate-950/90 px-3.5 py-2 text-white shadow-2xl ${
+                  fullscreen ? '' : 'backdrop-blur-md'
+                }`}
+              >
                 <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                   Position Your Cars ·{' '}
                   {
@@ -2928,6 +2985,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 </span>
                 <button
                   type="button"
+                  title="Reopen Player Board and Phone QR pairing hub"
                   onClick={(e) => {
                     e.stopPropagation();
                     handleOpenPhoneHub();
@@ -2939,6 +2997,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 </button>
                 <button
                   type="button"
+                  title="Start match kickoff immediately"
                   onClick={(e) => {
                     e.stopPropagation();
                     handleStartGameFromHub();
@@ -2954,8 +3013,16 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
           {/* Mode Selection Modal (scrollable on short mobile screens) */}
           {hud.phase === 'MODE_SELECT' && (
-            <div className="pointer-events-auto absolute inset-0 z-30 flex items-start justify-center overflow-y-auto bg-slate-950/75 p-3 backdrop-blur-sm sm:items-center sm:p-5">
-              <div className="my-auto w-full max-w-2xl rounded-2xl border border-white/15 bg-slate-950/95 p-4 text-center text-white shadow-2xl backdrop-blur-md sm:p-6">
+            <div
+              className={`pointer-events-auto absolute inset-0 z-30 flex items-start justify-center overflow-y-auto bg-slate-950/75 p-3 sm:items-center sm:p-5 ${
+                fullscreen ? '' : 'backdrop-blur-sm'
+              }`}
+            >
+              <div
+                className={`my-auto w-full max-w-2xl rounded-2xl border border-white/15 bg-slate-950/95 p-4 text-center text-white shadow-2xl sm:p-6 ${
+                  fullscreen ? '' : 'backdrop-blur-md'
+                }`}
+              >
                 <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#F05A1A]">
                   {practiceSolo ? 'Solo Practice Match' : 'Select Game Mode'}
                 </p>
@@ -2975,6 +3042,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   {/* 1vCPU (Solo vs 1 CPU) */}
                   <button
                     type="button"
+                    title="Play solo against 1 CPU SoccerBot"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleSelectMode('1v1-cpu');
@@ -2993,6 +3061,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   {/* 1v1 (Local 2 Player) */}
                   <button
                     type="button"
+                    title="Play a local 2-player 1v1 match"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleSelectMode('2p-1v1');
@@ -3013,6 +3082,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   {/* 2v2 */}
                   <button
                     type="button"
+                    title="Play a 2v2 team arena match"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleSelectMode('2v2-cpu');
@@ -3031,6 +3101,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   {/* 3v3 */}
                   <button
                     type="button"
+                    title="Play a 3v3 team arena match"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleSelectMode('3v3-cpu');
@@ -3052,14 +3123,23 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
           {/* Paused Overlay — Continue or Start Over */}
           {hud.phase === 'PAUSED' && (
-            <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]">
-              <div className="flex flex-col items-center gap-4 rounded-2xl border border-white/15 bg-slate-950/85 px-7 py-6 text-center text-white shadow-2xl backdrop-blur-md">
+            <div
+              className={`pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/45 p-4 ${
+                fullscreen ? '' : 'backdrop-blur-[2px]'
+              }`}
+            >
+              <div
+                className={`flex flex-col items-center gap-4 rounded-2xl border border-white/15 bg-slate-950/90 px-7 py-6 text-center text-white shadow-2xl ${
+                  fullscreen ? '' : 'backdrop-blur-md'
+                }`}
+              >
                 <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-amber-400">
                   Match Paused
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-3">
                   <button
                     type="button"
+                    title="Resume paused match"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleTogglePlay();
@@ -3071,6 +3151,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   </button>
                   <button
                     type="button"
+                    title="Reset score and restart current match"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleStartOver();
@@ -3089,7 +3170,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           {hud.countdownLabel && (
             <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
               <div
-                className={`rounded-2xl border px-8 py-4 font-display font-extrabold tracking-wider text-white shadow-2xl backdrop-blur-md ${
+                className={`rounded-2xl border px-8 py-4 font-display font-extrabold tracking-wider text-white shadow-2xl ${
+                  fullscreen ? '' : 'backdrop-blur-md'
+                } ${
                   hud.countdownLabel === 'START!'
                     ? 'border-emerald-400/70 bg-emerald-500/90 text-3xl sm:text-5xl'
                     : 'border-[#F05A1A]/70 bg-slate-950/85 text-5xl sm:text-6xl'
@@ -3107,7 +3190,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             hud.deadlockCount === null &&
             hud.idleCountdown === null && (
               <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4 sm:top-20">
-                <div className="animate-pulse rounded-full border border-amber-400/80 bg-amber-500/25 px-4 py-1.5 font-mono text-[11px] font-extrabold uppercase tracking-[0.2em] text-amber-200 shadow-xl backdrop-blur-md sm:text-xs">
+                <div
+                  className={`animate-pulse rounded-full border border-amber-400/80 bg-amber-500/25 px-4 py-1.5 font-mono text-[11px] font-extrabold uppercase tracking-[0.2em] text-amber-200 shadow-xl sm:text-xs ${
+                    fullscreen ? '' : 'backdrop-blur-md'
+                  }`}
+                >
                   OVERTIME · GOLDEN GOAL — NEXT GOAL WINS!
                 </div>
               </div>
@@ -3117,7 +3204,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           {hud.goalBannerActive && hud.lastScorer && hud.phase === 'PLAYING' && (
             <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4 sm:top-20">
               <div
-                className={`rounded-2xl border px-6 py-3 text-center font-display text-lg font-bold tracking-wide text-white shadow-2xl backdrop-blur-md sm:text-2xl ${
+                className={`rounded-2xl border px-6 py-3 text-center font-display text-lg font-bold tracking-wide text-white shadow-2xl sm:text-2xl ${
+                  fullscreen ? '' : 'backdrop-blur-md'
+                } ${
                   hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'
                     ? hud.lastScorer === 'home'
                       ? 'border-sky-400/70 bg-sky-600/90'
@@ -3137,7 +3226,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
           {/* Full-Time 3:00 Winner Announcement Overlay */}
           {hud.phase === 'GAME_OVER' && (
-            <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+            <div
+              className={`pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 ${
+                fullscreen ? '' : 'backdrop-blur-sm'
+              }`}
+            >
               <div className="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-[#F05A1A]/50 bg-slate-950/95 px-6 py-6 text-center text-white shadow-2xl">
                 <p className="font-mono text-[11px] font-bold uppercase tracking-[0.22em] text-amber-400">
                   {hud.overtime
@@ -3193,6 +3286,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 <div className="flex flex-wrap items-center justify-center gap-3">
                   <button
                     type="button"
+                    title="Play another match in the same mode"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleStartOver();
@@ -3204,6 +3298,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   </button>
                   <button
                     type="button"
+                    title="Return to mode selection"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleOpenModeSelect();
@@ -3224,7 +3319,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 isCompactHud ? 'top-10' : 'top-16'
               }`}
             >
-              <div className="flex items-center gap-2 rounded-full border border-[#F05A1A]/70 bg-slate-950/90 px-3.5 py-1 font-mono text-[11px] font-bold tracking-wider text-white shadow-xl backdrop-blur-md sm:text-xs">
+              <div
+                className={`flex items-center gap-2 rounded-full border border-[#F05A1A]/70 bg-slate-950/90 px-3.5 py-1 font-mono text-[11px] font-bold tracking-wider text-white shadow-xl sm:text-xs ${
+                  fullscreen ? '' : 'backdrop-blur-md'
+                }`}
+              >
                 <span className="text-amber-300">BALL LOCKED</span>
                 <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#F05A1A] font-display text-xs font-extrabold text-white sm:h-6 sm:w-6 sm:text-sm">
                   {hud.deadlockCount}
@@ -3237,7 +3336,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           {phoneModalOpen && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md"
+              className={`fixed inset-0 z-[80] flex items-center justify-center p-3 ${
+                fullscreen ? 'bg-slate-950/95' : 'bg-slate-950/85 backdrop-blur-md'
+              }`}
             >
               <div className="relative max-h-[94%] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5">
                 <div className="absolute right-3 top-3 flex items-center gap-1.5">
@@ -3252,6 +3353,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   </button>
                   <button
                     type="button"
+                    title="Close Phone Controller Hub"
                     onClick={() => {
                       setActiveColorWheel(null);
                       setPhoneModalOpen(false);
@@ -3323,6 +3425,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
                     <button
                       type="button"
+                      title="Copy wireless Phone Controller join URL to clipboard"
                       onClick={handleCopyJoinUrl}
                       className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/15 py-2 font-mono text-xs font-semibold text-sky-300 hover:bg-sky-500/25"
                     >
@@ -3459,6 +3562,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                                     )}
                                     <button
                                       type="button"
+                                      title={`Disconnect ${desc.playerName || desc.label} from this slot`}
                                       onClick={() => phoneHostRef.current?.disconnectSlot(desc.slot)}
                                       className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-red-400/40 bg-red-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-red-300 hover:bg-red-500/25"
                                     >
@@ -3483,6 +3587,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                                   </span>
                                   <button
                                     type="button"
+                                    title="Close color picker"
                                     onClick={() => setActiveColorWheel(null)}
                                     className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] text-slate-300 hover:bg-slate-700"
                                   >
@@ -3517,6 +3622,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     >
                       <button
                         type="button"
+                        title="Set win condition to first team to reach target score"
                         onClick={() => {
                           const n = Math.max(1, Math.min(99, parseInt(customScoreInput, 10) || 5));
                           setCustomScoreInput(String(n));
@@ -3544,6 +3650,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     </div>
                     <button
                       type="button"
+                      title="Play a 3-minute timed deathmatch"
                       onClick={() => handleChangeTargetScore(null)}
                       className={`cursor-pointer rounded-lg border px-2.5 py-1.5 font-mono text-[10px] font-bold transition-colors ${
                         targetScoreState === null
@@ -3556,6 +3663,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   </div>
                   <button
                     type="button"
+                    title="Start match kickoff countdown"
                     onClick={handleStartGameFromHub}
                     className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 font-display text-sm font-extrabold text-slate-950 shadow-lg hover:bg-emerald-400"
                   >
@@ -3578,7 +3686,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               }}
               className={`pointer-events-auto ${
                 isCssRotatedLandscape ? 'absolute inset-0 z-40' : 'fixed inset-0 z-[80]'
-              } flex items-center justify-center bg-slate-950/85 p-2 backdrop-blur-md sm:p-3`}
+              } flex items-center justify-center p-2 sm:p-3 ${
+                fullscreen ? 'bg-slate-950/95' : 'bg-slate-950/85 backdrop-blur-md'
+              }`}
             >
               <div
                 onClick={(e) => e.stopPropagation()}
@@ -3595,6 +3705,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   </div>
                   <button
                     type="button"
+                    title="Close Phone Settings"
                     onClick={handleClosePhoneSettings}
                     aria-label="Close Phone Settings"
                     className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-300 hover:bg-slate-800"
@@ -3620,6 +3731,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                         <div className="grid grid-cols-2 gap-1.5">
                           <button
                             type="button"
+                            title="Use dual-side Erovoutika Throttle and Steer pads"
                             onClick={() => {
                               setTouchControlStyle('erovoutika');
                               setShowJoystick(true);
@@ -3638,6 +3750,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                           </button>
                           <button
                             type="button"
+                            title="Use 360-degree virtual joystick"
                             onClick={() => {
                               setTouchControlStyle('joystick');
                               setShowJoystick(true);
@@ -3665,6 +3778,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       <div className="grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
+                          title="Hold Boost button for turbo speed"
                           onClick={() => {
                             setPhoneBoostMode('hold');
                             handleTouchBoostChange(false);
@@ -3683,6 +3797,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                         </button>
                         <button
                           type="button"
+                          title="Tap Boost once to toggle turbo ON or OFF"
                           onClick={() => {
                             setPhoneBoostMode('toggle');
                             handleTouchBoostChange(false);
@@ -3723,6 +3838,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                           <button
                             key={tier.label}
                             type="button"
+                            title={`Set motor speed to level ${tier.level}`}
                             onClick={() => setSpeedLevel(tier.level)}
                             className={`cursor-pointer rounded-lg border py-1 transition-colors ${
                               speedLevel === tier.level
@@ -3749,6 +3865,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
                         type="button"
+                        title="Invert left/right steering on Erovoutika Pad"
                         onClick={() => setPhoneInvertSteer((v) => !v)}
                         className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border p-2 font-mono text-xs font-bold ${
                           phoneInvertSteer
@@ -3764,6 +3881,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
                       <button
                         type="button"
+                        title={muted ? 'Unmute arena sound effects' : 'Mute arena sound effects'}
                         onClick={handleToggleMute}
                         className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border p-2 font-mono text-xs font-bold ${
                           !muted
@@ -3813,6 +3931,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
                   <button
                     type="button"
+                    title="Save and close Phone Settings"
                     onClick={handleClosePhoneSettings}
                     className={`cursor-pointer rounded-xl bg-emerald-500 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400 ${
                       isShortLandscape ? 'shrink-0 self-stretch px-6 py-2' : 'w-full py-2'
@@ -3832,7 +3951,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 e.stopPropagation();
                 setKbControlsOpen(false);
               }}
-              className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-md"
+              className={`pointer-events-auto absolute inset-0 z-40 flex items-center justify-center p-3 ${
+                fullscreen ? 'bg-slate-950/90' : 'bg-slate-950/80 backdrop-blur-md'
+              }`}
             >
               <div
                 onClick={(e) => e.stopPropagation()}
@@ -3847,6 +3968,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   </div>
                   <button
                     type="button"
+                    title="Close PC Controls & Settings"
                     onClick={() => setKbControlsOpen(false)}
                     className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-300 hover:bg-slate-800"
                   >
@@ -3870,6 +3992,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       <button
                         key={opt.id}
                         type="button"
+                        title={`Use ${opt.label} steering (${opt.desc})`}
                         onClick={() => setKbDriveStyle(opt.id)}
                         className={`flex cursor-pointer flex-col items-center rounded-xl border p-2 text-center transition-colors ${
                           kbDriveStyle === opt.id
@@ -3906,6 +4029,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
                   <button
                     type="button"
+                    title="Invert left/right car steering on keyboard"
                     onClick={() => setKbInvertSteer((v) => !v)}
                     className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border p-2 font-mono text-xs font-bold sm:col-span-2 ${
                       kbInvertSteer
@@ -3921,6 +4045,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
                   <button
                     type="button"
+                    title={muted ? 'Unmute arena sound effects' : 'Mute arena sound effects'}
                     onClick={handleToggleMute}
                     className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border p-2 font-mono text-xs font-bold ${
                       !muted
@@ -3987,6 +4112,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
                 <button
                   type="button"
+                  title="Save and close PC Controls & Settings"
                   onClick={() => setKbControlsOpen(false)}
                   className="w-full cursor-pointer rounded-xl bg-emerald-500 py-2 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
                 >
@@ -4003,7 +4129,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 isCompactHud ? 'top-10' : 'top-16'
               }`}
             >
-              <div className="rounded-full border border-amber-400/50 bg-slate-950/85 px-3.5 py-1 font-mono text-[11px] font-semibold text-amber-300 shadow-lg backdrop-blur-md sm:text-xs">
+              <div
+                className={`rounded-full border border-amber-400/50 bg-slate-950/85 px-3.5 py-1 font-mono text-[11px] font-semibold text-amber-300 shadow-lg sm:text-xs ${
+                  fullscreen ? '' : 'backdrop-blur-md'
+                }`}
+              >
                 BALL IDLE — CENTER IN {hud.idleCountdown.toFixed(1)}s
               </div>
             </div>

@@ -383,6 +383,8 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   const backToMenuActionRef = useRef<(() => void) | null>(null);
   const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const isFullscreenRef = useRef<boolean>(false);
+  isFullscreenRef.current = isFullscreen;
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState<boolean>(false);
   const [qrModalOpen, setQrModalOpen] = useState<boolean>(false);
@@ -1449,6 +1451,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       flippedOverhead: flippedOverheadRef.current,
     });
     controller.setSpectateTarget(mInfo.side === 'away' ? 'p2' : 'p1');
+    controller.setFocusMode(isFullscreenRef.current);
     sceneRef.current = controller;
 
     const ro = new ResizeObserver(() => controller.resize());
@@ -1470,6 +1473,21 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     let prevScoreHome = 0;
     let prevScoreAway = 0;
     let prevOvertime = false;
+
+    // Pre-allocated Guest velocity-lead dead-reckoning state (zero GC in RAF hot loop)
+    let lastNetFrame: SpectatorStateSnapshot | null = null;
+    let lastNetFrameAt = performance.now();
+    const guestRobotKinematics: Record<
+      PlayerSlot,
+      { lastX: number; lastZ: number; vx: number; vz: number; seeded: boolean }
+    > = {
+      p1: { lastX: 0, lastZ: 0, vx: 0, vz: 0, seeded: false },
+      p2: { lastX: 0, lastZ: 0, vx: 0, vz: 0, seeded: false },
+      p3: { lastX: 0, lastZ: 0, vx: 0, vz: 0, seeded: false },
+      p4: { lastX: 0, lastZ: 0, vx: 0, vz: 0, seeded: false },
+      p5: { lastX: 0, lastZ: 0, vx: 0, vz: 0, seeded: false },
+      p6: { lastX: 0, lastZ: 0, vx: 0, vz: 0, seeded: false },
+    };
 
     const triggerAudio = (
       phase: MatchPhase,
@@ -1612,7 +1630,37 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           guestRenderState.deadlockCount = frame.deadlockCount;
           guestRenderState.idleCountdown = frame.idleCountdown;
 
+          // Update per-robot estimated velocity only when a new network snapshot arrives
+          if (frame !== lastNetFrame) {
+            const netDt = Math.max(0.012, Math.min(0.12, (now - lastNetFrameAt) / 1000));
+            lastNetFrame = frame;
+            lastNetFrameAt = now;
+            for (let i = 0; i < frame.robots.length; i++) {
+              const fr = frame.robots[i];
+              const kin = guestRobotKinematics[fr.slot];
+              if (!kin) continue;
+              const dxNet = fr.x - kin.lastX;
+              const dzNet = fr.z - kin.lastZ;
+              if (!kin.seeded || Math.hypot(dxNet, dzNet) > 1.0) {
+                kin.vx = 0;
+                kin.vz = 0;
+                kin.seeded = true;
+              } else {
+                const rawVx = Math.max(-4.5, Math.min(4.5, dxNet / netDt));
+                const rawVz = Math.max(-4.5, Math.min(4.5, dzNet / netDt));
+                kin.vx += (rawVx - kin.vx) * 0.55;
+                kin.vz += (rawVz - kin.vz) * 0.55;
+              }
+              kin.lastX = fr.x;
+              kin.lastZ = fr.z;
+            }
+          }
+
+          // Subtle velocity-lead dead-reckoning + smooth exponential convergence (zero rubber-banding)
+          const leadDt = Math.min(0.035, dt);
           const lerpAlpha = 1 - Math.exp(-26 * dt);
+          const ballLeadX = frame.ball.x + frame.ball.vx * leadDt;
+          const ballLeadZ = frame.ball.z + frame.ball.vz * leadDt;
           const bDist = Math.hypot(
             frame.ball.x - guestRenderState.ball.x,
             frame.ball.z - guestRenderState.ball.z,
@@ -1621,28 +1669,34 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             guestRenderState.ball.x = frame.ball.x;
             guestRenderState.ball.z = frame.ball.z;
           } else {
-            guestRenderState.ball.x += (frame.ball.x - guestRenderState.ball.x) * lerpAlpha;
-            guestRenderState.ball.z += (frame.ball.z - guestRenderState.ball.z) * lerpAlpha;
+            guestRenderState.ball.x += (ballLeadX - guestRenderState.ball.x) * lerpAlpha;
+            guestRenderState.ball.z += (ballLeadZ - guestRenderState.ball.z) * lerpAlpha;
           }
           guestRenderState.ball.vx = frame.ball.vx;
           guestRenderState.ball.vz = frame.ball.vz;
 
-          for (const fr of frame.robots) {
+          for (let i = 0; i < frame.robots.length; i++) {
+            const fr = frame.robots[i];
             const target = guestRenderState.robots.find((r) => r.slot === fr.slot);
             if (!target) continue;
+            const kin = guestRobotKinematics[fr.slot];
             const rDist = Math.hypot(fr.x - target.x, fr.z - target.z);
             if (rDist > 1.0) {
               target.x = fr.x;
               target.z = fr.z;
               target.heading = fr.heading;
             } else {
-              target.x += (fr.x - target.x) * lerpAlpha;
-              target.z += (fr.z - target.z) * lerpAlpha;
+              const robLeadX = fr.x + (kin ? kin.vx * leadDt : 0);
+              const robLeadZ = fr.z + (kin ? kin.vz * leadDt : 0);
+              target.x += (robLeadX - target.x) * lerpAlpha;
+              target.z += (robLeadZ - target.z) * lerpAlpha;
               let dh = fr.heading - target.heading;
               while (dh > Math.PI) dh -= Math.PI * 2;
               while (dh < -Math.PI) dh += Math.PI * 2;
               target.heading += dh * lerpAlpha;
             }
+            target.vx = kin ? kin.vx : 0;
+            target.vz = kin ? kin.vz : 0;
             target.color = fr.color;
             target.armColor = fr.armColor;
             target.playerName = fr.playerName;
@@ -1738,7 +1792,11 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     };
 
     publish();
-    const id = window.setInterval(publish, 1500);
+    const id = window.setInterval(() => {
+      // Pause non-essential localStorage polling in Fullscreen Focus Mode so 100% CPU/GPU focuses on live 3D game
+      if (isFullscreenRef.current) return;
+      publish();
+    }, 1500);
     return () => {
       window.clearInterval(id);
       removeLiveRoomEntry(roomCode, channel);
@@ -1746,15 +1804,21 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     };
   }, [stage, matchInfo]);
 
-  // Fullscreen listener
+  // Fullscreen listener + Focus Mode sync
   useEffect(() => {
     const onFs = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const nextFs = Boolean(document.fullscreenElement);
+      setIsFullscreen(nextFs);
+      sceneRef.current?.setFocusMode(nextFs);
       window.setTimeout(() => sceneRef.current?.resize(), 60);
     };
     document.addEventListener('fullscreenchange', onFs);
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
+
+  useEffect(() => {
+    sceneRef.current?.setFocusMode(isFullscreen);
+  }, [isFullscreen]);
 
   const handleToggleFullscreen = () => {
     const el = arenaWrapRef.current;
@@ -1895,6 +1959,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           </span>
           <button
             type="button"
+            title="Reset keybindings to automatic side-aware defaults (D forward on Left, A forward on Right)"
             onClick={() => {
               setCustomKeybinds(null);
               customKeybindsRef.current = null;
@@ -1925,6 +1990,11 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               <button
                 key={action}
                 type="button"
+                title={
+                  isCap
+                    ? 'Press any key to bind, or Esc to cancel'
+                    : `Click to rebind ${label} key`
+                }
                 onClick={() => setCapturingAction(isCap ? null : action)}
                 className={`flex cursor-pointer items-center justify-between rounded-xl border px-2.5 py-1.5 font-mono text-[10px] font-bold transition-colors ${
                   isCap
@@ -1956,6 +2026,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         <header className="flex shrink-0 items-center justify-between border-b border-white/10 bg-slate-950/90 px-4 py-2.5 backdrop-blur-md">
           <button
             type="button"
+            title="Return to E-Robot Soccer main menu"
             onClick={handleBackToMenu}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800 hover:text-white"
           >
@@ -2024,6 +2095,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
+                    title="Drive using PC keyboard controls with customizable keybindings"
                     onClick={() => {
                       setInputMode('keyboard');
                       setNameError('');
@@ -2040,6 +2112,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                   </button>
                   <button
                     type="button"
+                    title="Pair your phone via QR code to drive using touch controls"
                     onClick={() => {
                       setInputMode('phone');
                       setSetupKeybindsOpen(false);
@@ -2069,6 +2142,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                   {hasCustomColor && (
                     <button
                       type="button"
+                      title="Reset robot body and arm colors to default"
                       onClick={() => {
                         setHasCustomColor(false);
                         setBodyColor('#F05A1A');
@@ -2083,6 +2157,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
+                    title="Pick custom robot body color"
                     onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
                     className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-1.5 font-mono text-xs font-bold ${
                       activeWheel === 'body'
@@ -2098,6 +2173,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                   </button>
                   <button
                     type="button"
+                    title="Pick custom robot arm / scoop color"
                     onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
                     className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-1.5 font-mono text-xs font-bold ${
                       activeWheel === 'arm'
@@ -2139,6 +2215,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 <div className="flex flex-col gap-2">
                   <button
                     type="button"
+                    title="Show or hide custom keyboard keybindings"
                     onClick={() => setSetupKeybindsOpen((v) => !v)}
                     className="flex w-full cursor-pointer items-center justify-between rounded-xl border border-sky-400/40 bg-sky-500/10 px-3 py-2 font-mono text-[11px] font-bold text-sky-200 hover:bg-sky-500/20"
                   >
@@ -2158,6 +2235,11 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               <button
                 type="submit"
                 disabled={!canStartQueue}
+                title={
+                  canStartQueue
+                    ? 'Enter 1v1 PVP online matchmaking queue'
+                    : 'Enter your name and connect Phone Controller before queueing'
+                }
                 className={`mt-1 inline-flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 font-display text-base font-extrabold tracking-wide shadow-lg transition-all ${
                   canStartQueue
                     ? 'cursor-pointer bg-[#F05A1A] text-white shadow-[#F05A1A]/30 hover:brightness-110 active:scale-[0.98]'
@@ -2219,6 +2301,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
                 <button
                   type="button"
+                  title="Copy direct Phone Controller pairing URL to clipboard"
                   onClick={handleCopyPreQueueLink}
                   className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/15 py-1.5 font-mono text-[11px] font-bold text-sky-300 hover:bg-sky-500/25"
                 >
@@ -2247,6 +2330,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         <header className="flex shrink-0 items-center justify-between border-b border-white/10 bg-slate-950/90 px-4 py-3 backdrop-blur-md">
           <button
             type="button"
+            title="Cancel matchmaking queue and return to setup"
             onClick={() => {
               cleanupNetwork(inputMode === 'phone' && Boolean(preQueueHostRef.current));
               setStage('setup');
@@ -2305,6 +2389,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
           <button
             type="button"
+            title="Cancel matchmaking search and return to setup"
             onClick={() => {
               cleanupNetwork(inputMode === 'phone' && Boolean(preQueueHostRef.current));
               setStage('setup');
@@ -2399,11 +2484,16 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       ref={arenaWrapRef}
       className="flex h-[100dvh] w-[100dvw] flex-col overflow-hidden bg-[#060d19] text-slate-100 select-none"
     >
-      {/* Top Arena HUD Bar */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/95 px-3 py-2 backdrop-blur-md">
+      {/* Top Arena HUD Bar (disables heavy backdrop-blur in Fullscreen Focus Mode for locked 60fps) */}
+      <header
+        className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2 ${
+          isFullscreen ? 'bg-slate-950' : 'bg-slate-950/95 backdrop-blur-md'
+        }`}
+      >
         <div className="flex items-center gap-2">
           <button
             type="button"
+            title="Leave current 1v1 online match"
             onClick={() => {
               if (hud.phase === 'GAME_OVER' || opponentDisconnected) {
                 handleBackToMenu();
@@ -2554,7 +2644,11 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         {/* Pre-Match Barrier & Ready Top Pill */}
         {hud.phase === 'READY' && !opponentDisconnected && (
           <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-3">
-            <div className="flex flex-col items-center gap-0.5 rounded-2xl border border-amber-400/65 bg-slate-950/90 px-5 py-2 text-center shadow-2xl backdrop-blur-md">
+            <div
+              className={`flex flex-col items-center gap-0.5 rounded-2xl border border-amber-400/65 px-5 py-2 text-center shadow-2xl ${
+                isFullscreen ? 'bg-slate-950/95' : 'bg-slate-950/90 backdrop-blur-md'
+              }`}
+            >
               <span className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
                 Center Barrier Active · Position on Your Side &amp; Tap READY ({readyTotal}/2)
               </span>
@@ -2602,7 +2696,11 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         {/* Floating Deadlock / Idle Ball Reset Pill */}
         {hud.phase === 'PLAYING' && (hud.deadlockCount !== null || hud.idleCountdown !== null) && (
           <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center">
-            <span className="rounded-full border border-amber-400/80 bg-slate-950/85 px-4 py-1 font-mono text-xs font-extrabold text-amber-200 shadow-lg backdrop-blur-sm">
+            <span
+              className={`rounded-full border border-amber-400/80 px-4 py-1 font-mono text-xs font-extrabold text-amber-200 shadow-lg ${
+                isFullscreen ? 'bg-slate-950/95' : 'bg-slate-950/85 backdrop-blur-sm'
+              }`}
+            >
               {hud.deadlockCount !== null
                 ? `BALL LOCKED · ${hud.deadlockCount} / 3`
                 : `IDLE RESET · ${hud.idleCountdown?.toFixed(1)}s`}
@@ -2612,7 +2710,11 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
         {/* Opponent Disconnected Overlay */}
         {opponentDisconnected && hud.phase !== 'GAME_OVER' && (
-          <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+          <div
+            className={`absolute inset-0 z-40 flex items-center justify-center p-4 ${
+              isFullscreen ? 'bg-slate-950/90' : 'bg-slate-950/80 backdrop-blur-sm'
+            }`}
+          >
             <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-3xl border border-rose-500/60 bg-slate-900 p-6 text-center shadow-2xl">
               <h2 className="font-display text-2xl font-extrabold text-rose-400">
                 Opponent Left Match
@@ -2623,6 +2725,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               <div className="flex w-full gap-2">
                 <button
                   type="button"
+                  title="Find a new 1v1 online opponent"
                   onClick={() => {
                     cleanupNetwork(false);
                     if (inputMode === 'phone') {
@@ -2638,6 +2741,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 </button>
                 <button
                   type="button"
+                  title="Return to E-Robot Soccer main menu"
                   onClick={handleBackToMenu}
                   className="cursor-pointer rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
                 >
@@ -2650,7 +2754,11 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
         {/* GAME OVER: YOU WIN! / YOU LOSE */}
         {hud.phase === 'GAME_OVER' && (
-          <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-md">
+          <div
+            className={`absolute inset-0 z-40 flex items-center justify-center p-4 ${
+              isFullscreen ? 'bg-slate-950/90' : 'bg-slate-950/80 backdrop-blur-md'
+            }`}
+          >
             <div
               className={`flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border-2 bg-slate-900/95 p-7 text-center shadow-2xl ${
                 myWon ? 'border-emerald-400/80 shadow-emerald-500/20' : 'border-rose-500/80 shadow-rose-500/20'
@@ -2674,6 +2782,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               <div className="mt-2 flex w-full gap-2.5">
                 <button
                   type="button"
+                  title="Queue for another 1v1 online match"
                   onClick={handleQueueAgain}
                   className="inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#F05A1A] py-3 font-display text-sm font-extrabold text-white shadow-lg hover:brightness-110"
                 >
@@ -2682,6 +2791,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 </button>
                 <button
                   type="button"
+                  title="Return to E-Robot Soccer main menu"
                   onClick={handleBackToMenu}
                   className="cursor-pointer rounded-2xl border border-slate-700 bg-slate-800 px-5 py-3 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
                 >
@@ -2761,6 +2871,13 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           <button
             type="button"
             disabled={hud.phoneLinked}
+            title={
+              hud.phoneLinked
+                ? 'Tap READY on your paired Phone Controller'
+                : myReady
+                  ? 'Cancel your ready status'
+                  : 'Mark yourself ready to begin the 3-2-1 kickoff countdown'
+            }
             onClick={toggleReady}
             className={`inline-flex items-center gap-1.5 rounded-xl border-2 px-5 py-1.5 font-display text-xs font-extrabold uppercase tracking-wider transition-all ${
               hud.phoneLinked
@@ -2821,7 +2938,9 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       {qrModalOpen && matchInfo && (
         <div
           onClick={() => setQrModalOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+          className={`fixed inset-0 z-50 flex items-center justify-center p-4 ${
+            isFullscreen ? 'bg-slate-950/95' : 'bg-slate-950/85 backdrop-blur-md'
+          }`}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -2836,6 +2955,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               </div>
               <button
                 type="button"
+                title="Close Phone Controller QR modal"
                 onClick={() => setQrModalOpen(false)}
                 className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-300 hover:bg-slate-800"
               >
@@ -2868,6 +2988,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
             <button
               type="button"
+              title="Copy direct Phone Controller join link to clipboard"
               onClick={handleCopyPhoneLink}
               className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/15 py-2 font-mono text-xs font-bold text-sky-300 hover:bg-sky-500/25"
             >
@@ -2878,6 +2999,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             {matchInfo.role === 'guest' && inputMode === 'phone' && (
               <button
                 type="button"
+                title="Switch control input back to PC Keyboard"
                 onClick={() => {
                   setInputMode('keyboard');
                   setQrModalOpen(false);
@@ -2900,7 +3022,9 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             setCapturingAction(null);
             setSettingsOpen(false);
           }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+          className={`fixed inset-0 z-50 flex items-center justify-center p-4 ${
+            isFullscreen ? 'bg-slate-950/95' : 'bg-slate-950/85 backdrop-blur-md'
+          }`}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -2915,6 +3039,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               </div>
               <button
                 type="button"
+                title="Close Match Settings"
                 onClick={() => {
                   setActiveWheel(null);
                   setCapturingAction(null);
@@ -2935,6 +3060,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 </span>
                 <button
                   type="button"
+                  title="Reset robot colors to team default"
                   onClick={() => {
                     const defHex = mySide === 'home' ? '#F05A1A' : '#38BDF8';
                     setHasCustomColor(false);
@@ -2950,6 +3076,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
+                  title="Pick custom robot body color"
                   onClick={() => setActiveWheel((w) => (w === 'body' ? null : 'body'))}
                   className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
                     activeWheel === 'body'
@@ -2962,6 +3089,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 </button>
                 <button
                   type="button"
+                  title="Pick custom robot arm / scoop color"
                   onClick={() => setActiveWheel((w) => (w === 'arm' ? null : 'arm'))}
                   className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
                     activeWheel === 'arm'
@@ -3014,6 +3142,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
+                  title="Drive using PC Keyboard"
                   onClick={() => setInputMode('keyboard')}
                   className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border py-2 font-mono text-xs font-bold ${
                     isKeyboardActive
@@ -3026,6 +3155,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 </button>
                 <button
                   type="button"
+                  title="Open Phone Controller QR pairing modal"
                   onClick={() => {
                     if (matchInfo?.role === 'guest') setInputMode('phone');
                     setCapturingAction(null);
@@ -3050,6 +3180,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                 <div className="grid grid-cols-3 gap-1.5 border-t border-slate-800 pt-2.5">
                   <button
                     type="button"
+                    title="Car Steering: forward/reverse throttle with left/right steering"
                     onClick={() => {
                       setControlMode('car');
                       controlModeRef.current = 'car';
@@ -3065,6 +3196,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                   </button>
                   <button
                     type="button"
+                    title="360° Arcade: screen-relative directional movement"
                     onClick={() => {
                       setControlMode('arcade');
                       controlModeRef.current = 'arcade';
@@ -3080,6 +3212,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                   </button>
                   <button
                     type="button"
+                    title="Invert left/right car steering direction"
                     onClick={() => {
                       setInvertSteer((v) => !v);
                       invertSteerRef.current = !invertSteerRef.current;
@@ -3100,6 +3233,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
             <button
               type="button"
+              title="Close Match Settings"
               onClick={() => {
                 setActiveWheel(null);
                 setCapturingAction(null);
@@ -3117,7 +3251,9 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       {leaveConfirmOpen && (
         <div
           onClick={() => setLeaveConfirmOpen(false)}
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+          className={`fixed inset-0 z-[70] flex items-center justify-center p-4 ${
+            isFullscreen ? 'bg-slate-950/95' : 'bg-slate-950/85 backdrop-blur-md'
+          }`}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -3139,6 +3275,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             <div className="flex gap-2.5 pt-1">
               <button
                 type="button"
+                title="Stay in the current 1v1 match"
                 onClick={() => setLeaveConfirmOpen(false)}
                 className="flex-1 cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-display text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
               >
@@ -3146,6 +3283,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               </button>
               <button
                 type="button"
+                title="Disconnect and exit to the main menu"
                 onClick={handleBackToMenu}
                 className="flex-1 cursor-pointer rounded-xl border border-rose-500/50 bg-rose-500/15 py-2.5 font-mono text-xs font-extrabold text-rose-300 hover:bg-rose-500/25"
               >

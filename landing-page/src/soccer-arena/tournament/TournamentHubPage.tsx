@@ -100,6 +100,7 @@ import {
   archiveCurrentTournament,
   computeTournamentLeaderboard,
   DEFAULT_TOURNAMENT_VISIBILITY,
+  defaultRaceTargetForMode,
   formatEventDate,
   formatScheduleWindow,
   getDefaultTournamentEventMeta,
@@ -433,6 +434,7 @@ export function TournamentHubPage() {
   const tournamentCountdownTimersRef = useRef<number[]>([]);
 
   const skipNextBroadcastRef = useRef(false);
+  const lastSelfBroadcastAtRef = useRef(0);
   const mgmtHubServerRef = useRef<ManagementHubServer | null>(null);
   const seedRoomsRef = useRef<SeedRoomConfig[]>(seedRooms);
   seedRoomsRef.current = seedRooms;
@@ -509,11 +511,90 @@ export function TournamentHubPage() {
       setVisibility(next);
       const st = buildCurrentSavedState();
       st.visibility = next;
+      lastSelfBroadcastAtRef.current = Date.now();
       mgmtHubServerRef.current?.broadcastState(st);
       saveAndBroadcastTournamentState(st, tournamentId);
     },
     [buildCurrentSavedState, tournamentId],
   );
+
+  const clearTournamentCountdownTimers = useCallback(() => {
+    for (const id of tournamentCountdownTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    tournamentCountdownTimersRef.current = [];
+  }, []);
+
+  const handlePauseTournament = useCallback(() => {
+    clearTournamentCountdownTimers();
+    tournamentStatusRef.current = 'PAUSED';
+    tournamentCountdownRef.current = null;
+    setTournamentStatus('PAUSED');
+    setTournamentCountdown(null);
+
+    for (const rt of roomsRef.current.values()) {
+      if (rt.autoStartTimer !== null) {
+        window.clearTimeout(rt.autoStartTimer);
+        rt.autoStartTimer = null;
+      }
+      if (rt.match.phase === 'PLAYING' || rt.match.phase === 'COUNTDOWN') {
+        rt.match.phase = 'PAUSED';
+        rt.lastLobbyPhase = 'PAUSED';
+      }
+      rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+        waitingForOpponent: rt.waitingForOpponent,
+        roomLabel: rt.label,
+        allowPlayerPause: false,
+        tournamentStarted: false,
+        tournamentCountdown: null,
+      });
+      const matchNode = bracketRef.current.find((bm) => bm.id === rt.matchId);
+      rt.lastBroadcastAt = performance.now();
+      rt.host.broadcastSpectatorFrame(buildSnapshot(rt, matchNode));
+    }
+
+    metaVersionRef.current += 1;
+    const st = buildCurrentSavedState();
+    st.tournamentStatus = 'PAUSED';
+    st.tournamentCountdown = null;
+    lastSelfBroadcastAtRef.current = Date.now();
+    mgmtHubServerRef.current?.broadcastState(st);
+    saveAndBroadcastTournamentState(st, tournamentId);
+  }, [buildCurrentSavedState, clearTournamentCountdownTimers, tournamentId]);
+
+  const handleResumeTournament = useCallback(() => {
+    unlockAudio();
+    clearTournamentCountdownTimers();
+    tournamentStatusRef.current = 'STARTED';
+    tournamentCountdownRef.current = null;
+    setTournamentStatus('STARTED');
+    setTournamentCountdown(null);
+
+    for (const rt of roomsRef.current.values()) {
+      if (rt.match.phase === 'PAUSED') {
+        startCountdownInPlace(rt.match);
+        rt.lastLobbyPhase = rt.match.phase;
+      }
+      rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+        waitingForOpponent: rt.waitingForOpponent,
+        roomLabel: rt.label,
+        allowPlayerPause: false,
+        tournamentStarted: true,
+        tournamentCountdown: null,
+      });
+      const matchNode = bracketRef.current.find((bm) => bm.id === rt.matchId);
+      rt.lastBroadcastAt = performance.now();
+      rt.host.broadcastSpectatorFrame(buildSnapshot(rt, matchNode));
+    }
+
+    metaVersionRef.current += 1;
+    const st = buildCurrentSavedState();
+    st.tournamentStatus = 'STARTED';
+    st.tournamentCountdown = null;
+    lastSelfBroadcastAtRef.current = Date.now();
+    mgmtHubServerRef.current?.broadcastState(st);
+    saveAndBroadcastTournamentState(st, tournamentId);
+  }, [buildCurrentSavedState, clearTournamentCountdownTimers, tournamentId]);
 
   const toggleArchivePublicVisibility = useCallback(
     (archiveId: string) => {
@@ -544,13 +625,6 @@ export function TournamentHubPage() {
     },
     [],
   );
-
-  const clearTournamentCountdownTimers = useCallback(() => {
-    for (const id of tournamentCountdownTimersRef.current) {
-      window.clearTimeout(id);
-    }
-    tournamentCountdownTimersRef.current = [];
-  }, []);
 
   const handleStartTournament = useCallback(() => {
     if (tournamentStatusRef.current === 'COUNTDOWN') return;
@@ -1001,6 +1075,8 @@ export function TournamentHubPage() {
     const syncChannel = getTournamentSyncChannel(tournamentId);
     const applyExternalState = (incoming: SavedTournamentState) => {
       if (!Array.isArray(incoming.seedRooms)) return;
+      // Ignore our own recent BroadcastChannel self-echo so visibility/lock toggles never bounce!
+      if (Date.now() - lastSelfBroadcastAtRef.current < 350) return;
       const nextBracket =
         Array.isArray(incoming.bracket)
           ? incoming.bracket
@@ -2268,7 +2344,15 @@ export function TournamentHubPage() {
   }, [followTarget]);
 
   useEffect(() => {
-    const onFs = () => setSpecFullscreen(Boolean(document.fullscreenElement));
+    const onFs = () => {
+      const fs = Boolean(document.fullscreenElement);
+      setSpecFullscreen(fs);
+      (
+        sceneRef.current as
+          | (SoccerArenaSceneController & { setFocusMode?: (focused: boolean) => void })
+          | null
+      )?.setFocusMode?.(fs);
+    };
     document.addEventListener('fullscreenchange', onFs);
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
@@ -2359,7 +2443,9 @@ export function TournamentHubPage() {
     const nextNum = seedRooms.length + 1;
     setNewRoomMode('3v3-cpu');
     setNewRoomRule(targetScoreState === null ? 'deathmatch' : 'score');
-    setNewRoomScoreInput(targetScoreState !== null ? String(targetScoreState) : globalScoreInput || '5');
+    setNewRoomScoreInput(
+      targetScoreState !== null ? String(defaultRaceTargetForMode('3v3-cpu')) : globalScoreInput || '15',
+    );
     setNewRoomHome(`TEAM ${nextNum * 2 - 1}`);
     setNewRoomAway(`TEAM ${nextNum * 2}`);
     setAddRoomModalOpen(true);
@@ -2844,11 +2930,12 @@ export function TournamentHubPage() {
             {copiedTournamentLink ? 'Link Copied!' : 'Copy Tournament Link'}
           </button>
 
-          {/* Start Tournament (3..2..1 -> Unlocks READY on all Phones!) */}
+          {/* Start / Pause / Resume Tournament */}
           {tournamentStatus === 'STANDBY' ? (
             <button
               type="button"
               onClick={handleStartTournament}
+              title="Start the tournament with a 3 · 2 · 1 countdown and unlock READY on all phones"
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 shadow-lg shadow-emerald-500/25 transition-transform hover:bg-emerald-400 active:scale-95"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
@@ -2858,20 +2945,26 @@ export function TournamentHubPage() {
             <span className="inline-flex animate-pulse items-center gap-1.5 rounded-lg border border-amber-400/70 bg-amber-500/25 px-3 py-1 font-mono text-[11px] font-extrabold uppercase text-amber-200">
               STARTING IN {tournamentCountdown ?? 3}…
             </span>
+          ) : tournamentStatus === 'PAUSED' ? (
+            <button
+              type="button"
+              onClick={handleResumeTournament}
+              title="Resume all paused tournament rooms with a 3 · 2 · 1 countdown"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 shadow-lg shadow-emerald-500/25 transition-transform hover:bg-emerald-400 active:scale-95"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              Resume Tournament
+            </button>
           ) : (
-            <div className="inline-flex items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/60 bg-emerald-500/20 px-2.5 py-1 font-mono text-[10px] font-extrabold uppercase text-emerald-300">
-                ● TOURNAMENT STARTED
-              </span>
-              <button
-                type="button"
-                onClick={handleResetStandby}
-                className="cursor-pointer rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px] font-bold text-slate-400 hover:text-white"
-                title="Lock READY back to Standby"
-              >
-                Standby
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={handlePauseTournament}
+              title="Pause all active tournament rooms and freeze connected robots"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 shadow-lg shadow-amber-500/25 transition-transform hover:bg-amber-400 active:scale-95"
+            >
+              <Pause className="h-3.5 w-3.5" />
+              Pause Tournament
+            </button>
           )}
 
           {championName && (
@@ -2933,9 +3026,9 @@ export function TournamentHubPage() {
           <div className="flex items-center gap-0.5 rounded-lg border border-slate-700 bg-slate-950 p-0.5 font-mono text-[10px]">
             {(
               [
-                { key: 'showBracket', label: 'Bracket' },
-                { key: 'showLeaderboard', label: 'Board' },
-                { key: 'showHistory', label: 'History' },
+                { key: 'showBracket', label: 'Bracket', full: 'Live Bracket' },
+                { key: 'showLeaderboard', label: 'Board', full: 'Overall Leaderboard' },
+                { key: 'showHistory', label: 'History', full: 'Previous Tournaments' },
               ] as const
             ).map((item) => {
               const on = visibility[item.key];
@@ -2944,11 +3037,11 @@ export function TournamentHubPage() {
                   key={item.key}
                   type="button"
                   onClick={() => toggleGlobalVisibility(item.key)}
-                  title={`${on ? 'Hide' : 'Show'} ${item.label} for Players & Spectators`}
+                  title={`${item.full}: ${on ? 'Visible (click to hide from Players & Spectators)' : 'Hidden (click to show to Players & Spectators)'}`}
                   className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 font-bold transition-colors ${
                     on
                       ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
-                      : 'text-slate-500 hover:bg-slate-800 hover:text-slate-300'
+                      : 'bg-rose-500/15 text-rose-300 line-through hover:bg-rose-500/25'
                   }`}
                 >
                   {on ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
@@ -2962,7 +3055,7 @@ export function TournamentHubPage() {
             type="button"
             onClick={() => setHistoryModalOpen(true)}
             className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 px-2.5 py-1.5 font-bold text-amber-200 hover:bg-amber-500/25"
-            title="View Overall Leaderboard & Previous Tournaments"
+            title="Open Overall Leaderboard, Previous Tournaments & Visibility Controls"
           >
             <History className="h-3.5 w-3.5" />
             <span>Rankings &amp; History</span>
@@ -2976,6 +3069,7 @@ export function TournamentHubPage() {
           <button
             type="button"
             onClick={handleResetBracket}
+            title="Archive any finished champion and reset all match scores to 0-0"
             className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-bold text-slate-300 hover:bg-slate-800 hover:text-white"
           >
             <RotateCcw className="h-3 w-3" />
@@ -3481,6 +3575,7 @@ export function TournamentHubPage() {
               <button
                 type="button"
                 onClick={handleOpenAddRoomModal}
+                title="Create a new tournament match room"
                 className="inline-flex cursor-pointer items-center gap-1 rounded-xl bg-emerald-500 px-3 py-1 font-mono text-[11px] font-extrabold text-slate-950 shadow hover:bg-emerald-400"
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -3570,10 +3665,16 @@ export function TournamentHubPage() {
                       className="cursor-pointer"
                       title={`Spectate ${summary.label}`}
                     >
-                      <MiniPitchPreview
-                        getState={() => roomsRef.current.get(summary.roomId)?.match}
-                        active={isSpot}
-                      />
+                      {!specFullscreen ? (
+                        <MiniPitchPreview
+                          getState={() => roomsRef.current.get(summary.roomId)?.match}
+                          active={isSpot}
+                        />
+                      ) : (
+                        <div className="flex h-16 items-center justify-center rounded-lg border border-slate-800 bg-slate-950 font-mono text-[10px] text-slate-500">
+                          Fullscreen Focus Active
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between rounded-lg bg-slate-950 px-2 py-1 font-mono text-[10px]">
@@ -3599,6 +3700,7 @@ export function TournamentHubPage() {
                       <button
                         type="button"
                         onClick={() => setQrModalRoomId(summary.roomId)}
+                        title={`Show Player & Spectator QR codes for ${summary.label}`}
                         className="inline-flex cursor-pointer items-center justify-center gap-0.5 rounded-lg border border-sky-400/40 bg-sky-500/15 py-1.5 font-bold text-sky-300 hover:bg-sky-500/25"
                       >
                         <QrCode className="h-3 w-3" />
@@ -3607,6 +3709,7 @@ export function TournamentHubPage() {
                       <button
                         type="button"
                         onClick={() => setSpotlightRoomId(summary.roomId)}
+                        title={`Watch ${summary.label} in the main 3D Spectator viewport`}
                         className={`inline-flex cursor-pointer items-center justify-center gap-0.5 rounded-lg border py-1.5 font-bold ${
                           isSpot
                             ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
@@ -3620,6 +3723,7 @@ export function TournamentHubPage() {
                         <button
                           type="button"
                           onClick={() => togglePauseRoom(summary.roomId)}
+                          title={`Pause ${summary.label} and freeze robots`}
                           className="inline-flex cursor-pointer items-center justify-center gap-0.5 rounded-lg bg-amber-500 py-1.5 font-extrabold text-slate-950 hover:bg-amber-400"
                         >
                           <Pause className="h-3 w-3" />
@@ -3629,6 +3733,7 @@ export function TournamentHubPage() {
                         <button
                           type="button"
                           onClick={() => togglePauseRoom(summary.roomId)}
+                          title={`Resume ${summary.label} with a 3 · 2 · 1 countdown`}
                           className="inline-flex cursor-pointer items-center justify-center gap-0.5 rounded-lg bg-emerald-500 py-1.5 font-extrabold text-slate-950 hover:bg-emerald-400"
                         >
                           <Play className="h-3 w-3" />
@@ -3745,7 +3850,10 @@ export function TournamentHubPage() {
               <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
-                  onClick={() => setNewRoomMode('2p-1v1')}
+                  onClick={() => {
+                    setNewRoomMode('2p-1v1');
+                    setNewRoomScoreInput(String(defaultRaceTargetForMode('2p-1v1')));
+                  }}
                   className={`flex cursor-pointer flex-col items-center gap-1 rounded-2xl border-2 p-3 transition-all ${
                     newRoomMode === '2p-1v1'
                       ? 'border-sky-400 bg-sky-500/15 text-white'
@@ -3759,7 +3867,10 @@ export function TournamentHubPage() {
 
                 <button
                   type="button"
-                  onClick={() => setNewRoomMode('2v2-cpu')}
+                  onClick={() => {
+                    setNewRoomMode('2v2-cpu');
+                    setNewRoomScoreInput(String(defaultRaceTargetForMode('2v2-cpu')));
+                  }}
                   className={`flex cursor-pointer flex-col items-center gap-1 rounded-2xl border-2 p-3 transition-all ${
                     newRoomMode === '2v2-cpu'
                       ? 'border-violet-400 bg-violet-500/15 text-white'
@@ -3773,7 +3884,10 @@ export function TournamentHubPage() {
 
                 <button
                   type="button"
-                  onClick={() => setNewRoomMode('3v3-cpu')}
+                  onClick={() => {
+                    setNewRoomMode('3v3-cpu');
+                    setNewRoomScoreInput(String(defaultRaceTargetForMode('3v3-cpu')));
+                  }}
                   className={`flex cursor-pointer flex-col items-center gap-1 rounded-2xl border-2 p-3 transition-all ${
                     newRoomMode === '3v3-cpu'
                       ? 'border-[#F05A1A] bg-[#F05A1A]/15 text-white'
@@ -4098,9 +4212,9 @@ export function TournamentHubPage() {
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
-                    { key: 'showBracket', label: 'Show Bracket' },
-                    { key: 'showLeaderboard', label: 'Show Leaderboard' },
-                    { key: 'showHistory', label: 'Show History' },
+                    { key: 'showBracket', label: 'Bracket' },
+                    { key: 'showLeaderboard', label: 'Leaderboard' },
+                    { key: 'showHistory', label: 'History' },
                   ] as const
                 ).map((item) => {
                   const on = visibility[item.key];
@@ -4109,14 +4223,15 @@ export function TournamentHubPage() {
                       key={`modal-${item.key}`}
                       type="button"
                       onClick={() => toggleGlobalVisibility(item.key)}
+                      title={`${item.label} is currently ${on ? 'visible' : 'hidden'} to Players & Spectators — click to toggle`}
                       className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[10px] font-extrabold transition-colors ${
                         on
-                          ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                          : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-white'
+                          ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                          : 'border-rose-500/60 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
                       }`}
                     >
                       {on ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-                      {item.label}
+                      {item.label}: {on ? 'Visible' : 'Hidden'}
                     </button>
                   );
                 })}
@@ -4171,10 +4286,42 @@ export function TournamentHubPage() {
                             <tr>
                               <th className="px-3 py-2">#</th>
                               <th className="px-3 py-2">Team / Player</th>
-                              <th className="px-3 py-2 text-center">W - L</th>
-                              <th className="px-3 py-2 text-center">GF</th>
-                              <th className="px-3 py-2 text-center">GA</th>
-                              <th className="px-3 py-2 text-center">GD</th>
+                              <th
+                                className="group relative cursor-help px-3 py-2 text-center underline decoration-dotted underline-offset-4"
+                                title="Wins – Losses (Total matches won and lost)"
+                              >
+                                W - L
+                                <span className="pointer-events-none absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[10px] font-semibold normal-case tracking-normal text-slate-100 opacity-0 shadow-xl transition-opacity group-hover:opacity-100">
+                                  Wins – Losses (Total matches won and lost)
+                                </span>
+                              </th>
+                              <th
+                                className="group relative cursor-help px-3 py-2 text-center underline decoration-dotted underline-offset-4"
+                                title="Goals For (Total goals scored)"
+                              >
+                                GF
+                                <span className="pointer-events-none absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[10px] font-semibold normal-case tracking-normal text-slate-100 opacity-0 shadow-xl transition-opacity group-hover:opacity-100">
+                                  Goals For (Total goals scored)
+                                </span>
+                              </th>
+                              <th
+                                className="group relative cursor-help px-3 py-2 text-center underline decoration-dotted underline-offset-4"
+                                title="Goals Against (Total goals conceded)"
+                              >
+                                GA
+                                <span className="pointer-events-none absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[10px] font-semibold normal-case tracking-normal text-slate-100 opacity-0 shadow-xl transition-opacity group-hover:opacity-100">
+                                  Goals Against (Total goals conceded)
+                                </span>
+                              </th>
+                              <th
+                                className="group relative cursor-help px-3 py-2 text-center underline decoration-dotted underline-offset-4"
+                                title="Goal Difference (Goals For minus Goals Against)"
+                              >
+                                GD
+                                <span className="pointer-events-none absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[10px] font-semibold normal-case tracking-normal text-slate-100 opacity-0 shadow-xl transition-opacity group-hover:opacity-100">
+                                  Goal Difference (Goals For minus Goals Against)
+                                </span>
+                              </th>
                               <th className="px-3 py-2 text-right">Status</th>
                             </tr>
                           </thead>

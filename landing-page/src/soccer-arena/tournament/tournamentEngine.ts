@@ -2,6 +2,7 @@ import type { GameMode } from '../types';
 import {
   DEFAULT_TOURNAMENT_EVENT_META,
   DEFAULT_TOURNAMENT_VISIBILITY,
+  defaultRaceTargetForMode,
   getDefaultTournamentEventMeta,
   getTodayIsoDate,
   isPlaceholderTeamName,
@@ -18,6 +19,7 @@ import {
 export {
   DEFAULT_TOURNAMENT_EVENT_META,
   DEFAULT_TOURNAMENT_VISIBILITY,
+  defaultRaceTargetForMode,
   getDefaultTournamentEventMeta,
   getTodayIsoDate,
   isPlaceholderTeamName,

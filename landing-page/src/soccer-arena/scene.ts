@@ -21,6 +21,7 @@ export interface SoccerArenaSceneController {
   rotateChasePov(deltaYaw: number, deltaPitch: number): void;
   resetChasePov(): void;
   setTheme(darkMode: boolean): void;
+  setFocusMode(focused: boolean): void;
   resize(): void;
   dispose(): void;
 }
@@ -1038,12 +1039,20 @@ export function createSoccerArenaScene(
 
   const dpr = window.devicePixelRatio || 1;
   const isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
+  let focusMode = false;
+  const computeTargetDpr = () => {
+    const liveDpr = window.devicePixelRatio || 1;
+    if (focusMode) {
+      return Math.min(liveDpr, isCoarsePointer ? 1.15 : 1.25);
+    }
+    return Math.min(liveDpr, isCoarsePointer ? 1.2 : 1.4);
+  };
   const renderer = new THREE.WebGLRenderer({
     antialias: dpr <= 1.5 && !isCoarsePointer,
     alpha: false,
     powerPreference: 'high-performance',
   });
-  renderer.setPixelRatio(Math.min(dpr, isCoarsePointer ? 1.2 : 1.4));
+  renderer.setPixelRatio(computeTargetDpr());
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
@@ -1081,6 +1090,12 @@ export function createSoccerArenaScene(
 
   const initW = Math.max(container.clientWidth, 300);
   const initH = Math.max(container.clientHeight, 260);
+  let cachedW = initW;
+  let cachedH = initH;
+  let cachedIsMobileDevice =
+    isCoarsePointer ||
+    Math.min(window.innerWidth, window.innerHeight) < 540 ||
+    window.innerWidth < 900;
   const camera = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 40);
   const cameraP2 = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 40);
   renderer.setSize(initW, initH, false);
@@ -1342,7 +1357,7 @@ export function createSoccerArenaScene(
     },
   );
 
-  // Rolling ball + visual juice state
+  // Rolling ball + visual juice state + pre-allocated zero-GC scratch objects for hot render loop
   let lastBallX = 0;
   let lastBallZ = 0;
   let prevGoalRespawnTimer = 0;
@@ -1350,6 +1365,17 @@ export function createSoccerArenaScene(
   let animClock = 0;
   const rollAxis = new THREE.Vector3();
   const rollQuat = new THREE.Quaternion();
+  const scratchVecA = new THREE.Vector3();
+  const scratchVecB = new THREE.Vector3();
+  const activeIds = new Set<string>();
+  const hideInactiveVisual = (visual: RobotVisual, id: string) => {
+    if (!activeIds.has(id)) {
+      visual.root.visible = false;
+      visual.labelSprite.visible = false;
+      visual.readySprite.visible = false;
+      visual.boostRing.visible = false;
+    }
+  };
 
   const applyRobotVisual = (
     visual: RobotVisual,
@@ -1448,14 +1474,10 @@ export function createSoccerArenaScene(
 
     if (cameraMode === 'overhead') {
       const aspectBoost = aspect < 1.3 ? Math.min(2.4, 1.35 / Math.max(aspect, 0.55)) : 1;
-      const isMobileDevice =
-        isCoarsePointer ||
-        Math.min(window.innerWidth, window.innerHeight) < 540 ||
-        window.innerWidth < 900;
 
       // Mobile starts in the angled 3D preview view, then smoothly sweeps up to pure 90-deg top view on Start!
       const useMobileTopView =
-        isMobileDevice && state.phase !== 'READY' && state.phase !== 'MODE_SELECT';
+        cachedIsMobileDevice && state.phase !== 'READY' && state.phase !== 'MODE_SELECT';
 
       const zSign = flippedOverhead ? -1 : 1;
       if (useMobileTopView) {
@@ -1492,8 +1514,10 @@ export function createSoccerArenaScene(
       const horizDist = Math.cos(chasePitchAngle) * orbitDist;
       const height = 0.24 + Math.sin(chasePitchAngle) * orbitDist;
 
-      desiredCamPos.set(p.x - fx * horizDist, height, p.z - fz * horizDist);
-      desiredCamTarget.set(p.x + fx * 0.85, 0.15, p.z + fz * 0.85);
+      scratchVecA.set(p.x - fx * horizDist, height, p.z - fz * horizDist);
+      scratchVecB.set(p.x + fx * 0.85, 0.15, p.z + fz * 0.85);
+      desiredCamPos.copy(scratchVecA);
+      desiredCamTarget.copy(scratchVecB);
 
       const posAlpha = 1 - Math.exp(-10.5 * clampedDt);
       camPos.lerp(desiredCamPos, posAlpha);
@@ -1510,15 +1534,11 @@ export function createSoccerArenaScene(
     if (!p1 || !p2) return;
 
     const clampedDt = Math.min(dt, 0.05);
-    const isMobileDevice =
-      isCoarsePointer ||
-      Math.min(window.innerWidth, window.innerHeight) < 540 ||
-      window.innerWidth < 900;
 
     if (cameraMode === 'overhead') {
       // Overhead follow camera centered over each player's robot
-      const yH = isMobileDevice ? 4.35 : 3.7;
-      const zOff = isMobileDevice ? 0.01 : 2.15;
+      const yH = cachedIsMobileDevice ? 4.35 : 3.7;
+      const zOff = cachedIsMobileDevice ? 0.01 : 2.15;
 
       desiredCamPos.set(p1.x, yH, p1.z + zOff);
       desiredCamTarget.set(p1.x, 0, p1.z);
@@ -1622,9 +1642,10 @@ export function createSoccerArenaScene(
         }
       }
 
-      // Sync active robots and hide any unused robot visuals from previous modes
-      const activeIds = new Set<string>();
-      for (const robot of state.robots) {
+      // Sync active robots and hide any unused robot visuals from previous modes (zero-GC pre-allocated Set)
+      activeIds.clear();
+      for (let i = 0; i < state.robots.length; i++) {
+        const robot = state.robots[i];
         if (robot.hidden) continue;
         activeIds.add(robot.id);
         const visual = getOrCreateRobotVisual(robot, state.mode);
@@ -1632,14 +1653,7 @@ export function createSoccerArenaScene(
         visual.labelSprite.visible = true;
         applyRobotVisual(visual, robot, state.phase, clampedDt);
       }
-      for (const [id, visual] of robotVisuals.entries()) {
-        if (!activeIds.has(id)) {
-          visual.root.visible = false;
-          visual.labelSprite.visible = false;
-          visual.readySprite.visible = false;
-          visual.boostRing.visible = false;
-        }
-      }
+      robotVisuals.forEach(hideInactiveVisual);
 
       const dx = state.ball.x - lastBallX;
       const dz = state.ball.z - lastBallZ;
@@ -1698,8 +1712,11 @@ export function createSoccerArenaScene(
         barrierRailMat.opacity = 0.72 + wave * 0.25;
       }
 
-      const fullW = Math.max(container.clientWidth, 260);
-      const fullH = Math.max(container.clientHeight, 220);
+      // Skip GPU render pass when tab/document is hidden to save 100% GPU work
+      if (typeof document !== 'undefined' && document.hidden) return;
+
+      const fullW = cachedW;
+      const fullH = cachedH;
       const isSixScreenChase =
         cameraMode === 'chase' &&
         spectateTarget === 'all' &&
@@ -1760,8 +1777,11 @@ export function createSoccerArenaScene(
           sc.pos.lerp(sc.desiredPos, posAlpha);
           sc.target.lerp(sc.desiredTarget, posAlpha);
 
-          sc.cam.aspect = vw / Math.max(vh, 1);
-          sc.cam.updateProjectionMatrix();
+          const nextCellAspect = vw / Math.max(vh, 1);
+          if (Math.abs(sc.cam.aspect - nextCellAspect) > 1e-4) {
+            sc.cam.aspect = nextCellAspect;
+            sc.cam.updateProjectionMatrix();
+          }
           sc.cam.position.copy(sc.pos);
           sc.cam.lookAt(sc.target);
 
@@ -1774,10 +1794,16 @@ export function createSoccerArenaScene(
         const halfW = Math.floor(fullW / 2);
         const rightW = fullW - halfW;
 
-        camera.aspect = halfW / fullH;
-        camera.updateProjectionMatrix();
-        cameraP2.aspect = rightW / fullH;
-        cameraP2.updateProjectionMatrix();
+        const nextAspect1 = halfW / fullH;
+        if (Math.abs(camera.aspect - nextAspect1) > 1e-4) {
+          camera.aspect = nextAspect1;
+          camera.updateProjectionMatrix();
+        }
+        const nextAspect2 = rightW / fullH;
+        if (Math.abs(cameraP2.aspect - nextAspect2) > 1e-4) {
+          cameraP2.aspect = nextAspect2;
+          cameraP2.updateProjectionMatrix();
+        }
 
         updateSplitCameras(state, dt);
 
@@ -1795,8 +1821,11 @@ export function createSoccerArenaScene(
 
         renderer.setScissorTest(false);
       } else {
-        camera.aspect = fullW / fullH;
-        camera.updateProjectionMatrix();
+        const nextFullAspect = fullW / fullH;
+        if (Math.abs(camera.aspect - nextFullAspect) > 1e-4) {
+          camera.aspect = nextFullAspect;
+          camera.updateProjectionMatrix();
+        }
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, fullW, fullH);
 
@@ -1852,13 +1881,25 @@ export function createSoccerArenaScene(
       scene.background = darkMode ? darkBg : lightBg;
     },
 
+    setFocusMode(focused: boolean) {
+      if (disposed || focusMode === focused) return;
+      focusMode = focused;
+      renderer.setPixelRatio(computeTargetDpr());
+      renderer.setSize(cachedW, cachedH, false);
+    },
+
     resize() {
       if (disposed) return;
-      const w = Math.max(container.clientWidth, 260);
-      const h = Math.max(container.clientHeight, 220);
-      camera.aspect = w / h;
+      cachedW = Math.max(container.clientWidth, 260);
+      cachedH = Math.max(container.clientHeight, 220);
+      cachedIsMobileDevice =
+        isCoarsePointer ||
+        Math.min(window.innerWidth, window.innerHeight) < 540 ||
+        window.innerWidth < 900;
+      renderer.setPixelRatio(computeTargetDpr());
+      camera.aspect = cachedW / cachedH;
       camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
+      renderer.setSize(cachedW, cachedH, false);
     },
 
     dispose() {
@@ -1904,6 +1945,7 @@ export function createSoccerArenaScene(
       disposeObject3D(ballMesh);
       disposeObject3D(ballShadow);
       disposeObject3D(ballWarningRing);
+      disposeObject3D(centerBarrierGroup);
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);

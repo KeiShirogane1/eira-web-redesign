@@ -579,6 +579,26 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
+  // Activate Three.js Focus Mode when entering fullscreen in Live 3D Spectator view
+  useEffect(() => {
+    if (viewMode !== 'live') return;
+    const ctrl = sceneRef.current as
+      | (SoccerArenaSceneController & { setFocusMode?: (focused: boolean) => void })
+      | null;
+    ctrl?.setFocusMode?.(isFullscreen);
+  }, [isFullscreen, viewMode]);
+
+  // Immediately enforce Management visibility changes (hide History or live Bracket overlay)
+  useEffect(() => {
+    const vis = tournamentState.visibility ?? DEFAULT_TOURNAMENT_VISIBILITY;
+    if (vis.showHistory === false && tournamentSubView === 'history') {
+      setTournamentSubView('live');
+    }
+    if (vis.showBracket === false && bracketView !== 'hidden') {
+      setBracketView('hidden');
+    }
+  }, [bracketView, tournamentState.visibility, tournamentSubView]);
+
   // Mount Three.js 3D Spectator Scene ONLY when viewMode === 'live' (zero WebGL in Hub!)
   useEffect(() => {
     if (viewMode !== 'live') return;
@@ -675,12 +695,20 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
 
         const ballDist = Math.hypot(nextF.ball.x - prevF.ball.x, nextF.ball.z - prevF.ball.z);
         const snapBall = roomOrModeChanged || ballDist > TELEPORT_SNAP_DIST;
+        const allowLead = nextF.phase !== 'PAUSED' && nextF.phase !== 'GAME_OVER' && !roomOrModeChanged;
+        const leadSec = allowLead ? Math.min(0.035, dt) : 0;
+        const smoothAlpha = 1 - Math.exp(-22 * dt);
+
         if (snapBall) {
           s.ball.x = nextF.ball.x;
           s.ball.z = nextF.ball.z;
         } else {
-          s.ball.x = prevF.ball.x + (nextF.ball.x - prevF.ball.x) * t;
-          s.ball.z = prevF.ball.z + (nextF.ball.z - prevF.ball.z) * t;
+          const interpBallX = prevF.ball.x + (nextF.ball.x - prevF.ball.x) * t;
+          const interpBallZ = prevF.ball.z + (nextF.ball.z - prevF.ball.z) * t;
+          const targetBallX = interpBallX + nextF.ball.vx * leadSec;
+          const targetBallZ = interpBallZ + nextF.ball.vz * leadSec;
+          s.ball.x = s.ball.x + (targetBallX - s.ball.x) * smoothAlpha;
+          s.ball.z = s.ball.z + (targetBallZ - s.ball.z) * smoothAlpha;
         }
         s.ball.vx = nextF.ball.vx;
         s.ball.vz = nextF.ball.vz;
@@ -746,12 +774,19 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
               dst.wheelAngleLeft = rNext.wheelAngleLeft;
               dst.wheelAngleRight = rNext.wheelAngleRight;
             } else {
-              dst.x = rPrev.x + (rNext.x - rPrev.x) * t;
-              dst.z = rPrev.z + (rNext.z - rPrev.z) * t;
+              const rVx = (rNext.x - rPrev.x) / spanSec;
+              const rVz = (rNext.z - rPrev.z) / spanSec;
+              const interpX = rPrev.x + (rNext.x - rPrev.x) * t;
+              const interpZ = rPrev.z + (rNext.z - rPrev.z) * t;
+              const targetX = interpX + rVx * leadSec;
+              const targetZ = interpZ + rVz * leadSec;
+              dst.x = dst.x + (targetX - dst.x) * smoothAlpha;
+              dst.z = dst.z + (targetZ - dst.z) * smoothAlpha;
               const dh = normalizeAngleDelta(rNext.heading - rPrev.heading);
-              dst.heading = rPrev.heading + dh * t;
-              dst.vx = (rNext.x - rPrev.x) / spanSec;
-              dst.vz = (rNext.z - rPrev.z) / spanSec;
+              const targetHeading = rPrev.heading + dh * t;
+              dst.heading = dst.heading + normalizeAngleDelta(targetHeading - dst.heading) * smoothAlpha;
+              dst.vx = rVx;
+              dst.vz = rVz;
 
               const dWL = rNext.wheelAngleLeft - rPrev.wheelAngleLeft;
               const dWR = rNext.wheelAngleRight - rPrev.wheelAngleRight;
@@ -1346,6 +1381,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                 <button
                   type="button"
                   onClick={onBack}
+                  title="Return to Choose Your Role"
                   className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.03] px-3 text-[13px] font-medium text-[#c7d5e8] transition-colors hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
@@ -1393,6 +1429,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
               <button
                 type="submit"
                 disabled={sanitizeRoomCode(hubCodeInput).length < 4}
+                title="Join and watch this room code in live 3D"
                 className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg bg-[#0284C7] px-3.5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0EA5E9] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
               >
                 <Eye className="h-3.5 w-3.5" />
@@ -1411,6 +1448,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                 role="tab"
                 aria-selected={hubCategory === 'tournament'}
                 onClick={() => setHubCategory('tournament')}
+                title="View Interactive Tournament Bracket, Leaderboard & Previous Tournaments"
                 className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-lg border px-4 text-[13.5px] font-semibold transition-colors ${
                   hubCategory === 'tournament'
                     ? 'border-[#F59E0B]/70 bg-[#F59E0B]/15 text-[#fde68a]'
@@ -1426,6 +1464,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                 role="tab"
                 aria-selected={hubCategory === 'pvp'}
                 onClick={() => setHubCategory('pvp')}
+                title="Browse live PVP Online 1v1 matches"
                 className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-lg border px-4 text-[13.5px] font-semibold transition-colors ${
                   hubCategory === 'pvp'
                     ? 'border-[#F05A1A]/70 bg-[#F05A1A]/15 text-[#fed7aa]'
@@ -1444,6 +1483,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                 role="tab"
                 aria-selected={hubCategory === 'practice'}
                 onClick={() => setHubCategory('practice')}
+                title="Browse live Practice rooms (1vCPU, 1v1, 2v2, 3v3)"
                 className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-lg border px-4 text-[13.5px] font-semibold transition-colors ${
                   hubCategory === 'practice'
                     ? 'border-[#10B981]/70 bg-[#10B981]/15 text-[#a7f3d0]'
@@ -1467,6 +1507,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                       key={fmt}
                       type="button"
                       onClick={() => setFormatFilter(fmt)}
+                      title={fmt === 'all' ? 'Show all match formats' : `Filter matches to ${fmt} format`}
                       className={`min-h-[32px] cursor-pointer rounded-md px-2.5 font-mono text-[12px] font-bold uppercase transition-colors ${
                         formatFilter === fmt
                           ? 'bg-white/[0.14] text-white'
@@ -1484,6 +1525,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                   <button
                     type="button"
                     onClick={() => setTournamentSubView('live')}
+                    title="View the currently active tournament bracket and standings"
                     className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold transition-colors ${
                       tournamentSubView === 'live'
                         ? 'bg-[#F59E0B]/20 text-[#fde68a]'
@@ -1496,6 +1538,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                   <button
                     type="button"
                     onClick={() => setTournamentSubView('history')}
+                    title="Browse previous completed tournaments by date and time"
                     className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold transition-colors ${
                       tournamentSubView === 'history'
                         ? 'bg-[#F59E0B]/20 text-[#fde68a]'
@@ -1810,15 +1853,52 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                     </p>
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <div className="overflow-x-auto pb-8">
                     <table className="w-full border-collapse text-left font-mono text-[12px]">
                       <thead>
                         <tr className="border-b border-white/[0.08] text-[10.5px] uppercase tracking-wider text-[#7e93b0]">
-                          <th className="py-2 pr-2">#</th>
-                          <th className="py-2 pr-2">Team / Player</th>
-                          <th className="py-2 px-1.5 text-center">W-L</th>
-                          <th className="py-2 px-1.5 text-right">GF</th>
-                          <th className="py-2 pl-1.5 text-right">GD</th>
+                          <th className="py-2 pr-1.5" title="Overall rank">
+                            #
+                          </th>
+                          <th className="py-2 pr-2" title="Team or player name">
+                            Team / Player
+                          </th>
+                          <th
+                            className="group relative cursor-help py-2 px-1 text-center underline decoration-white/20 decoration-dotted underline-offset-4"
+                            title="Wins – Losses (Matches won and lost)"
+                          >
+                            <span>W-L</span>
+                            <span className="pointer-events-none invisible absolute left-1/2 top-full z-30 mt-1.5 w-44 -translate-x-1/2 rounded-lg border border-white/[0.15] bg-[#070d19] px-2.5 py-1.5 text-center font-sans text-[11px] font-medium normal-case tracking-normal text-[#e2e8f0] shadow-xl group-hover:visible">
+                              Wins – Losses (Matches won and lost)
+                            </span>
+                          </th>
+                          <th
+                            className="group relative cursor-help py-2 px-1 text-right underline decoration-white/20 decoration-dotted underline-offset-4"
+                            title="Goals For (Total goals scored)"
+                          >
+                            <span>GF</span>
+                            <span className="pointer-events-none invisible absolute right-0 top-full z-30 mt-1.5 w-40 rounded-lg border border-white/[0.15] bg-[#070d19] px-2.5 py-1.5 text-left font-sans text-[11px] font-medium normal-case tracking-normal text-[#e2e8f0] shadow-xl group-hover:visible">
+                              Goals For (Total goals scored)
+                            </span>
+                          </th>
+                          <th
+                            className="group relative cursor-help py-2 px-1 text-right underline decoration-white/20 decoration-dotted underline-offset-4"
+                            title="Goals Against (Total goals conceded)"
+                          >
+                            <span>GA</span>
+                            <span className="pointer-events-none invisible absolute right-0 top-full z-30 mt-1.5 w-44 rounded-lg border border-white/[0.15] bg-[#070d19] px-2.5 py-1.5 text-left font-sans text-[11px] font-medium normal-case tracking-normal text-[#e2e8f0] shadow-xl group-hover:visible">
+                              Goals Against (Total goals conceded)
+                            </span>
+                          </th>
+                          <th
+                            className="group relative cursor-help py-2 pl-1 text-right underline decoration-white/20 decoration-dotted underline-offset-4"
+                            title="Goal Difference (Goals For minus Goals Against)"
+                          >
+                            <span>GD</span>
+                            <span className="pointer-events-none invisible absolute right-0 top-full z-30 mt-1.5 w-48 rounded-lg border border-white/[0.15] bg-[#070d19] px-2.5 py-1.5 text-left font-sans text-[11px] font-medium normal-case tracking-normal text-[#e2e8f0] shadow-xl group-hover:visible">
+                              Goal Difference (Goals For minus Goals Against)
+                            </span>
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-white/[0.06]">
@@ -1833,24 +1913,27 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                                   : 'text-[#cbd5e1]'
                             }
                           >
-                            <td className="py-2.5 pr-2 font-bold">
+                            <td className="py-2.5 pr-1.5 font-bold">
                               {row.status === 'CHAMPION' ? (
                                 <Crown className="h-3.5 w-3.5 text-[#F59E0B]" />
                               ) : (
                                 row.rank
                               )}
                             </td>
-                            <td className="max-w-[140px] truncate py-2.5 pr-2 font-semibold uppercase">
+                            <td className="max-w-[120px] truncate py-2.5 pr-2 font-semibold uppercase">
                               {row.teamName}
                             </td>
-                            <td className="py-2.5 px-1.5 text-center font-bold">
+                            <td className="py-2.5 px-1 text-center font-bold">
                               {row.wins}-{row.losses}
                             </td>
-                            <td className="py-2.5 px-1.5 text-right font-bold text-[#38bdf8]">
+                            <td className="py-2.5 px-1 text-right font-bold text-[#38bdf8]">
                               {row.goalsFor}
                             </td>
+                            <td className="py-2.5 px-1 text-right font-semibold text-[#94a8c4]">
+                              {row.goalsAgainst}
+                            </td>
                             <td
-                              className={`py-2.5 pl-1.5 text-right font-bold ${
+                              className={`py-2.5 pl-1 text-right font-bold ${
                                 row.goalDiff > 0
                                   ? 'text-[#34d399]'
                                   : row.goalDiff < 0
@@ -2059,7 +2142,11 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   return (
     <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] flex-col bg-[#060d19] text-slate-100">
       {/* Watch-Only Spectator Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/90 px-3 py-2 backdrop-blur-md">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2 ${
+          isFullscreen ? 'bg-slate-950' : 'bg-slate-950/90 backdrop-blur-md'
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -2100,7 +2187,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
           </div>
 
           {/* Show Bracket Button */}
-          {bracketItems.length > 0 && (
+          {bracketItems.length > 0 && showBracketPublic && (
             <button
               type="button"
               onClick={() => setBracketView((v) => (v === 'hidden' ? 'compact' : 'hidden'))}
@@ -2287,10 +2374,12 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
         {frameHud && (
           <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex items-start justify-between px-4 sm:px-6">
             <div
-              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-1.5 font-mono text-sm font-extrabold shadow-lg backdrop-blur-md sm:text-lg ${
+              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-1.5 font-mono text-sm font-extrabold shadow-lg sm:text-lg ${
+                isFullscreen ? '' : 'backdrop-blur-md'
+              } ${
                 leftIsBlue
-                  ? 'border-sky-400/40 bg-sky-950/85 text-sky-300'
-                  : 'border-[#F05A1A]/45 bg-[#26120b]/85 text-[#F05A1A]'
+                  ? 'border-sky-400/40 bg-sky-950/90 text-sky-300'
+                  : 'border-[#F05A1A]/45 bg-[#26120b]/90 text-[#F05A1A]'
               }`}
             >
               <span

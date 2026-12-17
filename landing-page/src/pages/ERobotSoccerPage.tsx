@@ -593,7 +593,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
             >
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="relative flex w-full max-w-[460px] flex-col gap-5 overflow-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-6 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)]"
+                className="relative flex w-full max-w-[500px] flex-col gap-5 overflow-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-6 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)]"
               >
                 <span
                   className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
@@ -673,15 +673,17 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                           setTournamentEntryOpen(false);
                           setPublicChoice('spectator');
                         }}
-                        className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#0284C7] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#0EA5E9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+                        title="Open Spectator Hub to view the live bracket and watch matches"
+                        className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#0284C7] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#0EA5E9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
                       >
-                        <Eye className="h-4 w-4" aria-hidden="true" />
+                        <Eye className="h-4 w-4 shrink-0" aria-hidden="true" />
                         <span>Watch / View Bracket</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setTournamentEntryOpen(false)}
-                        className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-lg border border-white/[0.14] bg-white/[0.04] px-5 text-[14px] font-medium text-[#cbd5e1] transition-colors hover:border-white/[0.26] hover:bg-white/[0.08] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B]"
+                        title="Close tournament info popup"
+                        className="inline-flex min-h-[44px] cursor-pointer items-center justify-center whitespace-nowrap rounded-lg border border-white/[0.14] bg-white/[0.04] px-5 text-[14px] font-medium text-[#cbd5e1] transition-colors hover:border-white/[0.26] hover:bg-white/[0.08] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B]"
                       >
                         Close
                       </button>
@@ -695,10 +697,11 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                         setTournamentEntryOpen(false);
                         setPublicChoice('tournament');
                       }}
-                      className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#F05A1A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A]"
+                      title="Proceed to Tournament format and team setup"
+                      className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#F05A1A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A]"
                     >
                       <span>Continue to Tournament</span>
-                      <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                      <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
@@ -706,9 +709,10 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                         setTournamentEntryOpen(false);
                         setPublicChoice('spectator');
                       }}
-                      className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#0EA5E9]/40 bg-[#0EA5E9]/12 px-4 text-[14px] font-semibold text-[#bae6fd] transition-colors hover:border-[#0EA5E9]/75 hover:bg-[#0EA5E9]/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+                      title="Open Spectator Hub to view the live bracket and watch matches"
+                      className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#0EA5E9]/40 bg-[#0EA5E9]/12 px-4 text-[14px] font-semibold text-[#bae6fd] transition-colors hover:border-[#0EA5E9]/75 hover:bg-[#0EA5E9]/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
                     >
-                      <Eye className="h-4 w-4 text-[#38bdf8]" aria-hidden="true" />
+                      <Eye className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
                       <span>View Bracket / Spectate</span>
                     </button>
                   </div>

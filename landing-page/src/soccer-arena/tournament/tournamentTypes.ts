@@ -78,6 +78,12 @@ function getRoundTitle(roundIndex: number, totalRounds: number): string {
  * - Assigns dedicated Waiting Room IDs (101, 102, ...) for subsequent rounds so winning teams transfer automatically
  *   and can move their robots while waiting for the opposing match winner to join them!
  */
+export function defaultRaceTargetForMode(mode: GameMode): number {
+  if (mode === '3v3-cpu') return 15;
+  if (mode === '2v2-cpu') return 11;
+  return 7;
+}
+
 export function buildDynamicBracket(seedRooms: SeedRoomConfig[]): BracketMatch[] {
   if (seedRooms.length === 0) return [];
 
@@ -100,7 +106,7 @@ export function buildDynamicBracket(seedRooms: SeedRoomConfig[]): BracketMatch[]
     roomId: cfg.roomId,
     label: `Room ${cfg.roomId}`,
     mode: cfg.mode,
-    targetScore: cfg.targetScore !== undefined ? cfg.targetScore : 5,
+    targetScore: cfg.targetScore !== undefined ? cfg.targetScore : defaultRaceTargetForMode(cfg.mode),
     homeTeam: cfg.homeTeam || `TEAM ${idx * 2 + 1}`,
     awayTeam: cfg.awayTeam || `TEAM ${idx * 2 + 2}`,
     homeClientId: cfg.homeClientId,
@@ -221,7 +227,7 @@ export function resolveDestinationAfterWin(
 // UNIQUE ONLINE TOURNAMENT ID & SHARED STORAGE / LIVE MANAGEMENT SYNC
 // ============================================================================
 
-export type TournamentStartStatus = 'STANDBY' | 'COUNTDOWN' | 'STARTED';
+export type TournamentStartStatus = 'STANDBY' | 'COUNTDOWN' | 'STARTED' | 'PAUSED';
 
 export const TOURNAMENT_STORAGE_KEY = 'erovoutika-tournament-state-v2';
 export const TOURNAMENT_SYNC_CHANNEL = 'erovoutika-tournament-sync';
@@ -536,7 +542,8 @@ export function registerTournamentTeamToManagement(opts: {
     current.seedRooms.forEach((r, idx) => {
       if (
         r.mode === opts.mode &&
-        (r.targetScore ?? 7) === (opts.targetScore === null ? null : opts.targetScore) &&
+        (r.targetScore ?? defaultRaceTargetForMode(r.mode)) ===
+          (opts.targetScore === null ? null : opts.targetScore) &&
         isPlaceholderTeamName(r.awayTeam)
       ) {
         openIndices.push(idx);
@@ -937,7 +944,8 @@ export function syncTeamPlayersAndRandomEnemy(opts: {
       (r, idx) =>
         idx !== myRoomIdx &&
         r.mode === opts.mode &&
-        (r.targetScore ?? 7) === (opts.targetScore === null ? null : opts.targetScore) &&
+        (r.targetScore ?? defaultRaceTargetForMode(r.mode)) ===
+          (opts.targetScore === null ? null : opts.targetScore) &&
         !isPlaceholderTeamName(r.homeTeam) &&
         isPlaceholderTeamName(r.awayTeam),
     );
