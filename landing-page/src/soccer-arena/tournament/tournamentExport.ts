@@ -1,8 +1,10 @@
 import type { GameMode } from '../types';
 import {
   computeTournamentLeaderboard,
+  DEFAULT_TOP_PLACERS,
   formatEventDate,
   formatScheduleWindow,
+  getPlacementVisualStyle,
   type ArchivedTournamentRecord,
   type BracketMatch,
   type TournamentEventSchedule,
@@ -56,6 +58,7 @@ export interface TournamentReportData {
   generatedAtLabel: string;
   championName: string;
   runnerUpName: string;
+  topPlacersCount: number;
   totalTeams: number;
   matchesPlayed: number;
   totalMatches: number;
@@ -114,11 +117,13 @@ export function buildTournamentReportData(input: {
   leaderboard?: TournamentLeaderboardEntry[];
   championName?: string | null;
   runnerUpName?: string | null;
+  topPlacersCount?: number;
 }): TournamentReportData {
+  const topPlacersCount = Math.max(2, Math.min(8, input.topPlacersCount ?? DEFAULT_TOP_PLACERS));
   const baseLeaderboard =
     input.leaderboard && input.leaderboard.length > 0
       ? input.leaderboard
-      : computeTournamentLeaderboard(input.bracket);
+      : computeTournamentLeaderboard(input.bracket, undefined, topPlacersCount);
 
   const standings: TournamentStandingRow[] = baseLeaderboard.map((entry) => {
     const played = entry.wins + entry.losses;
@@ -207,6 +212,7 @@ export function buildTournamentReportData(input: {
     }),
     championName,
     runnerUpName,
+    topPlacersCount,
     totalTeams: standings.length,
     matchesPlayed,
     totalMatches: nonByeMatches.length,
@@ -229,6 +235,7 @@ export function buildReportFromArchive(record: ArchivedTournamentRecord): Tourna
     leaderboard: record.leaderboard,
     championName: record.championName,
     runnerUpName: record.runnerUpName,
+    topPlacersCount: record.topPlacersCount,
   });
 }
 
@@ -448,10 +455,17 @@ function buildPrintableReportHtml(report: TournamentReportData, forWordDoc: bool
     report.standings.length === 0
       ? `<tr><td colspan="10" style="text-align:center;color:#64748b;padding:14px;">No team standings recorded.</td></tr>`
       : report.standings
-          .map(
-            (s) => `
-          <tr>
-            <td style="text-align:center;font-weight:700;">#${s.rank}</td>
+          .map((s) => {
+            const pStyle = getPlacementVisualStyle(s.rank, report.topPlacersCount);
+            const isPlacer = s.rank <= report.topPlacersCount;
+            const rowStyle = isPlacer
+              ? `style="border-left:5px solid ${pStyle.hexBorder};background:${pStyle.hexBg};"`
+              : '';
+            const statusText =
+              isPlacer && s.placementLabel ? s.placementLabel : s.status;
+            return `
+          <tr ${rowStyle}>
+            <td style="text-align:center;font-weight:800;color:${pStyle.hexText};">#${s.rank}</td>
             <td style="font-weight:700;color:#0f172a;">${escapeHtml(s.teamName)}</td>
             <td style="text-align:center;">${s.played}</td>
             <td style="text-align:center;color:#047857;font-weight:700;">${s.wins}</td>
@@ -461,9 +475,9 @@ function buildPrintableReportHtml(report: TournamentReportData, forWordDoc: bool
             <td style="text-align:center;">${s.goalsAgainst}</td>
             <td style="text-align:center;font-weight:700;color:${s.goalDiff >= 0 ? '#047857' : '#b91c1c'};">${s.goalDiff > 0 ? `+${s.goalDiff}` : s.goalDiff}</td>
             <td style="text-align:center;">${s.winRatePct}%</td>
-            <td style="text-align:center;font-weight:700;">${escapeHtml(s.status)}</td>
-          </tr>`,
-          )
+            <td style="text-align:center;font-weight:800;color:${pStyle.hexText};">${escapeHtml(statusText)}</td>
+          </tr>`;
+          })
           .join('');
 
   const matchRows =

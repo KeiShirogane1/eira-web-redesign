@@ -1,17 +1,22 @@
 import type { GameMode } from '../types';
 import {
+  DEFAULT_TOP_PLACERS,
   DEFAULT_TOURNAMENT_EVENT_META,
   DEFAULT_TOURNAMENT_VISIBILITY,
   TOURNAMENTS_LIST_STORAGE_KEY,
   buildDynamicBracket,
   defaultRaceTargetForMode,
+  formatOrdinalPlacement,
   getDefaultTournamentEventMeta,
+  getPlacementVisualStyle,
   getTodayIsoDate,
   isPlaceholderTeamName,
   loadSavedTournamentState,
+  resolveDestinationAfterLoss,
   saveAndBroadcastTournamentState,
   type ArchivedTournamentRecord,
   type BracketMatch,
+  type PlacementVisualStyle,
   type PublicTournamentSummary,
   type SavedTournamentSlot,
   type SavedTournamentState,
@@ -21,17 +26,22 @@ import {
 } from './tournamentTypes';
 
 export {
+  DEFAULT_TOP_PLACERS,
   DEFAULT_TOURNAMENT_EVENT_META,
   DEFAULT_TOURNAMENT_VISIBILITY,
   TOURNAMENTS_LIST_STORAGE_KEY,
   defaultRaceTargetForMode,
+  formatOrdinalPlacement,
   getDefaultTournamentEventMeta,
+  getPlacementVisualStyle,
   getTodayIsoDate,
   isPlaceholderTeamName,
   loadSavedTournamentState,
+  resolveDestinationAfterLoss,
   saveAndBroadcastTournamentState,
   type ArchivedTournamentRecord,
   type BracketMatch,
+  type PlacementVisualStyle,
   type PublicTournamentSummary,
   type SavedTournamentSlot,
   type SavedTournamentState,
@@ -90,6 +100,7 @@ function isRealCompetitor(name: string | undefined | null): boolean {
 export function computeTournamentLeaderboard(
   matches: BracketMatch[],
   modeFilter?: GameMode | 'all',
+  topPlacersCount: number = DEFAULT_TOP_PLACERS,
 ): TournamentLeaderboardEntry[] {
   const filtered =
     modeFilter && modeFilter !== 'all'
@@ -107,6 +118,8 @@ export function computeTournamentLeaderboard(
       isChampion: boolean;
       isFinalist: boolean;
       isEliminated: boolean;
+      hasPendingMatch: boolean;
+      finalPlacement: number | null;
     }
   >();
 
@@ -123,6 +136,8 @@ export function computeTournamentLeaderboard(
         isChampion: false,
         isFinalist: false,
         isEliminated: false,
+        hasPendingMatch: false,
+        finalPlacement: null,
       };
       statsMap.set(key, entry);
     }
@@ -137,6 +152,11 @@ export function computeTournamentLeaderboard(
     const homeEntry = hasHome ? ensureTeam(m.homeTeam) : null;
     const awayEntry = hasAway ? ensureTeam(m.awayTeam) : null;
 
+    if (m.status !== 'FINISHED') {
+      if (homeEntry) homeEntry.hasPendingMatch = true;
+      if (awayEntry) awayEntry.hasPendingMatch = true;
+    }
+
     if (m.status === 'LIVE' || m.status === 'FINISHED') {
       if (homeEntry) {
         homeEntry.goalsFor += m.scoreHome;
@@ -149,32 +169,43 @@ export function computeTournamentLeaderboard(
     }
 
     if (m.status === 'FINISHED' && m.winner) {
-      const isGrandFinal = m.nextMatchId === null;
-      if (m.winner === 'home') {
-        if (homeEntry) {
-          homeEntry.wins += 1;
-          if (isGrandFinal) homeEntry.isChampion = true;
+      const winnerEntry = m.winner === 'home' ? homeEntry : awayEntry;
+      const loserEntry = m.winner === 'home' ? awayEntry : homeEntry;
+
+      const isGrandFinal =
+        m.placementTier === 'grand-final' ||
+        (!m.placementTier && m.nextMatchId === null);
+
+      if (winnerEntry) {
+        winnerEntry.wins += 1;
+        if (isGrandFinal) {
+          winnerEntry.isChampion = true;
+          winnerEntry.finalPlacement = 1;
+        } else if (m.placementTier === '3rd-place') {
+          winnerEntry.finalPlacement = 3;
+        } else if (m.placementTier === '5th-place') {
+          winnerEntry.finalPlacement = 5;
+        } else if (m.placementTier === '7th-place') {
+          winnerEntry.finalPlacement = 7;
         }
-        if (awayEntry) {
-          awayEntry.losses += 1;
-          if (isGrandFinal) {
-            awayEntry.isFinalist = true;
-          } else {
-            awayEntry.isEliminated = true;
-          }
-        }
-      } else if (m.winner === 'away') {
-        if (awayEntry) {
-          awayEntry.wins += 1;
-          if (isGrandFinal) awayEntry.isChampion = true;
-        }
-        if (homeEntry) {
-          homeEntry.losses += 1;
-          if (isGrandFinal) {
-            homeEntry.isFinalist = true;
-          } else {
-            homeEntry.isEliminated = true;
-          }
+      }
+
+      if (loserEntry) {
+        loserEntry.losses += 1;
+        if (isGrandFinal) {
+          loserEntry.isFinalist = true;
+          loserEntry.finalPlacement = 2;
+        } else if (m.placementTier === '3rd-place') {
+          loserEntry.finalPlacement = 4;
+          loserEntry.isEliminated = true;
+        } else if (m.placementTier === '5th-place') {
+          loserEntry.finalPlacement = 6;
+          loserEntry.isEliminated = true;
+        } else if (m.placementTier === '7th-place') {
+          loserEntry.finalPlacement = 8;
+          loserEntry.isEliminated = true;
+        } else if (!m.loserNextMatchId) {
+          loserEntry.isEliminated = true;
         }
       }
     }
@@ -188,16 +219,26 @@ export function computeTournamentLeaderboard(
     goalsFor: s.goalsFor,
     goalsAgainst: s.goalsAgainst,
     goalDiff: s.goalsFor - s.goalsAgainst,
+    finalPlacement: s.finalPlacement,
+    placementLabel:
+      s.finalPlacement && s.finalPlacement <= Math.max(2, topPlacersCount)
+        ? `${formatOrdinalPlacement(s.finalPlacement)} PLACE`
+        : undefined,
     status: s.isChampion
       ? 'CHAMPION'
       : s.isFinalist
         ? 'FINALIST'
-        : s.isEliminated
-          ? 'ELIMINATED'
-          : 'ACTIVE',
+        : s.hasPendingMatch
+          ? 'ACTIVE'
+          : s.isEliminated || s.finalPlacement !== null
+            ? 'ELIMINATED'
+            : 'ACTIVE',
   }));
 
   list.sort((a, b) => {
+    const aPlace = a.finalPlacement ?? 999;
+    const bPlace = b.finalPlacement ?? 999;
+    if (aPlace !== bPlace) return aPlace - bPlace;
     const aChamp = a.status === 'CHAMPION' ? 1 : 0;
     const bChamp = b.status === 'CHAMPION' ? 1 : 0;
     if (aChamp !== bChamp) return bChamp - aChamp;
@@ -211,7 +252,16 @@ export function computeTournamentLeaderboard(
     return a.teamName.localeCompare(b.teamName);
   });
 
-  return list.map((entry, idx) => ({ ...entry, rank: idx + 1 }));
+  return list.map((entry, idx) => {
+    const rank = idx + 1;
+    return {
+      ...entry,
+      rank,
+      placementLabel:
+        entry.placementLabel ??
+        (rank <= Math.max(2, topPlacersCount) ? `${formatOrdinalPlacement(rank)} PLACE` : undefined),
+    };
+  });
 }
 
 function buildArchiveSignature(matches: BracketMatch[]): string {
@@ -452,6 +502,7 @@ export function createNewTournamentSlot(
     seedRooms: [],
     bracket: buildDynamicBracket([]),
     targetScore: currentState.targetScore ?? 7,
+    topPlacersCount: currentState.topPlacersCount ?? DEFAULT_TOP_PLACERS,
     roomCodesByMatchId: {},
     archivedTournaments: archivedCurrent.archivedTournaments ?? [],
     visibility: currentState.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },

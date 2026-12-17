@@ -123,6 +123,8 @@ function resolveTeamBracketProgress(
   waitingOnMatch: BracketMatch | null;
   isChampion: boolean;
   isEliminated: boolean;
+  hasMoreFights: boolean;
+  finalPlacement: number | null;
 } {
   const target = teamName.trim().toUpperCase();
   const mineByCid = clientId
@@ -176,11 +178,16 @@ function resolveTeamBracketProgress(
       waitingOnMatch: null,
       isChampion: false,
       isEliminated: false,
+      hasMoreFights: true,
+      finalPlacement: null,
     };
   }
 
-  // Prefer the highest-round non-BYE match (or the highest match overall)
-  const currentMatch = mine.find((m) => !m.isBye) ?? mine[0];
+  // Prefer an active/unfinished non-BYE match (including placement matches like 3rd/5th Place!) before finished ones
+  const currentMatch =
+    mine.find((m) => !m.isBye && m.status !== 'FINISHED') ??
+    mine.find((m) => !m.isBye) ??
+    mine[0];
   const mySide: 'home' | 'away' =
     clientId && currentMatch.homeClientId === clientId
       ? 'home'
@@ -192,26 +199,46 @@ function resolveTeamBracketProgress(
   const myTeamName = mySide === 'home' ? currentMatch.homeTeam : currentMatch.awayTeam;
   const opponentName = mySide === 'home' ? currentMatch.awayTeam : currentMatch.homeTeam;
 
-  const isGrandFinal = currentMatch.nextMatchId === null;
+  const isGrandFinal =
+    currentMatch.placementTier === 'grand-final' ||
+    (!currentMatch.placementTier && currentMatch.nextMatchId === null);
   const wonCurrent = currentMatch.status === 'FINISHED' && currentMatch.winner === mySide;
   const lostCurrent =
     currentMatch.status === 'FINISHED' &&
     currentMatch.winner !== null &&
     currentMatch.winner !== mySide;
 
+  const hasNextFightOnWin = Boolean(currentMatch.nextMatchId);
+  const hasNextFightOnLoss = Boolean(currentMatch.loserNextMatchId);
+  const hasMoreFights =
+    currentMatch.status !== 'FINISHED' ||
+    (wonCurrent && hasNextFightOnWin) ||
+    (lostCurrent && hasNextFightOnLoss);
+
   const isChampion = isGrandFinal && wonCurrent;
-  const isEliminated = lostCurrent;
+  const isEliminated = lostCurrent && !hasNextFightOnLoss;
+
+  let finalPlacement: number | null = null;
+  if (!hasMoreFights && currentMatch.status === 'FINISHED') {
+    if (isGrandFinal) finalPlacement = wonCurrent ? 1 : 2;
+    else if (currentMatch.placementTier === '3rd-place') finalPlacement = wonCurrent ? 3 : 4;
+    else if (currentMatch.placementTier === '5th-place') finalPlacement = wonCurrent ? 5 : 6;
+    else if (currentMatch.placementTier === '7th-place') finalPlacement = wonCurrent ? 7 : 8;
+  }
 
   const opponentIsPending = isPlaceholderTeamName(opponentName);
   const waitingForOpponent = !isChampion && !isEliminated && opponentIsPending;
 
-  // Find which feeder match is still playing for the opposing side
+  // Find which feeder match is still playing for the opposing side (winner OR loser feeder!)
   let waitingOnMatch: BracketMatch | null = null;
   if (waitingForOpponent) {
     const oppSide: 'home' | 'away' = mySide === 'home' ? 'away' : 'home';
     waitingOnMatch =
       bracket.find(
-        (m) => m.nextMatchId === currentMatch.id && m.nextSide === oppSide && m.status !== 'FINISHED',
+        (m) =>
+          ((m.nextMatchId === currentMatch.id && m.nextSide === oppSide) ||
+            (m.loserNextMatchId === currentMatch.id && m.loserNextSide === oppSide)) &&
+          m.status !== 'FINISHED',
       ) ?? null;
   }
 
@@ -224,6 +251,8 @@ function resolveTeamBracketProgress(
     waitingOnMatch,
     isChampion,
     isEliminated,
+    hasMoreFights,
+    finalPlacement,
   };
 }
 
@@ -2107,35 +2136,59 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     >
       {/* Top Navigation Bar */}
       <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/90 px-4 py-2 backdrop-blur-md">
-        <button
-          type="button"
-          onClick={() => {
-            if (step === 'screen' || (step === 'duel1v1' && activeTeamName)) {
-              setLeaveConfirmOpen(true);
-            } else if (step === 'duel1v1') {
-              destroyHost();
-              setStep('rule');
-            } else if (step === 'team') {
-              setStep('rule');
-            } else if (step === 'rule') {
-              setStep('format');
-            } else {
-              clearPortalNav();
-              destroyHost();
-              onBack();
-            }
-          }}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800 hover:text-white"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          {step === 'screen' || (step === 'duel1v1' && activeTeamName)
-            ? 'Back / Delete Team'
-            : step === 'team' || step === 'duel1v1'
-              ? 'Change Rule'
-              : step === 'rule'
-                ? 'Change Format'
-                : 'Back'}
-        </button>
+        {(() => {
+          const tournamentRunning =
+            tournamentState.tournamentStatus === 'STARTED' ||
+            tournamentState.tournamentStatus === 'PAUSED';
+          const leaveLocked =
+            tournamentRunning &&
+            (step === 'screen' || (step === 'duel1v1' && Boolean(activeTeamName))) &&
+            Boolean(progress?.hasMoreFights);
+          if (leaveLocked) {
+            return (
+              <span
+                title="You still have active or upcoming placement matches — wait in the arena until all your fights are finished"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 font-mono text-xs font-extrabold text-amber-200"
+              >
+                <Lock className="h-3.5 w-3.5 text-amber-400" />
+                In Tournament · Match Active
+              </span>
+            );
+          }
+          return (
+            <button
+              type="button"
+              onClick={() => {
+                if (step === 'screen' || (step === 'duel1v1' && activeTeamName)) {
+                  setLeaveConfirmOpen(true);
+                } else if (step === 'duel1v1') {
+                  destroyHost();
+                  setStep('rule');
+                } else if (step === 'team') {
+                  setStep('rule');
+                } else if (step === 'rule') {
+                  setStep('format');
+                } else {
+                  clearPortalNav();
+                  destroyHost();
+                  onBack();
+                }
+              }}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800 hover:text-white"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {step === 'screen' || (step === 'duel1v1' && activeTeamName)
+                ? !progress?.hasMoreFights
+                  ? 'Leave Tournament'
+                  : 'Back / Delete Team'
+                : step === 'team' || step === 'duel1v1'
+                  ? 'Change Rule'
+                  : step === 'rule'
+                    ? 'Change Format'
+                    : 'Back'}
+            </button>
+          );
+        })()}
 
         <div className="flex flex-wrap items-center gap-2">
           <Trophy className="h-4 w-4 text-[#F05A1A]" />
@@ -3457,14 +3510,20 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                     <Trophy className="h-3.5 w-3.5" />
                     Open Bracket
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setLeaveConfirmOpen(true)}
-                    className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-2 font-mono text-xs font-bold text-rose-300 hover:bg-rose-500/25"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Delete Team
-                  </button>
+                  {!(
+                    (tournamentState.tournamentStatus === 'STARTED' ||
+                      tournamentState.tournamentStatus === 'PAUSED') &&
+                    progress.hasMoreFights
+                  ) && (
+                    <button
+                      type="button"
+                      onClick={() => setLeaveConfirmOpen(true)}
+                      className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-2 font-mono text-xs font-bold text-rose-300 hover:bg-rose-500/25"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {!progress.hasMoreFights ? 'Leave Tournament' : 'Delete Team'}
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

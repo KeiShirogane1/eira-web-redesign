@@ -89,12 +89,15 @@ import { BracketConnectorOverlay } from './BracketConnectorOverlay';
 import { MiniPitchPreview } from './MiniPitchPreview';
 import {
   buildDynamicBracket,
+  DEFAULT_TOP_PLACERS,
+  getPlacementVisualStyle,
   getTournamentIdFromUrl,
   getTournamentStorageKey,
   getTournamentSyncChannel,
   loadSavedTournamentState,
   register1v1InstantMatch,
   registerTournamentTeamToManagement,
+  resolveDestinationAfterLoss,
   resolveDestinationAfterWin,
   saveAndBroadcastTournamentState,
   syncTeamPlayersAndRandomEnemy,
@@ -418,6 +421,11 @@ export function TournamentHubPage() {
   const [targetScoreState, setTargetScoreState] = useState<number | null>(
     initialSaved.current.targetScore,
   );
+  const [topPlacersCount, setTopPlacersCount] = useState<number>(
+    initialSaved.current.topPlacersCount ?? DEFAULT_TOP_PLACERS,
+  );
+  const topPlacersCountRef = useRef<number>(topPlacersCount);
+  topPlacersCountRef.current = topPlacersCount;
   const [tournamentStatus, setTournamentStatus] = useState<TournamentStartStatus>(
     initialSaved.current.tournamentStatus ?? 'STANDBY',
   );
@@ -641,6 +649,7 @@ export function TournamentHubPage() {
       seedRooms: seedRoomsRef.current,
       bracket: bracketRef.current,
       targetScore: targetScoreRef.current,
+      topPlacersCount: topPlacersCountRef.current,
       roomCodesByMatchId,
       archivedTournaments: archivedTournamentsRef.current,
       visibility: visibilityRef.current,
@@ -751,6 +760,9 @@ export function TournamentHubPage() {
       seedRoomsRef.current = nextState.seedRooms;
       bracketRef.current = nextState.bracket;
       targetScoreRef.current = nextState.targetScore;
+      const nextPlacers = nextState.topPlacersCount ?? DEFAULT_TOP_PLACERS;
+      topPlacersCountRef.current = nextPlacers;
+      setTopPlacersCount(nextPlacers);
       eventMetaRef.current = nextMeta;
       tournamentLockedRef.current = nextLocked;
       visibilityRef.current = nextVis;
@@ -1096,6 +1108,7 @@ export function TournamentHubPage() {
     const report = buildTournamentReportData({
       eventMeta: eventMetaRef.current,
       bracket: bracketRef.current,
+      topPlacersCount: topPlacersCountRef.current,
     });
     setExportModalTab('standings');
     setExportReportModalData(report);
@@ -1106,6 +1119,7 @@ export function TournamentHubPage() {
       eventMeta: slot.eventMeta,
       bracket: slot.bracket,
       championName: slot.championName,
+      topPlacersCount: slot.topPlacersCount ?? topPlacersCountRef.current,
     });
     setExportModalTab('standings');
     setExportReportModalData(report);
@@ -1164,6 +1178,7 @@ export function TournamentHubPage() {
     const report = buildTournamentReportData({
       eventMeta: eventMetaRef.current,
       bracket: bracketRef.current,
+      topPlacersCount: topPlacersCountRef.current,
     });
     setExportModalTab('standings');
     setExportReportModalData(report);
@@ -1205,7 +1220,7 @@ export function TournamentHubPage() {
       rt.host.broadcastSpectatorFrame(buildSnapshot(rt, matchNode));
     }
     if (seedRoomsRef.current.length > 0) {
-      const freshBracket = buildDynamicBracket(seedRoomsRef.current);
+      const freshBracket = buildDynamicBracket(seedRoomsRef.current, topPlacersCountRef.current);
       bracketRef.current = freshBracket;
       setBracket(freshBracket);
     }
@@ -1583,7 +1598,7 @@ export function TournamentHubPage() {
       const nextBracket =
         Array.isArray(incoming.bracket)
           ? incoming.bracket
-          : buildDynamicBracket(incoming.seedRooms);
+          : buildDynamicBracket(incoming.seedRooms, incoming.topPlacersCount ?? topPlacersCountRef.current);
       skipNextBroadcastRef.current = true;
       bracketRef.current = nextBracket;
       metaVersionRef.current += 1;
@@ -2302,6 +2317,12 @@ export function TournamentHubPage() {
         currentBracket,
         finishedMatch.id,
       );
+      const {
+        passedByeIds: loserPassedByeIds,
+        destMatch: loserDestMatch,
+        destSide: loserDestSide,
+      } = resolveDestinationAfterLoss(currentBracket, finishedMatch.id);
+      const loserNameForBracket = winner === 'home' ? finishedMatch.awayTeam : finishedMatch.homeTeam;
 
       // Synchronously compute and commit nextBracket to bracketRef BEFORE calling setBracket / ensureRoomRuntime
       // so two rooms finishing in the same rAF tick never overwrite each other back to 'TBD'!
@@ -2312,10 +2333,18 @@ export function TournamentHubPage() {
         if (passedByeIds.includes(m.id)) {
           return { ...m, homeTeam: winnerName, status: 'FINISHED', winner: 'home' };
         }
+        if (loserPassedByeIds.includes(m.id)) {
+          return { ...m, homeTeam: loserNameForBracket, status: 'FINISHED', winner: 'home' };
+        }
         if (destMatch && destSide && m.id === destMatch.id) {
           return destSide === 'home'
             ? { ...m, homeTeam: winnerName }
             : { ...m, awayTeam: winnerName };
+        }
+        if (loserDestMatch && loserDestSide && m.id === loserDestMatch.id) {
+          return loserDestSide === 'home'
+            ? { ...m, homeTeam: loserNameForBracket }
+            : { ...m, awayTeam: loserNameForBracket };
         }
         return m;
       });
@@ -2358,6 +2387,14 @@ export function TournamentHubPage() {
         destRt = ensureRoomRuntime(updatedDest);
       }
 
+      let loserDestRt: RoomRuntime | null = null;
+      const updatedLoserDest = loserDestMatch
+        ? nextBracket.find((m) => m.id === loserDestMatch.id) ?? null
+        : null;
+      if (updatedLoserDest && loserDestSide && updatedLoserDest.roomId !== null) {
+        loserDestRt = ensureRoomRuntime(updatedLoserDest);
+      }
+
       const loserName = winner === 'home' ? finishedMatch.awayTeam : finishedMatch.homeTeam;
       const freshDirectory = buildRoomDirectory(nextBracket, roomsRef.current);
       const freshBracket = buildBracketDirectory(nextBracket, roomsRef.current);
@@ -2397,25 +2434,88 @@ export function TournamentHubPage() {
             : undefined) ?? sourceRt.host.roomCode;
       }
 
-      // Notify losing players cleanly with full Bracket POV metadata
-      const elimMeta: EliminatedSlotMeta = {
-        sourceMatchId: finishedMatch.id,
-        loserSide: loser,
-        winnerName,
-        loserName,
-        scoreHome,
-        scoreAway,
-        bracket: freshBracket,
-        availableRooms: freshDirectory,
-      };
+      // If the losing team still has a Placement Match (e.g. 3rd Place Match or 5th Place Playoff),
+      // auto-transfer them directly into that placement arena (do NOT eliminate or let them leave yet)!
       const loserSlots = teamSlotsForSide(sourceRt.match.mode, loser);
-      for (const ls of loserSlots) {
-        sourceRt.host.notifyEliminated(
-          ls,
-          `${winnerName} won ${finishedMatch.label} (${scoreHome} - ${scoreAway}). Thanks for playing!`,
-          nextSpectatorCode,
-          elimMeta,
-        );
+      if (updatedLoserDest && loserDestSide && loserDestRt) {
+        loserDestRt.match.phase = 'READY';
+        loserDestRt.lastLobbyPhase = 'READY';
+        for (const s of ALL_SLOTS) loserDestRt.relayedReadySlots[s] = false;
+        for (const r of loserDestRt.match.robots) r.isReady = false;
+        loserDestRt.host.resetReadyStates();
+        loserDestRt.host.updateLobbyMeta(loserDestRt.match.mode, loserDestRt.teamNames, 'READY', {
+          waitingForOpponent: loserDestRt.waitingForOpponent,
+          roomLabel: loserDestRt.label,
+          allowPlayerPause: false,
+          tournamentStarted: tournamentStatusRef.current === 'STARTED',
+          tournamentCountdown: tournamentCountdownRef.current,
+        });
+
+        const loserOppRaw =
+          loserDestSide === 'home' ? updatedLoserDest.awayTeam : updatedLoserDest.homeTeam;
+        const loserOppHere = loserOppRaw !== 'TBD';
+        const loserBanner = loserOppHere
+          ? `⚔️ MOVING TO ${updatedLoserDest.label.toUpperCase()} (${updatedLoserDest.placementBadge ?? 'PLACEMENT'}) — opponent is ready!`
+          : `⚔️ MOVING TO ${updatedLoserDest.label.toUpperCase()} (${updatedLoserDest.placementBadge ?? 'PLACEMENT'}) — wait in arena for your opponent!`;
+
+        const loserTransferMeta: TransferSlotMeta = {
+          sourceMatchId: finishedMatch.id,
+          destMatchId: updatedLoserDest.id,
+          winnerSide: winner,
+          winnerName,
+          loserName,
+          scoreHome,
+          scoreAway,
+          opponentAlreadyHere: loserOppHere,
+          opponentName: loserOppHere ? loserOppRaw : undefined,
+          passedByeIds: loserPassedByeIds,
+          bracket: freshBracket,
+          availableRooms: freshDirectory,
+        };
+
+        const loserDstSlots = teamSlotsForSide(loserDestRt.match.mode, loserDestSide);
+        loserSlots.forEach((srcSlot, i) => {
+          const dstSlot = loserDstSlots[i];
+          if (!dstSlot) return;
+          const srcRobot = sourceRt.match.robots.find((r) => r.slot === srcSlot);
+          if (srcRobot) {
+            setRobotColors(
+              loserDestRt.match,
+              dstSlot,
+              srcRobot.color,
+              srcRobot.armColor,
+              srcRobot.playerName,
+            );
+          }
+          sourceRt.host.transferSlot(
+            srcSlot,
+            loserDestRt.host.roomCode,
+            dstSlot,
+            loserDestRt.match.mode,
+            loserBanner,
+            loserTransferMeta,
+          );
+        });
+      } else {
+        // Truly no more fights for the losing team -> notify eliminated so they can spectate or leave!
+        const elimMeta: EliminatedSlotMeta = {
+          sourceMatchId: finishedMatch.id,
+          loserSide: loser,
+          winnerName,
+          loserName,
+          scoreHome,
+          scoreAway,
+          bracket: freshBracket,
+          availableRooms: freshDirectory,
+        };
+        for (const ls of loserSlots) {
+          sourceRt.host.notifyEliminated(
+            ls,
+            `${winnerName} won ${finishedMatch.label} (${scoreHome} - ${scoreAway}). Thanks for playing!`,
+            nextSpectatorCode,
+            elimMeta,
+          );
+        }
       }
 
       const winSrcSlots = teamSlotsForSide(sourceRt.match.mode, winner);
@@ -2995,7 +3095,7 @@ export function TournamentHubPage() {
       },
     ];
     clearAllTransferTimers();
-    const freshBracket = buildDynamicBracket(nextSeeds);
+    const freshBracket = buildDynamicBracket(nextSeeds, topPlacersCountRef.current);
     bracketRef.current = freshBracket;
     metaVersionRef.current += 1;
     setSeedRooms(nextSeeds);
@@ -3021,6 +3121,26 @@ export function TournamentHubPage() {
     executeAddRoom();
   };
 
+  const applyTopPlacersCount = (nextCount: number) => {
+    const clamped = Math.max(2, Math.min(8, Math.round(nextCount)));
+    topPlacersCountRef.current = clamped;
+    setTopPlacersCount(clamped);
+    const hasProgress = bracketRef.current.some(
+      (m) => m.status === 'LIVE' || m.status === 'FINISHED' || m.scoreHome > 0 || m.scoreAway > 0,
+    );
+    if (!hasProgress && seedRoomsRef.current.length > 0) {
+      const rebuilt = buildDynamicBracket(seedRoomsRef.current, clamped);
+      bracketRef.current = rebuilt;
+      metaVersionRef.current += 1;
+      setBracket(rebuilt);
+    }
+    const st = buildCurrentSavedState();
+    st.topPlacersCount = clamped;
+    lastSelfBroadcastAtRef.current = Date.now();
+    mgmtHubServerRef.current?.broadcastState(st);
+    saveAndBroadcastTournamentState(st, tournamentId);
+  };
+
   const applyGlobalWinRule = (nextTarget: number | null) => {
     setTargetScoreState(nextTarget);
     setSeedRooms((prev) => prev.map((r) => ({ ...r, targetScore: nextTarget })));
@@ -3033,7 +3153,7 @@ export function TournamentHubPage() {
   const handleConfirmDeleteRoom = (roomId: number) => {
     clearAllTransferTimers();
     const nextSeeds = seedRooms.filter((r) => r.roomId !== roomId);
-    const freshBracket = buildDynamicBracket(nextSeeds);
+    const freshBracket = buildDynamicBracket(nextSeeds, topPlacersCountRef.current);
     bracketRef.current = freshBracket;
     metaVersionRef.current += 1;
     setSeedRooms(nextSeeds);
@@ -3180,18 +3300,31 @@ export function TournamentHubPage() {
             : m.mode === bracketCategoryFilter,
         );
 
-  // Group screened bracket dynamically by roundIndex (only include non-empty rounds)
-  const maxRound = screenedBracket.reduce((acc, m) => Math.max(acc, m.roundIndex), 0);
+  // Group screened main elimination bracket dynamically by roundIndex (placement matches render in their own lower strip!)
+  const mainBracketMatches = screenedBracket.filter(
+    (m) => !m.placementTier || m.placementTier === 'grand-final',
+  );
+  const placementMatches = screenedBracket.filter(
+    (m) => Boolean(m.placementTier) && m.placementTier !== 'grand-final',
+  );
+  const maxRound = mainBracketMatches.reduce((acc, m) => Math.max(acc, m.roundIndex), 0);
   const rounds: BracketMatch[][] = [];
-  if (screenedBracket.length > 0) {
+  if (mainBracketMatches.length > 0) {
     for (let r = 0; r <= maxRound; r++) {
-      const list = screenedBracket.filter((m) => m.roundIndex === r);
+      const list = mainBracketMatches.filter((m) => m.roundIndex === r);
       if (list.length > 0) rounds.push(list);
     }
   }
 
-  const fullMaxRound = bracket.reduce((acc, m) => Math.max(acc, m.roundIndex), 0);
-  const finalMatch = bracket.find((m) => m.roundIndex === fullMaxRound && m.nextMatchId === null);
+  const fullMaxRound = bracket.reduce(
+    (acc, m) => (!m.placementTier || m.placementTier === 'grand-final' ? Math.max(acc, m.roundIndex) : acc),
+    0,
+  );
+  const finalMatch = bracket.find(
+    (m) =>
+      m.placementTier === 'grand-final' ||
+      (!m.placementTier && m.roundIndex === fullMaxRound && m.nextMatchId === null),
+  );
   const championName =
     finalMatch?.winner === 'home'
       ? finalMatch.homeTeam
@@ -3679,6 +3812,28 @@ export function TournamentHubPage() {
               </button>
             </div>
 
+            {/* Management-Only Customizable Top Placers (Top 2 / Top 3 / Top 4 / Top 5 / Top 6 / Top 8) */}
+            <label
+              title="Management only: Choose how many official placers to award (generates 3rd Place, 5th Place, 7th Place playoff rooms automatically)"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-400/35 bg-[#070d19] px-2.5 text-[10.5px] font-bold text-amber-200"
+            >
+              <Award className="h-3.5 w-3.5 text-amber-400" />
+              <span className="uppercase tracking-wider text-slate-400">Placers:</span>
+              <select
+                value={topPlacersCount}
+                onChange={(e) => applyTopPlacersCount(Number(e.target.value))}
+                aria-label="Number of official tournament placers"
+                className="cursor-pointer rounded bg-[#0b1324] px-1.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-300 outline-none focus:ring-1 focus:ring-amber-400"
+              >
+                <option value={2}>Top 2 (1st–2nd)</option>
+                <option value={3}>Top 3 (1st–3rd)</option>
+                <option value={4}>Top 4 (1st–4th)</option>
+                <option value={5}>Top 5 (1st–5th)</option>
+                <option value={6}>Top 6 (1st–6th)</option>
+                <option value={8}>Top 8 (1st–8th)</option>
+              </select>
+            </label>
+
             {/* Public Visibility Toggles (Bracket / Board / History) */}
             <div className="inline-flex h-8 items-center gap-0.5 rounded-lg border border-white/[0.1] bg-[#070d19] p-0.5 text-[10.5px]">
               <span className="hidden px-2 text-[9.5px] font-bold uppercase tracking-wider text-[#64748b] lg:inline">
@@ -3887,32 +4042,70 @@ export function TournamentHubPage() {
               }`}
             >
               <div
-                ref={bracketStageRef}
-                className="relative grid items-center justify-center gap-x-10 gap-y-3 p-4 will-change-transform"
+                className="flex flex-col items-center gap-5 p-4 will-change-transform"
                 style={{
                   transform: `translate3d(${bracketPan.x}px, ${bracketPan.y}px, 0) scale(${bracketZoom})`,
                   transformOrigin: 'center center',
                   transition: bracketDragging ? 'none' : 'transform 60ms ease-out',
-                  gridTemplateColumns: `repeat(${Math.max(rounds.length, 1)}, minmax(175px, ${rounds.length === 1 ? '270px' : '220px'}))`,
                 }}
               >
-                <BracketConnectorOverlay
-                  containerRef={bracketStageRef}
-                  matches={rounds.flat()}
-                  layoutKey={`${bracketCategoryFilter}-${rounds.length}-${bracket.length}`}
-                />
-                {rounds.map((roundMatches, rIdx) => (
-                  <div key={rIdx} className="relative z-10 flex flex-col justify-around gap-3">
-                    <span
-                      className={`text-center font-mono text-[10px] font-bold uppercase ${
-                        rIdx === rounds.length - 1 ? 'text-amber-400' : 'text-slate-500'
-                      }`}
-                    >
-                      {roundMatches[0]?.roundTitle ?? `Round ${rIdx + 1}`}
+                <div
+                  ref={bracketStageRef}
+                  className="relative grid items-center justify-center gap-x-10 gap-y-3"
+                  style={{
+                    gridTemplateColumns: `repeat(${Math.max(rounds.length, 1)}, minmax(175px, ${rounds.length === 1 ? '270px' : '220px'}))`,
+                  }}
+                >
+                  <BracketConnectorOverlay
+                    containerRef={bracketStageRef}
+                    matches={rounds.flat()}
+                    layoutKey={`${bracketCategoryFilter}-${rounds.length}-${bracket.length}-${topPlacersCount}`}
+                  />
+                  {rounds.map((roundMatches, rIdx) => (
+                    <div key={rIdx} className="relative z-10 flex flex-col justify-around gap-3">
+                      <span
+                        className={`text-center font-mono text-[10px] font-bold uppercase ${
+                          rIdx === rounds.length - 1 ? 'text-amber-400' : 'text-slate-500'
+                        }`}
+                      >
+                        {roundMatches[0]?.roundTitle ?? `Round ${rIdx + 1}`}
+                      </span>
+                      {roundMatches.map(renderBracketCard)}
+                    </div>
+                  ))}
+                </div>
+
+                {/* LOWER PLACEMENT MATCHES ROW (Same bracket card design for 3rd/4th, 5th/6th, 7th/8th!) */}
+                {placementMatches.length > 0 && (
+                  <div className="flex flex-col items-center gap-2.5 border-t border-white/[0.08] pt-4">
+                    <span className="font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300/90">
+                      Placement Matches · Top {topPlacersCount} Placers
                     </span>
-                    {roundMatches.map(renderBracketCard)}
+                    <div className="flex flex-wrap items-start justify-center gap-4">
+                      {placementMatches
+                        .filter((pm) => !pm.isBye)
+                        .map((pm) => (
+                          <div
+                            key={pm.id}
+                            className="flex w-[210px] flex-col gap-1.5"
+                          >
+                            <span
+                              className={`text-center font-display text-sm font-black uppercase tracking-wider ${
+                                pm.placementTier === '3rd-place'
+                                  ? 'text-orange-400'
+                                  : pm.placementTier === '5th-place' || pm.placementTier === '5th-sf'
+                                    ? 'text-emerald-400'
+                                    : 'text-sky-400'
+                              }`}
+                            >
+                              {pm.placementBadge || pm.label}
+                            </span>
+                            {renderBracketCard(pm)}
+                          </div>
+                        ))}
+                    </div>
                   </div>
-                ))}
+                )}
               </div>
 
               {/* Floating Zoom & Pan Controls Pill */}
@@ -5123,7 +5316,11 @@ export function TournamentHubPage() {
                   </div>
 
                   {(() => {
-                    const board = computeTournamentLeaderboard(bracket, historyLeaderboardFilter);
+                    const board = computeTournamentLeaderboard(
+                      bracket,
+                      historyLeaderboardFilter,
+                      topPlacersCount,
+                    );
                     if (board.length === 0) {
                       return (
                         <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-950/60 p-8 text-center font-mono text-xs text-slate-400">
@@ -5174,54 +5371,59 @@ export function TournamentHubPage() {
                                   Goal Difference (Goals For minus Goals Against)
                                 </span>
                               </th>
-                              <th className="px-3 py-2 text-right">Status</th>
+                              <th className="px-3 py-2 text-right">Placement / Status</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-800/70">
-                            {board.map((row) => (
-                              <tr key={row.teamName} className="hover:bg-slate-900/60">
-                                <td className="px-3 py-2 font-extrabold text-amber-300">
-                                  {row.rank}
-                                </td>
-                                <td className="px-3 py-2 font-bold text-white">{row.teamName}</td>
-                                <td className="px-3 py-2 text-center font-bold text-slate-200">
-                                  {row.wins} - {row.losses}
-                                </td>
-                                <td className="px-3 py-2 text-center text-emerald-300">
-                                  {row.goalsFor}
-                                </td>
-                                <td className="px-3 py-2 text-center text-slate-400">
-                                  {row.goalsAgainst}
-                                </td>
-                                <td
-                                  className={`px-3 py-2 text-center font-bold ${
-                                    row.goalDiff > 0
-                                      ? 'text-emerald-300'
-                                      : row.goalDiff < 0
-                                        ? 'text-rose-400'
-                                        : 'text-slate-400'
-                                  }`}
+                            {board.map((row) => {
+                              const pStyle = getPlacementVisualStyle(row.rank, topPlacersCount);
+                              const isPlacer = row.rank <= topPlacersCount;
+                              return (
+                                <tr
+                                  key={row.teamName}
+                                  className={`border-l-4 transition-colors hover:bg-slate-900/60 ${pStyle.rowBorder} ${pStyle.rowBg}`}
                                 >
-                                  {row.goalDiff > 0 ? `+${row.goalDiff}` : row.goalDiff}
-                                </td>
-                                <td className="px-3 py-2 text-right">
-                                  <span
-                                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                                      row.status === 'CHAMPION'
-                                        ? 'bg-amber-400/20 text-amber-300'
-                                        : row.status === 'FINALIST'
-                                          ? 'bg-sky-500/20 text-sky-300'
+                                  <td className={`px-3 py-2 font-extrabold ${pStyle.rankText}`}>
+                                    #{row.rank}
+                                  </td>
+                                  <td className="px-3 py-2 font-bold text-white">{row.teamName}</td>
+                                  <td className="px-3 py-2 text-center font-bold text-slate-200">
+                                    {row.wins} - {row.losses}
+                                  </td>
+                                  <td className="px-3 py-2 text-center text-emerald-300">
+                                    {row.goalsFor}
+                                  </td>
+                                  <td className="px-3 py-2 text-center text-slate-400">
+                                    {row.goalsAgainst}
+                                  </td>
+                                  <td
+                                    className={`px-3 py-2 text-center font-bold ${
+                                      row.goalDiff > 0
+                                        ? 'text-emerald-300'
+                                        : row.goalDiff < 0
+                                          ? 'text-rose-400'
+                                          : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {row.goalDiff > 0 ? `+${row.goalDiff}` : row.goalDiff}
+                                  </td>
+                                  <td className="px-3 py-2 text-right">
+                                    <span
+                                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                                        isPlacer
+                                          ? pStyle.badgeClass
                                           : row.status === 'ACTIVE'
                                             ? 'bg-emerald-500/20 text-emerald-300'
                                             : 'bg-slate-800 text-slate-400'
-                                    }`}
-                                  >
-                                    {row.status === 'CHAMPION' && <Crown className="h-3 w-3" />}
-                                    {row.status}
-                                  </span>
-                                </td>
-                              </tr>
-                            ))}
+                                      }`}
+                                    >
+                                      {row.rank === 1 && <Crown className="h-3 w-3" />}
+                                      {row.placementLabel && isPlacer ? row.placementLabel : row.status}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>

@@ -40,6 +40,13 @@ export interface BracketMatch {
   /** Next bracket match ID & side where the winner advances */
   nextMatchId: string | null;
   nextSide: 'home' | 'away' | null;
+  /** Next placement match ID & side where the LOSER advances (e.g. SF loser -> 3rd Place Match, QF loser -> 5th Place Playoff) */
+  loserNextMatchId?: string | null;
+  loserNextSide?: 'home' | 'away' | null;
+  /** Placement tier tag for lower placement bracket row */
+  placementTier?: 'grand-final' | '3rd-place' | '5th-sf' | '5th-place' | '7th-place' | null;
+  /** Short placement header label (e.g. '1ST / 2ND', '3RD / 4TH', '5TH / 6TH', '7TH / 8TH') */
+  placementBadge?: string;
 }
 
 export interface RoomRuntimeSummary {
@@ -84,7 +91,126 @@ export function defaultRaceTargetForMode(mode: GameMode): number {
   return 7;
 }
 
-export function buildDynamicBracket(seedRooms: SeedRoomConfig[]): BracketMatch[] {
+export const DEFAULT_TOP_PLACERS = 3;
+
+export function formatOrdinalPlacement(n: number): string {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}TH`;
+  const mod10 = n % 10;
+  if (mod10 === 1) return `${n}ST`;
+  if (mod10 === 2) return `${n}ND`;
+  if (mod10 === 3) return `${n}RD`;
+  return `${n}TH`;
+}
+
+export interface PlacementVisualStyle {
+  rowBorder: string;
+  rowBg: string;
+  badgeClass: string;
+  rankText: string;
+  hexBorder: string;
+  hexText: string;
+  hexBg: string;
+  label: string;
+}
+
+/**
+ * Taste-skill compliant podium & placer color coding (zero violet/lavender):
+ * 1st = Gold, 2nd = Silver, 3rd = Bronze, 4th = Sky Blue, 5th = Emerald, 6th+ within topPlacers = Teal, rest = default slate.
+ */
+export function getPlacementVisualStyle(
+  rank: number,
+  topPlacersCount: number = DEFAULT_TOP_PLACERS,
+): PlacementVisualStyle {
+  const isPlacer = rank >= 1 && rank <= Math.max(2, topPlacersCount);
+  if (rank === 1 && isPlacer) {
+    return {
+      rowBorder: 'border-amber-400/75',
+      rowBg: 'bg-amber-400/10',
+      badgeClass: 'border border-amber-400/60 bg-amber-400/20 text-amber-300',
+      rankText: 'text-amber-300',
+      hexBorder: '#F59E0B',
+      hexText: '#B45309',
+      hexBg: '#FFFBEB',
+      label: '1ST PLACE',
+    };
+  }
+  if (rank === 2 && isPlacer) {
+    return {
+      rowBorder: 'border-slate-300/75',
+      rowBg: 'bg-slate-300/10',
+      badgeClass: 'border border-slate-300/55 bg-slate-300/20 text-slate-100',
+      rankText: 'text-slate-200',
+      hexBorder: '#CBD5E1',
+      hexText: '#475569',
+      hexBg: '#F8FAFC',
+      label: '2ND PLACE',
+    };
+  }
+  if (rank === 3 && isPlacer) {
+    return {
+      rowBorder: 'border-orange-500/75',
+      rowBg: 'bg-orange-500/10',
+      badgeClass: 'border border-orange-500/55 bg-orange-500/20 text-orange-300',
+      rankText: 'text-orange-300',
+      hexBorder: '#EA580C',
+      hexText: '#C2410C',
+      hexBg: '#FFF7ED',
+      label: '3RD PLACE',
+    };
+  }
+  if (rank === 4 && isPlacer) {
+    return {
+      rowBorder: 'border-sky-400/75',
+      rowBg: 'bg-sky-400/10',
+      badgeClass: 'border border-sky-400/55 bg-sky-400/20 text-sky-300',
+      rankText: 'text-sky-300',
+      hexBorder: '#38BDF8',
+      hexText: '#0369A1',
+      hexBg: '#F0F9FF',
+      label: '4TH PLACE',
+    };
+  }
+  if (rank === 5 && isPlacer) {
+    return {
+      rowBorder: 'border-emerald-400/75',
+      rowBg: 'bg-emerald-400/10',
+      badgeClass: 'border border-emerald-400/55 bg-emerald-400/20 text-emerald-300',
+      rankText: 'text-emerald-300',
+      hexBorder: '#10B981',
+      hexText: '#047857',
+      hexBg: '#ECFDF5',
+      label: '5TH PLACE',
+    };
+  }
+  if (isPlacer) {
+    return {
+      rowBorder: 'border-teal-400/65',
+      rowBg: 'bg-teal-400/10',
+      badgeClass: 'border border-teal-400/50 bg-teal-400/15 text-teal-300',
+      rankText: 'text-teal-300',
+      hexBorder: '#14B8A6',
+      hexText: '#0F766E',
+      hexBg: '#F0FDFA',
+      label: `${formatOrdinalPlacement(rank)} PLACE`,
+    };
+  }
+  return {
+    rowBorder: 'border-slate-800',
+    rowBg: 'bg-transparent',
+    badgeClass: 'border border-slate-700 bg-slate-800/80 text-slate-400',
+    rankText: 'text-slate-400',
+    hexBorder: '#CBD5E1',
+    hexText: '#475569',
+    hexBg: '#FFFFFF',
+    label: `#${rank}`,
+  };
+}
+
+export function buildDynamicBracket(
+  seedRooms: SeedRoomConfig[],
+  topPlacersCount: number = DEFAULT_TOP_PLACERS,
+): BracketMatch[] {
   if (seedRooms.length === 0) return [];
 
   // Compute total rounds needed
@@ -96,6 +222,7 @@ export function buildDynamicBracket(seedRooms: SeedRoomConfig[]): BracketMatch[]
   }
 
   const allMatches: BracketMatch[] = [];
+  const roundsByIndex: BracketMatch[][] = [];
   let nextStageRoomId = 101;
 
   // Round 0: the Manager's Round-1 rooms
@@ -120,11 +247,16 @@ export function buildDynamicBracket(seedRooms: SeedRoomConfig[]): BracketMatch[]
     winner: null,
     nextMatchId: null,
     nextSide: null,
+    loserNextMatchId: null,
+    loserNextSide: null,
+    placementTier: totalRounds === 1 ? 'grand-final' : null,
+    placementBadge: totalRounds === 1 ? '1ST / 2ND' : undefined,
   }));
 
   allMatches.push(...prevRound);
+  roundsByIndex.push(prevRound);
 
-  // Subsequent rounds (SF, Final, etc.)
+  // Subsequent rounds (QF, SF, Final, etc.)
   for (let r = 1; r < totalRounds; r++) {
     const title = getRoundTitle(r, totalRounds);
     const nextRound: BracketMatch[] = [];
@@ -144,9 +276,10 @@ export function buildDynamicBracket(seedRooms: SeedRoomConfig[]): BracketMatch[]
             : r === totalRounds - 3
               ? 'QF'
               : `R${r + 1}`;
+      const isGrandFinal = r === totalRounds - 1 && !isBye;
       const stageLabel = isBye
         ? `${shortRound} ${p + 1} · BYE`
-        : r === totalRounds - 1
+        : isGrandFinal
           ? 'Grand Final'
           : `${shortRound} ${p + 1}`;
 
@@ -175,6 +308,10 @@ export function buildDynamicBracket(seedRooms: SeedRoomConfig[]): BracketMatch[]
         winner: null,
         nextMatchId: null,
         nextSide: null,
+        loserNextMatchId: null,
+        loserNextSide: null,
+        placementTier: isGrandFinal ? 'grand-final' : null,
+        placementBadge: isGrandFinal ? '1ST / 2ND' : undefined,
       };
 
       leftSrc.nextMatchId = matchId;
@@ -188,7 +325,177 @@ export function buildDynamicBracket(seedRooms: SeedRoomConfig[]): BracketMatch[]
     }
 
     allMatches.push(...nextRound);
+    roundsByIndex.push(nextRound);
     prevRound = nextRound;
+  }
+
+  // ============================================================================
+  // PLACEMENT MATCHES (Customizable Top-N Placers: 3rd/4th, 5th/6th, 7th/8th)
+  // ============================================================================
+  const placers = Math.max(2, Math.min(8, Math.round(topPlacersCount || DEFAULT_TOP_PLACERS)));
+  const grandFinal = roundsByIndex[totalRounds - 1]?.[0];
+  const baseMode: GameMode = grandFinal?.mode ?? seedRooms[0].mode;
+  const baseTarget: number | null =
+    grandFinal?.targetScore !== undefined ? grandFinal.targetScore : seedRooms[0].targetScore ?? 7;
+
+  // 1. 3RD / 4TH PLACE MATCH (fed by the 2 Semifinal Losers when placers >= 3 & >= 2 non-BYE SFs)
+  if (placers >= 3 && totalRounds >= 2) {
+    const sfRound = (roundsByIndex[totalRounds - 2] ?? []).filter((m) => !m.isBye);
+    if (sfRound.length >= 2) {
+      const thirdId = 'placement-3rd';
+      const thirdMatch: BracketMatch = {
+        id: thirdId,
+        roundIndex: totalRounds - 1,
+        roundTitle: 'Placement Matches',
+        roomId: nextStageRoomId++,
+        label: '3rd Place Match',
+        mode: baseMode,
+        targetScore: baseTarget,
+        homeTeam: 'TBD',
+        awayTeam: 'TBD',
+        scoreHome: 0,
+        scoreAway: 0,
+        isBye: false,
+        status: 'WAITING',
+        winner: null,
+        nextMatchId: null,
+        nextSide: null,
+        loserNextMatchId: null,
+        loserNextSide: null,
+        placementTier: '3rd-place',
+        placementBadge: '3RD / 4TH',
+      };
+      sfRound[0].loserNextMatchId = thirdId;
+      sfRound[0].loserNextSide = 'home';
+      sfRound[1].loserNextMatchId = thirdId;
+      sfRound[1].loserNextSide = 'away';
+      allMatches.push(thirdMatch);
+    }
+  }
+
+  // 2. 5TH / 6TH PLACE MINI-BRACKET (fed by Quarterfinal Losers when placers >= 5 & >= 3 QFs)
+  if (placers >= 5 && totalRounds >= 3) {
+    const qfRound = (roundsByIndex[totalRounds - 3] ?? []).filter((m) => !m.isBye);
+    if (qfRound.length >= 3) {
+      const sf5aId = 'placement-5th-sf1';
+      const sf5bId = 'placement-5th-sf2';
+      const fifthId = 'placement-5th';
+
+      const sf5a: BracketMatch = {
+        id: sf5aId,
+        roundIndex: totalRounds - 2,
+        roundTitle: '5th Place Playoff',
+        roomId: nextStageRoomId++,
+        label: '5th SF 1',
+        mode: baseMode,
+        targetScore: baseTarget,
+        homeTeam: 'TBD',
+        awayTeam: 'TBD',
+        scoreHome: 0,
+        scoreAway: 0,
+        isBye: false,
+        status: 'WAITING',
+        winner: null,
+        nextMatchId: fifthId,
+        nextSide: 'home',
+        loserNextMatchId: null,
+        loserNextSide: null,
+        placementTier: '5th-sf',
+        placementBadge: '5TH PLAYOFF',
+      };
+      qfRound[0].loserNextMatchId = sf5aId;
+      qfRound[0].loserNextSide = 'home';
+      qfRound[1].loserNextMatchId = sf5aId;
+      qfRound[1].loserNextSide = 'away';
+      allMatches.push(sf5a);
+
+      const has4thQf = Boolean(qfRound[3]);
+      const sf5b: BracketMatch = {
+        id: sf5bId,
+        roundIndex: totalRounds - 2,
+        roundTitle: '5th Place Playoff',
+        roomId: has4thQf ? nextStageRoomId++ : null,
+        label: has4thQf ? '5th SF 2' : '5th SF 2 · BYE',
+        mode: baseMode,
+        targetScore: baseTarget,
+        homeTeam: 'TBD',
+        awayTeam: has4thQf ? 'TBD' : 'BYE',
+        scoreHome: 0,
+        scoreAway: 0,
+        isBye: !has4thQf,
+        status: 'WAITING',
+        winner: null,
+        nextMatchId: fifthId,
+        nextSide: 'away',
+        loserNextMatchId: null,
+        loserNextSide: null,
+        placementTier: '5th-sf',
+        placementBadge: '5TH PLAYOFF',
+      };
+      qfRound[2].loserNextMatchId = sf5bId;
+      qfRound[2].loserNextSide = 'home';
+      if (qfRound[3]) {
+        qfRound[3].loserNextMatchId = sf5bId;
+        qfRound[3].loserNextSide = 'away';
+      }
+      allMatches.push(sf5b);
+
+      const fifthMatch: BracketMatch = {
+        id: fifthId,
+        roundIndex: totalRounds - 1,
+        roundTitle: 'Placement Matches',
+        roomId: nextStageRoomId++,
+        label: '5th Place Match',
+        mode: baseMode,
+        targetScore: baseTarget,
+        homeTeam: 'TBD',
+        awayTeam: 'TBD',
+        scoreHome: 0,
+        scoreAway: 0,
+        isBye: false,
+        status: 'WAITING',
+        winner: null,
+        nextMatchId: null,
+        nextSide: null,
+        loserNextMatchId: null,
+        loserNextSide: null,
+        placementTier: '5th-place',
+        placementBadge: '5TH / 6TH',
+      };
+      allMatches.push(fifthMatch);
+
+      // 3. 7TH / 8TH PLACE MATCH (fed by losers of 5th SF 1 & 5th SF 2 when placers >= 7 & 4 QFs)
+      if (placers >= 7 && has4thQf) {
+        const seventhId = 'placement-7th';
+        const seventhMatch: BracketMatch = {
+          id: seventhId,
+          roundIndex: totalRounds - 1,
+          roundTitle: 'Placement Matches',
+          roomId: nextStageRoomId++,
+          label: '7th Place Match',
+          mode: baseMode,
+          targetScore: baseTarget,
+          homeTeam: 'TBD',
+          awayTeam: 'TBD',
+          scoreHome: 0,
+          scoreAway: 0,
+          isBye: false,
+          status: 'WAITING',
+          winner: null,
+          nextMatchId: null,
+          nextSide: null,
+          loserNextMatchId: null,
+          loserNextSide: null,
+          placementTier: '7th-place',
+          placementBadge: '7TH / 8TH',
+        };
+        sf5a.loserNextMatchId = seventhId;
+        sf5a.loserNextSide = 'home';
+        sf5b.loserNextMatchId = seventhId;
+        sf5b.loserNextSide = 'away';
+        allMatches.push(seventhMatch);
+      }
+    }
   }
 
   return allMatches;
@@ -220,6 +527,43 @@ export function resolveDestinationAfterWin(
     return { passedByeIds, destMatch: next, destSide: cur.nextSide };
   }
 
+  return { passedByeIds, destMatch: null, destSide: null };
+}
+
+/**
+ * Trace past any BYE nodes on the LOSER placement path (e.g. SF loser -> 3rd Place Match, QF loser -> 5th Place Playoff).
+ */
+export function resolveDestinationAfterLoss(
+  bracket: BracketMatch[],
+  finishedMatchId: string,
+): {
+  passedByeIds: string[];
+  destMatch: BracketMatch | null;
+  destSide: 'home' | 'away' | null;
+} {
+  const byId = new Map(bracket.map((m) => [m.id, m]));
+  const passedByeIds: string[] = [];
+  const start = byId.get(finishedMatchId);
+  if (!start || !start.loserNextMatchId || !start.loserNextSide) {
+    return { passedByeIds, destMatch: null, destSide: null };
+  }
+  const first = byId.get(start.loserNextMatchId);
+  if (!first) return { passedByeIds, destMatch: null, destSide: null };
+  if (!first.isBye) {
+    return { passedByeIds, destMatch: first, destSide: start.loserNextSide };
+  }
+  passedByeIds.push(first.id);
+  let cur: BracketMatch | undefined = first;
+  while (cur && cur.nextMatchId && cur.nextSide) {
+    const next = byId.get(cur.nextMatchId);
+    if (!next) break;
+    if (next.isBye) {
+      passedByeIds.push(next.id);
+      cur = next;
+      continue;
+    }
+    return { passedByeIds, destMatch: next, destSide: cur.nextSide };
+  }
   return { passedByeIds, destMatch: null, destSide: null };
 }
 
@@ -295,6 +639,10 @@ export interface TournamentLeaderboardEntry {
   goalsAgainst: number;
   goalDiff: number;
   status: 'CHAMPION' | 'FINALIST' | 'ACTIVE' | 'ELIMINATED';
+  /** Exact placement decided by a placement match (1=1st, 2=2nd, 3=3rd, 4=4th, 5=5th, etc.) */
+  finalPlacement?: number | null;
+  /** Readable placement label (e.g. '1ST PLACE', '3RD PLACE', '5TH PLACE') */
+  placementLabel?: string;
 }
 
 export interface TournamentEventSchedule {
@@ -339,6 +687,7 @@ export interface ArchivedTournamentRecord {
   format: GameMode;
   championName: string;
   runnerUpName: string;
+  topPlacersCount?: number;
   matches: BracketMatch[];
   leaderboard: TournamentLeaderboardEntry[];
   visibleToPublic: boolean;
@@ -366,6 +715,7 @@ export interface SavedTournamentSlot {
   seedRooms: SeedRoomConfig[];
   bracket: BracketMatch[];
   targetScore: number | null;
+  topPlacersCount?: number;
   tournamentStatus: TournamentStartStatus;
   tournamentLocked: boolean;
   visibility: TournamentVisibilitySettings;
@@ -389,6 +739,8 @@ export interface SavedTournamentState {
   seedRooms: SeedRoomConfig[];
   bracket: BracketMatch[];
   targetScore: number | null;
+  /** Management-only setting: how many official placers to award (e.g. 3 = Top 3, 5 = Top 5) */
+  topPlacersCount?: number;
   /** Live Management WebRTC room codes keyed by BracketMatch.id so Team Screens auto-link to the exact room! */
   roomCodesByMatchId?: Record<string, string>;
   /** Archived snapshots of completed tournaments (persisted across resets) */
