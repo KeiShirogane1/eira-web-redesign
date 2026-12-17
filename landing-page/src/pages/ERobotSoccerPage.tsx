@@ -7,6 +7,7 @@ import {
   Clock,
   Copy,
   Eye,
+  EyeOff,
   Gamepad2,
   Lock,
   QrCode,
@@ -76,6 +77,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   const [isMobileDevice, setIsMobileDevice] = useState<boolean>(() => detectIsMobileDevice());
   const [managerTab, setManagerTab] = useState<ManagerTab>('tournament');
   const [mgmtQrOpen, setMgmtQrOpen] = useState(false);
+  const [mgmtQrBlurred, setMgmtQrBlurred] = useState(false);
   const [mgmtQrDataUrl, setMgmtQrDataUrl] = useState('');
   const [copiedMgmt, setCopiedMgmt] = useState(false);
   const [practiceLeaveConfirmOpen, setPracticeLeaveConfirmOpen] = useState(false);
@@ -988,11 +990,45 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               dashboard.
             </p>
             {mgmtQrDataUrl ? (
-              <img
-                src={mgmtQrDataUrl}
-                alt="E-Robot Soccer Management QR"
-                className="h-52 w-52 rounded-2xl bg-white p-2.5 shadow-xl"
-              />
+              <button
+                type="button"
+                onClick={() => setMgmtQrBlurred((b) => !b)}
+                title={
+                  mgmtQrBlurred
+                    ? 'Click to reveal Management QR'
+                    : 'Click to blur & hide Management QR'
+                }
+                aria-label={
+                  mgmtQrBlurred ? 'Reveal Management QR' : 'Blur and hide Management QR'
+                }
+                className="group relative h-52 w-52 cursor-pointer overflow-hidden rounded-2xl bg-white p-2.5 shadow-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A]"
+              >
+                <img
+                  src={mgmtQrDataUrl}
+                  alt="E-Robot Soccer Management QR"
+                  className={`h-full w-full object-contain transition-all duration-200 ${
+                    mgmtQrBlurred ? 'scale-95 opacity-55 blur-md' : ''
+                  }`}
+                />
+                <span
+                  className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 transition-opacity duration-150 ${
+                    mgmtQrBlurred
+                      ? 'bg-slate-950/65 opacity-100 backdrop-blur-[2px]'
+                      : 'bg-slate-950/55 opacity-0 group-hover:opacity-100'
+                  }`}
+                >
+                  <span className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-slate-900/90 text-white shadow-lg">
+                    {mgmtQrBlurred ? (
+                      <EyeOff className="h-5 w-5 text-amber-300" />
+                    ) : (
+                      <Eye className="h-5 w-5 text-[#F05A1A]" />
+                    )}
+                  </span>
+                  <span className="rounded-md bg-slate-950/90 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-white">
+                    {mgmtQrBlurred ? 'Click to Reveal' : 'Click to Blur'}
+                  </span>
+                </span>
+              </button>
             ) : (
               <div className="h-52 w-52 animate-pulse rounded-2xl bg-slate-800" />
             )}

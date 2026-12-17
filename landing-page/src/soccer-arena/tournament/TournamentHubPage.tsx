@@ -1484,6 +1484,10 @@ export function TournamentHubPage() {
 
   const [roomSummaries, setRoomSummaries] = useState<RoomRuntimeSummary[]>([]);
   const [qrModalRoomId, setQrModalRoomId] = useState<number | null>(null);
+  const [qrBlurred, setQrBlurred] = useState<{ player: boolean; spectator: boolean }>({
+    player: false,
+    spectator: false,
+  });
   const [qrImages, setQrImages] = useState<{ player: string; spectator: string }>({
     player: '',
     spectator: '',
@@ -4413,11 +4417,49 @@ export function TournamentHubPage() {
                   1. Player Controller QR
                 </span>
                 {qrImages.player ? (
-                  <img
-                    src={qrImages.player}
-                    alt="Player Join QR"
-                    className="h-44 w-44 rounded-xl bg-white p-2"
-                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setQrBlurred((prev) => ({ ...prev, player: !prev.player }))
+                    }
+                    title={
+                      qrBlurred.player
+                        ? 'Click to reveal Player Controller QR'
+                        : 'Click to blur & hide Player Controller QR'
+                    }
+                    aria-label={
+                      qrBlurred.player
+                        ? 'Reveal Player Controller QR'
+                        : 'Blur and hide Player Controller QR'
+                    }
+                    className="group relative h-44 w-44 cursor-pointer overflow-hidden rounded-xl bg-white p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                  >
+                    <img
+                      src={qrImages.player}
+                      alt="Player Join QR"
+                      className={`h-full w-full object-contain transition-all duration-200 ${
+                        qrBlurred.player ? 'scale-95 opacity-55 blur-md' : ''
+                      }`}
+                    />
+                    <span
+                      className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 transition-opacity duration-150 ${
+                        qrBlurred.player
+                          ? 'bg-slate-950/65 opacity-100 backdrop-blur-[2px]'
+                          : 'bg-slate-950/55 opacity-0 group-hover:opacity-100'
+                      }`}
+                    >
+                      <span className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/25 bg-slate-900/90 text-white shadow-lg">
+                        {qrBlurred.player ? (
+                          <EyeOff className="h-5 w-5 text-amber-300" />
+                        ) : (
+                          <Eye className="h-5 w-5 text-emerald-300" />
+                        )}
+                      </span>
+                      <span className="rounded-md bg-slate-950/90 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-white">
+                        {qrBlurred.player ? 'Click to Reveal' : 'Click to Blur'}
+                      </span>
+                    </span>
+                  </button>
                 ) : (
                   <div className="h-44 w-44 animate-pulse rounded-xl bg-slate-800" />
                 )}
@@ -4444,11 +4486,49 @@ export function TournamentHubPage() {
                   2. Watch-Only Spectator QR
                 </span>
                 {qrImages.spectator ? (
-                  <img
-                    src={qrImages.spectator}
-                    alt="Spectator Watch QR"
-                    className="h-44 w-44 rounded-xl bg-white p-2"
-                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setQrBlurred((prev) => ({ ...prev, spectator: !prev.spectator }))
+                    }
+                    title={
+                      qrBlurred.spectator
+                        ? 'Click to reveal Watch-Only Spectator QR'
+                        : 'Click to blur & hide Watch-Only Spectator QR'
+                    }
+                    aria-label={
+                      qrBlurred.spectator
+                        ? 'Reveal Watch-Only Spectator QR'
+                        : 'Blur and hide Watch-Only Spectator QR'
+                    }
+                    className="group relative h-44 w-44 cursor-pointer overflow-hidden rounded-xl bg-white p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  >
+                    <img
+                      src={qrImages.spectator}
+                      alt="Spectator Watch QR"
+                      className={`h-full w-full object-contain transition-all duration-200 ${
+                        qrBlurred.spectator ? 'scale-95 opacity-55 blur-md' : ''
+                      }`}
+                    />
+                    <span
+                      className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 transition-opacity duration-150 ${
+                        qrBlurred.spectator
+                          ? 'bg-slate-950/65 opacity-100 backdrop-blur-[2px]'
+                          : 'bg-slate-950/55 opacity-0 group-hover:opacity-100'
+                      }`}
+                    >
+                      <span className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/25 bg-slate-900/90 text-white shadow-lg">
+                        {qrBlurred.spectator ? (
+                          <EyeOff className="h-5 w-5 text-amber-300" />
+                        ) : (
+                          <Eye className="h-5 w-5 text-sky-300" />
+                        )}
+                      </span>
+                      <span className="rounded-md bg-slate-950/90 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-white">
+                        {qrBlurred.spectator ? 'Click to Reveal' : 'Click to Blur'}
+                      </span>
+                    </span>
+                  </button>
                 ) : (
                   <div className="h-44 w-44 animate-pulse rounded-xl bg-slate-800" />
                 )}
