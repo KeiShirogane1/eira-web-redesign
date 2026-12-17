@@ -227,6 +227,65 @@ function resolveTeamBracketProgress(
   };
 }
 
+const PORTAL_CLIENT_ID_KEY = 'eira_portal_client_id_v1';
+const PORTAL_ACTIVE_TEAM_KEY = 'eira_portal_active_team_v1';
+
+interface SavedPortalTeamSession {
+  teamName: string;
+  mode: GameMode;
+  rule: TournamentRule;
+  slotId: string;
+  disconnectAllEpoch: number;
+  clientId: string;
+}
+
+function getOrCreatePortalClientId(): string {
+  try {
+    const existing = window.localStorage.getItem(PORTAL_CLIENT_ID_KEY);
+    if (existing && existing.trim()) return existing.trim();
+    const fresh = `pc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    window.localStorage.setItem(PORTAL_CLIENT_ID_KEY, fresh);
+    return fresh;
+  } catch {
+    return `pc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+}
+
+function savePortalTeamSession(session: SavedPortalTeamSession): void {
+  try {
+    window.localStorage.setItem(PORTAL_ACTIVE_TEAM_KEY, JSON.stringify(session));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadPortalTeamSession(): SavedPortalTeamSession | null {
+  try {
+    const raw = window.localStorage.getItem(PORTAL_ACTIVE_TEAM_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedPortalTeamSession>;
+    if (!parsed || typeof parsed.teamName !== 'string' || !parsed.teamName.trim()) return null;
+    return {
+      teamName: parsed.teamName.trim().toUpperCase(),
+      mode: parsed.mode === '2v2-cpu' || parsed.mode === '3v3-cpu' || parsed.mode === '2p-1v1' ? parsed.mode : '2v2-cpu',
+      rule: parsed.rule === 'deathmatch' ? 'deathmatch' : 'race7',
+      slotId: typeof parsed.slotId === 'string' ? parsed.slotId : '',
+      disconnectAllEpoch: typeof parsed.disconnectAllEpoch === 'number' ? parsed.disconnectAllEpoch : 0,
+      clientId: typeof parsed.clientId === 'string' ? parsed.clientId : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function clearPortalTeamSession(): void {
+  try {
+    window.localStorage.removeItem(PORTAL_ACTIVE_TEAM_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamPortalProps) {
   const [step, setStep] = useState<PortalStep>('format');
   const [selectedMode, setSelectedMode] = useState<GameMode>('3v3-cpu');
@@ -257,9 +316,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const handedOffRoomKeyRef = useRef<string>('');
   const lastDriveRelayAtRef = useRef<number>(0);
   const activeTeamNameRef = useRef<string>('');
-  const portalClientIdRef = useRef<string>(
-    `pc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-  );
+  const portalClientIdRef = useRef<string>(getOrCreatePortalClientId());
   const mgmtLinkedRef = useRef<boolean>(false);
   const mgmtStateSyncedRef = useRef<boolean>(false);
   const joinedDisconnectEpochRef = useRef<number>(tournamentState.disconnectAllEpoch ?? 0);
@@ -405,6 +462,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       joinedSlotIdRef.current = incoming.activeSlotId ?? '';
 
       // Force-disconnect all local phone controllers & clear portal session — no auto-rejoin!
+      clearPortalTeamSession();
       destroyHost();
       try {
         mgmtSpecClientRef.current?.disconnect();
@@ -1650,6 +1708,15 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       clientId: portalClientIdRef.current,
     });
     setActiveTeamName(cleaned);
+    activeTeamNameRef.current = cleaned;
+    savePortalTeamSession({
+      teamName: cleaned,
+      mode: selectedMode,
+      rule: selectedRule,
+      slotId: tournamentState.activeSlotId ?? '',
+      disconnectAllEpoch: tournamentState.disconnectAllEpoch ?? 0,
+      clientId: portalClientIdRef.current,
+    });
     prevMatchIdRef.current = null;
     setStep('screen');
   };
@@ -1662,10 +1729,125 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   ) => {
     setSelectedMode(mode);
     setActiveTeamName(teamName);
+    activeTeamNameRef.current = teamName;
+    joinedDisconnectEpochRef.current = tournamentState.disconnectAllEpoch ?? 0;
+    joinedSlotIdRef.current = tournamentState.activeSlotId ?? '';
+    savePortalTeamSession({
+      teamName,
+      mode,
+      rule: selectedRule,
+      slotId: tournamentState.activeSlotId ?? '',
+      disconnectAllEpoch: tournamentState.disconnectAllEpoch ?? 0,
+      clientId: portalClientIdRef.current,
+    });
     prevMatchIdRef.current = null;
     startLocalTeamHost(teamName, mode, opponentName, side);
     setStep('screen');
   };
+
+  // Automatically return this PC to its live Team Screen if the team has NOT been deleted!
+  const autoResumedOnceRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (autoResumedOnceRef.current) return;
+    if (step === 'screen' || step === 'duel1v1' || activeTeamName || kickedNotice) return;
+    if (tournamentState.bracket.length === 0) return;
+
+    const saved = loadPortalTeamSession();
+    const myCid = portalClientIdRef.current;
+    const curEpoch = tournamentState.disconnectAllEpoch ?? 0;
+    const curSlotId = tournamentState.activeSlotId ?? '';
+
+    // If saved session belongs to a deleted/reset tournament or different slot, clear it!
+    if (saved) {
+      const epochStale = curEpoch > 0 && curEpoch > saved.disconnectAllEpoch;
+      const slotStale = Boolean(saved.slotId) && Boolean(curSlotId) && saved.slotId !== curSlotId;
+      if (epochStale || slotStale) {
+        clearPortalTeamSession();
+        return;
+      }
+    }
+
+    // Find this PC's live (non-deleted) match in the current bracket by clientId or saved team name
+    const findMatchByTeam = () => {
+      // 1. Exact clientId match across any active bracket match
+      for (let i = tournamentState.bracket.length - 1; i >= 0; i--) {
+        const m = tournamentState.bracket[i];
+        if (m.isBye) continue;
+        if (m.homeClientId && m.homeClientId === myCid && !isPlaceholderTeamName(m.homeTeam)) {
+          return { match: m, side: 'home' as const, teamName: m.homeTeam };
+        }
+        if (m.awayClientId && m.awayClientId === myCid && !isPlaceholderTeamName(m.awayTeam)) {
+          return { match: m, side: 'away' as const, teamName: m.awayTeam };
+        }
+      }
+      // 2. Fallback to saved teamName + mode in localStorage (if not deleted from bracket)
+      if (saved) {
+        const target = saved.teamName.trim().toUpperCase();
+        for (let i = tournamentState.bracket.length - 1; i >= 0; i--) {
+          const m = tournamentState.bracket[i];
+          if (m.isBye || m.mode !== saved.mode) continue;
+          if (m.homeTeam.trim().toUpperCase() === target) {
+            return { match: m, side: 'home' as const, teamName: m.homeTeam };
+          }
+          if (m.awayTeam.trim().toUpperCase() === target) {
+            return { match: m, side: 'away' as const, teamName: m.awayTeam };
+          }
+        }
+      }
+      return null;
+    };
+
+    const found = findMatchByTeam();
+    if (!found) {
+      if (saved && mgmtStateSyncedRef.current) {
+        clearPortalTeamSession();
+      }
+      return;
+    }
+
+    const { match, side, teamName } = found;
+    // Skip auto-resume if this team was already eliminated in a finished match
+    if (match.status === 'FINISHED' && match.winner && match.winner !== side) {
+      clearPortalTeamSession();
+      return;
+    }
+
+    autoResumedOnceRef.current = true;
+    const resumedRule: TournamentRule = match.targetScore === null ? 'deathmatch' : 'race7';
+    const opponentName = side === 'home' ? match.awayTeam : match.homeTeam;
+
+    setSelectedMode(match.mode);
+    setSelectedRule(resumedRule);
+    setActiveTeamName(teamName);
+    activeTeamNameRef.current = teamName;
+    joinedDisconnectEpochRef.current = curEpoch;
+    joinedSlotIdRef.current = curSlotId;
+    prevMatchIdRef.current = match.id;
+    savePortalTeamSession({
+      teamName,
+      mode: match.mode,
+      rule: resumedRule,
+      slotId: curSlotId,
+      disconnectAllEpoch: curEpoch,
+      clientId: myCid,
+    });
+
+    if (match.mode === '2p-1v1') {
+      setDuelP1Team(teamName);
+      start1v1InstantQrHost(match.targetScore);
+      setStep('duel1v1');
+    } else {
+      startLocalTeamHost(teamName, match.mode, opponentName, side);
+      setStep('screen');
+    }
+  }, [
+    step,
+    activeTeamName,
+    kickedNotice,
+    tournamentState,
+    startLocalTeamHost,
+    start1v1InstantQrHost,
+  ]);
 
   const handleCopyJoinUrl = () => {
     if (!activeRoomCode) return;
@@ -1694,9 +1876,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         clientId: portalClientIdRef.current,
       });
     }
+    clearPortalTeamSession();
     handedOffRoomKeyRef.current = '';
     destroyHost();
     setLeaveConfirmOpen(false);
+    activeTeamNameRef.current = '';
     setActiveTeamName('');
     setDuelP1Name('');
     setDuelP1Team('');
@@ -2842,32 +3026,71 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               </p>
             </div>
           ) : progress.waitingForOpponent ? (
-            /* WAITING FOR NEXT OPPONENT BANNER RIGHT ON THE TEAM'S SCREEN (Fits laptop cleanly, zero scroll!) */
-            <div className="flex shrink-0 flex-col items-center gap-1.5 rounded-2xl border-2 border-amber-400/60 bg-gradient-to-br from-amber-500/15 via-slate-900/95 to-sky-500/10 px-5 py-3 text-center shadow-2xl">
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-500/20 px-3 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                <Clock className="h-3 w-3 animate-pulse" />
-                {progress.currentMatch
-                  ? `${progress.currentMatch.roundTitle} · ${progress.currentMatch.label}`
-                  : 'Waiting Area'}
-              </div>
-              <h1 className="animate-pulse font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
-                WAITING FOR NEXT OPPONENT
-              </h1>
-              <p className="max-w-2xl font-mono text-[11px] leading-snug text-slate-300">
-                <strong className="text-white">{activeTeamName}</strong> is locked in on this screen.{' '}
-                {progress.waitingOnMatch ? (
-                  <>
-                    Waiting for <strong className="text-amber-300">{progress.waitingOnMatch.label}</strong>{' '}
-                    ({progress.waitingOnMatch.homeTeam} vs {progress.waitingOnMatch.awayTeam}) to
-                    finish — the winner will automatically join your room here!
-                  </>
-                ) : (
-                  <>
-                    Keep your mobile phone controllers paired below — this screen updates automatically as soon as your opponent joins!
-                  </>
-                )}
-              </p>
-            </div>
+            /* CONNECTING CONTROLLERS (until team phones link) -> WAITING FOR NEXT OPPONENT (once linked) */
+            (() => {
+              const needsControllers = connectedCount < mySlots.length;
+              return (
+                <div
+                  className={`flex shrink-0 flex-col items-center gap-1.5 rounded-2xl border-2 px-5 py-3 text-center shadow-2xl ${
+                    needsControllers
+                      ? 'border-sky-400/60 bg-gradient-to-br from-sky-500/15 via-slate-900/95 to-[#F05A1A]/10'
+                      : 'border-amber-400/60 bg-gradient-to-br from-amber-500/15 via-slate-900/95 to-sky-500/10'
+                  }`}
+                >
+                  <div
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${
+                      needsControllers
+                        ? 'border-sky-400/50 bg-sky-500/20 text-sky-300'
+                        : 'border-amber-400/50 bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {needsControllers ? (
+                      <Smartphone className="h-3 w-3 animate-pulse" />
+                    ) : (
+                      <Clock className="h-3 w-3 animate-pulse" />
+                    )}
+                    {needsControllers
+                      ? `${formatLabel(progress.currentMatch?.mode ?? selectedMode)} · ${connectedCount} / ${mySlots.length} CONTROLLERS LINKED`
+                      : progress.currentMatch
+                        ? `${progress.currentMatch.roundTitle} · ${progress.currentMatch.label}`
+                        : 'Waiting Area'}
+                  </div>
+                  <h1 className="animate-pulse font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+                    {needsControllers ? 'CONNECTING CONTROLLERS' : 'WAITING FOR NEXT OPPONENT'}
+                  </h1>
+                  <p className="max-w-2xl font-mono text-[11px] leading-snug text-slate-300">
+                    {needsControllers ? (
+                      <>
+                        <strong className="text-white">{activeTeamName}</strong> is ready to pair.
+                        Scan the QR code below on your team&apos;s phones ({connectedCount} of{' '}
+                        {mySlots.length} linked) to connect controls!
+                      </>
+                    ) : (
+                      <>
+                        <strong className="text-white">{activeTeamName}</strong> is locked in on
+                        this screen.{' '}
+                        {progress.waitingOnMatch ? (
+                          <>
+                            Waiting for{' '}
+                            <strong className="text-amber-300">
+                              {progress.waitingOnMatch.label}
+                            </strong>{' '}
+                            ({progress.waitingOnMatch.homeTeam} vs{' '}
+                            {progress.waitingOnMatch.awayTeam}) to finish — the winner will
+                            automatically join your room here!
+                          </>
+                        ) : (
+                          <>
+                            All mobile phone controllers are paired — this screen updates
+                            automatically as soon as your opponent joins!
+                          </>
+                        )}
+                      </>
+                    )}
+                  </p>
+                </div>
+              );
+            })()
           ) : (
             /* ACTIVE ROOM MATCHUP HEADER (Blind/Random Enemy: opponent name stays hidden as ??? until match starts!) */
             (() => {
