@@ -9,9 +9,11 @@ import {
 } from 'react';
 import {
   ArrowLeft,
+  Calendar,
   Camera,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Crown,
   Eye,
   FlipHorizontal2,
@@ -70,6 +72,9 @@ import {
 import {
   computeTournamentLeaderboard,
   DEFAULT_TOURNAMENT_VISIBILITY,
+  formatEventDate,
+  formatScheduleWindow,
+  getDefaultTournamentEventMeta,
   type TournamentVisibilitySettings,
 } from './tournamentEngine';
 
@@ -382,6 +387,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   const [hubCategory, setHubCategory] = useState<HubCategory>('tournament');
   const [formatFilter, setFormatFilter] = useState<FormatFilter>('all');
   const [tournamentSubView, setTournamentSubView] = useState<'live' | 'history'>('live');
+  const [historyDateFilter, setHistoryDateFilter] = useState<string>('all');
   const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(null);
   const [liveRooms, setLiveRooms] = useState<LiveRoomDirectoryEntry[]>(() =>
     readLiveRoomsFromStorage(),
@@ -1259,16 +1265,36 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   const showLeaderboardPublic = visibility.showLeaderboard !== false;
   const showHistoryPublic = visibility.showHistory !== false;
 
+  const activeEventMeta = tournamentState.eventMeta ?? getDefaultTournamentEventMeta();
+  const isTournamentLocked = Boolean(tournamentState.tournamentLocked);
+
   const publicArchives = useMemo(
     () =>
       (tournamentState.archivedTournaments ?? []).filter((a) => a.visibleToPublic !== false),
     [tournamentState.archivedTournaments],
   );
 
+  const archiveDates = useMemo(() => {
+    const dates = new Set<string>();
+    for (const a of publicArchives) {
+      const d = a.eventDate || new Date(a.completedAt).toISOString().slice(0, 10);
+      if (d) dates.add(d);
+    }
+    return Array.from(dates).sort((a, b) => b.localeCompare(a));
+  }, [publicArchives]);
+
+  const filteredArchives = useMemo(() => {
+    if (historyDateFilter === 'all') return publicArchives;
+    return publicArchives.filter((a) => {
+      const d = a.eventDate || new Date(a.completedAt).toISOString().slice(0, 10);
+      return d === historyDateFilter;
+    });
+  }, [historyDateFilter, publicArchives]);
+
   const selectedArchive = useMemo(() => {
-    if (publicArchives.length === 0) return null;
-    return publicArchives.find((a) => a.id === selectedArchiveId) ?? publicArchives[0];
-  }, [publicArchives, selectedArchiveId]);
+    if (filteredArchives.length === 0) return null;
+    return filteredArchives.find((a) => a.id === selectedArchiveId) ?? filteredArchives[0];
+  }, [filteredArchives, selectedArchiveId]);
 
   const activeHubMatches = useMemo(() => {
     if (tournamentSubView === 'history' && showHistoryPublic && selectedArchive) {
@@ -1491,36 +1517,107 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
             <div className="grid flex-1 grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_350px]">
               {/* Left / Main Area: Interactive Tournament Bracket */}
               <section className="flex min-h-[420px] flex-col rounded-xl border border-white/[0.1] bg-[#0b1324] p-4 sm:p-5">
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-3">
-                  <div className="flex items-center gap-2">
-                    <Trophy className="h-4 w-4 text-[#F59E0B]" />
-                    <h2 className="font-display text-[17px] font-semibold text-[#f1f5fb]">
-                      {tournamentSubView === 'history'
-                        ? selectedArchive?.label || 'Previous Tournaments'
-                        : 'Interactive Tournament Bracket'}
-                    </h2>
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
+                  <div className="flex flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Trophy className="h-4 w-4 text-[#F59E0B]" />
+                      <h2 className="font-display text-[17px] font-semibold text-[#f1f5fb]">
+                        {tournamentSubView === 'history'
+                          ? selectedArchive?.eventName || selectedArchive?.label || 'Previous Tournaments'
+                          : activeEventMeta.eventName || 'Tournament 1'}
+                      </h2>
+                      {tournamentSubView === 'live' && isTournamentLocked && (
+                        <span className="inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-rose-300">
+                          <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                          LOCKED
+                        </span>
+                      )}
+                    </div>
+
+                    {tournamentSubView === 'live' ? (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[#9eb0c9]">
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="h-3.5 w-3.5 text-[#F59E0B]" aria-hidden="true" />
+                          <span>{formatEventDate(activeEventMeta.eventDate)}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3.5 w-3.5 text-[#0EA5E9]" aria-hidden="true" />
+                          <span>
+                            {formatScheduleWindow(activeEventMeta.startTime, activeEventMeta.endTime)}
+                          </span>
+                        </span>
+                      </div>
+                    ) : selectedArchive ? (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[#9eb0c9]">
+                        {selectedArchive.eventDate && (
+                          <span className="inline-flex items-center gap-1">
+                            <Calendar className="h-3.5 w-3.5 text-[#F59E0B]" aria-hidden="true" />
+                            <span>{formatEventDate(selectedArchive.eventDate)}</span>
+                          </span>
+                        )}
+                        {(selectedArchive.startTime || selectedArchive.endTime) && (
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="h-3.5 w-3.5 text-[#0EA5E9]" aria-hidden="true" />
+                            <span>
+                              {formatScheduleWindow(selectedArchive.startTime, selectedArchive.endTime)}
+                            </span>
+                          </span>
+                        )}
+                        <span className="font-mono text-[11px] font-bold text-[#fde68a]">
+                          Champion: {selectedArchive.championName}
+                        </span>
+                      </div>
+                    ) : null}
                   </div>
 
-                  {tournamentSubView === 'history' && publicArchives.length > 1 ? (
-                    <select
-                      value={selectedArchive?.id ?? ''}
-                      onChange={(e) => setSelectedArchiveId(e.target.value)}
-                      aria-label="Select previous tournament"
-                      className="h-9 rounded-lg border border-white/[0.14] bg-[#0c1629] px-2.5 text-[12.5px] font-medium text-[#e2e8f0] focus:border-[#F59E0B] focus:outline-none"
-                    >
-                      {publicArchives.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.label} · Winner: {a.championName}
-                        </option>
-                      ))}
-                    </select>
+                  {tournamentSubView === 'history' && publicArchives.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={historyDateFilter}
+                        onChange={(e) => {
+                          setHistoryDateFilter(e.target.value);
+                          setSelectedArchiveId(null);
+                        }}
+                        aria-label="Filter previous tournaments by date"
+                        className="h-9 rounded-lg border border-white/[0.14] bg-[#0c1629] px-2.5 text-[12.5px] font-medium text-[#e2e8f0] focus:border-[#F59E0B] focus:outline-none"
+                      >
+                        <option value="all">All Dates ({publicArchives.length})</option>
+                        {archiveDates.map((d) => (
+                          <option key={d} value={d}>
+                            {formatEventDate(d)}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        value={selectedArchive?.id ?? ''}
+                        onChange={(e) => setSelectedArchiveId(e.target.value)}
+                        aria-label="Select previous tournament"
+                        className="h-9 max-w-[300px] rounded-lg border border-white/[0.14] bg-[#0c1629] px-2.5 text-[12.5px] font-medium text-[#e2e8f0] focus:border-[#F59E0B] focus:outline-none"
+                      >
+                        {filteredArchives.map((a) => {
+                          const name = a.eventName || a.label;
+                          const dateStr = a.eventDate ? formatEventDate(a.eventDate) : '';
+                          const timeStr =
+                            a.startTime || a.endTime
+                              ? formatScheduleWindow(a.startTime, a.endTime)
+                              : '';
+                          const parts = [name, dateStr, timeStr, `Winner: ${a.championName}`].filter(
+                            Boolean,
+                          );
+                          return (
+                            <option key={a.id} value={a.id}>
+                              {parts.join(' · ')}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
                   ) : (
                     <span className="text-[12.5px] text-[#8da2bf]">
                       {tournamentSubView === 'live'
                         ? 'Click any active match to watch in 3D'
-                        : selectedArchive
-                          ? `Champion: ${selectedArchive.championName}`
-                          : 'Archived results'}
+                        : 'Archived results'}
                     </span>
                   )}
                 </div>

@@ -291,9 +291,44 @@ export interface TournamentLeaderboardEntry {
   status: 'CHAMPION' | 'FINALIST' | 'ACTIVE' | 'ELIMINATED';
 }
 
+export interface TournamentEventSchedule {
+  eventName: string;
+  eventDate: string; // YYYY-MM-DD
+  startTime: string; // HH:mm (24h)
+  endTime: string; // HH:mm (24h)
+}
+
+export function getTodayIsoDate(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function getDefaultTournamentEventMeta(): TournamentEventSchedule {
+  return {
+    eventName: 'Tournament 1',
+    eventDate: getTodayIsoDate(),
+    startTime: '09:00',
+    endTime: '11:00',
+  };
+}
+
+export const DEFAULT_TOURNAMENT_EVENT_META: TournamentEventSchedule = {
+  eventName: 'Tournament 1',
+  eventDate: getTodayIsoDate(),
+  startTime: '09:00',
+  endTime: '11:00',
+};
+
 export interface ArchivedTournamentRecord {
   id: string;
   label: string;
+  eventName?: string;
+  eventDate?: string;
+  startTime?: string;
+  endTime?: string;
   completedAt: number;
   format: GameMode;
   championName: string;
@@ -329,6 +364,10 @@ export interface SavedTournamentState {
   archivedTournaments?: ArchivedTournamentRecord[];
   /** Management-controlled public visibility settings */
   visibility?: TournamentVisibilitySettings;
+  /** Event name, date, and start-end time window */
+  eventMeta?: TournamentEventSchedule;
+  /** When true, Management has locked joining (blocks new team / 1v1 registration) */
+  tournamentLocked?: boolean;
   updatedAt?: number;
   lastRegisteredTeam?: string;
 }
@@ -380,6 +419,15 @@ export function loadSavedTournamentState(
                 showHistory: parsed.visibility.showHistory ?? true,
               }
             : { ...DEFAULT_TOURNAMENT_VISIBILITY },
+          eventMeta: parsed.eventMeta
+            ? {
+                eventName: parsed.eventMeta.eventName || 'Tournament 1',
+                eventDate: parsed.eventMeta.eventDate || getTodayIsoDate(),
+                startTime: parsed.eventMeta.startTime || '09:00',
+                endTime: parsed.eventMeta.endTime || '11:00',
+              }
+            : getDefaultTournamentEventMeta(),
+          tournamentLocked: Boolean(parsed.tournamentLocked),
           updatedAt: parsed.updatedAt,
           lastRegisteredTeam: parsed.lastRegisteredTeam,
         };
@@ -397,6 +445,8 @@ export function loadSavedTournamentState(
     targetScore: defaultTargetScore,
     archivedTournaments: [],
     visibility: { ...DEFAULT_TOURNAMENT_VISIBILITY },
+    eventMeta: getDefaultTournamentEventMeta(),
+    tournamentLocked: false,
   };
 }
 
@@ -414,6 +464,8 @@ export function saveAndBroadcastTournamentState(
     tournamentCountdown: state.tournamentCountdown ?? null,
     archivedTournaments: state.archivedTournaments ?? [],
     visibility: state.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
+    eventMeta: state.eventMeta ?? getDefaultTournamentEventMeta(),
+    tournamentLocked: Boolean(state.tournamentLocked),
     updatedAt: Date.now(),
   };
   try {
@@ -531,6 +583,8 @@ export function registerTournamentTeamToManagement(opts: {
     roomCodesByMatchId: current.roomCodesByMatchId,
     archivedTournaments: current.archivedTournaments,
     visibility: current.visibility,
+    eventMeta: current.eventMeta,
+    tournamentLocked: current.tournamentLocked,
     lastRegisteredTeam: cleanName,
   };
   saveAndBroadcastTournamentState(nextState);
@@ -605,6 +659,8 @@ export function unregisterTournamentTeamFromManagement(
     roomCodesByMatchId: current.roomCodesByMatchId,
     archivedTournaments: current.archivedTournaments,
     visibility: current.visibility,
+    eventMeta: current.eventMeta,
+    tournamentLocked: current.tournamentLocked,
   };
   saveAndBroadcastTournamentState(nextState);
   return nextState;
@@ -690,6 +746,8 @@ export function register1v1InstantMatch(opts: {
         roomCodesByMatchId: current.roomCodesByMatchId,
         archivedTournaments: current.archivedTournaments,
         visibility: current.visibility,
+        eventMeta: current.eventMeta,
+        tournamentLocked: current.tournamentLocked,
         lastRegisteredTeam: safeAway,
       };
       saveAndBroadcastTournamentState(nextState);
@@ -720,6 +778,8 @@ export function register1v1InstantMatch(opts: {
         roomCodesByMatchId: current.roomCodesByMatchId,
         archivedTournaments: current.archivedTournaments,
         visibility: current.visibility,
+        eventMeta: current.eventMeta,
+        tournamentLocked: current.tournamentLocked,
         lastRegisteredTeam: cleanHome,
       };
       saveAndBroadcastTournamentState(nextState);
@@ -776,6 +836,8 @@ export function register1v1InstantMatch(opts: {
         roomCodesByMatchId: current.roomCodesByMatchId,
         archivedTournaments: current.archivedTournaments,
         visibility: current.visibility,
+        eventMeta: current.eventMeta,
+        tournamentLocked: current.tournamentLocked,
         lastRegisteredTeam: assignedAwayName,
       };
       saveAndBroadcastTournamentState(nextState);
@@ -827,6 +889,8 @@ export function register1v1InstantMatch(opts: {
     roomCodesByMatchId: current.roomCodesByMatchId,
     archivedTournaments: current.archivedTournaments,
     visibility: current.visibility,
+    eventMeta: current.eventMeta,
+    tournamentLocked: current.tournamentLocked,
     lastRegisteredTeam: cleanHome,
   };
   saveAndBroadcastTournamentState(nextState);
@@ -904,6 +968,8 @@ export function syncTeamPlayersAndRandomEnemy(opts: {
     roomCodesByMatchId: current.roomCodesByMatchId,
     archivedTournaments: current.archivedTournaments,
     visibility: current.visibility,
+    eventMeta: current.eventMeta,
+    tournamentLocked: current.tournamentLocked,
     lastRegisteredTeam: target,
   };
   saveAndBroadcastTournamentState(nextState);

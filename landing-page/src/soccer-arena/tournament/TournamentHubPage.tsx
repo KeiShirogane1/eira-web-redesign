@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   Award,
+  Calendar,
   Camera,
   Check,
+  Clock,
   Copy,
   Crown,
   Eye,
   EyeOff,
   History,
+  Lock,
   Maximize2,
   Minimize2,
   Pause,
@@ -18,6 +21,7 @@ import {
   Swords,
   Trash2,
   Trophy,
+  Unlock,
   Users,
   Volume2,
   VolumeX,
@@ -96,7 +100,11 @@ import {
   archiveCurrentTournament,
   computeTournamentLeaderboard,
   DEFAULT_TOURNAMENT_VISIBILITY,
+  formatEventDate,
+  formatScheduleWindow,
+  getDefaultTournamentEventMeta,
   type ArchivedTournamentRecord,
+  type TournamentEventSchedule,
   type TournamentVisibilitySettings,
 } from './tournamentEngine';
 
@@ -396,15 +404,28 @@ export function TournamentHubPage() {
   const [visibility, setVisibility] = useState<TournamentVisibilitySettings>(
     initialSaved.current.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
   );
+  const [eventMeta, setEventMeta] = useState<TournamentEventSchedule>(
+    initialSaved.current.eventMeta ?? getDefaultTournamentEventMeta(),
+  );
+  const [tournamentLocked, setTournamentLocked] = useState<boolean>(
+    Boolean(initialSaved.current.tournamentLocked),
+  );
+  const [eventModalOpen, setEventModalOpen] = useState(false);
+  const [draftEventMeta, setDraftEventMeta] = useState<TournamentEventSchedule>(eventMeta);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [historyModalTab, setHistoryModalTab] = useState<'leaderboard' | 'history'>('leaderboard');
   const [historyLeaderboardFilter, setHistoryLeaderboardFilter] = useState<GameMode | 'all'>('all');
+  const [historyDateFilter, setHistoryDateFilter] = useState<string>('all');
   const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(null);
 
   const archivedTournamentsRef = useRef<ArchivedTournamentRecord[]>(archivedTournaments);
   archivedTournamentsRef.current = archivedTournaments;
   const visibilityRef = useRef<TournamentVisibilitySettings>(visibility);
   visibilityRef.current = visibility;
+  const eventMetaRef = useRef<TournamentEventSchedule>(eventMeta);
+  eventMetaRef.current = eventMeta;
+  const tournamentLockedRef = useRef<boolean>(tournamentLocked);
+  tournamentLockedRef.current = tournamentLocked;
   const tournamentStatusRef = useRef<TournamentStartStatus>(tournamentStatus);
   tournamentStatusRef.current = tournamentStatus;
   const tournamentCountdownRef = useRef<3 | 2 | 1 | 0 | null>(tournamentCountdown);
@@ -443,9 +464,40 @@ export function TournamentHubPage() {
       roomCodesByMatchId,
       archivedTournaments: archivedTournamentsRef.current,
       visibility: visibilityRef.current,
+      eventMeta: eventMetaRef.current,
+      tournamentLocked: tournamentLockedRef.current,
       updatedAt: Date.now(),
     };
   }, [tournamentId]);
+
+  const toggleTournamentLock = useCallback(() => {
+    const next = !tournamentLockedRef.current;
+    tournamentLockedRef.current = next;
+    setTournamentLocked(next);
+    const st = buildCurrentSavedState();
+    st.tournamentLocked = next;
+    mgmtHubServerRef.current?.broadcastState(st);
+    saveAndBroadcastTournamentState(st, tournamentId);
+  }, [buildCurrentSavedState, tournamentId]);
+
+  const handleSaveEventMeta = useCallback(
+    (nextMeta: TournamentEventSchedule) => {
+      const cleaned: TournamentEventSchedule = {
+        eventName: nextMeta.eventName.trim().slice(0, 40) || 'Tournament 1',
+        eventDate: nextMeta.eventDate || getDefaultTournamentEventMeta().eventDate,
+        startTime: nextMeta.startTime || '09:00',
+        endTime: nextMeta.endTime || '11:00',
+      };
+      eventMetaRef.current = cleaned;
+      setEventMeta(cleaned);
+      const st = buildCurrentSavedState();
+      st.eventMeta = cleaned;
+      mgmtHubServerRef.current?.broadcastState(st);
+      saveAndBroadcastTournamentState(st, tournamentId);
+      setEventModalOpen(false);
+    },
+    [buildCurrentSavedState, tournamentId],
+  );
 
   const toggleGlobalVisibility = useCallback(
     (key: keyof TournamentVisibilitySettings) => {
@@ -616,6 +668,8 @@ export function TournamentHubPage() {
     state.targetScore = targetScoreState;
     state.archivedTournaments = archivedTournaments;
     state.visibility = visibility;
+    state.eventMeta = eventMeta;
+    state.tournamentLocked = tournamentLocked;
     mgmtHubServerRef.current?.broadcastState(state);
     if (skipNextBroadcastRef.current) {
       skipNextBroadcastRef.current = false;
@@ -628,6 +682,8 @@ export function TournamentHubPage() {
     targetScoreState,
     archivedTournaments,
     visibility,
+    eventMeta,
+    tournamentLocked,
     tournamentId,
     buildCurrentSavedState,
   ]);
@@ -871,6 +927,10 @@ export function TournamentHubPage() {
         const currentAuthState = buildCurrentSavedState();
         let nextState: SavedTournamentState | null = null;
         if (cmd.kind === 'register_team') {
+          if (tournamentLockedRef.current) {
+            server.broadcastState(currentAuthState);
+            return;
+          }
           nextState = registerTournamentTeamToManagement({
             teamName: cmd.teamName,
             mode: cmd.mode,
@@ -879,6 +939,10 @@ export function TournamentHubPage() {
             currentState: currentAuthState,
           }).state;
         } else if (cmd.kind === 'register_1v1') {
+          if (tournamentLockedRef.current) {
+            server.broadcastState(currentAuthState);
+            return;
+          }
           nextState = register1v1InstantMatch({
             homeName: cmd.homeName,
             awayName: cmd.awayName,
@@ -956,6 +1020,14 @@ export function TournamentHubPage() {
       if (incoming.visibility) {
         visibilityRef.current = incoming.visibility;
         setVisibility(incoming.visibility);
+      }
+      if (incoming.eventMeta) {
+        eventMetaRef.current = incoming.eventMeta;
+        setEventMeta(incoming.eventMeta);
+      }
+      if (incoming.tournamentLocked !== undefined) {
+        tournamentLockedRef.current = Boolean(incoming.tournamentLocked);
+        setTournamentLocked(Boolean(incoming.tournamentLocked));
       }
     };
 
@@ -2678,11 +2750,53 @@ export function TournamentHubPage() {
     >
       {/* Tournament Settings Strip (4 Teams / 8 Teams toggle REMOVED — grows dynamically from added rooms!) */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-900/80 px-3.5 py-1.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <Trophy className="h-4 w-4 text-amber-400" />
-          <span className="font-display text-xs font-extrabold uppercase tracking-wider text-white sm:text-sm">
-            Online Tournament · {seedRooms.length} Rooms
-          </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Trophy className="h-4 w-4 shrink-0 text-amber-400" />
+          <button
+            type="button"
+            onClick={() => {
+              setDraftEventMeta(eventMeta);
+              setEventModalOpen(true);
+            }}
+            title="Edit Tournament Name, Date & Schedule"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-left transition-colors hover:border-amber-400/70 hover:bg-amber-500/20"
+          >
+            <span className="max-w-[140px] truncate font-display text-xs font-extrabold uppercase tracking-wider text-white">
+              {eventMeta.eventName}
+            </span>
+            <span className="hidden items-center gap-1 font-mono text-[10px] font-bold text-amber-300 md:inline-flex">
+              <Calendar className="h-3 w-3" />
+              {formatEventDate(eventMeta.eventDate)} ·{' '}
+              {formatScheduleWindow(eventMeta.startTime, eventMeta.endTime)}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleTournamentLock}
+            title={
+              tournamentLocked
+                ? 'Tournament Locked (Joining Closed) — Click to Unlock'
+                : 'Tournament Open — Click to Lock Joining'
+            }
+            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] font-extrabold uppercase transition-colors ${
+              tournamentLocked
+                ? 'border-rose-500/70 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-amber-400/50 hover:text-white'
+            }`}
+          >
+            {tournamentLocked ? (
+              <>
+                <Lock className="h-3 w-3 text-rose-400" />
+                Locked
+              </>
+            ) : (
+              <>
+                <Unlock className="h-3 w-3 text-emerald-400" />
+                Lock
+              </>
+            )}
+          </button>
 
           {/* Single Unified Management Hub Status + Take Over / Copy Tournament Link */}
           {hubReplaced ? (
@@ -4120,10 +4234,79 @@ export function TournamentHubPage() {
                   No completed tournaments archived yet. Finished Grand Finals are saved here
                   automatically (and preserved across bracket resets).
                 </div>
-              ) : (
+              ) : (() => {
+                const uniqueDates = Array.from(
+                  new Set(
+                    archivedTournaments.map(
+                      (r) =>
+                        r.eventDate ||
+                        new Date(r.completedAt).toISOString().slice(0, 10),
+                    ),
+                  ),
+                ).sort((a, b) => b.localeCompare(a));
+
+                const filteredHistory =
+                  historyDateFilter === 'all'
+                    ? archivedTournaments
+                    : archivedTournaments.filter(
+                        (r) =>
+                          (r.eventDate ||
+                            new Date(r.completedAt).toISOString().slice(0, 10)) ===
+                          historyDateFilter,
+                      );
+
+                return (
                 <div className="flex flex-col gap-3">
-                  {archivedTournaments.map((rec) => {
+                  {/* Date Filter + Quick Tournament Selector (handles multiple tournaments per day!) */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-950/80 px-3 py-2 font-mono text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 text-slate-400">
+                        <Calendar className="h-3.5 w-3.5 text-amber-400" />
+                        <span>Date:</span>
+                        <select
+                          value={historyDateFilter}
+                          onChange={(e) => {
+                            setHistoryDateFilter(e.target.value);
+                            setSelectedArchiveId(null);
+                          }}
+                          className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-bold text-white outline-none focus:border-amber-400"
+                        >
+                          <option value="all">All Dates ({archivedTournaments.length})</option>
+                          {uniqueDates.map((d) => (
+                            <option key={`mgmt-date-${d}`} value={d}>
+                              {formatEventDate(d)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="inline-flex items-center gap-1.5 text-slate-400">
+                        <Clock className="h-3.5 w-3.5 text-sky-400" />
+                        <span>Jump to:</span>
+                        <select
+                          value={selectedArchiveId ?? ''}
+                          onChange={(e) => setSelectedArchiveId(e.target.value || null)}
+                          className="max-w-[260px] rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-bold text-white outline-none focus:border-sky-400"
+                        >
+                          <option value="">All ({filteredHistory.length})</option>
+                          {filteredHistory.map((r) => (
+                            <option key={`mgmt-sel-${r.id}`} value={r.id}>
+                              {(r.eventName || r.label)} ·{' '}
+                              {formatScheduleWindow(r.startTime, r.endTime)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                    <span className="text-[10px] text-slate-500">
+                      Showing {filteredHistory.length} of {archivedTournaments.length}
+                    </span>
+                  </div>
+
+                  {filteredHistory.map((rec) => {
                     const isOpen = selectedArchiveId === rec.id;
+                    const recDate =
+                      rec.eventDate || new Date(rec.completedAt).toISOString().slice(0, 10);
                     return (
                       <div
                         key={rec.id}
@@ -4136,14 +4319,19 @@ export function TournamentHubPage() {
                               {rec.championName}
                             </span>
                             <span className="font-display text-sm font-extrabold text-white">
-                              {rec.label}
+                              {rec.eventName || rec.label}
                             </span>
                             <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#F05A1A]">
                               {modeShortLabel(rec.format)}
                             </span>
+                            <span className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-300">
+                              <Calendar className="h-3 w-3" />
+                              {formatEventDate(recDate)}
+                              {(rec.startTime || rec.endTime) &&
+                                ` · ${formatScheduleWindow(rec.startTime, rec.endTime)}`}
+                            </span>
                             <span className="font-mono text-[10px] text-slate-400">
-                              Runner-up: <strong className="text-slate-200">{rec.runnerUpName}</strong> ·{' '}
-                              {new Date(rec.completedAt).toLocaleString()}
+                              Runner-up: <strong className="text-slate-200">{rec.runnerUpName}</strong>
                             </span>
                           </div>
 
@@ -4242,7 +4430,122 @@ export function TournamentHubPage() {
                     );
                   })}
                 </div>
-              )}
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* EVENT SCHEDULE & TOURNAMENT INFO MODAL */}
+      {eventModalOpen && (
+        <div
+          onClick={() => setEventModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex w-full max-w-md flex-col gap-4 rounded-3xl border border-amber-400/45 bg-slate-900 p-5 text-slate-100 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Calendar className="h-5 w-5 text-amber-400" />
+                <h2 className="font-display text-base font-extrabold text-white">
+                  Tournament Schedule &amp; Info
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEventModalOpen(false)}
+                aria-label="Close Schedule Modal"
+                className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-3 font-mono text-xs">
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Tournament Name
+                </span>
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={draftEventMeta.eventName}
+                  onChange={(e) =>
+                    setDraftEventMeta((prev) => ({ ...prev, eventName: e.target.value }))
+                  }
+                  placeholder="Tournament 1"
+                  className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold text-white outline-none focus:border-amber-400"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Event Date
+                </span>
+                <input
+                  type="date"
+                  value={draftEventMeta.eventDate}
+                  onChange={(e) =>
+                    setDraftEventMeta((prev) => ({ ...prev, eventDate: e.target.value }))
+                  }
+                  className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold text-white outline-none focus:border-amber-400"
+                />
+              </label>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Start Time
+                  </span>
+                  <input
+                    type="time"
+                    value={draftEventMeta.startTime}
+                    onChange={(e) =>
+                      setDraftEventMeta((prev) => ({ ...prev, startTime: e.target.value }))
+                    }
+                    className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold text-white outline-none focus:border-amber-400"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    End Time
+                  </span>
+                  <input
+                    type="time"
+                    value={draftEventMeta.endTime}
+                    onChange={(e) =>
+                      setDraftEventMeta((prev) => ({ ...prev, endTime: e.target.value }))
+                    }
+                    className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold text-white outline-none focus:border-amber-400"
+                  />
+                </label>
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 text-[11px] text-amber-300">
+                Preview: <strong>{draftEventMeta.eventName || 'Tournament 1'}</strong> ·{' '}
+                {formatEventDate(draftEventMeta.eventDate)} ·{' '}
+                {formatScheduleWindow(draftEventMeta.startTime, draftEventMeta.endTime)}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEventModalOpen(false)}
+                className="cursor-pointer rounded-xl border border-slate-700 bg-slate-950 px-4 py-2 font-mono text-xs font-bold text-slate-300 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveEventMeta(draftEventMeta)}
+                className="cursor-pointer rounded-xl bg-amber-400 px-4 py-2 font-display text-xs font-extrabold text-slate-950 hover:bg-amber-300"
+              >
+                Save Schedule
+              </button>
             </div>
           </div>
         </div>

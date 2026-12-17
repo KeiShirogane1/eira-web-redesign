@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Calendar,
   Camera,
   Check,
   CheckCircle2,
@@ -12,6 +13,7 @@ import {
   FlipHorizontal2,
   Gamepad2,
   History,
+  Lock,
   Maximize2,
   Minimize2,
   Monitor,
@@ -66,6 +68,9 @@ import {
 import {
   computeTournamentLeaderboard,
   DEFAULT_TOURNAMENT_VISIBILITY,
+  formatEventDate,
+  formatScheduleWindow,
+  getDefaultTournamentEventMeta,
 } from './tournamentEngine';
 import { TournamentOutcomeBracketModal } from './TournamentOutcomeBracketModal';
 
@@ -282,6 +287,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const [bracketViewTab, setBracketViewTab] = useState<'bracket' | 'leaderboard' | 'history'>(
     'bracket',
   );
+  const [portalHistoryDateFilter, setPortalHistoryDateFilter] = useState<string>('all');
   const [selectedArchivedId, setSelectedArchivedId] = useState<string | null>(null);
   const [inlineSpectateTarget, setInlineSpectateTarget] = useState<{
     roomCode: string;
@@ -1509,6 +1515,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     setSelectedRule(rule);
     setFormError('');
     if (selectedMode === '2p-1v1') {
+      if (tournamentState.tournamentLocked) {
+        setFormError('Tournament is locked by Management — joining is closed.');
+        return;
+      }
       // 1v1: NO Create/Join Team — immediately show the 1v1 QR code!
       prevMatchIdRef.current = null;
       start1v1InstantQrHost(ruleToTargetScore(rule));
@@ -1520,6 +1530,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
   const handleCreateTeam = (e: React.FormEvent) => {
     e.preventDefault();
+    if (tournamentState.tournamentLocked) {
+      setFormError('Tournament is locked by Management — joining is closed.');
+      return;
+    }
     const cleaned = teamNameInput.trim().toUpperCase().slice(0, 14);
     if (!cleaned) {
       setFormError('Please enter a Team Name first.');
@@ -1750,11 +1764,28 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                 : 'Back'}
         </button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Trophy className="h-4 w-4 text-[#F05A1A]" />
           <span className="font-display text-sm font-extrabold tracking-tight text-white">
-            EROVOUTIKA · TOURNAMENT
+            {tournamentState.eventMeta?.eventName || 'Tournament 1'}
           </span>
+          <span className="hidden items-center gap-1 rounded-full border border-amber-400/35 bg-amber-500/10 px-2.5 py-0.5 font-mono text-[10px] font-bold text-amber-200 md:inline-flex">
+            <Calendar className="h-3 w-3 text-amber-400" />
+            {formatEventDate(
+              tournamentState.eventMeta?.eventDate ?? getDefaultTournamentEventMeta().eventDate,
+            )}{' '}
+            ·{' '}
+            {formatScheduleWindow(
+              tournamentState.eventMeta?.startTime ?? '09:00',
+              tournamentState.eventMeta?.endTime ?? '11:00',
+            )}
+          </span>
+          {tournamentState.tournamentLocked && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/60 bg-rose-500/20 px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase text-rose-200">
+              <Lock className="h-3 w-3 text-rose-400" />
+              Locked
+            </span>
+          )}
           {step !== 'format' && (
             <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-sky-300">
               {formatLabel(selectedMode)}
@@ -1791,6 +1822,34 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           Open Bracket
         </button>
       </header>
+
+      {/* Tournament Locked Banner (keeps Open Bracket & Spectate accessible) */}
+      {tournamentState.tournamentLocked &&
+        (step === 'format' ||
+          step === 'rule' ||
+          step === 'team' ||
+          (step === 'duel1v1' && !duelArenaOpen)) && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-rose-500/40 bg-rose-950/55 px-4 py-2 font-mono text-xs text-rose-100">
+            <div className="flex items-center gap-2">
+              <Lock className="h-4 w-4 shrink-0 text-rose-400" />
+              <span>
+                <strong className="font-extrabold uppercase tracking-wider text-rose-200">
+                  Tournament Locked — Joining Closed.
+                </strong>{' '}
+                New team &amp; 1v1 registration is disabled by Management. You can still view the
+                bracket and spectate live rooms.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBracketModalOpen(true)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-sky-400/50 bg-sky-500/20 px-3 py-1 text-[11px] font-extrabold text-sky-200 hover:bg-sky-500/30"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              Open Bracket &amp; Spectate
+            </button>
+          </div>
+        )}
 
       {/* ==================================================================== */}
       {/* STEP 1: SELECT MATCH FORMAT FIRST (1v1 / 2v2 / 3v3)                  */}
@@ -2043,10 +2102,24 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
                 <button
                   type="submit"
-                  className="mt-1 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-emerald-500 py-3 font-display text-sm font-extrabold text-slate-950 shadow-lg transition-transform hover:bg-emerald-400 active:scale-[0.99]"
+                  disabled={Boolean(tournamentState.tournamentLocked)}
+                  className={`mt-1 inline-flex w-full items-center justify-center gap-2 rounded-xl py-3 font-display text-sm font-extrabold shadow-lg transition-transform ${
+                    tournamentState.tournamentLocked
+                      ? 'cursor-not-allowed bg-slate-800 text-slate-500'
+                      : 'cursor-pointer bg-emerald-500 text-slate-950 hover:bg-emerald-400 active:scale-[0.99]'
+                  }`}
                 >
-                  <QrCode className="h-4 w-4" />
-                  Create Team &amp; Open Team Screen
+                  {tournamentState.tournamentLocked ? (
+                    <>
+                      <Lock className="h-4 w-4" />
+                      Tournament Locked — Joining Closed
+                    </>
+                  ) : (
+                    <>
+                      <QrCode className="h-4 w-4" />
+                      Create Team &amp; Open Team Screen
+                    </>
+                  )}
                 </button>
               </form>
 
@@ -3190,10 +3263,77 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                     <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-950/60 p-8 text-center font-mono text-xs text-slate-400">
                       No previous tournaments published yet.
                     </div>
-                  ) : (
+                  ) : (() => {
+                    const uniqueDates = Array.from(
+                      new Set(
+                        publicHistory.map(
+                          (r) =>
+                            r.eventDate ||
+                            new Date(r.completedAt).toISOString().slice(0, 10),
+                        ),
+                      ),
+                    ).sort((a, b) => b.localeCompare(a));
+                    const filteredHistory =
+                      portalHistoryDateFilter === 'all'
+                        ? publicHistory
+                        : publicHistory.filter(
+                            (r) =>
+                              (r.eventDate ||
+                                new Date(r.completedAt).toISOString().slice(0, 10)) ===
+                              portalHistoryDateFilter,
+                          );
+
+                    return (
                     <div className="flex flex-col gap-3">
-                      {publicHistory.map((rec) => {
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-950/80 px-3 py-2 font-mono text-[11px]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="inline-flex items-center gap-1.5 text-slate-400">
+                            <Calendar className="h-3.5 w-3.5 text-amber-400" />
+                            <span>Date:</span>
+                            <select
+                              value={portalHistoryDateFilter}
+                              onChange={(e) => {
+                                setPortalHistoryDateFilter(e.target.value);
+                                setSelectedArchivedId(null);
+                              }}
+                              className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-bold text-white outline-none focus:border-amber-400"
+                            >
+                              <option value="all">All Dates ({publicHistory.length})</option>
+                              {uniqueDates.map((d) => (
+                                <option key={`portal-date-${d}`} value={d}>
+                                  {formatEventDate(d)}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <label className="inline-flex items-center gap-1.5 text-slate-400">
+                            <Clock className="h-3.5 w-3.5 text-sky-400" />
+                            <span>Tournament:</span>
+                            <select
+                              value={selectedArchivedId ?? ''}
+                              onChange={(e) => setSelectedArchivedId(e.target.value || null)}
+                              className="max-w-[260px] rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-bold text-white outline-none focus:border-sky-400"
+                            >
+                              <option value="">All ({filteredHistory.length})</option>
+                              {filteredHistory.map((r) => (
+                                <option key={`portal-sel-${r.id}`} value={r.id}>
+                                  {(r.eventName || r.label)} ·{' '}
+                                  {formatScheduleWindow(r.startTime, r.endTime)}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                        <span className="text-[10px] text-slate-500">
+                          {filteredHistory.length} tournament{filteredHistory.length === 1 ? '' : 's'}
+                        </span>
+                      </div>
+
+                      {filteredHistory.map((rec) => {
                         const expanded = selectedArchivedId === rec.id;
+                        const recDate =
+                          rec.eventDate || new Date(rec.completedAt).toISOString().slice(0, 10);
                         return (
                           <div
                             key={`portal-hist-${rec.id}`}
@@ -3206,14 +3346,19 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                                   {rec.championName}
                                 </span>
                                 <span className="font-display text-sm font-extrabold text-white">
-                                  {rec.label}
+                                  {rec.eventName || rec.label}
                                 </span>
                                 <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#F05A1A]">
                                   {formatLabel(rec.format)}
                                 </span>
+                                <span className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-300">
+                                  <Calendar className="h-3 w-3" />
+                                  {formatEventDate(recDate)}
+                                  {(rec.startTime || rec.endTime) &&
+                                    ` · ${formatScheduleWindow(rec.startTime, rec.endTime)}`}
+                                </span>
                                 <span className="font-mono text-[10px] text-slate-400">
-                                  Runner-up: <strong className="text-slate-200">{rec.runnerUpName}</strong> ·{' '}
-                                  {new Date(rec.completedAt).toLocaleString()}
+                                  Runner-up: <strong className="text-slate-200">{rec.runnerUpName}</strong>
                                 </span>
                               </div>
                               <button
@@ -3290,7 +3435,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                         );
                       })}
                     </div>
-                  )
+                    );
+                  })()
                 ) : (() => {
                   if (filteredMatches.length === 0) {
                     return (

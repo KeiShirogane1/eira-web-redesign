@@ -1,27 +1,71 @@
 import type { GameMode } from '../types';
 import {
+  DEFAULT_TOURNAMENT_EVENT_META,
   DEFAULT_TOURNAMENT_VISIBILITY,
+  getDefaultTournamentEventMeta,
+  getTodayIsoDate,
   isPlaceholderTeamName,
   loadSavedTournamentState,
   saveAndBroadcastTournamentState,
   type ArchivedTournamentRecord,
   type BracketMatch,
   type SavedTournamentState,
+  type TournamentEventSchedule,
   type TournamentLeaderboardEntry,
   type TournamentVisibilitySettings,
 } from './tournamentTypes';
 
 export {
+  DEFAULT_TOURNAMENT_EVENT_META,
   DEFAULT_TOURNAMENT_VISIBILITY,
+  getDefaultTournamentEventMeta,
+  getTodayIsoDate,
   isPlaceholderTeamName,
   loadSavedTournamentState,
   saveAndBroadcastTournamentState,
   type ArchivedTournamentRecord,
   type BracketMatch,
   type SavedTournamentState,
+  type TournamentEventSchedule,
   type TournamentLeaderboardEntry,
   type TournamentVisibilitySettings,
 };
+
+function formatSingleTime12h(hhmm: string | undefined): string {
+  if (!hhmm || !/^\d{1,2}:\d{2}$/.test(hhmm.trim())) return '';
+  const [hStr, mStr] = hhmm.trim().split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (Number.isNaN(h) || Number.isNaN(m)) return '';
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${String(m).padStart(2, '0')} ${suffix}`;
+}
+
+/**
+ * Formats a 24-hour start/end time pair (e.g. '09:00', '11:00') into '9:00 AM – 11:00 AM'.
+ */
+export function formatScheduleWindow(startTime?: string, endTime?: string): string {
+  const s = formatSingleTime12h(startTime);
+  const e = formatSingleTime12h(endTime);
+  if (s && e) return `${s} – ${e}`;
+  return s || e || 'TBD';
+}
+
+/**
+ * Formats an ISO date string ('YYYY-MM-DD') into a readable label (e.g. 'Dec 17, 2026').
+ */
+export function formatEventDate(eventDate?: string): string {
+  if (!eventDate || !/^\d{4}-\d{2}-\d{2}$/.test(eventDate.trim())) return 'Date TBD';
+  const [y, m, d] = eventDate.trim().split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  if (Number.isNaN(dt.getTime())) return eventDate;
+  return dt.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
 
 function isRealCompetitor(name: string | undefined | null): boolean {
   if (!name) return false;
@@ -204,13 +248,22 @@ export function archiveCurrentTournament(
   const leaderboard = computeTournamentLeaderboard(state.bracket);
   const completedAt = Date.now();
   const nextNumber = existing.length + 1;
+  const meta = state.eventMeta ?? getDefaultTournamentEventMeta();
+  const eventName = meta.eventName?.trim() || `Tournament ${nextNumber}`;
+  const eventDate = meta.eventDate?.trim() || getTodayIsoDate();
+  const startTime = meta.startTime?.trim() || '09:00';
+  const endTime = meta.endTime?.trim() || '11:00';
   const label =
     customLabel?.trim() ||
-    `Tournament #${nextNumber} · ${formatModeTitle(grandFinal.mode)}`;
+    `${eventName} · ${formatModeTitle(grandFinal.mode)}`;
 
   const record: ArchivedTournamentRecord = {
     id: `tourney-${completedAt}-${Math.random().toString(36).slice(2, 6)}`,
     label,
+    eventName,
+    eventDate,
+    startTime,
+    endTime,
     completedAt,
     format: grandFinal.mode,
     championName,
