@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { ARENA_DIM, getArenaScaleForMode } from './physics';
+import { ARENA_DIM, getArenaDimForMode, getArenaScaleForMode } from './physics';
 import { resolveRobotHex } from './types';
-import type { CameraMode, GameMode, MatchState, PlayerSlot, RobotColor, RobotState } from './types';
+import type { ArenaDimensions, CameraMode, GameMode, MatchState, PlayerSlot, RobotColor, RobotState } from './types';
 
 export interface SoccerArenaSceneOptions {
   darkMode: boolean;
@@ -601,80 +601,41 @@ function buildArenaBoard(): {
   rightGoal: GoalVisual;
   railMat: THREE.MeshStandardMaterial;
   pitchTexCtrl: PitchTextureController;
+  updateDimensions: (dim: ArenaDimensions) => void;
 } {
   const board = new THREE.Group();
-  const { pitchLength, pitchWidth, pitchHalfX, pitchHalfZ, cornerRadius, wallHeight, goalHalfZ } =
-    ARENA_DIM;
-
-  // 1. Stadium-oval pitch floor with normalized UVs matching the canvas texture
-  const floorShape = createRoundedRectShape(pitchHalfX, pitchHalfZ, cornerRadius);
-  const floorGeo = new THREE.ShapeGeometry(floorShape, 28);
-  const posAttr = floorGeo.attributes.position;
-  const uvArr = new Float32Array(posAttr.count * 2);
-  for (let i = 0; i < posAttr.count; i++) {
-    const x = posAttr.getX(i);
-    const y = posAttr.getY(i);
-    uvArr[i * 2] = (x + pitchHalfX) / pitchLength;
-    uvArr[i * 2 + 1] = (y + pitchHalfZ) / pitchWidth;
-  }
-  floorGeo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
-
-  const pitchTexCtrl = createPitchTexture();
-  const pitchMat = new THREE.MeshStandardMaterial({
-    map: pitchTexCtrl.texture,
-    roughness: 0.72,
-    metalness: 0.08,
-  });
-  const pitchMesh = new THREE.Mesh(floorGeo, pitchMat);
-  pitchMesh.rotation.x = -Math.PI / 2;
-  pitchMesh.receiveShadow = true;
-  board.add(pitchMesh);
-
-  // 2. Matching extruded oval plinth base underneath
-  const baseShape = createRoundedRectShape(pitchHalfX + 0.16, pitchHalfZ + 0.16, cornerRadius + 0.16);
-  const baseGeo = new THREE.ExtrudeGeometry(baseShape, {
-    depth: 0.16,
-    bevelEnabled: false,
-    curveSegments: 28,
-  });
-  const baseMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
-    roughness: 0.65,
-    metalness: 0.35,
-  });
-  const baseMesh = new THREE.Mesh(baseGeo, baseMat);
-  baseMesh.rotation.x = -Math.PI / 2;
-  baseMesh.position.y = -0.165;
-  baseMesh.receiveShadow = true;
-  board.add(baseMesh);
-
-  // 3. Smooth curved oval stadium perimeter walls (split cleanly at the two goal mouths)
   const wallThick = 0.11;
-  const wallMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    roughness: 0.48,
-    metalness: 0.35,
-  });
 
-  const topWallShape = createHalfOvalWallShape(
-    pitchHalfX,
-    pitchHalfZ,
-    cornerRadius,
-    wallThick,
-    goalHalfZ,
-    true,
-  );
-  const bottomWallShape = createHalfOvalWallShape(
-    pitchHalfX,
-    pitchHalfZ,
-    cornerRadius,
-    wallThick,
-    goalHalfZ,
-    false,
-  );
+  const buildFloorGeo = (dim: ArenaDimensions) => {
+    const floorShape = createRoundedRectShape(dim.pitchHalfX, dim.pitchHalfZ, dim.cornerRadius);
+    const geo = new THREE.ShapeGeometry(floorShape, 28);
+    const posAttr = geo.attributes.position;
+    const uvArr = new Float32Array(posAttr.count * 2);
+    for (let i = 0; i < posAttr.count; i++) {
+      const x = posAttr.getX(i);
+      const y = posAttr.getY(i);
+      uvArr[i * 2] = (x + dim.pitchHalfX) / dim.pitchLength;
+      uvArr[i * 2 + 1] = (y + dim.pitchHalfZ) / dim.pitchWidth;
+    }
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+    return geo;
+  };
+
+  const buildBaseGeo = (dim: ArenaDimensions) => {
+    const baseShape = createRoundedRectShape(
+      dim.pitchHalfX + 0.16,
+      dim.pitchHalfZ + 0.16,
+      dim.cornerRadius + 0.16,
+    );
+    return new THREE.ExtrudeGeometry(baseShape, {
+      depth: 0.16,
+      bevelEnabled: false,
+      curveSegments: 28,
+    });
+  };
 
   const wallExtrudeSettings: THREE.ExtrudeGeometryOptions = {
-    depth: wallHeight,
+    depth: ARENA_DIM.wallHeight,
     bevelEnabled: true,
     bevelThickness: 0.014,
     bevelSize: 0.012,
@@ -682,16 +643,76 @@ function buildArenaBoard(): {
     curveSegments: 28,
   };
 
-  const topWall = new THREE.Mesh(new THREE.ExtrudeGeometry(topWallShape, wallExtrudeSettings), wallMat);
+  const railExtrude: THREE.ExtrudeGeometryOptions = {
+    depth: 0.022,
+    bevelEnabled: false,
+    curveSegments: 28,
+  };
+
+  const buildWallGeo = (dim: ArenaDimensions, isTopHalf: boolean) =>
+    new THREE.ExtrudeGeometry(
+      createHalfOvalWallShape(
+        dim.pitchHalfX,
+        dim.pitchHalfZ,
+        dim.cornerRadius,
+        wallThick,
+        dim.goalHalfZ,
+        isTopHalf,
+      ),
+      wallExtrudeSettings,
+    );
+
+  const buildRailGeo = (dim: ArenaDimensions, isTopHalf: boolean) =>
+    new THREE.ExtrudeGeometry(
+      createHalfOvalWallShape(
+        dim.pitchHalfX + 0.02,
+        dim.pitchHalfZ + 0.02,
+        dim.cornerRadius + 0.02,
+        0.045,
+        dim.goalHalfZ,
+        isTopHalf,
+      ),
+      railExtrude,
+    );
+
+  // 1. Stadium-oval pitch floor with normalized UVs matching the canvas texture
+  const pitchTexCtrl = createPitchTexture();
+  const pitchMat = new THREE.MeshStandardMaterial({
+    map: pitchTexCtrl.texture,
+    roughness: 0.72,
+    metalness: 0.08,
+  });
+  const pitchMesh = new THREE.Mesh(buildFloorGeo(ARENA_DIM), pitchMat);
+  pitchMesh.rotation.x = -Math.PI / 2;
+  pitchMesh.receiveShadow = true;
+  board.add(pitchMesh);
+
+  // 2. Matching extruded oval plinth base underneath
+  const baseMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.65,
+    metalness: 0.35,
+  });
+  const baseMesh = new THREE.Mesh(buildBaseGeo(ARENA_DIM), baseMat);
+  baseMesh.rotation.x = -Math.PI / 2;
+  baseMesh.position.y = -0.165;
+  baseMesh.receiveShadow = true;
+  board.add(baseMesh);
+
+  // 3. Smooth curved oval stadium perimeter walls (split cleanly at the fixed-width goal mouths)
+  const wallMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.48,
+    metalness: 0.35,
+  });
+
+  const topWall = new THREE.Mesh(buildWallGeo(ARENA_DIM, true), wallMat);
   topWall.rotation.x = -Math.PI / 2;
   topWall.castShadow = true;
   topWall.receiveShadow = true;
   board.add(topWall);
 
-  const bottomWall = new THREE.Mesh(
-    new THREE.ExtrudeGeometry(bottomWallShape, wallExtrudeSettings),
-    wallMat,
-  );
+  const bottomWall = new THREE.Mesh(buildWallGeo(ARENA_DIM, false), wallMat);
   bottomWall.rotation.x = -Math.PI / 2;
   bottomWall.castShadow = true;
   bottomWall.receiveShadow = true;
@@ -704,57 +725,42 @@ function buildArenaBoard(): {
     emissiveIntensity: 0.3,
     roughness: 0.35,
   });
-  const railExtrude: THREE.ExtrudeGeometryOptions = {
-    depth: 0.022,
-    bevelEnabled: false,
-    curveSegments: 28,
-  };
-  const topRail = new THREE.Mesh(
-    new THREE.ExtrudeGeometry(
-      createHalfOvalWallShape(
-        pitchHalfX + 0.02,
-        pitchHalfZ + 0.02,
-        cornerRadius + 0.02,
-        0.045,
-        goalHalfZ,
-        true,
-      ),
-      railExtrude,
-    ),
-    railMat,
-  );
+  const topRail = new THREE.Mesh(buildRailGeo(ARENA_DIM, true), railMat);
   topRail.rotation.x = -Math.PI / 2;
-  topRail.position.y = wallHeight + 0.014;
+  topRail.position.y = ARENA_DIM.wallHeight + 0.014;
   board.add(topRail);
 
-  const bottomRail = new THREE.Mesh(
-    new THREE.ExtrudeGeometry(
-      createHalfOvalWallShape(
-        pitchHalfX + 0.02,
-        pitchHalfZ + 0.02,
-        cornerRadius + 0.02,
-        0.045,
-        goalHalfZ,
-        false,
-      ),
-      railExtrude,
-    ),
-    railMat,
-  );
+  const bottomRail = new THREE.Mesh(buildRailGeo(ARENA_DIM, false), railMat);
   bottomRail.rotation.x = -Math.PI / 2;
-  bottomRail.position.y = wallHeight + 0.014;
+  bottomRail.position.y = ARENA_DIM.wallHeight + 0.014;
   board.add(bottomRail);
 
-  // 5. Left Goal (Home defends) & Right Goal (Away defends)
+  // 5. Left Goal (Home defends) & Right Goal (Away defends) — always fixed 1v1 size!
   const leftGoal = buildGoalMesh('home');
-  leftGoal.group.position.set(-pitchHalfX, 0, 0);
+  leftGoal.group.position.set(-ARENA_DIM.pitchHalfX, 0, 0);
   board.add(leftGoal.group);
 
   const rightGoal = buildGoalMesh('away');
-  rightGoal.group.position.set(pitchHalfX, 0, 0);
+  rightGoal.group.position.set(ARENA_DIM.pitchHalfX, 0, 0);
   board.add(rightGoal.group);
 
-  return { board, leftGoal, rightGoal, railMat, pitchTexCtrl };
+  const updateDimensions = (dim: ArenaDimensions) => {
+    const swapGeo = (mesh: THREE.Mesh, nextGeo: THREE.BufferGeometry) => {
+      const prev = mesh.geometry;
+      mesh.geometry = nextGeo;
+      prev.dispose();
+    };
+    swapGeo(pitchMesh, buildFloorGeo(dim));
+    swapGeo(baseMesh, buildBaseGeo(dim));
+    swapGeo(topWall, buildWallGeo(dim, true));
+    swapGeo(bottomWall, buildWallGeo(dim, false));
+    swapGeo(topRail, buildRailGeo(dim, true));
+    swapGeo(bottomRail, buildRailGeo(dim, false));
+    leftGoal.group.position.set(-dim.pitchHalfX, 0, 0);
+    rightGoal.group.position.set(dim.pitchHalfX, 0, 0);
+  };
+
+  return { board, leftGoal, rightGoal, railMat, pitchTexCtrl, updateDimensions };
 }
 
 function drawRobotLabelCanvas(
@@ -1256,7 +1262,14 @@ export function createSoccerArenaScene(
   cameraP2.lookAt(camP2Target);
 
   // 1. 3D Oval Arena Board
-  const { board: arenaBoard, leftGoal, rightGoal, railMat, pitchTexCtrl } = buildArenaBoard();
+  const {
+    board: arenaBoard,
+    leftGoal,
+    rightGoal,
+    railMat,
+    pitchTexCtrl,
+    updateDimensions: updateArenaDimensions,
+  } = buildArenaBoard();
   let currentArenaScale = 1.0;
   scene.add(arenaBoard);
   let lastGoalThemeMode: GameMode | null = null;
@@ -1777,10 +1790,11 @@ export function createSoccerArenaScene(
       }
 
       // Sync 3D arena & center barrier scale for 1v1 (1.0x), 2v2 (+10% = 1.1x), 3v3 (+20% = 1.2x)
+      // Goals stay exact fixed 1v1 dimensions while only the playable field & walls expand!
       const nextArenaScale = getArenaScaleForMode(state.mode);
       if (nextArenaScale !== currentArenaScale) {
         currentArenaScale = nextArenaScale;
-        arenaBoard.scale.set(nextArenaScale, 1, nextArenaScale);
+        updateArenaDimensions(getArenaDimForMode(state.mode));
         centerBarrierGroup.scale.set(1, 1, nextArenaScale);
       }
 

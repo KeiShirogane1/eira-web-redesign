@@ -391,14 +391,17 @@ function ControllerLivePitch({
       ctx.stroke();
 
       // Dynamic team-colored goals (swaps Left/Right when Overhead POV is Flipped 180°!)
+      // Fixed real goal width relative to the expanded 2v2 (+10%) and 3v3 (+20%) field width
+      const drawDim = getArenaDimForMode(drawMode);
+      const goalPx = Math.max(24, (drawDim.goalWidth / drawDim.pitchWidth) * pitchH);
       const leftGoalAccent = flippedRef.current ? awayAccent : homeAccent;
       const rightGoalAccent = flippedRef.current ? homeAccent : awayAccent;
       ctx.fillStyle =
         leftGoalAccent === 'blue' ? 'rgba(56, 189, 248, 0.72)' : 'rgba(240, 90, 26, 0.78)';
-      ctx.fillRect(padX - 7, h / 2 - 22, 7, 44);
+      ctx.fillRect(padX - 7, h / 2 - goalPx / 2, 7, goalPx);
       ctx.fillStyle =
         rightGoalAccent === 'blue' ? 'rgba(56, 189, 248, 0.72)' : 'rgba(240, 90, 26, 0.78)';
-      ctx.fillRect(w - padX, h / 2 - 22, 7, 44);
+      ctx.fillRect(w - padX, h / 2 - goalPx / 2, 7, goalPx);
 
       if (!frame) return;
 

@@ -36,9 +36,10 @@ function createScaledArenaDim(scale: number): ArenaDimensions {
     pitchHalfZ: ARENA_DIM.pitchHalfZ * scale,
     cornerRadius: ARENA_DIM.cornerRadius * scale,
     wallHeight: ARENA_DIM.wallHeight,
-    goalWidth: ARENA_DIM.goalWidth * scale,
-    goalHalfZ: ARENA_DIM.goalHalfZ * scale,
-    goalDepth: ARENA_DIM.goalDepth * scale,
+    // Keep goal size fixed (same as 1v1) — only expand the playable field area
+    goalWidth: ARENA_DIM.goalWidth,
+    goalHalfZ: ARENA_DIM.goalHalfZ,
+    goalDepth: ARENA_DIM.goalDepth,
     goalHeight: ARENA_DIM.goalHeight,
     robotRadius: ARENA_DIM.robotRadius,
     ballRadius: ARENA_DIM.ballRadius,
