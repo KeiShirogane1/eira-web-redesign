@@ -360,6 +360,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   );
   const [glbReady, setGlbReady] = useState<boolean | null>(null);
   const [phoneModalOpen, setPhoneModalOpen] = useState(false);
+  const [startPromptOpen, setStartPromptOpen] = useState(false);
   const [boardMinimized, setBoardMinimized] = useState(false);
   const [kbControlsOpen, setKbControlsOpen] = useState(false);
   const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
@@ -1455,6 +1456,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   }, [syncHudFromState]);
 
   const handleStartGameFromHub = useCallback(() => {
+    setStartPromptOpen(false);
     setActiveColorWheel(null);
     setPhoneModalOpen(false);
     setPhoneSettingsOpen(false);
@@ -1486,6 +1488,18 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       }
     }
   }, [cpuDifficulty, fullscreen, enterFullscreen, isMobileDevice, phoneHostStatus, syncHudFromState, targetScoreState]);
+
+  const handleRequestStartGame = useCallback(() => {
+    const hasConnectedPhones = Boolean(
+      phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean),
+    );
+    if (hasConnectedPhones || isMobileDevice) {
+      setStartPromptOpen(false);
+      handleStartGameFromHub();
+      return;
+    }
+    setStartPromptOpen(true);
+  }, [handleStartGameFromHub, isMobileDevice, phoneHostStatus]);
 
   // Keep connected phones synced with live matchPhase, mode, and teamNames
   useEffect(() => {
@@ -2860,7 +2874,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       title="Start match kickoff countdown"
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleStartGameFromHub();
+                        handleRequestStartGame();
                       }}
                       className={`inline-flex cursor-pointer items-center gap-2 rounded-full bg-emerald-500 font-display font-extrabold text-slate-950 shadow-xl transition-transform hover:scale-105 active:scale-95 ${
                         isShortLandscape ? 'px-5 py-2 text-xs' : 'px-6 py-2.5 text-sm sm:text-base'
@@ -3676,6 +3690,95 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               </div>
             </div>
           )}
+
+          {/* Pre-Start Prompt Modal (Desktop, when no phone controller is connected yet) */}
+          {!isMobileDevice && startPromptOpen && (() => {
+            const isSoloCpu = hud.mode === '1v1-cpu';
+            const modeTag =
+              hud.mode === '3v3-cpu'
+                ? '3v3 Match'
+                : hud.mode === '2v2-cpu'
+                  ? '2v2 Match'
+                  : hud.mode === '2p-1v1'
+                    ? '1v1 · 2 Players'
+                    : 'Player vs CPU';
+            return (
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="practice-start-prompt-title"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setStartPromptOpen(false);
+                }}
+                className="pointer-events-auto fixed inset-0 z-[85] flex items-center justify-center bg-[#040812]/80 p-4 backdrop-blur-md"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="relative flex w-full max-w-[440px] flex-col gap-4 overflow-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-6 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)]"
+                >
+                  <span
+                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
+                    aria-hidden="true"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => setStartPromptOpen(false)}
+                    aria-label="Close start options"
+                    className="absolute right-4 top-4 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.04] text-[#9eb0c9] transition-colors hover:border-white/[0.24] hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+
+                  <div>
+                    <div className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#F59E0B]">
+                      {modeTag}
+                    </div>
+                    <h3
+                      id="practice-start-prompt-title"
+                      className="mt-1 font-display text-[21px] font-semibold tracking-[-0.02em] text-[#f1f5fb]"
+                    >
+                      {isSoloCpu ? 'Connect Phone Controller?' : 'Play Now or Invite Players?'}
+                    </h3>
+                    <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#9eb0c9]">
+                      {isSoloCpu
+                        ? 'Do you want to connect your phone as a wireless controller, or start the game now on PC keyboard?'
+                        : 'Start immediately right here, or open the QR lobby so other players can join on their phones.'}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStartPromptOpen(false);
+                        handleStartGameFromHub();
+                      }}
+                      className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 font-display text-[14px] font-extrabold text-slate-950 transition-colors hover:bg-emerald-400 active:scale-[0.98]"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      <span>{isSoloCpu ? 'Start Game' : 'Play Now'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStartPromptOpen(false);
+                        handleOpenPhoneHub();
+                      }}
+                      className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-[#F05A1A]/55 bg-[#F05A1A]/15 px-4 font-display text-[14px] font-bold text-[#fed7aa] transition-colors hover:border-[#F05A1A] hover:bg-[#F05A1A]/25 hover:text-white active:scale-[0.98]"
+                    >
+                      <QrCode className="h-4 w-4 text-[#F05A1A]" />
+                      <span>
+                        {isSoloCpu ? 'Connect Phone Controller' : 'Invite Players (Phone QR)'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Dedicated Phone Settings Modal (Phone ONLY — ZERO PC/Keyboard mentions! Fits cleanly with zero scroll on portrait & landscape) */}
           {isMobileDevice && phoneSettingsOpen && (
