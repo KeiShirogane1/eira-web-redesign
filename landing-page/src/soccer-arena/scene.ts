@@ -282,8 +282,10 @@ function createPitchTexture(): PitchTextureController {
   }
 
   let currentMode: GameMode = '1v1-cpu';
+  let officialFullLogo: HTMLImageElement | null = null;
+  let officialGearEmblem: HTMLImageElement | null = null;
 
-  // Helper to paint all pitch markings + Erovoutika E gear emblem & curved goal-arc text cleanly
+  // Helper to paint all pitch markings + official Erovoutika gear emblem & full logo cleanly
   const renderPitch = () => {
     const is3v3 = currentMode === '3v3-cpu' || currentMode === '2v2-cpu';
     const leftRgb = is3v3 ? '56, 189, 248' : '240, 90, 26';
@@ -339,12 +341,12 @@ function createPitchTexture(): PitchTextureController {
     ctx.roundRect(pad, pad, w - pad * 2, h - pad * 2, Math.max(40, cornerR));
     ctx.stroke();
 
-    // Halfway line (stops cleanly outside center circle and above bottom Erovoutika brand strip)
+    // Halfway line (stops cleanly outside center circle and above bottom official Erovoutika logo)
     ctx.beginPath();
     ctx.moveTo(w / 2, pad);
     ctx.lineTo(w / 2, h / 2 - 108);
     ctx.moveTo(w / 2, h / 2 + 108);
-    ctx.lineTo(w / 2, h - 84);
+    ctx.lineTo(w / 2, h - 118);
     ctx.stroke();
 
     // Center circle
@@ -352,8 +354,24 @@ function createPitchTexture(): PitchTextureController {
     ctx.arc(w / 2, h / 2, 108, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Center-circle Erovoutika "E" Gear Emblem (not EIRA)
-    drawErovoutikaGearE(ctx, w / 2, h / 2, 86, 0.86);
+    // Center-circle Official Erovoutika "E" Gear Emblem
+    if (
+      officialGearEmblem &&
+      officialGearEmblem.naturalWidth > 0 &&
+      officialGearEmblem.naturalHeight > 0
+    ) {
+      const emblemSize = 176;
+      const ew = emblemSize;
+      const eh = (officialGearEmblem.naturalHeight / officialGearEmblem.naturalWidth) * ew;
+      ctx.save();
+      ctx.globalAlpha = 0.92;
+      ctx.shadowColor = 'rgba(255, 255, 255, 0.28)';
+      ctx.shadowBlur = 10;
+      ctx.drawImage(officialGearEmblem, w / 2 - ew / 2, h / 2 - eh / 2, ew, eh);
+      ctx.restore();
+    } else {
+      drawErovoutikaGearE(ctx, w / 2, h / 2, 86, 0.86);
+    }
 
     // Left & right goal creases (semicircular hockey/soccer arcs)
     const creaseR = 148;
@@ -382,49 +400,61 @@ function createPitchTexture(): PitchTextureController {
     ctx.arc(w - pad - 190, h / 2, 7, 0, Math.PI * 2);
     ctx.fill();
 
-    // Bottom sideline Erovoutika "E" Gear logo + text lockup
-    const brandY = h - 52;
-    ctx.save();
-    ctx.textBaseline = 'middle';
-    const mainText = 'EROVOUTIKA';
-    const subText = 'SOCCER ARENA';
-    ctx.font = '800 28px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
-    const mainW = ctx.measureText(mainText).width;
-    ctx.font = '700 18px ui-monospace, SFMono-Regular, Menlo, monospace';
-    const subW = ctx.measureText(subText).width;
-
-    const gearR = 20;
-    const logoW = gearR * 2;
-    const gap1 = 14;
-    const dotGap = 24;
-    const totalW = logoW + gap1 + mainW + dotGap + subW;
-    let curX = w / 2 - totalW / 2;
-
-    drawErovoutikaGearE(ctx, curX + gearR, brandY - 1, gearR, 0.94);
-    curX += logoW + gap1;
-
-    ctx.globalAlpha = 0.88;
-    ctx.textAlign = 'left';
-    ctx.font = '800 28px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillText(mainText, curX, brandY);
-    curX += mainW + dotGap / 2;
-
-    // Erovoutika orange accent separator dot
-    ctx.fillStyle = '#f97316';
-    ctx.beginPath();
-    ctx.arc(curX, brandY, 3.5, 0, Math.PI * 2);
-    ctx.fill();
-    curX += dotGap / 2;
-
-    ctx.globalAlpha = 0.64;
-    ctx.font = '700 18px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillText(subText, curX, brandY + 1);
-    ctx.restore();
+    // Bottom sideline Official Erovoutika Logo (Gear + Robotic Arm + ROVOUTIKA)
+    if (
+      officialFullLogo &&
+      officialFullLogo.naturalWidth > 0 &&
+      officialFullLogo.naturalHeight > 0
+    ) {
+      const targetH = 82;
+      const targetW = (officialFullLogo.naturalWidth / officialFullLogo.naturalHeight) * targetH;
+      const drawX = w / 2 - targetW / 2;
+      const drawY = h - pad - targetH - 6;
+      ctx.save();
+      // Subtle bright stadium-paint halo so royal-blue letters & silver arm stay razor-readable on dark navy floor
+      ctx.shadowColor = 'rgba(248, 250, 252, 0.72)';
+      ctx.shadowBlur = 12;
+      ctx.globalAlpha = 0.96;
+      ctx.drawImage(officialFullLogo, drawX, drawY, targetW, targetH);
+      ctx.restore();
+    } else {
+      const brandY = h - 52;
+      ctx.save();
+      ctx.textBaseline = 'middle';
+      const mainText = 'EROVOUTIKA';
+      ctx.font = '800 28px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
+      const mainW = ctx.measureText(mainText).width;
+      const gearR = 20;
+      const totalW = gearR * 2 + 14 + mainW;
+      const curX = w / 2 - totalW / 2;
+      drawErovoutikaGearE(ctx, curX + gearR, brandY - 1, gearR, 0.94);
+      ctx.globalAlpha = 0.88;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(mainText, curX + gearR * 2 + 14, brandY);
+      ctx.restore();
+    }
   };
 
   renderPitch();
+
+  const fullImg = new Image();
+  fullImg.crossOrigin = 'anonymous';
+  fullImg.onload = () => {
+    officialFullLogo = fullImg;
+    renderPitch();
+    texture.needsUpdate = true;
+  };
+  fullImg.src = `${import.meta.env.BASE_URL}erovoutika-official-logo.png`;
+
+  const gearImg = new Image();
+  gearImg.crossOrigin = 'anonymous';
+  gearImg.onload = () => {
+    officialGearEmblem = gearImg;
+    renderPitch();
+    texture.needsUpdate = true;
+  };
+  gearImg.src = `${import.meta.env.BASE_URL}erovoutika-gear-emblem.png`;
 
   return {
     texture,
