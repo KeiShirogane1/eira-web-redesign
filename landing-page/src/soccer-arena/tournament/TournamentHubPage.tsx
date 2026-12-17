@@ -99,6 +99,7 @@ import {
 } from './tournamentTypes';
 import {
   archiveCurrentTournament,
+  buildPublicTournamentSummaries,
   computeTournamentLeaderboard,
   createNewTournamentSlot,
   DEFAULT_TOURNAMENT_VISIBILITY,
@@ -108,6 +109,7 @@ import {
   formatScheduleWindow,
   getDefaultTournamentEventMeta,
   loadAllTournaments,
+  setTournamentSlotLocked,
   switchActiveTournament,
   upsertTournamentSlot,
   type ArchivedTournamentRecord,
@@ -431,6 +433,8 @@ export function TournamentHubPage() {
   );
   const activeSlotIdRef = useRef<string>(activeSlotId);
   activeSlotIdRef.current = activeSlotId;
+  const tournamentSlotsRef = useRef<SavedTournamentSlot[]>(tournamentSlots);
+  tournamentSlotsRef.current = tournamentSlots;
   const [switcherModalOpen, setSwitcherModalOpen] = useState(false);
   const [switcherTab, setSwitcherTab] = useState<'switch' | 'create'>('switch');
   const [switcherDateFilter, setSwitcherDateFilter] = useState<string>('all');
@@ -493,6 +497,11 @@ export function TournamentHubPage() {
       visibility: visibilityRef.current,
       eventMeta: eventMetaRef.current,
       tournamentLocked: tournamentLockedRef.current,
+      activeSlotId: activeSlotIdRef.current,
+      availableTournaments: buildPublicTournamentSummaries(
+        tournamentSlotsRef.current,
+        activeSlotIdRef.current,
+      ),
       updatedAt: Date.now(),
     };
   }, [tournamentId]);
@@ -503,9 +512,39 @@ export function TournamentHubPage() {
     setTournamentLocked(next);
     const st = buildCurrentSavedState();
     st.tournamentLocked = next;
+    lastSelfBroadcastAtRef.current = Date.now();
+    const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, st);
+    tournamentSlotsRef.current = updatedBundle.slots;
+    setTournamentSlots(updatedBundle.slots);
+    st.availableTournaments = buildPublicTournamentSummaries(
+      updatedBundle.slots,
+      activeSlotIdRef.current,
+    );
     mgmtHubServerRef.current?.broadcastState(st);
     saveAndBroadcastTournamentState(st, tournamentId);
   }, [buildCurrentSavedState, tournamentId]);
+
+  const handleToggleSlotLock = useCallback(
+    (slot: SavedTournamentSlot) => {
+      if (slot.id === activeSlotIdRef.current) {
+        toggleTournamentLock();
+        return;
+      }
+      const nextLocked = !slot.tournamentLocked;
+      const updatedBundle = setTournamentSlotLocked(slot.id, nextLocked);
+      tournamentSlotsRef.current = updatedBundle.slots;
+      setTournamentSlots(updatedBundle.slots);
+      const st = buildCurrentSavedState();
+      st.availableTournaments = buildPublicTournamentSummaries(
+        updatedBundle.slots,
+        activeSlotIdRef.current,
+      );
+      lastSelfBroadcastAtRef.current = Date.now();
+      mgmtHubServerRef.current?.broadcastState(st);
+      saveAndBroadcastTournamentState(st, tournamentId);
+    },
+    [buildCurrentSavedState, toggleTournamentLock, tournamentId],
+  );
 
   const handleSaveEventMeta = useCallback(
     (nextMeta: TournamentEventSchedule) => {
@@ -521,7 +560,12 @@ export function TournamentHubPage() {
       st.eventMeta = cleaned;
       lastSelfBroadcastAtRef.current = Date.now();
       const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, st);
+      tournamentSlotsRef.current = updatedBundle.slots;
       setTournamentSlots(updatedBundle.slots);
+      st.availableTournaments = buildPublicTournamentSummaries(
+        updatedBundle.slots,
+        activeSlotIdRef.current,
+      );
       mgmtHubServerRef.current?.broadcastState(st);
       saveAndBroadcastTournamentState(st, tournamentId);
       setEventModalOpen(false);
@@ -542,6 +586,7 @@ export function TournamentHubPage() {
       roomsRef.current.clear();
 
       activeSlotIdRef.current = nextSlotId;
+      tournamentSlotsRef.current = nextSlots;
       setActiveSlotId(nextSlotId);
       setTournamentSlots(nextSlots);
 
@@ -650,7 +695,10 @@ export function TournamentHubPage() {
       if (slot.id === activeSlotIdRef.current) {
         applySwitchedTournamentState(res.activeTournamentId, res.slots, res.nextState);
       } else {
+        tournamentSlotsRef.current = res.slots;
         setTournamentSlots(res.slots);
+        lastSelfBroadcastAtRef.current = Date.now();
+        mgmtHubServerRef.current?.broadcastState(res.nextState);
       }
     },
     [applySwitchedTournamentState, buildCurrentSavedState, tournamentId, tournamentSlots.length],
@@ -5118,6 +5166,32 @@ export function TournamentHubPage() {
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleSlotLock(slot)}
+                              title={
+                                slot.tournamentLocked
+                                  ? `Unlock ${slot.eventMeta.eventName} (allow players to join)`
+                                  : `Lock ${slot.eventMeta.eventName} (prevent new players from joining)`
+                              }
+                              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 font-bold transition-colors ${
+                                slot.tournamentLocked
+                                  ? 'border-rose-500/60 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                                  : 'border-emerald-500/40 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/22'
+                              }`}
+                            >
+                              {slot.tournamentLocked ? (
+                                <>
+                                  <Lock className="h-3 w-3" />
+                                  Locked
+                                </>
+                              ) : (
+                                <>
+                                  <Unlock className="h-3 w-3" />
+                                  Open
+                                </>
+                              )}
+                            </button>
                             {!isActive && (
                               <button
                                 type="button"

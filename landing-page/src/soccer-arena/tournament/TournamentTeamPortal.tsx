@@ -1513,19 +1513,23 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   };
 
   const handleSelectFormat = (mode: GameMode) => {
+    if (tournamentState.tournamentLocked) {
+      setFormError('Tournament is locked by Management — players can no longer join.');
+      return;
+    }
     setSelectedMode(mode);
     setFormError('');
     setStep('rule');
   };
 
   const handleSelectRule = (rule: TournamentRule) => {
+    if (tournamentState.tournamentLocked) {
+      setFormError('Tournament is locked by Management — players can no longer join.');
+      return;
+    }
     setSelectedRule(rule);
     setFormError('');
     if (selectedMode === '2p-1v1') {
-      if (tournamentState.tournamentLocked) {
-        setFormError('Tournament is locked by Management — joining is closed.');
-        return;
-      }
       // 1v1: NO Create/Join Team — immediately show the 1v1 QR code!
       prevMatchIdRef.current = null;
       start1v1InstantQrHost(ruleToTargetScore(rule, '2p-1v1'));

@@ -12,6 +12,7 @@ import {
   saveAndBroadcastTournamentState,
   type ArchivedTournamentRecord,
   type BracketMatch,
+  type PublicTournamentSummary,
   type SavedTournamentSlot,
   type SavedTournamentState,
   type TournamentEventSchedule,
@@ -31,6 +32,7 @@ export {
   saveAndBroadcastTournamentState,
   type ArchivedTournamentRecord,
   type BracketMatch,
+  type PublicTournamentSummary,
   type SavedTournamentSlot,
   type SavedTournamentState,
   type TournamentEventSchedule,
@@ -380,6 +382,37 @@ export function upsertTournamentSlot(
   return nextBundle;
 }
 
+export function buildPublicTournamentSummaries(
+  slots: SavedTournamentSlot[],
+  activeSlotId: string,
+): PublicTournamentSummary[] {
+  return slots.map((slot) => ({
+    id: slot.id,
+    eventMeta: slot.eventMeta,
+    tournamentLocked: Boolean(slot.tournamentLocked),
+    tournamentStatus: slot.tournamentStatus,
+    roomCount: slot.seedRooms.length,
+    championName: slot.championName,
+    isActive: slot.id === activeSlotId,
+  }));
+}
+
+export function setTournamentSlotLocked(
+  slotId: string,
+  locked: boolean,
+): StoredTournamentsBundle {
+  const bundle = loadAllTournaments();
+  const nextSlots = bundle.slots.map((s) =>
+    s.id === slotId ? { ...s, tournamentLocked: locked, updatedAt: Date.now() } : s,
+  );
+  const nextBundle: StoredTournamentsBundle = {
+    activeTournamentId: bundle.activeTournamentId,
+    slots: nextSlots,
+  };
+  persistTournamentsBundle(nextBundle);
+  return nextBundle;
+}
+
 export function createNewTournamentSlot(
   eventMeta: TournamentEventSchedule,
   currentSlotId: string,
@@ -418,9 +451,12 @@ export function createNewTournamentSlot(
   };
 
   const newSlot = buildSlotFromState(newId, nextState);
+  const nextSlots = [newSlot, ...savedBundle.slots];
+  nextState.activeSlotId = newId;
+  nextState.availableTournaments = buildPublicTournamentSummaries(nextSlots, newId);
   const nextBundle: StoredTournamentsBundle = {
     activeTournamentId: newId,
-    slots: [newSlot, ...savedBundle.slots],
+    slots: nextSlots,
   };
   persistTournamentsBundle(nextBundle);
   saveAndBroadcastTournamentState(nextState, tournamentId);
@@ -460,6 +496,9 @@ export function switchActiveTournament(
     updatedAt: Date.now(),
   };
 
+  nextState.activeSlotId = target.id;
+  nextState.availableTournaments = buildPublicTournamentSummaries(savedBundle.slots, target.id);
+
   const nextBundle: StoredTournamentsBundle = {
     activeTournamentId: target.id,
     slots: savedBundle.slots,
@@ -490,8 +529,15 @@ export function deleteTournamentSlot(
       activeTournamentId: currentSlotId,
       slots: remaining,
     };
+    const updatedCurrent: SavedTournamentState = {
+      ...currentState,
+      activeSlotId: currentSlotId,
+      availableTournaments: buildPublicTournamentSummaries(remaining, currentSlotId),
+      updatedAt: Date.now(),
+    };
     persistTournamentsBundle(nextBundle);
-    return { ...nextBundle, nextState: currentState };
+    saveAndBroadcastTournamentState(updatedCurrent, tournamentId);
+    return { ...nextBundle, nextState: updatedCurrent };
   }
 
   const nextActive = remaining[0];
@@ -511,6 +557,8 @@ export function deleteTournamentSlot(
     visibility: nextActive.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
     eventMeta: nextActive.eventMeta,
     tournamentLocked: nextActive.tournamentLocked,
+    activeSlotId: nextActive.id,
+    availableTournaments: buildPublicTournamentSummaries(remaining, nextActive.id),
     updatedAt: Date.now(),
   };
 

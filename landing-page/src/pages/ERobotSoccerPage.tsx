@@ -20,10 +20,14 @@ import QRCode from 'qrcode';
 import { buildSoccerManagementUrl, connectToManagementHub } from '../soccer-arena/wirelessLink';
 import { TournamentHubPage } from '../soccer-arena/tournament/TournamentHubPage';
 import {
+  buildPublicTournamentSummaries,
   formatEventDate,
   formatScheduleWindow,
   getDefaultTournamentEventMeta,
+  loadAllTournaments,
   loadSavedTournamentState,
+  TOURNAMENTS_LIST_STORAGE_KEY,
+  type PublicTournamentSummary,
   type SavedTournamentState,
 } from '../soccer-arena/tournament/tournamentEngine';
 import { getTournamentSyncChannel } from '../soccer-arena/tournament/tournamentTypes';
@@ -76,18 +80,35 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   const [copiedMgmt, setCopiedMgmt] = useState(false);
   const [practiceLeaveConfirmOpen, setPracticeLeaveConfirmOpen] = useState(false);
   const [tournamentEntryOpen, setTournamentEntryOpen] = useState(false);
+  const [selectedEntryTournamentId, setSelectedEntryTournamentId] = useState<string | null>(null);
   const [tournamentPreviewState, setTournamentPreviewState] = useState<SavedTournamentState>(() =>
     loadSavedTournamentState(),
   );
+  const [localTournamentSummaries, setLocalTournamentSummaries] = useState<PublicTournamentSummary[]>(
+    () => {
+      const b = loadAllTournaments();
+      return buildPublicTournamentSummaries(b.slots, b.activeTournamentId);
+    },
+  );
 
-  // Sync live tournament schedule & lock status while on Public Role Chooser
+  // Sync live tournament schedule, multi-tournament choices & lock status while on Public Role Chooser
   useEffect(() => {
     if (access !== 'public' || publicChoice !== 'choose') return;
-    setTournamentPreviewState(loadSavedTournamentState());
+    const refreshLocal = () => {
+      const saved = loadSavedTournamentState();
+      setTournamentPreviewState(saved);
+      const b = loadAllTournaments(saved);
+      setLocalTournamentSummaries(buildPublicTournamentSummaries(b.slots, b.activeTournamentId));
+    };
+    refreshLocal();
 
     const onStorage = (e: StorageEvent) => {
-      if (!e.key || e.key.startsWith('erovoutika-tournament-state')) {
-        setTournamentPreviewState(loadSavedTournamentState());
+      if (
+        !e.key ||
+        e.key.startsWith('erovoutika-tournament-state') ||
+        e.key === TOURNAMENTS_LIST_STORAGE_KEY
+      ) {
+        refreshLocal();
       }
     };
     window.addEventListener('storage', onStorage);
@@ -100,6 +121,10 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
           const data = ev.data as { type?: string; payload?: SavedTournamentState } | null;
           if (data?.type === 'TOURNAMENT_STATE_SYNC' && data.payload) {
             setTournamentPreviewState(data.payload);
+            const b = loadAllTournaments(data.payload);
+            setLocalTournamentSummaries(
+              buildPublicTournamentSummaries(b.slots, b.activeTournamentId),
+            );
           }
         };
       }
@@ -120,7 +145,11 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   // Connect read-only to Management Hub when the Tournament Entry Popup is open for live cross-device sync
   useEffect(() => {
     if (!tournamentEntryOpen) return;
-    setTournamentPreviewState(loadSavedTournamentState());
+    const saved = loadSavedTournamentState();
+    setTournamentPreviewState(saved);
+    const b = loadAllTournaments(saved);
+    setLocalTournamentSummaries(buildPublicTournamentSummaries(b.slots, b.activeTournamentId));
+    setSelectedEntryTournamentId(null);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setTournamentEntryOpen(false);
     };
@@ -569,19 +598,47 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
           </div>
         </main>
 
-        {/* Tournament Schedule & Lock Entry Popup Modal */}
+        {/* Tournament Entry Schedule, Choices & Lock Status Popup */}
         {tournamentEntryOpen && (() => {
-          const meta = tournamentPreviewState.eventMeta ?? getDefaultTournamentEventMeta();
-          const isLocked = Boolean(tournamentPreviewState.tournamentLocked);
+          const fallbackMeta = tournamentPreviewState.eventMeta ?? getDefaultTournamentEventMeta();
+          const fallbackChoice: PublicTournamentSummary = {
+            id: tournamentPreviewState.activeSlotId || 'active-current',
+            eventMeta: fallbackMeta,
+            tournamentLocked: Boolean(tournamentPreviewState.tournamentLocked),
+            tournamentStatus: tournamentPreviewState.tournamentStatus ?? 'STANDBY',
+            roomCount: tournamentPreviewState.seedRooms?.length ?? 0,
+            championName: null,
+            isActive: true,
+          };
+          const tournamentChoices: PublicTournamentSummary[] =
+            tournamentPreviewState.availableTournaments &&
+            tournamentPreviewState.availableTournaments.length > 0
+              ? tournamentPreviewState.availableTournaments
+              : localTournamentSummaries.length > 0
+                ? localTournamentSummaries
+                : [fallbackChoice];
+
+          const selectedTournament =
+            tournamentChoices.find((t) => t.id === selectedEntryTournamentId) ??
+            tournamentChoices.find((t) => t.isActive) ??
+            tournamentChoices[0];
+
+          const meta = selectedTournament.eventMeta ?? fallbackMeta;
+          const isLocked = Boolean(selectedTournament.tournamentLocked);
+          const isActiveChoice = Boolean(selectedTournament.isActive);
           const dateLabel = formatEventDate(meta.eventDate);
           const timeLabel = formatScheduleWindow(meta.startTime, meta.endTime);
-          const roomCount = tournamentPreviewState.seedRooms?.length ?? 0;
+          const roomCount = selectedTournament.roomCount;
           const statusText =
-            tournamentPreviewState.tournamentStatus === 'STARTED'
-              ? 'Live in progress'
-              : tournamentPreviewState.tournamentStatus === 'COUNTDOWN'
-                ? 'Starting now'
-                : 'Standby · Open lobby';
+            selectedTournament.tournamentStatus === 'PAUSED'
+              ? 'Paused by Management'
+              : selectedTournament.tournamentStatus === 'STARTED'
+                ? 'Live in progress'
+                : selectedTournament.tournamentStatus === 'COUNTDOWN'
+                  ? 'Starting now'
+                  : isActiveChoice
+                    ? 'Standby · Open lobby'
+                    : 'Scheduled · Standby';
 
           return (
             <div
@@ -593,7 +650,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
             >
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="relative flex w-full max-w-[500px] flex-col gap-5 overflow-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-6 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)]"
+                className="relative flex w-full max-w-[540px] flex-col gap-4 overflow-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-6 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)]"
               >
                 <span
                   className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
@@ -610,7 +667,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                 </button>
 
                 {/* Registration Status Badge */}
-                <div className="flex items-center gap-2 pr-10">
+                <div className="flex flex-wrap items-center gap-2 pr-10">
                   <span
                     className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold uppercase tracking-wider ${
                       isLocked
@@ -625,9 +682,78 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                     )}
                     <span>{isLocked ? 'LOCKED BY MANAGEMENT' : 'OPEN FOR JOINING'}</span>
                   </span>
+                  {tournamentChoices.length > 1 && (
+                    <span className="rounded-lg border border-white/[0.10] bg-white/[0.04] px-2.5 py-1 font-mono text-[10.5px] font-semibold text-[#9eb0c9]">
+                      {tournamentChoices.length} Tournaments
+                    </span>
+                  )}
                 </div>
 
-                {/* Tournament Name & Schedule */}
+                {/* Tournament Selector Choices */}
+                {tournamentChoices.length > 1 && (
+                  <div className="flex flex-col gap-2">
+                    <div className="font-mono text-[10.5px] font-bold uppercase tracking-wider text-[#8da2bf]">
+                      Choose Tournament
+                    </div>
+                    <div className="grid max-h-[168px] grid-cols-1 gap-2 overflow-y-auto pr-0.5">
+                      {tournamentChoices.map((choice) => {
+                        const isSelected = choice.id === selectedTournament.id;
+                        const choiceLocked = Boolean(choice.tournamentLocked);
+                        return (
+                          <button
+                            key={choice.id}
+                            type="button"
+                            onClick={() => setSelectedEntryTournamentId(choice.id)}
+                            className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                              isSelected
+                                ? 'border-[#F59E0B] bg-[#F59E0B]/12'
+                                : 'border-white/[0.09] bg-[#070d19] hover:border-white/[0.22] hover:bg-[#0e182d]'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate font-display text-[14px] font-semibold text-[#f1f5fb]">
+                                  {choice.eventMeta.eventName}
+                                </span>
+                                {choice.isActive && (
+                                  <span className="rounded bg-[#F59E0B]/20 px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase text-[#fcd34d]">
+                                    Active
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 font-mono text-[11px] text-[#8da2bf]">
+                                <span>{formatEventDate(choice.eventMeta.eventDate)}</span>
+                                <span>·</span>
+                                <span>
+                                  {formatScheduleWindow(
+                                    choice.eventMeta.startTime,
+                                    choice.eventMeta.endTime,
+                                  )}
+                                </span>
+                              </div>
+                            </div>
+                            <span
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                                choiceLocked
+                                  ? 'border-rose-500/45 bg-rose-500/15 text-rose-300'
+                                  : 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6ee7b7]'
+                              }`}
+                            >
+                              {choiceLocked ? (
+                                <Lock className="h-3 w-3" aria-hidden="true" />
+                              ) : (
+                                <Unlock className="h-3 w-3" aria-hidden="true" />
+                              )}
+                              {choiceLocked ? 'Locked' : 'Open'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Selected Tournament Name & Schedule */}
                 <div>
                   <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wider text-[#F59E0B]">
                     <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
@@ -635,12 +761,12 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                   </div>
                   <h2
                     id="tournament-entry-title"
-                    className="mt-1.5 font-display text-[26px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]"
+                    className="mt-1 font-display text-[24px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]"
                   >
                     {meta.eventName || 'Tournament 1'}
                   </h2>
 
-                  <div className="mt-3.5 flex flex-col gap-2 rounded-xl border border-white/[0.09] bg-[#070d19] px-4 py-3">
+                  <div className="mt-3 flex flex-col gap-2 rounded-xl border border-white/[0.09] bg-[#070d19] px-4 py-3">
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13.5px] font-medium text-[#dce7f7]">
                       <span className="inline-flex items-center gap-1.5">
                         <Calendar className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
@@ -662,9 +788,9 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
 
                 {isLocked ? (
                   <>
-                    <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-[13.5px] leading-relaxed text-rose-200">
-                      Joining is locked by Management. You can still view the live bracket or
-                      spectate matches.
+                    <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-[13px] leading-relaxed text-rose-200">
+                      This tournament is locked by Management — players can no longer join. You can
+                      still view the live bracket or spectate matches.
                     </div>
                     <div className="flex flex-col gap-2.5 sm:flex-row">
                       <button
@@ -686,6 +812,36 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                         className="inline-flex min-h-[44px] cursor-pointer items-center justify-center whitespace-nowrap rounded-lg border border-white/[0.14] bg-white/[0.04] px-5 text-[14px] font-medium text-[#cbd5e1] transition-colors hover:border-white/[0.26] hover:bg-white/[0.08] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B]"
                       >
                         Close
+                      </button>
+                    </div>
+                  </>
+                ) : !isActiveChoice ? (
+                  <>
+                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-[13px] leading-relaxed text-amber-200">
+                      This tournament is scheduled on standby. Wait for Management to activate it,
+                      or select the <span className="font-semibold text-white">Active</span>{' '}
+                      tournament above to join now.
+                    </div>
+                    <div className="flex flex-col gap-2.5 sm:flex-row">
+                      <button
+                        type="button"
+                        disabled
+                        title="Waiting for Management to activate this tournament"
+                        className="inline-flex min-h-[44px] flex-1 cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.05] px-4 text-[14px] font-semibold text-slate-400 opacity-60"
+                      >
+                        <span>Waiting for Activation</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTournamentEntryOpen(false);
+                          setPublicChoice('spectator');
+                        }}
+                        title="Open Spectator Hub to view the live bracket and watch matches"
+                        className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#0EA5E9]/40 bg-[#0EA5E9]/12 px-4 text-[14px] font-semibold text-[#bae6fd] transition-colors hover:border-[#0EA5E9]/75 hover:bg-[#0EA5E9]/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+                      >
+                        <Eye className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+                        <span>View Bracket / Spectate</span>
                       </button>
                     </div>
                   </>

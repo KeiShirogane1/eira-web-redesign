@@ -350,6 +350,16 @@ export interface TournamentVisibilitySettings {
   showHistory: boolean;
 }
 
+export interface PublicTournamentSummary {
+  id: string;
+  eventMeta: TournamentEventSchedule;
+  tournamentLocked: boolean;
+  tournamentStatus: TournamentStartStatus;
+  roomCount: number;
+  championName: string | null;
+  isActive: boolean;
+}
+
 export interface SavedTournamentSlot {
   id: string;
   eventMeta: TournamentEventSchedule;
@@ -389,6 +399,10 @@ export interface SavedTournamentState {
   eventMeta?: TournamentEventSchedule;
   /** When true, Management has locked joining (blocks new team / 1v1 registration) */
   tournamentLocked?: boolean;
+  /** Currently active multi-tournament slot ID on Management */
+  activeSlotId?: string;
+  /** Public directory of all created tournaments so players can see choices & lock status */
+  availableTournaments?: PublicTournamentSummary[];
   updatedAt?: number;
   lastRegisteredTeam?: string;
 }
@@ -449,6 +463,10 @@ export function loadSavedTournamentState(
               }
             : getDefaultTournamentEventMeta(),
           tournamentLocked: Boolean(parsed.tournamentLocked),
+          activeSlotId: parsed.activeSlotId,
+          availableTournaments: Array.isArray(parsed.availableTournaments)
+            ? parsed.availableTournaments
+            : undefined,
           updatedAt: parsed.updatedAt,
           lastRegisteredTeam: parsed.lastRegisteredTeam,
         };
