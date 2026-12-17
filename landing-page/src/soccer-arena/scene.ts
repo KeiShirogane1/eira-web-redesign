@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { ARENA_DIM } from './physics';
+import { ARENA_DIM, getArenaScaleForMode } from './physics';
 import { resolveRobotHex } from './types';
 import type { CameraMode, GameMode, MatchState, PlayerSlot, RobotColor, RobotState } from './types';
 
@@ -1129,6 +1129,7 @@ export function createSoccerArenaScene(
 
   // 1. 3D Oval Arena Board
   const { board: arenaBoard, leftGoal, rightGoal, railMat, pitchTexCtrl } = buildArenaBoard();
+  let currentArenaScale = 1.0;
   scene.add(arenaBoard);
   let lastGoalThemeMode: GameMode | null = null;
 
@@ -1480,11 +1481,16 @@ export function createSoccerArenaScene(
         cachedIsMobileDevice && state.phase !== 'READY' && state.phase !== 'MODE_SELECT';
 
       const zSign = flippedOverhead ? -1 : 1;
+      const arenaScale = getArenaScaleForMode(state.mode);
       if (useMobileTopView) {
-        desiredCamPos.set(0, 6.25 * aspectBoost, 0.01 * zSign);
+        desiredCamPos.set(0, 6.25 * aspectBoost * arenaScale, 0.01 * zSign);
         desiredCamTarget.set(0, 0, 0);
       } else {
-        desiredCamPos.set(0, 4.95 * aspectBoost, 3.65 * aspectBoost * zSign);
+        desiredCamPos.set(
+          0,
+          4.95 * aspectBoost * arenaScale,
+          3.65 * aspectBoost * arenaScale * zSign,
+        );
         desiredCamTarget.set(0, 0, 0.14 * zSign);
       }
 
@@ -1640,6 +1646,14 @@ export function createSoccerArenaScene(
           railMat.emissive.setHex(0x38bdf8);
           railMat.emissiveIntensity = 0.3;
         }
+      }
+
+      // Sync 3D arena & center barrier scale for 1v1 (1.0x), 2v2 (+10% = 1.1x), 3v3 (+20% = 1.2x)
+      const nextArenaScale = getArenaScaleForMode(state.mode);
+      if (nextArenaScale !== currentArenaScale) {
+        currentArenaScale = nextArenaScale;
+        arenaBoard.scale.set(nextArenaScale, 1, nextArenaScale);
+        centerBarrierGroup.scale.set(1, 1, nextArenaScale);
       }
 
       // Sync active robots and hide any unused robot visuals from previous modes (zero-GC pre-allocated Set)

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { ARENA_DIM } from '../physics';
+import { getArenaDimForMode } from '../physics';
 import { resolveRobotHex, type MatchState } from '../types';
 
 interface MiniPitchPreviewProps {
@@ -26,11 +26,11 @@ export function MiniPitchPreview({ getState, active }: MiniPitchPreviewProps) {
     const pitchW = w - padX * 2;
     const pitchH = h - padY * 2;
 
-    const mapX = (x: number) => padX + ((x + ARENA_DIM.pitchHalfX) / ARENA_DIM.pitchLength) * pitchW;
-    const mapZ = (z: number) => padY + ((z + ARENA_DIM.pitchHalfZ) / ARENA_DIM.pitchWidth) * pitchH;
-
     const draw = () => {
       const state = getState();
+      const dim = getArenaDimForMode(state?.mode);
+      const mapX = (x: number) => padX + ((x + dim.pitchHalfX) / dim.pitchLength) * pitchW;
+      const mapZ = (z: number) => padY + ((z + dim.pitchHalfZ) / dim.pitchWidth) * pitchH;
       ctx.clearRect(0, 0, w, h);
 
       // Stadium dark blue floor

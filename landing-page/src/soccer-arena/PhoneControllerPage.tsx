@@ -42,7 +42,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { ColorWheelPicker } from './ColorWheelPicker';
-import { ARENA_DIM, BOOST_SPEED_LEVEL, SPEED_PWM_TABLE } from './physics';
+import { BOOST_SPEED_LEVEL, getArenaDimForMode, SPEED_PWM_TABLE } from './physics';
 import {
   isSoundMuted,
   playChampionFanfare,
@@ -330,11 +330,13 @@ function ControllerLivePitch({
     const pitchH = h - padY * 2;
     const mapX = (x: number) => {
       const f = flippedRef.current ? -1 : 1;
-      return padX + ((x * f + ARENA_DIM.pitchHalfX) / ARENA_DIM.pitchLength) * pitchW;
+      const dim = getArenaDimForMode(frameRef.current?.mode);
+      return padX + ((x * f + dim.pitchHalfX) / dim.pitchLength) * pitchW;
     };
     const mapZ = (z: number) => {
       const f = flippedRef.current ? -1 : 1;
-      return padY + ((z * f + ARENA_DIM.pitchHalfZ) / ARENA_DIM.pitchWidth) * pitchH;
+      const dim = getArenaDimForMode(frameRef.current?.mode);
+      return padY + ((z * f + dim.pitchHalfZ) / dim.pitchWidth) * pitchH;
     };
 
     const smooth: {

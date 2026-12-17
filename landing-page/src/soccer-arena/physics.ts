@@ -28,6 +28,43 @@ export const ARENA_DIM: ArenaDimensions = {
   ballRadius: 0.135,
 };
 
+function createScaledArenaDim(scale: number): ArenaDimensions {
+  return {
+    pitchLength: ARENA_DIM.pitchLength * scale,
+    pitchWidth: ARENA_DIM.pitchWidth * scale,
+    pitchHalfX: ARENA_DIM.pitchHalfX * scale,
+    pitchHalfZ: ARENA_DIM.pitchHalfZ * scale,
+    cornerRadius: ARENA_DIM.cornerRadius * scale,
+    wallHeight: ARENA_DIM.wallHeight,
+    goalWidth: ARENA_DIM.goalWidth * scale,
+    goalHalfZ: ARENA_DIM.goalHalfZ * scale,
+    goalDepth: ARENA_DIM.goalDepth * scale,
+    goalHeight: ARENA_DIM.goalHeight,
+    robotRadius: ARENA_DIM.robotRadius,
+    ballRadius: ARENA_DIM.ballRadius,
+  };
+}
+
+const ARENA_DIM_2V2: ArenaDimensions = createScaledArenaDim(1.1);
+const ARENA_DIM_3V3: ArenaDimensions = createScaledArenaDim(1.2);
+
+/** Returns horizontal field expansion multiplier: 1v1 = 1.0x, 2v2 = 1.1x (+10%), 3v3 = 1.2x (+20%) */
+export function getArenaScaleForMode(mode?: GameMode): number {
+  if (mode === '3v3-cpu') return 1.2;
+  if (mode === '2v2-cpu') return 1.1;
+  return 1.0;
+}
+
+/** Pre-allocated mode-specific arena dimensions (zero-GC hot-path lookup) */
+export function getArenaDimForMode(mode?: GameMode): ArenaDimensions {
+  if (mode === '3v3-cpu') return ARENA_DIM_3V3;
+  if (mode === '2v2-cpu') return ARENA_DIM_2V2;
+  return ARENA_DIM;
+}
+
+/** Active synchronous physics arena dimensions (set per stepMatchPhysics call) */
+let activeDim: ArenaDimensions = ARENA_DIM;
+
 /** Speed level (0-9) -> Arduino PWM (0-255), plus level 10 = Turbo Boost (340 PWM) */
 export const SPEED_PWM_TABLE = [0, 75, 98, 120, 142, 163, 186, 209, 232, 255, 340] as const;
 export const DEFAULT_SPEED_LEVEL = 6;
@@ -150,28 +187,28 @@ function createRobotsForMode(mode: GameMode): RobotState[] {
   }
 
   if (mode === '2v2-cpu') {
-    // 2v2 Arena:
+    // 2v2 Arena (+10% expanded field):
     // Home (Blue Body Team): Orange arm (striker), Red arm (defender)
     // Away (Orange Body Team): Orange arm (striker), Blue arm (defender)
     return [
-      createRobot('blue-orange-arm', 'p1', 'home', 'blue', 'orange', 'player1', 'striker', -1.15, -0.45, 0),
-      createRobot('blue-red-arm', 'p2', 'home', 'blue', 'red', 'cpu', 'defender', -2.0, 0.45, 0),
-      createRobot('orange-orange-arm', 'p3', 'away', 'orange', 'orange', 'cpu', 'striker', 1.15, 0.45, Math.PI),
-      createRobot('orange-blue-arm', 'p4', 'away', 'orange', 'blue', 'cpu', 'defender', 2.0, -0.45, Math.PI),
+      createRobot('blue-orange-arm', 'p1', 'home', 'blue', 'orange', 'player1', 'striker', -1.26, -0.5, 0),
+      createRobot('blue-red-arm', 'p2', 'home', 'blue', 'red', 'cpu', 'defender', -2.2, 0.5, 0),
+      createRobot('orange-orange-arm', 'p3', 'away', 'orange', 'orange', 'cpu', 'striker', 1.26, 0.5, Math.PI),
+      createRobot('orange-blue-arm', 'p4', 'away', 'orange', 'blue', 'cpu', 'defender', 2.2, -0.5, Math.PI),
     ];
   }
 
   if (mode === '3v3-cpu') {
-    // 3v3 Arena:
+    // 3v3 Arena (+20% expanded field):
     // Home (Blue Body Team): Orange arm, Red arm, Blue arm
     // Away (Orange Body Team): Orange arm, Red arm, Blue arm
     return [
-      createRobot('blue-orange-arm', 'p1', 'home', 'blue', 'orange', 'player1', 'striker', -1.05, 0, 0),
-      createRobot('blue-red-arm', 'p2', 'home', 'blue', 'red', 'cpu', 'wing', -1.7, -0.95, 0),
-      createRobot('blue-blue-arm', 'p3', 'home', 'blue', 'blue', 'cpu', 'defender', -2.25, 0.55, 0),
-      createRobot('orange-orange-arm', 'p4', 'away', 'orange', 'orange', 'cpu', 'striker', 1.05, 0, Math.PI),
-      createRobot('orange-red-arm', 'p5', 'away', 'orange', 'red', 'cpu', 'wing', 1.7, 0.95, Math.PI),
-      createRobot('orange-blue-arm', 'p6', 'away', 'orange', 'blue', 'cpu', 'defender', 2.25, -0.55, Math.PI),
+      createRobot('blue-orange-arm', 'p1', 'home', 'blue', 'orange', 'player1', 'striker', -1.26, 0, 0),
+      createRobot('blue-red-arm', 'p2', 'home', 'blue', 'red', 'cpu', 'wing', -2.04, -1.14, 0),
+      createRobot('blue-blue-arm', 'p3', 'home', 'blue', 'blue', 'cpu', 'defender', -2.7, 0.66, 0),
+      createRobot('orange-orange-arm', 'p4', 'away', 'orange', 'orange', 'cpu', 'striker', 1.26, 0, Math.PI),
+      createRobot('orange-red-arm', 'p5', 'away', 'orange', 'red', 'cpu', 'wing', 2.04, 1.14, Math.PI),
+      createRobot('orange-blue-arm', 'p6', 'away', 'orange', 'blue', 'cpu', 'defender', 2.7, -0.66, Math.PI),
     ];
   }
 
@@ -375,7 +412,7 @@ function clampCircleToOvalArena(
   restitution: number,
   allowGoalMouth: boolean,
 ): { hitWall: boolean; nx: number; nz: number } {
-  const { pitchHalfX, pitchHalfZ, cornerRadius, goalHalfZ } = ARENA_DIM;
+  const { pitchHalfX, pitchHalfZ, cornerRadius, goalHalfZ } = activeDim;
   const innerX = pitchHalfX - cornerRadius;
   const innerZ = pitchHalfZ - cornerRadius;
 
@@ -694,8 +731,8 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
   );
 
   const attackDir = robot.team === 'home' ? 1 : -1; // home attacks +X, away attacks -X
-  const attackGoalX = attackDir * ARENA_DIM.pitchHalfX;
-  const defendGoalX = -attackDir * ARENA_DIM.pitchHalfX;
+  const attackGoalX = attackDir * activeDim.pitchHalfX;
+  const defendGoalX = -attackDir * activeDim.pitchHalfX;
   const ballSpeed = Math.hypot(ball.vx, ball.vz);
 
   const rawDistToBall = Math.hypot(ball.x - robot.x, ball.z - robot.z);
@@ -714,13 +751,13 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
   const dynamicLead = clamp(tuning.leadSec * leadScale, 0, 0.24);
   const predBallX = clamp(
     ball.x + ball.vx * dynamicLead,
-    -ARENA_DIM.pitchHalfX + 0.18,
-    ARENA_DIM.pitchHalfX - 0.18,
+    -activeDim.pitchHalfX + 0.18,
+    activeDim.pitchHalfX - 0.18,
   );
   const predBallZ = clamp(
     ball.z + ball.vz * dynamicLead,
-    -ARENA_DIM.pitchHalfZ + 0.18,
-    ARENA_DIM.pitchHalfZ - 0.18,
+    -activeDim.pitchHalfZ + 0.18,
+    activeDim.pitchHalfZ - 0.18,
   );
 
   // 1. Dynamic Team Role Assignment (prevents 3v3 ball-chasing pileups!)
@@ -791,7 +828,7 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
       // Currently facing our own half with the ball in front — pivot cleanly upfield around it without pushing toward own goal!
       const turnDirZ = robot.z >= 0 ? -0.9 : 0.9;
       targetX = ball.x + attackDir * 1.4;
-      targetZ = clamp(ball.z + turnDirZ, -ARENA_DIM.pitchHalfZ + 0.4, ARENA_DIM.pitchHalfZ - 0.4);
+      targetZ = clamp(ball.z + turnDirZ, -activeDim.pitchHalfZ + 0.4, activeDim.pitchHalfZ - 0.4);
       const pivotHeading = Math.atan2(-(targetZ - robot.z), targetX - robot.x);
       const pivotErr = normalizeAngle(pivotHeading - robot.heading);
       return {
@@ -808,8 +845,8 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
   } else if (isSupport && !ballInDangerBox && rawDistToBall > 1.05) {
     const oppLaneZ = predBallZ >= 0 ? -0.92 : 0.92;
     const supportX = ballInOwnHalf
-      ? clamp(predBallX + attackDir * 0.35, -ARENA_DIM.pitchHalfX + 0.85, ARENA_DIM.pitchHalfX - 0.85)
-      : clamp(predBallX - attackDir * 0.42, -ARENA_DIM.pitchHalfX + 0.75, ARENA_DIM.pitchHalfX - 0.65);
+      ? clamp(predBallX + attackDir * 0.35, -activeDim.pitchHalfX + 0.85, activeDim.pitchHalfX - 0.85)
+      : clamp(predBallX - attackDir * 0.42, -activeDim.pitchHalfX + 0.75, activeDim.pitchHalfX - 0.65);
     targetX = supportX;
     targetZ = oppLaneZ;
     holdStation = true;
@@ -826,13 +863,13 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
       }
       targetX = clamp(
         ball.x - attackDir * 0.52,
-        -ARENA_DIM.pitchHalfX + 0.45,
-        ARENA_DIM.pitchHalfX - 0.45,
+        -activeDim.pitchHalfX + 0.45,
+        activeDim.pitchHalfX - 0.45,
       );
       targetZ = clamp(
         ball.z + flankSign * tuning.flankDist,
-        -ARENA_DIM.pitchHalfZ + 0.45,
-        ARENA_DIM.pitchHalfZ - 0.45,
+        -activeDim.pitchHalfZ + 0.45,
+        activeDim.pitchHalfZ - 0.45,
       );
       if (ballInDangerBox && ballTowardOwnGoal) {
         urgentDefense = true;
@@ -876,13 +913,13 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
         const approachOffset = clamp(rawDistToBall * 0.3, 0.3, 0.5);
         targetX = clamp(
           predBallX + dirX * approachOffset,
-          -ARENA_DIM.pitchHalfX + 0.42,
-          ARENA_DIM.pitchHalfX - 0.42,
+          -activeDim.pitchHalfX + 0.42,
+          activeDim.pitchHalfX - 0.42,
         );
         targetZ = clamp(
           predBallZ + dirZ * approachOffset,
-          -ARENA_DIM.pitchHalfZ + 0.42,
-          ARENA_DIM.pitchHalfZ - 0.42,
+          -activeDim.pitchHalfZ + 0.42,
+          activeDim.pitchHalfZ - 0.42,
         );
         if (rawDistToBall > 1.35 && distBallToAttackGoal < 3.6) {
           wantBoost = true;
@@ -915,12 +952,12 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
   // Clamp final target inside playable bounds + scaled aim jitter
   // When aligned for a shot into the goal mouth, allow targetX past the goal line so CPU finishes pushing the ball into the net!
   targetZ += Math.sin(state.elapsedTime * 1.45 + index * 1.7) * tuning.aimJitter;
-  if (alignedForShot && Math.abs(targetZ) < ARENA_DIM.goalHalfZ + 0.15) {
-    targetX = clamp(targetX, -(ARENA_DIM.pitchHalfX + 0.45), ARENA_DIM.pitchHalfX + 0.45);
+  if (alignedForShot && Math.abs(targetZ) < activeDim.goalHalfZ + 0.15) {
+    targetX = clamp(targetX, -(activeDim.pitchHalfX + 0.45), activeDim.pitchHalfX + 0.45);
   } else {
-    targetX = clamp(targetX, -ARENA_DIM.pitchHalfX + 0.32, ARENA_DIM.pitchHalfX - 0.32);
+    targetX = clamp(targetX, -activeDim.pitchHalfX + 0.32, activeDim.pitchHalfX - 0.32);
   }
-  targetZ = clamp(targetZ, -ARENA_DIM.pitchHalfZ + 0.32, ARENA_DIM.pitchHalfZ - 0.32);
+  targetZ = clamp(targetZ, -activeDim.pitchHalfZ + 0.32, activeDim.pitchHalfZ - 0.32);
 
   const dx = targetX - robot.x;
   const dz = targetZ - robot.z;
@@ -943,8 +980,8 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
 
   // 4. Wall-Unstuck Smart Reverse: if nose-pinned near wall and target is behind us, back out smoothly (never during a goal push!)
   const nearWall =
-    Math.abs(robot.x) > ARENA_DIM.pitchHalfX - 0.44 ||
-    Math.abs(robot.z) > ARENA_DIM.pitchHalfZ - 0.44;
+    Math.abs(robot.x) > activeDim.pitchHalfX - 0.44 ||
+    Math.abs(robot.z) > activeDim.pitchHalfZ - 0.44;
   if (!alignedForShot && nearWall && absAngleErr > 2.25 && distToTarget > 0.35) {
     return {
       throttle: -0.65,
@@ -1276,15 +1313,15 @@ function resolveWallPinch(
 }
 
 function isBallInCornerZone(ball: BallState): boolean {
-  const ix = ARENA_DIM.pitchHalfX - ARENA_DIM.cornerRadius;
-  const iz = ARENA_DIM.pitchHalfZ - ARENA_DIM.cornerRadius;
+  const ix = activeDim.pitchHalfX - activeDim.cornerRadius;
+  const iz = activeDim.pitchHalfZ - activeDim.cornerRadius;
   const ax = Math.abs(ball.x);
   const az = Math.abs(ball.z);
   if (ax < ix - 0.1 || az < iz - 0.1) return false;
   const dx = Math.max(0, ax - ix);
   const dz = Math.max(0, az - iz);
   const radialFromCornerCenter = Math.hypot(dx, dz);
-  return radialFromCornerCenter >= ARENA_DIM.cornerRadius - 0.52;
+  return radialFromCornerCenter >= activeDim.cornerRadius - 0.52;
 }
 
 /**
@@ -1293,7 +1330,7 @@ function isBallInCornerZone(ball: BallState): boolean {
  */
 function popBallToCenterLine(state: MatchState): void {
   const { ball, robots } = state;
-  const maxZ = ARENA_DIM.pitchHalfZ - 0.34;
+  const maxZ = getArenaDimForMode(state.mode).pitchHalfZ - 0.34;
   let bestZ = 0;
   let bestMinClearance = -1;
 
@@ -1336,8 +1373,9 @@ function popBallToCenterLine(state: MatchState): void {
  */
 function respawnBallAfterGoal(state: MatchState, randomize1v1 = false): void {
   const { ball, robots } = state;
+  const dim = getArenaDimForMode(state.mode);
   const safeClearance = ARENA_DIM.robotRadius + ball.radius + 0.14;
-  const maxZ = ARENA_DIM.pitchHalfZ - 0.32;
+  const maxZ = dim.pitchHalfZ - 0.32;
 
   const minRobotDistAt = (z: number): number => {
     let minD = Infinity;
@@ -1352,7 +1390,7 @@ function respawnBallAfterGoal(state: MatchState, randomize1v1 = false): void {
   let chosenZ = 0;
   const is1v1Mode = state.mode === '1v1-cpu' || state.mode === '2p-1v1';
   if (randomize1v1 && is1v1Mode) {
-    const halfSpan = ARENA_DIM.pitchHalfZ * 0.68;
+    const halfSpan = dim.pitchHalfZ * 0.68;
     let bestZ = 0;
     let bestDist = -1;
     for (let attempt = 0; attempt < 16; attempt++) {
@@ -1436,9 +1474,9 @@ function stepBallPhysics(
     contacts.push({ nx: wallRes.nx, nz: wallRes.nz, source: 'wall', team: 'wall' });
   }
 
-  const inGoalMouthZ = Math.abs(ball.z) < ARENA_DIM.goalHalfZ - r * 0.35;
+  const inGoalMouthZ = Math.abs(ball.z) < activeDim.goalHalfZ - r * 0.35;
   if (inGoalMouthZ) {
-    const backNetX = ARENA_DIM.pitchHalfX + ARENA_DIM.goalDepth - r;
+    const backNetX = activeDim.pitchHalfX + activeDim.goalDepth - r;
     if (ball.x < -backNetX) {
       ball.x = -backNetX;
       ball.vx = Math.abs(ball.vx) * 0.25;
@@ -1447,19 +1485,19 @@ function stepBallPhysics(
       ball.vx = -Math.abs(ball.vx) * 0.25;
     }
 
-    if (ball.x > ARENA_DIM.pitchHalfX + r * 0.4) {
+    if (ball.x > activeDim.pitchHalfX + r * 0.4) {
       return 'home';
     }
-    if (ball.x < -(ARENA_DIM.pitchHalfX + r * 0.4)) {
+    if (ball.x < -(activeDim.pitchHalfX + r * 0.4)) {
       return 'away';
     }
   }
 
   const posts: ReadonlyArray<[number, number]> = [
-    [-ARENA_DIM.pitchHalfX, -ARENA_DIM.goalHalfZ],
-    [-ARENA_DIM.pitchHalfX, ARENA_DIM.goalHalfZ],
-    [ARENA_DIM.pitchHalfX, -ARENA_DIM.goalHalfZ],
-    [ARENA_DIM.pitchHalfX, ARENA_DIM.goalHalfZ],
+    [-activeDim.pitchHalfX, -activeDim.goalHalfZ],
+    [-activeDim.pitchHalfX, activeDim.goalHalfZ],
+    [activeDim.pitchHalfX, -activeDim.goalHalfZ],
+    [activeDim.pitchHalfX, activeDim.goalHalfZ],
   ];
   for (const [px, pz] of posts) {
     const postHit = resolveCircleBallCollision(px, pz, 0.045, 0, 0, ball, wallRestitution);
@@ -1489,6 +1527,7 @@ export function stepMatchPhysics(
   remoteInputs?: Partial<Record<PlayerSlot, DriveInput>>,
   options?: StepMatchPhysicsOptions,
 ): void {
+  activeDim = getArenaDimForMode(state.mode);
   const dt = clamp(rawDt, 0.001, 0.05);
   const speedPwm = speedLevelToPwm(player1Input.speedLevel);
   state.telemetry.speedLevel = clamp(Math.round(player1Input.speedLevel), 0, BOOST_SPEED_LEVEL);
@@ -1741,9 +1780,9 @@ export function stepMatchPhysics(
       state.ball.z += state.ball.vz * subDt;
 
       const r = state.ball.radius;
-      const backNetX = ARENA_DIM.pitchHalfX + ARENA_DIM.goalDepth - r;
-      const minGoalX = ARENA_DIM.pitchHalfX + r * 0.25;
-      const maxGoalZ = Math.max(0.05, ARENA_DIM.goalHalfZ - r);
+      const backNetX = activeDim.pitchHalfX + activeDim.goalDepth - r;
+      const minGoalX = activeDim.pitchHalfX + r * 0.25;
+      const maxGoalZ = Math.max(0.05, activeDim.goalHalfZ - r);
 
       if (state.ball.x >= 0) {
         if (state.ball.x > backNetX) {
