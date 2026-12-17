@@ -1034,6 +1034,57 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     phoneHostRef.current?.updateLobbyMeta(s.mode, teamNamesRef.current, s.phase, {
       restartVote: null,
     });
+    // Push an immediate COUNTDOWN frame so connected phone controllers dismiss GAME_OVER instantly in the same room
+    if (phoneHostRef.current && phoneHostRef.current.getTotalConnectionCount() > 0) {
+      const activeSlotDescs = getSlotsForMode(s.mode);
+      const connectedCount = activeSlotDescs.filter(
+        (d) => remoteSlotsRef.current[d.slot].connected,
+      ).length;
+      phoneHostRef.current.broadcastSpectatorFrame({
+        roomCode: phoneHostRef.current.roomCode,
+        mode: s.mode,
+        phase: s.phase,
+        scoreHome: s.scoreHome,
+        scoreAway: s.scoreAway,
+        matchTimeRemaining: s.matchTimeRemaining,
+        overtime: s.overtime,
+        connectedCount,
+        readyCount: 0,
+        maxSlots: activeSlotDescs.length,
+        targetScore: s.targetScore,
+        teamNames: { ...teamNamesRef.current },
+        lastScorer: s.lastScorer,
+        goalBannerTimer: s.goalBannerTimer,
+        countdownTimer: s.countdownTimer,
+        startFlashTimer: s.startFlashTimer,
+        deadlockCount: s.deadlockCount,
+        idleCountdown: s.idleCountdown,
+        ball: {
+          x: s.ball.x,
+          z: s.ball.z,
+          vx: s.ball.vx,
+          vz: s.ball.vz,
+          radius: s.ball.radius,
+        },
+        robots: s.robots.map((r) => ({
+          id: r.id,
+          slot: r.slot,
+          team: r.team,
+          color: r.color,
+          armColor: r.armColor,
+          playerName: r.playerName,
+          isReady: Boolean(r.isReady),
+          hidden: Boolean(r.hidden),
+          x: Number(r.x.toFixed(3)),
+          z: Number(r.z.toFixed(3)),
+          heading: Number(r.heading.toFixed(3)),
+          vx: Number(r.vx.toFixed(2)),
+          vz: Number(r.vz.toFixed(2)),
+          wheelAngleLeft: Number(r.wheelAngleLeft.toFixed(2)),
+          wheelAngleRight: Number(r.wheelAngleRight.toFixed(2)),
+        })),
+      });
+    }
   }, [clearRestartVote, syncHudFromState]);
 
   const handleStartOverRef = useRef(handleStartOver);
@@ -1083,7 +1134,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const registerPhoneRestartVote = useCallback(
     (slot: PlayerSlot) => {
       const phase = matchRef.current.phase;
-      if (phase !== 'GAME_OVER' && phase !== 'PAUSED') return;
+      if (phase !== 'GAME_OVER' && phase !== 'PAUSED' && phase !== 'READY') return;
       const activeSlots = getSlotsForMode(matchRef.current.mode).map((d) => d.slot);
       const connectedSlots = activeSlots.filter((s) => remoteSlotsRef.current[s].connected);
       if (connectedSlots.length <= 1) {

@@ -4403,7 +4403,7 @@ export function PhoneControllerPage({
                       sendAction('queue_again');
                       setGameOverDismissed(true);
                     }}
-                    className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-violet-500 to-fuchsia-500 py-3 font-display text-sm font-extrabold text-white shadow-lg transition-all hover:brightness-110 active:scale-95"
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#D94A10] py-3 font-display text-sm font-extrabold text-white shadow-lg transition-colors hover:bg-[#F05A1A] active:scale-95"
                   >
                     <Zap className="h-4 w-4" />
                     Queue Again
@@ -4427,7 +4427,13 @@ export function PhoneControllerPage({
                 const vote = lobby?.restartVote;
                 const alreadyVoted = Boolean(vote && vote.votedSlots.includes(selectedSlot));
                 return (
-                  <div className="flex w-full flex-col gap-2">
+                  <div className="flex w-full flex-col gap-2.5">
+                    {connectedRoomCode && (
+                      <div className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                        Same Room ({connectedRoomCode}) · Connected
+                      </div>
+                    )}
                     {vote && (
                       <div className="rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 font-mono text-[11px] font-extrabold text-amber-200">
                         RESTART VOTE · {vote.agreed}/{vote.total} AGREED · {vote.secondsLeft}s
@@ -4436,11 +4442,14 @@ export function PhoneControllerPage({
                     <button
                       type="button"
                       disabled={alreadyVoted}
-                      onClick={() => sendAction('restart')}
-                      className={`inline-flex w-full items-center justify-center gap-2 rounded-xl py-2.5 font-display text-sm font-extrabold shadow-lg transition-all ${
+                      onClick={() => {
+                        unlockAudioOnce();
+                        sendAction('restart');
+                      }}
+                      className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl py-2.5 font-display text-sm font-extrabold shadow-lg transition-all ${
                         alreadyVoted
                           ? 'cursor-default border border-emerald-400/50 bg-emerald-500/20 text-emerald-300'
-                          : 'cursor-pointer bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                          : 'cursor-pointer bg-emerald-500 text-slate-950 hover:bg-emerald-400 active:scale-[0.98]'
                       }`}
                     >
                       <RefreshCw className="h-4 w-4" />
@@ -4448,27 +4457,18 @@ export function PhoneControllerPage({
                         ? `Agreed (${vote?.agreed}/${vote?.total}) · Waiting ${vote?.secondsLeft}s…`
                         : vote
                           ? `Confirm Restart (${vote.agreed}/${vote.total} · ${vote.secondsLeft}s)`
-                          : 'Restart Game'}
+                          : 'Restart Match'}
                     </button>
-                    <div className="flex w-full gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setGameOverDismissed(true)}
-                        className="flex-1 cursor-pointer rounded-xl border border-slate-700 bg-slate-800/80 py-2 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
-                      >
-                        Stay Ready
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          handleLeaveToSetup();
-                          if (onBack) onBack();
-                        }}
-                        className="flex-1 cursor-pointer rounded-xl border border-slate-700 bg-slate-950 py-2 font-mono text-xs font-bold text-slate-300 hover:bg-slate-800"
-                      >
-                        Leave
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleLeaveToSetup();
+                        if (onBack) onBack();
+                      }}
+                      className="inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded-xl border border-slate-700 bg-slate-950 py-2 font-mono text-xs font-bold text-slate-300 transition-colors hover:border-slate-500 hover:bg-slate-800 hover:text-white"
+                    >
+                      Leave Room
+                    </button>
                   </div>
                 );
               })()}
