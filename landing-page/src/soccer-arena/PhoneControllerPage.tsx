@@ -741,6 +741,8 @@ export function PhoneControllerPage({
   );
   const [boostHeld, setBoostHeld] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [iosFullscreenHint, setIosFullscreenHint] = useState<string | null>(null);
+  const iosHintTimerRef = useRef<number | null>(null);
   const [isPortrait, setIsPortrait] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
   );
@@ -1018,12 +1020,24 @@ export function PhoneControllerPage({
 
   const requestLandscapeFullscreen = useCallback(async () => {
     void acquireWakeLock();
+    const docEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    let enteredNativeFs = false;
     try {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      if (!document.fullscreenElement) {
+        if (typeof docEl.requestFullscreen === 'function') {
+          await docEl.requestFullscreen({ navigationUI: 'hide' });
+          enteredNativeFs = true;
+        } else if (typeof docEl.webkitRequestFullscreen === 'function') {
+          await docEl.webkitRequestFullscreen();
+          enteredNativeFs = true;
+        }
+      } else {
+        enteredNativeFs = true;
       }
     } catch {
-      // ignore on iOS Safari / restricted browsers
+      // iOS Safari blocks/omits Fullscreen API on iPhone — fall back to immersive viewport mode
     }
     try {
       const orientation = screen.orientation as ScreenOrientation & {
@@ -1035,18 +1049,59 @@ export function PhoneControllerPage({
     } catch {
       // ignore
     }
+    // Collapse mobile Safari toolbar if native fullscreen wasn't supported
+    if (!enteredNativeFs) {
+      try {
+        window.scrollTo(0, 1);
+      } catch {
+        // ignore
+      }
+    }
+    return enteredNativeFs;
   }, [acquireWakeLock]);
 
   const toggleFullscreen = useCallback(async () => {
     unlockAudioOnce();
-    if (document.fullscreenElement) {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const activeFsEl = doc.fullscreenElement || doc.webkitFullscreenElement;
+    if (activeFsEl) {
       try {
-        await document.exitFullscreen();
+        if (typeof doc.exitFullscreen === 'function') {
+          await doc.exitFullscreen();
+        } else if (typeof doc.webkitExitFullscreen === 'function') {
+          await doc.webkitExitFullscreen();
+        }
       } catch {
         // ignore
       }
-    } else {
-      await requestLandscapeFullscreen();
+      setIsFullscreen(false);
+      return;
+    }
+
+    const enteredNative = await requestLandscapeFullscreen();
+    if (!enteredNative) {
+      // iPhone Safari fallback: toggle compact immersive mode + show quick Safari toolbar tip
+      setIsFullscreen((prev) => {
+        const next = !prev;
+        if (next) {
+          setIosFullscreenHint(
+            'iOS Immersive Mode ON · For 100% edge-to-edge in Safari, tap "aA" → Hide Toolbar or Share → Add to Home Screen.',
+          );
+          if (iosHintTimerRef.current !== null) {
+            window.clearTimeout(iosHintTimerRef.current);
+          }
+          iosHintTimerRef.current = window.setTimeout(() => {
+            setIosFullscreenHint(null);
+            iosHintTimerRef.current = null;
+          }, 4500);
+        } else {
+          setIosFullscreenHint(null);
+        }
+        return next;
+      });
     }
   }, [requestLandscapeFullscreen, unlockAudioOnce]);
 
@@ -3233,7 +3288,7 @@ export function PhoneControllerPage({
               }}
               className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-1 font-mono text-[9px] font-bold transition-colors ${
                 (lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'chase'
-                  ? 'border-violet-400/70 bg-violet-500/25 text-violet-200'
+                  ? 'border-amber-400/70 bg-amber-500/25 text-amber-200'
                   : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
               }`}
               title="Switch Desktop Camera (Overhead / Chase)"
@@ -3300,14 +3355,26 @@ export function PhoneControllerPage({
           </div>
         </div>
 
-        {/* Team & Slot Badge */}
-        <div className="flex shrink-0 items-center justify-between rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[8.5px] uppercase text-slate-300">
-          <span className="truncate">
-            {lobby?.roomLabel ? `${lobby.roomLabel} · ` : ''}
-            {isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel}
-          </span>
-          <span className="shrink-0 font-bold text-sky-300">{selectedSlot.toUpperCase()}</span>
-        </div>
+        {/* Team & Slot Badge (hidden in iOS compact immersive mode to maximize live arena + touch space) */}
+        {!isFullscreen && (
+          <div className="flex shrink-0 items-center justify-between rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[8.5px] uppercase text-slate-300">
+            <span className="truncate">
+              {lobby?.roomLabel ? `${lobby.roomLabel} · ` : ''}
+              {isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel}
+            </span>
+            <span className="shrink-0 font-bold text-sky-300">{selectedSlot.toUpperCase()}</span>
+          </div>
+        )}
+
+        {/* iOS Safari Fullscreen Fallback Tip */}
+        {iosFullscreenHint && (
+          <div
+            onClick={() => setIosFullscreenHint(null)}
+            className="cursor-pointer rounded-lg border border-sky-400/50 bg-sky-500/20 px-2 py-1 text-center font-mono text-[9px] font-bold text-sky-100"
+          >
+            {iosFullscreenHint}
+          </div>
+        )}
 
         {/* Auto-Transfer Victory Banner */}
         {transferBanner && (
@@ -3560,10 +3627,18 @@ export function PhoneControllerPage({
   }
 
   // ============================================================================
-  // ACTIVE CONTROLLER SHELL (Responsive Landscape + Portrait, Overlays, Settings)
+  // ACTIVE CONTROLLER SHELL (Responsive Landscape + Portrait + iOS Safe-Area Insets)
   // ============================================================================
   return (
-    <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] select-none flex-col overflow-hidden bg-[#060d19] text-slate-100 touch-none">
+    <div
+      className="fixed inset-0 flex h-[100dvh] w-[100dvw] select-none flex-col overflow-hidden bg-[#060d19] text-slate-100 touch-none"
+      style={{
+        paddingTop: 'env(safe-area-inset-top)',
+        paddingBottom: 'env(safe-area-inset-bottom)',
+        paddingLeft: 'env(safe-area-inset-left)',
+        paddingRight: 'env(safe-area-inset-right)',
+      }}
+    >
       {/* Main Control Surface */}
       {controlStyle === 'erovoutika' ? (
         isPortrait ? (

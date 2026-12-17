@@ -41,7 +41,7 @@ import {
 } from '../physics';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from '../scene';
 import { isSoundMuted, setSoundMuted } from '../soundFx';
-import type { CameraMode, DriveInput, GameMode, MatchPhase, MatchState, PlayerSlot } from '../types';
+import type { CameraMode, DriveInput, GameMode, MatchPhase, MatchState, PlayerSlot, RobotColor } from '../types';
 import {
   buildRoomJoinUrl,
   connectSpectatorClient,
@@ -404,8 +404,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     opponentAlreadyHere?: boolean;
   } | null>(null);
   const shownOutcomeMatchIdsRef = useRef<Set<string>>(new Set());
-  const handedOffRoomKeyRef = useRef<string>('');
-  const lastDriveRelayAtRef = useRef<number>(0);
+  const handedOffRoomKeysRef = useRef<Set<string>>(new Set());
+  const lastDriveRelayBySlotRef = useRef<Partial<Record<PlayerSlot, number>>>({});
+  const localDrivesBySlotRef = useRef<Partial<Record<PlayerSlot, DriveInput>>>({});
+  const [teamArenaOpen, setTeamArenaOpen] = useState<boolean>(false);
   const activeTeamNameRef = useRef<string>('');
   const portalClientIdRef = useRef<string>(getOrCreatePortalClientId());
   const mgmtLinkedRef = useRef<boolean>(false);
@@ -566,10 +568,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       activeTeamNameRef.current = '';
       setActiveTeamName('');
       duelRegisteredRef.current = { p1: '' };
-      handedOffRoomKeyRef.current = '';
+      handedOffRoomKeysRef.current.clear();
+      localDrivesBySlotRef.current = {};
       prevMatchIdRef.current = null;
       setDuelP1Team('');
       setDuelArenaOpen(false);
+      setTeamArenaOpen(false);
       setLeaveConfirmOpen(false);
       setStep('format');
       setKickedNotice(
@@ -647,7 +651,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         if ((curState.disconnectAllEpoch ?? 0) > joinedDisconnectEpochRef.current) {
           return;
         }
-        handedOffRoomKeyRef.current = '';
+        handedOffRoomKeysRef.current.clear();
         const targetScore = ruleToTargetScore(selectedRuleRef.current, selectedModeRef.current);
         if (stepRef.current === 'duel1v1') {
           client.sendCommand({
@@ -813,8 +817,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const startLocalTeamHost = useCallback(
     (teamName: string, mode: GameMode, opponentName: string, side: 'home' | 'away') => {
       destroyHost();
-      handedOffRoomKeyRef.current = '';
+      handedOffRoomKeysRef.current.clear();
+      localDrivesBySlotRef.current = {};
       activeTeamNameRef.current = teamName;
+      const m = createInitialMatchState(mode, DEFAULT_SPEED_LEVEL);
+      m.phase = 'READY';
+      duelMatchRef.current = m;
       const teamNames =
         side === 'home'
           ? { home: teamName, away: opponentName }
@@ -829,20 +837,33 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           const slots: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
           for (const s of slots) {
             const prof = status.profiles[s];
+            const isConn = Boolean(status.connectedSlots[s]);
+            if (isConn && duelMatchRef.current && prof) {
+              const targetRobot = duelMatchRef.current.robots.find((r) => r.slot === s);
+              if (targetRobot) {
+                setRobotColors(
+                  duelMatchRef.current,
+                  s,
+                  prof.bodyColor as RobotColor,
+                  prof.armColor as RobotColor,
+                  prof.playerName || s.toUpperCase(),
+                );
+              }
+            }
             mgmtClientRef.current?.sendCommand({
               kind: 'relay_player_connect',
-              teamName,
+              teamName: activeTeamNameRef.current || teamName,
               slot: s,
-              connected: Boolean(status.connectedSlots[s]),
+              connected: isConn,
               playerName: prof?.playerName,
               bodyColor: prof?.bodyColor,
               armColor: prof?.armColor,
               clientId: portalClientIdRef.current,
             });
-            if (status.connectedSlots[s]) {
+            if (isConn) {
               mgmtClientRef.current?.sendCommand({
                 kind: 'relay_player_ready',
-                teamName,
+                teamName: activeTeamNameRef.current || teamName,
                 slot: s,
                 ready: Boolean(status.readySlots[s]),
                 clientId: portalClientIdRef.current,
@@ -851,8 +872,17 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           }
         },
         onProfileChange: (prof) => {
+          if (duelMatchRef.current) {
+            setRobotColors(
+              duelMatchRef.current,
+              prof.slot,
+              prof.bodyColor as RobotColor,
+              prof.armColor as RobotColor,
+              prof.playerName || prof.slot.toUpperCase(),
+            );
+          }
           broadcastRobotProfileToManagement({
-            teamName,
+            teamName: activeTeamNameRef.current || teamName,
             slot: prof.slot,
             bodyColor: prof.bodyColor,
             armColor: prof.armColor,
@@ -860,23 +890,45 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           });
         },
         onDrive: (pkt) => {
+          const shouldInvertFlipped =
+            duelFlippedOverheadRef.current &&
+            duelCameraModeRef.current === 'overhead' &&
+            pkt.controlMode === 'arcade';
+          const adjThrottle = shouldInvertFlipped ? -pkt.throttle : pkt.throttle;
+          const adjTurn = shouldInvertFlipped ? -pkt.turn : pkt.turn;
+
+          localDrivesBySlotRef.current[pkt.slot] = {
+            throttle: adjThrottle,
+            turn: adjTurn,
+            speedLevel: pkt.speedLevel,
+            controlMode: pkt.controlMode === 'arcade' ? 'arcade' : 'car',
+          };
+
+          // Per-slot 60Hz (16ms) relay throttle so P1, P2, P3 NEVER block each other!
           const now = performance.now();
-          const isStop = pkt.throttle === 0 && pkt.turn === 0;
-          if (!isStop && now - lastDriveRelayAtRef.current < 28) return;
-          lastDriveRelayAtRef.current = now;
+          const isStop = adjThrottle === 0 && adjTurn === 0;
+          const prevAt = lastDriveRelayBySlotRef.current[pkt.slot] ?? 0;
+          if (!isStop && now - prevAt < 16) return;
+          lastDriveRelayBySlotRef.current[pkt.slot] = now;
           mgmtClientRef.current?.sendCommand({
             kind: 'relay_player_input',
-            teamName,
+            teamName: activeTeamNameRef.current || teamName,
             slot: pkt.slot,
-            throttle: pkt.throttle,
-            turn: pkt.turn,
+            throttle: adjThrottle,
+            turn: adjTurn,
             speedLevel: pkt.speedLevel,
             active: pkt.active,
             controlMode: pkt.controlMode,
             clientId: portalClientIdRef.current,
           });
         },
-        onAction: () => {},
+        onAction: (pkt) => {
+          if (pkt.action === 'camera') {
+            setDuelCameraMode((prev) => (prev === 'overhead' ? 'chase' : 'overhead'));
+          } else if (pkt.action === 'flip_camera') {
+            setDuelFlippedOverhead((prev) => !prev);
+          }
+        },
       });
       hostRef.current = host;
       host.updateLobbyMeta(mode, teamNames, 'READY', {
@@ -900,7 +952,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const start1v1InstantQrHost = useCallback(
     (targetScore: number | null) => {
       destroyHost();
-      handedOffRoomKeyRef.current = '';
+      handedOffRoomKeysRef.current.clear();
       setDuelP1Name('');
       setDuelP1Team('');
       setDuelArenaOpen(false);
@@ -1027,7 +1079,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               clientId: portalClientIdRef.current,
             });
             setDuelArenaOpen(true);
-          } else if (activeTeamNameRef.current && !handedOffRoomKeyRef.current) {
+          } else if (activeTeamNameRef.current && handedOffRoomKeysRef.current.size === 0) {
             mgmtClientRef.current?.sendCommand({
               kind: 'relay_player_connect',
               teamName: activeTeamNameRef.current,
@@ -1091,8 +1143,9 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             if (teamForRelay) {
               const now = performance.now();
               const isStop = adjThrottle === 0 && adjTurn === 0;
-              if (isStop || now - lastDriveRelayAtRef.current >= 16) {
-                lastDriveRelayAtRef.current = now;
+              const prevAt = lastDriveRelayBySlotRef.current.p1 ?? 0;
+              if (isStop || now - prevAt >= 16) {
+                lastDriveRelayBySlotRef.current.p1 = now;
                 mgmtClientRef.current?.sendCommand({
                   kind: 'relay_player_input',
                   teamName: teamForRelay,
@@ -1208,14 +1261,13 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     if (managementRoomCode === host.roomCode) return;
     const mode = progress.currentMatch?.mode ?? selectedMode;
     const isAway = progress.mySide === 'away';
-    const localSlots: PlayerSlot[] =
-      mode === '2p-1v1' ? ['p1'] : mode === '2v2-cpu' ? ['p1', 'p2'] : ['p1', 'p2', 'p3'];
+    const allLocalSlots: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
 
-    for (const s of localSlots) {
+    for (const s of allLocalSlots) {
       if (!hostStatus.connectedSlots[s]) continue;
       const handoffKey = `${managementRoomCode}:${s}:${isAway ? 'away' : 'home'}`;
-      if (handedOffRoomKeyRef.current === handoffKey) continue;
-      handedOffRoomKeyRef.current = handoffKey;
+      if (handedOffRoomKeysRef.current.has(handoffKey)) continue;
+      handedOffRoomKeysRef.current.add(handoffKey);
       let dstSlot: PlayerSlot = s;
       if (isAway) {
         if (mode === '2p-1v1' && s === 'p1') dstSlot = 'p2';
@@ -1365,14 +1417,20 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     duelP1Name,
   };
 
-  // Mount & run the live 3D Waiting Arena on PC ONCE as soon as 1v1 phone clicks Join & Drive!
+  // Mount & run the live 3D Arena on PC for 1v1, 2v2, AND 3v3 as soon as controllers are linked!
+  const isLiveArenaVisible =
+    (step === 'duel1v1' && duelArenaOpen) || (step === 'screen' && teamArenaOpen);
+  const activeArenaMode: GameMode = progress?.currentMatch?.mode ?? selectedMode;
+
   useEffect(() => {
     const container = duelCanvasRef.current;
-    if (step !== 'duel1v1' || !duelArenaOpen || !container) return;
-    if (!duelMatchRef.current) {
-      const m = createInitialMatchState('2p-1v1', DEFAULT_SPEED_LEVEL);
+    if (!isLiveArenaVisible || !container) return;
+    if (!duelMatchRef.current || duelMatchRef.current.mode !== activeArenaMode) {
+      const m = createInitialMatchState(activeArenaMode, DEFAULT_SPEED_LEVEL);
       m.phase = 'READY';
-      if (m.robots[1]) m.robots[1].hidden = true;
+      if (activeArenaMode === '2p-1v1' && m.robots[1]) {
+        m.robots[1].hidden = true;
+      }
       duelMatchRef.current = m;
     }
 
@@ -1455,25 +1513,36 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             hostRef.current?.broadcastSpectatorFrame(liveMgmt);
           }
         } else {
-          // Local 1v1 warmup arena: keep opponent hidden while TBD, and ALWAYS show friend's real name (never "P2") once matched!
+          // Local warmup arena (works for 1v1, 2v2, AND 3v3 with all connected team phones!)
           const meta = duelMetaRef.current;
-          if (m.robots[1]) {
+          if (m.mode === '2p-1v1' && m.robots[1]) {
             const isWaiting = meta.waitingForOpponent;
             m.robots[1].hidden = isWaiting;
             if (!isWaiting && meta.opponentName && !isPlaceholderTeamName(meta.opponentName)) {
               m.robots[1].playerName = meta.opponentName;
             }
           }
+          const slotDrives: Partial<Record<PlayerSlot, DriveInput>> =
+            m.mode === '2p-1v1'
+              ? { p1: duelDriveRef.current }
+              : { ...localDrivesBySlotRef.current };
           stepMatchPhysics(
             m,
-            duelDriveRef.current,
+            m.mode === '2p-1v1'
+              ? duelDriveRef.current
+              : (localDrivesBySlotRef.current.p1 ?? {
+                  throttle: 0,
+                  turn: 0,
+                  speedLevel: DEFAULT_SPEED_LEVEL,
+                  controlMode: 'car',
+                }),
             null,
             dt,
-            { p1: duelDriveRef.current },
+            slotDrives,
           );
           controller.syncState(m, dt);
 
-          // Stream live arena frames to the connected phone so the Phone Controller's Live Arena shows your robot & ball!
+          // Stream live arena frames to all connected phones so Phone Controller Live Arena shows all robots & ball!
           if (now - lastPhoneFrameAt >= 33 && hostRef.current) {
             lastPhoneFrameAt = now;
             hostRef.current.broadcastSpectatorFrame({
@@ -1484,9 +1553,9 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               scoreAway: m.scoreAway,
               matchTimeRemaining: m.matchTimeRemaining,
               overtime: m.overtime,
-              targetScore: ruleToTargetScore(meta.selectedRule, '2p-1v1'),
+              targetScore: ruleToTargetScore(meta.selectedRule, m.mode),
               teamNames: {
-                home: meta.duelP1Team || meta.duelP1Name || 'PLAYER 1',
+                home: activeTeamNameRef.current || meta.duelP1Team || meta.duelP1Name || 'HOME',
                 away:
                   meta.opponentName && !isPlaceholderTeamName(meta.opponentName)
                     ? meta.opponentName
@@ -1530,7 +1599,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       controller.dispose();
       duelSceneRef.current = null;
     };
-  }, [step, duelArenaOpen]);
+  }, [isLiveArenaVisible, activeArenaMode]);
 
   // Auto-flip Away/Blue POV in Tournament 1v1 so Away team sees themselves on the Left too!
   useEffect(() => {
@@ -2008,7 +2077,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     }
     clearPortalTeamSession();
     clearPortalNav();
-    handedOffRoomKeyRef.current = '';
+    handedOffRoomKeysRef.current.clear();
+    localDrivesBySlotRef.current = {};
     destroyHost();
     setLeaveConfirmOpen(false);
     activeTeamNameRef.current = '';
@@ -2016,6 +2086,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     setDuelP1Name('');
     setDuelP1Team('');
     setDuelArenaOpen(false);
+    setTeamArenaOpen(false);
     duelRegisteredRef.current = { p1: '' };
     setTeamNameInput('');
     setTeamTab('create');
@@ -2062,6 +2133,23 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   );
 
   const connectedCount = mySlots.filter((s) => isSlotLinked(s)).length;
+
+  // Automatically enter the Live 3D Arena on 2v2 & 3v3 once all team controllers link (or match starts)!
+  useEffect(() => {
+    if (step !== 'screen') {
+      if (teamArenaOpen) setTeamArenaOpen(false);
+      return;
+    }
+    const allLinked = mySlots.length > 0 && connectedCount >= mySlots.length;
+    const matchRunning =
+      liveDuelPhase === 'COUNTDOWN' ||
+      liveDuelPhase === 'PLAYING' ||
+      liveDuelPhase === 'PAUSED' ||
+      progress?.currentMatch?.status === 'LIVE';
+    if (!teamArenaOpen && (allLinked || matchRunning)) {
+      setTeamArenaOpen(true);
+    }
+  }, [step, teamArenaOpen, connectedCount, mySlots.length, liveDuelPhase, progress?.currentMatch?.status]);
   const myConnectedNames = useMemo(
     () =>
       mySlots
@@ -2873,8 +2961,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         </main>
       )}
 
-      {/* 1v1 LIVE 3D WAITING ARENA (Opens automatically right after phone connects!) */}
-      {step === 'duel1v1' && duelArenaOpen && (
+      {/* LIVE 3D ARENA FOR 1v1, 2v2, AND 3v3 (Opens automatically once team phones connect!) */}
+      {isLiveArenaVisible && (
         <main
           ref={duelArenaWrapRef}
           className={`mx-auto flex min-h-0 w-full flex-1 flex-col gap-2 overflow-hidden bg-[#060d19] ${
@@ -2886,15 +2974,17 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
             <div className="flex items-center gap-2.5">
               <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-400" />
               <span className="font-display text-sm font-extrabold text-white">
-                {duelP1Team || 'PLAYER 1'}
+                {activeTeamName || duelP1Team || 'PLAYER 1'}
               </span>
-              {duelP1Name && duelP1Name !== duelP1Team && (
+              {step === 'duel1v1' && duelP1Name && duelP1Name !== duelP1Team && (
                 <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-sky-300">
                   {duelP1Name}
                 </span>
               )}
               <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                PHONE CONNECTED
+                {step === 'screen'
+                  ? `${connectedCount} / ${mySlots.length} PHONES LINKED`
+                  : 'PHONE CONNECTED'}
               </span>
             </div>
 
@@ -3165,7 +3255,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       {/* ==================================================================== */}
       {/* STEP 4: DEDICATED TEAM SCREEN (AUTO-TRANSFER + WAITING FOR OPPONENT) */}
       {/* ==================================================================== */}
-      {step === 'screen' && progress && (
+      {step === 'screen' && !teamArenaOpen && progress && (
         <main className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-2.5 overflow-hidden px-4 py-2.5">
           {/* Auto-Transfer Celebratory Toast Banner */}
           {transferBanner && (
