@@ -1248,6 +1248,8 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       prev &&
       prev !== 'STANDBY'
     ) {
+      shownOutcomeMatchIdsRef.current.clear();
+      setPcOutcomeModal(null);
       setLiveDuelPhase('READY');
       setLiveDuelCountdown(0);
       if (duelMatchRef.current) {
@@ -1381,22 +1383,33 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
   // Automatically pop up the unified WIN / LOSE + Live Bracket (Green Win / Red X Lose) modal right on the PC screen!
   useEffect(() => {
-    if ((step !== 'duel1v1' && step !== 'screen') || !activeTeamName) return;
-    const cleanTeam = activeTeamName.trim().toUpperCase();
-    const myFinished = formatBracket.filter(
-      (m) =>
-        m.status === 'FINISHED' &&
-        !m.isBye &&
-        (m.homeTeam.trim().toUpperCase() === cleanTeam ||
-          m.awayTeam.trim().toUpperCase() === cleanTeam),
-    );
+    if (step !== 'duel1v1' && step !== 'screen') return;
+    const cid = portalClientIdRef.current;
+    const cleanTeam = (progress?.myTeamName || activeTeamName).trim().toUpperCase();
+    if (!cid && !cleanTeam) return;
+
+    const resolveSideInMatch = (m: BracketMatch): 'home' | 'away' | null => {
+      if (cid && m.homeClientId === cid) return 'home';
+      if (cid && m.awayClientId === cid) return 'away';
+      if (cleanTeam && !isPlaceholderTeamName(cleanTeam)) {
+        if (m.homeTeam.trim().toUpperCase() === cleanTeam) return 'home';
+        if (m.awayTeam.trim().toUpperCase() === cleanTeam) return 'away';
+      }
+      return null;
+    };
+
+    const myFinished = formatBracket
+      .filter((m) => m.status === 'FINISHED' && !m.isBye && resolveSideInMatch(m) !== null)
+      .sort((a, b) => a.roundIndex - b.roundIndex);
     if (myFinished.length === 0) return;
+
     const latest = myFinished[myFinished.length - 1];
     if (shownOutcomeMatchIdsRef.current.has(latest.id)) return;
+    const mySide = resolveSideInMatch(latest);
+    if (!mySide || !latest.winner) return;
     shownOutcomeMatchIdsRef.current.add(latest.id);
 
-    const mySide: 'home' | 'away' =
-      latest.homeTeam.trim().toUpperCase() === cleanTeam ? 'home' : 'away';
+    const myResolvedName = mySide === 'home' ? latest.homeTeam : latest.awayTeam;
     const didWin = latest.winner === mySide;
     const isGrandFinal =
       latest.placementTier === 'grand-final' ||
@@ -1411,7 +1424,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     const hasMoreFights = Boolean(destMatch) || Boolean(progress?.hasMoreFights);
 
     const subtitle = isChamp
-      ? `${activeTeamName} won the Tournament!`
+      ? `${myResolvedName} won the Tournament!`
       : didWin
         ? destMatch
           ? `Advancing to ${destMatch.label} (${destMatch.roundTitle}) — tap Ready in the next room to start!`
@@ -1447,10 +1460,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           for (const s of connectedLocalSlots) {
             localHost.notifyChampion(
               s,
-              activeTeamName,
+              myResolvedName,
               latest.scoreHome,
               latest.scoreAway,
-              `${activeTeamName} won the Tournament (${latest.scoreHome} - ${latest.scoreAway})!`,
+              `${myResolvedName} won the Tournament (${latest.scoreHome} - ${latest.scoreAway})!`,
               managementRoomCode || localHost.roomCode,
             );
           }
@@ -1473,6 +1486,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   }, [
     step,
     activeTeamName,
+    progress?.myTeamName,
     formatBracket,
     progress?.currentMatch,
     progress?.waitingForOpponent,
@@ -3346,45 +3360,64 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           >
             <div ref={duelCanvasRef} className="h-full w-full will-change-transform" />
 
-            {/* Live Top Scoreboard HUD (1v1, 2v2, 3v3 — also shown during BYE vs AI warmup!) */}
-            {liveDuelHud && (!(progress?.waitingForOpponent ?? true) || byeAiChoice === 'ai') && (
-              <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex items-center justify-between px-4">
-                <div className="inline-flex items-center gap-2 rounded-xl border border-sky-400/40 bg-sky-950/85 px-3 py-1.5 font-mono text-xs font-extrabold text-sky-300 shadow-lg backdrop-blur-sm">
-                  <span className="max-w-[130px] truncate uppercase">{liveDuelHud.teamHome}</span>
-                  <span className="rounded bg-slate-950/80 px-2 py-0.5 text-sm text-white">
-                    {liveDuelHud.scoreHome}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <div className="rounded-xl border border-white/15 bg-slate-950/85 px-3.5 py-1.5 font-mono text-xs font-extrabold text-white shadow-lg backdrop-blur-sm">
-                    {liveDuelHud.overtime
-                      ? 'OT · GOLDEN GOAL'
-                      : `${Math.floor(liveDuelHud.timeRemaining / 60)}:${String(
-                          Math.floor(liveDuelHud.timeRemaining % 60),
-                        ).padStart(2, '0')}`}
+            {/* Live Top Scoreboard HUD (1v1, 2v2, 3v3 — matches flipped 3D goals when Flipped POV is active!) */}
+            {liveDuelHud && (!(progress?.waitingForOpponent ?? true) || byeAiChoice === 'ai') && (() => {
+              const awayLabel =
+                byeAiChoice === 'ai' && liveDuelHud.teamAway === 'TBD'
+                  ? 'EIRA AI (BYE)'
+                  : liveDuelHud.teamAway;
+              const leftName = duelFlippedOverhead ? awayLabel : liveDuelHud.teamHome;
+              const leftScore = duelFlippedOverhead ? liveDuelHud.scoreAway : liveDuelHud.scoreHome;
+              const rightName = duelFlippedOverhead ? liveDuelHud.teamHome : awayLabel;
+              const rightScore = duelFlippedOverhead ? liveDuelHud.scoreHome : liveDuelHud.scoreAway;
+              const leftIsOrange = duelFlippedOverhead;
+              return (
+                <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex items-center justify-between px-4">
+                  <div
+                    className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-xs font-extrabold shadow-lg backdrop-blur-sm ${
+                      leftIsOrange
+                        ? 'border-[#F05A1A]/45 bg-[#26120b]/85 text-[#F05A1A]'
+                        : 'border-sky-400/40 bg-sky-950/85 text-sky-300'
+                    }`}
+                  >
+                    <span className="max-w-[130px] truncate uppercase">{leftName}</span>
+                    <span className="rounded bg-slate-950/80 px-2 py-0.5 text-sm text-white">
+                      {leftScore}
+                    </span>
                   </div>
-                  {isByeTeam && byeAiChoice === 'ai' && (
-                    <button
-                      type="button"
-                      onClick={() => handleSetByeAi(false)}
-                      className="pointer-events-auto cursor-pointer rounded-xl border border-amber-400/60 bg-amber-500/20 px-3 py-1.5 font-mono text-[10px] font-extrabold uppercase text-amber-200 shadow-lg backdrop-blur-sm hover:bg-amber-500/30"
-                    >
-                      Stop AI · Keep Waiting
-                    </button>
-                  )}
+                  <div className="flex items-center gap-2">
+                    <div className="rounded-xl border border-white/15 bg-slate-950/85 px-3.5 py-1.5 font-mono text-xs font-extrabold text-white shadow-lg backdrop-blur-sm">
+                      {liveDuelHud.overtime
+                        ? 'OT · GOLDEN GOAL'
+                        : `${Math.floor(liveDuelHud.timeRemaining / 60)}:${String(
+                            Math.floor(liveDuelHud.timeRemaining % 60),
+                          ).padStart(2, '0')}`}
+                    </div>
+                    {isByeTeam && byeAiChoice === 'ai' && (
+                      <button
+                        type="button"
+                        onClick={() => handleSetByeAi(false)}
+                        className="pointer-events-auto cursor-pointer rounded-xl border border-amber-400/60 bg-amber-500/20 px-3 py-1.5 font-mono text-[10px] font-extrabold uppercase text-amber-200 shadow-lg backdrop-blur-sm hover:bg-amber-500/30"
+                      >
+                        Stop AI · Keep Waiting
+                      </button>
+                    )}
+                  </div>
+                  <div
+                    className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-xs font-extrabold shadow-lg backdrop-blur-sm ${
+                      leftIsOrange
+                        ? 'border-sky-400/40 bg-sky-950/85 text-sky-300'
+                        : 'border-[#F05A1A]/45 bg-[#26120b]/85 text-[#F05A1A]'
+                    }`}
+                  >
+                    <span className="rounded bg-slate-950/80 px-2 py-0.5 text-sm text-white">
+                      {rightScore}
+                    </span>
+                    <span className="max-w-[130px] truncate uppercase">{rightName}</span>
+                  </div>
                 </div>
-                <div className="inline-flex items-center gap-2 rounded-xl border border-[#F05A1A]/45 bg-[#26120b]/85 px-3 py-1.5 font-mono text-xs font-extrabold text-[#F05A1A] shadow-lg backdrop-blur-sm">
-                  <span className="rounded bg-slate-950/80 px-2 py-0.5 text-sm text-white">
-                    {liveDuelHud.scoreAway}
-                  </span>
-                  <span className="max-w-[130px] truncate uppercase">
-                    {byeAiChoice === 'ai' && liveDuelHud.teamAway === 'TBD'
-                      ? 'EIRA AI (BYE)'
-                      : liveDuelHud.teamAway}
-                  </span>
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Arena Settings & Re-Scan QR Modal */}
             {duelSettingsOpen && (
@@ -4934,7 +4967,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         <>
           <TournamentOutcomeBracketModal
             outcome={pcOutcomeModal.outcome}
-            myTeamName={activeTeamName}
+            myTeamName={progress?.myTeamName || activeTeamName}
             homeTeam={pcOutcomeModal.homeTeam}
             awayTeam={pcOutcomeModal.awayTeam}
             scoreHome={pcOutcomeModal.scoreHome}
