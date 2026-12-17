@@ -1,5 +1,6 @@
 import { ArrowRight, Check, Crown, Eye, LogOut, Trophy, X } from 'lucide-react';
 import type { SpectatorBracketItem } from '../wirelessLink';
+import { ChampionConfetti } from './ChampionConfetti';
 import type { BracketMatch } from './tournamentTypes';
 
 export type OutcomeBracketNode = Pick<
@@ -73,6 +74,7 @@ export function TournamentOutcomeBracketModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-2 backdrop-blur-md sm:p-4">
+      {isChampion && <ChampionConfetti />}
       <div
         className={`flex max-h-[96dvh] w-full flex-col overflow-hidden rounded-2xl border-2 bg-slate-950 shadow-2xl sm:rounded-3xl ${
           rounds.length <= 1

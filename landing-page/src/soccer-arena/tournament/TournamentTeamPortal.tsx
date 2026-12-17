@@ -74,6 +74,7 @@ import {
   formatScheduleWindow,
   getDefaultTournamentEventMeta,
 } from './tournamentEngine';
+import { ChampionConfetti, FinalTenCountdown } from './ChampionConfetti';
 import { TournamentOutcomeBracketModal } from './TournamentOutcomeBracketModal';
 
 export interface TournamentTeamPortalProps {
@@ -3551,10 +3552,17 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                   </span>
                 </div>
               </div>
+            ) : liveDuelPhase === 'PLAYING' &&
+              liveDuelHud &&
+              !liveDuelHud.overtime &&
+              liveDuelHud.timeRemaining > 0 &&
+              liveDuelHud.timeRemaining <= 10 ? (
+              <FinalTenCountdown seconds={liveDuelHud.timeRemaining} />
             ) : progress?.isChampion ||
             (progress?.currentMatch?.status === 'FINISHED' &&
               progress.currentMatch.winner === progress.mySide) ? (
               <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+                {progress?.isChampion && <ChampionConfetti />}
                 <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border-2 border-emerald-400/80 bg-slate-900/95 px-8 py-7 text-center shadow-2xl shadow-emerald-500/20">
                   <Crown className="h-12 w-12 text-amber-400" />
                   <h2 className="font-display text-4xl font-extrabold tracking-tight text-emerald-300 sm:text-5xl">

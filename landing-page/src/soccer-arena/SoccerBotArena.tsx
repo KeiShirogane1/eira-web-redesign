@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { ColorWheelPicker } from './ColorWheelPicker';
+import { FinalTenCountdown } from './tournament/ChampionConfetti';
 import { ErovoutikaSteerWing, ErovoutikaThrottleWing } from './ErovoutikaSideDock';
 import { MobileJoystick, type JoystickOutput } from './MobileJoystick';
 import {
@@ -3247,6 +3248,15 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               </div>
             </div>
           )}
+
+          {/* Final 10 -> 1 Big Countdown Overlay (regulation time <= 10s) */}
+          {!hud.countdownLabel &&
+            hud.phase === 'PLAYING' &&
+            !hud.overtime &&
+            hud.matchTimeRemaining > 0 &&
+            hud.matchTimeRemaining <= 10 && (
+              <FinalTenCountdown seconds={hud.matchTimeRemaining} />
+            )}
 
           {/* Overtime Golden Goal Banner */}
           {hud.overtime &&

@@ -86,6 +86,7 @@ import {
   type WirelessHostStatus,
 } from '../wirelessLink';
 import { BracketConnectorOverlay } from './BracketConnectorOverlay';
+import { ChampionConfetti, FinalTenCountdown } from './ChampionConfetti';
 import { MiniPitchPreview } from './MiniPitchPreview';
 import {
   buildDynamicBracket,
@@ -4833,9 +4834,17 @@ export function TournamentHubPage() {
                     </div>
                   </div>
                 )}
+              {spotMatchState &&
+                spotMatchState.phase === 'PLAYING' &&
+                !spotMatchState.overtime &&
+                spotMatchState.matchTimeRemaining > 0 &&
+                spotMatchState.matchTimeRemaining <= 10 && (
+                  <FinalTenCountdown seconds={spotMatchState.matchTimeRemaining} compact />
+                )}
               {spotMatchState && spotMatchState.phase === 'GAME_OVER' && spotSummary && (
                 spotIsGrandFinal && spotChampionName ? (
                   <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-gradient-to-b from-amber-950/65 via-slate-950/75 to-slate-950/85 p-3 backdrop-blur-[2px]">
+                    <ChampionConfetti />
                     <div className="flex w-full max-w-[300px] flex-col items-center gap-1.5 rounded-2xl border-2 border-amber-400/80 bg-slate-950/95 px-5 py-3 text-center shadow-[0_0_36px_rgba(251,191,36,0.3)]">
                       <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-400/20 text-amber-300 ring-2 ring-amber-400/60">
                         <Crown className="h-5 w-5" />

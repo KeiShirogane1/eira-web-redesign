@@ -44,6 +44,7 @@ import {
 } from 'lucide-react';
 import jsQR from 'jsqr';
 import { ColorWheelPicker } from './ColorWheelPicker';
+import { ChampionConfetti, FinalTenCountdown } from './tournament/ChampionConfetti';
 import { BOOST_SPEED_LEVEL, getArenaDimForMode, SPEED_PWM_TABLE } from './physics';
 import {
   isSoundMuted,
@@ -4387,6 +4388,17 @@ export function PhoneControllerPage({
 
       {/* MATCH PAUSED Unmistakable Overlay */}
       {connState === 'connected' &&
+        effectiveMatchPhase === 'PLAYING' &&
+        frameHud &&
+        !frameHud.overtime &&
+        frameHud.clockSec > 0 &&
+        frameHud.clockSec <= 10 &&
+        !settingsOpen &&
+        !pendingTransfer &&
+        !transferringInfo && (
+          <FinalTenCountdown seconds={frameHud.clockSec} compact />
+        )}
+      {connState === 'connected' &&
         (frameHud?.phase === 'PAUSED' ||
           lobby?.matchPhase === 'PAUSED' ||
           effectiveMatchPhase === 'PAUSED') &&
@@ -4612,6 +4624,7 @@ export function PhoneControllerPage({
       {/* ===================================================================== */}
       {championPacket && !outcomeModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-md">
+          <ChampionConfetti />
           <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-3xl border-2 border-amber-400/80 bg-gradient-to-b from-slate-900 via-slate-900 to-amber-950/40 p-6 text-center shadow-2xl shadow-amber-500/25">
             <div className="flex h-16 w-16 animate-bounce items-center justify-center rounded-2xl border border-amber-300/60 bg-amber-400/20 text-amber-300 shadow-lg shadow-amber-400/30">
               <Crown className="h-9 w-9" />
