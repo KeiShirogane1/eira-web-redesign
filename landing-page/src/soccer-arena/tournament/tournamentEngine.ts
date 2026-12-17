@@ -234,27 +234,37 @@ function formatModeTitle(mode: GameMode): string {
 export function archiveCurrentTournament(
   state: SavedTournamentState,
   customLabel?: string,
+  allowManualFinish = false,
 ): SavedTournamentState {
   const grandFinal = state.bracket.find(
     (m) => m.nextMatchId === null && m.status === 'FINISHED' && m.winner !== null && !m.isBye,
   );
-  if (!grandFinal || !grandFinal.winner) return state;
+  const leaderboard = computeTournamentLeaderboard(state.bracket);
 
-  const championName =
-    grandFinal.winner === 'home' ? grandFinal.homeTeam : grandFinal.awayTeam;
-  const runnerUpName =
-    grandFinal.winner === 'home' ? grandFinal.awayTeam : grandFinal.homeTeam;
+  let championName = '—';
+  let runnerUpName = '—';
+  let formatMode: GameMode = state.bracket[0]?.mode ?? state.seedRooms[0]?.mode ?? '2p-1v1';
 
-  if (!isRealCompetitor(championName)) return state;
+  if (grandFinal && grandFinal.winner) {
+    championName = grandFinal.winner === 'home' ? grandFinal.homeTeam : grandFinal.awayTeam;
+    runnerUpName = grandFinal.winner === 'home' ? grandFinal.awayTeam : grandFinal.homeTeam;
+    formatMode = grandFinal.mode;
+    if (!isRealCompetitor(championName)) return state;
+  } else if (allowManualFinish) {
+    if (leaderboard.length === 0 && state.bracket.length === 0) return state;
+    championName = leaderboard[0]?.teamName ?? '—';
+    runnerUpName = leaderboard[1]?.teamName ?? '—';
+  } else {
+    return state;
+  }
 
   const existing = Array.isArray(state.archivedTournaments) ? state.archivedTournaments : [];
   const currentSig = buildArchiveSignature(state.bracket);
-  const alreadyArchived = existing.some(
-    (rec) => buildArchiveSignature(rec.matches) === currentSig,
-  );
+  const alreadyArchived =
+    !allowManualFinish &&
+    existing.some((rec) => buildArchiveSignature(rec.matches) === currentSig);
   if (alreadyArchived) return state;
 
-  const leaderboard = computeTournamentLeaderboard(state.bracket);
   const completedAt = Date.now();
   const nextNumber = existing.length + 1;
   const meta = state.eventMeta ?? getDefaultTournamentEventMeta();
@@ -264,7 +274,7 @@ export function archiveCurrentTournament(
   const endTime = meta.endTime?.trim() || '11:00';
   const label =
     customLabel?.trim() ||
-    `${eventName} · ${formatModeTitle(grandFinal.mode)}`;
+    `${eventName} · ${formatModeTitle(formatMode)}`;
 
   const record: ArchivedTournamentRecord = {
     id: `tourney-${completedAt}-${Math.random().toString(36).slice(2, 6)}`,
@@ -274,7 +284,7 @@ export function archiveCurrentTournament(
     startTime,
     endTime,
     completedAt,
-    format: grandFinal.mode,
+    format: formatMode,
     championName,
     runnerUpName: isRealCompetitor(runnerUpName) ? runnerUpName : '—',
     matches: state.bracket.map((m) => ({

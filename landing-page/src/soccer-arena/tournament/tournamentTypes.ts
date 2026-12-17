@@ -227,7 +227,7 @@ export function resolveDestinationAfterWin(
 // UNIQUE ONLINE TOURNAMENT ID & SHARED STORAGE / LIVE MANAGEMENT SYNC
 // ============================================================================
 
-export type TournamentStartStatus = 'STANDBY' | 'COUNTDOWN' | 'STARTED' | 'PAUSED';
+export type TournamentStartStatus = 'STANDBY' | 'COUNTDOWN' | 'STARTED' | 'PAUSED' | 'FINISHED';
 
 export const TOURNAMENT_STORAGE_KEY = 'erovoutika-tournament-state-v2';
 export const TOURNAMENT_SYNC_CHANNEL = 'erovoutika-tournament-sync';

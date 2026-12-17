@@ -8,8 +8,12 @@ import {
   Clock,
   Copy,
   Crown,
+  Download,
   Eye,
   EyeOff,
+  FileSpreadsheet,
+  FileText,
+  Flag,
   History,
   Lock,
   Maximize2,
@@ -17,6 +21,7 @@ import {
   Pause,
   Play,
   Plus,
+  Printer,
   QrCode,
   RotateCcw,
   Swords,
@@ -117,6 +122,14 @@ import {
   type TournamentEventSchedule,
   type TournamentVisibilitySettings,
 } from './tournamentEngine';
+import {
+  buildReportFromArchive,
+  buildTournamentReportData,
+  exportTournamentDoc,
+  exportTournamentExcel,
+  exportTournamentPdf,
+  type TournamentReportData,
+} from './tournamentExport';
 
 const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
 
@@ -447,6 +460,10 @@ export function TournamentHubPage() {
   const [historyLeaderboardFilter, setHistoryLeaderboardFilter] = useState<GameMode | 'all'>('all');
   const [historyDateFilter, setHistoryDateFilter] = useState<string>('all');
   const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(null);
+  const [exportReportModalData, setExportReportModalData] = useState<TournamentReportData | null>(
+    null,
+  );
+  const [exportModalTab, setExportModalTab] = useState<'standings' | 'matches'>('standings');
 
   const archivedTournamentsRef = useRef<ArchivedTournamentRecord[]>(archivedTournaments);
   archivedTournamentsRef.current = archivedTournaments;
@@ -899,6 +916,90 @@ export function TournamentHubPage() {
     syncTournamentGateToAllRooms,
     tournamentId,
   ]);
+
+  const handleOpenCurrentExport = useCallback(() => {
+    const report = buildTournamentReportData({
+      eventMeta: eventMetaRef.current,
+      bracket: bracketRef.current,
+    });
+    setExportModalTab('standings');
+    setExportReportModalData(report);
+  }, []);
+
+  const handleOpenSlotExport = useCallback((slot: SavedTournamentSlot) => {
+    const report = buildTournamentReportData({
+      eventMeta: slot.eventMeta,
+      bracket: slot.bracket,
+      championName: slot.championName,
+    });
+    setExportModalTab('standings');
+    setExportReportModalData(report);
+  }, []);
+
+  const handleFinishTournament = useCallback(() => {
+    if (
+      !window.confirm(
+        `Finish "${eventMetaRef.current.eventName}" now?\n\nThis will conclude the tournament, lock joining, archive the official results into Previous Tournaments, and open the PDF / Excel / Docs export summary.`,
+      )
+    ) {
+      return;
+    }
+    clearTournamentCountdownTimers();
+    for (const rt of roomsRef.current.values()) {
+      if (rt.autoStartTimer !== null) {
+        window.clearTimeout(rt.autoStartTimer);
+        rt.autoStartTimer = null;
+      }
+      if (rt.match.phase === 'PLAYING' || rt.match.phase === 'COUNTDOWN') {
+        rt.match.phase = 'PAUSED';
+        rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+          waitingForOpponent: rt.waitingForOpponent,
+          roomLabel: rt.label,
+          allowPlayerPause: false,
+        });
+      }
+    }
+
+    tournamentStatusRef.current = 'FINISHED';
+    tournamentCountdownRef.current = null;
+    tournamentLockedRef.current = true;
+    setTournamentStatus('FINISHED');
+    setTournamentCountdown(null);
+    setTournamentLocked(true);
+
+    const baseState = buildCurrentSavedState();
+    baseState.tournamentStatus = 'FINISHED';
+    baseState.tournamentCountdown = null;
+    baseState.tournamentLocked = true;
+
+    const archivedState = archiveCurrentTournament(baseState, undefined, true);
+    if (
+      archivedState.archivedTournaments &&
+      archivedState.archivedTournaments.length !== archivedTournamentsRef.current.length
+    ) {
+      archivedTournamentsRef.current = archivedState.archivedTournaments;
+      setArchivedTournaments(archivedState.archivedTournaments);
+    }
+
+    const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, archivedState);
+    tournamentSlotsRef.current = updatedBundle.slots;
+    setTournamentSlots(updatedBundle.slots);
+    archivedState.availableTournaments = buildPublicTournamentSummaries(
+      updatedBundle.slots,
+      activeSlotIdRef.current,
+    );
+
+    lastSelfBroadcastAtRef.current = Date.now();
+    mgmtHubServerRef.current?.broadcastState(archivedState);
+    saveAndBroadcastTournamentState(archivedState, tournamentId);
+
+    const report = buildTournamentReportData({
+      eventMeta: eventMetaRef.current,
+      bracket: bracketRef.current,
+    });
+    setExportModalTab('standings');
+    setExportReportModalData(report);
+  }, [buildCurrentSavedState, clearTournamentCountdownTimers, tournamentId]);
 
   const handleResetStandby = useCallback(() => {
     clearTournamentCountdownTimers();
@@ -3180,8 +3281,13 @@ export function TournamentHubPage() {
             {copiedTournamentLink ? 'Link Copied!' : 'Copy Tournament Link'}
           </button>
 
-          {/* Start / Pause / Resume Tournament */}
-          {tournamentStatus === 'STANDBY' ? (
+          {/* Start / Pause / Resume / Finished Status */}
+          {tournamentStatus === 'FINISHED' ? (
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/55 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+              <Crown className="h-3.5 w-3.5 text-amber-300" />
+              Tournament Finished
+            </span>
+          ) : tournamentStatus === 'STANDBY' ? (
             <button
               type="button"
               onClick={handleStartTournament}
@@ -3223,6 +3329,31 @@ export function TournamentHubPage() {
               CHAMPION: {championName}
             </span>
           )}
+
+          {/* Right-side Finish Tournament -> Export Results button */}
+          <div className="ml-auto flex items-center gap-1.5">
+            {tournamentStatus === 'FINISHED' ? (
+              <button
+                type="button"
+                onClick={handleOpenCurrentExport}
+                title="View Official Standings and export results to PDF, Excel, or Docs"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#D94A10] px-3 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider text-white shadow-lg shadow-orange-600/25 transition-colors hover:bg-[#F05A1A] active:scale-95"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export Results
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleFinishTournament}
+                title="Conclude this tournament, archive results, and export PDF / Excel / Docs"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-rose-500/55 bg-rose-500/15 px-3 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider text-rose-200 transition-colors hover:border-rose-400 hover:bg-rose-500/25 hover:text-white active:scale-95"
+              >
+                <Flag className="h-3.5 w-3.5" />
+                Finish Tournament
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
@@ -4751,6 +4882,18 @@ export function TournamentHubPage() {
                             </button>
                             <button
                               type="button"
+                              onClick={() => {
+                                setExportModalTab('standings');
+                                setExportReportModalData(buildReportFromArchive(rec));
+                              }}
+                              title="Export this tournament report as PDF, Excel, or Docs"
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 px-2.5 py-1 font-extrabold text-amber-200 hover:bg-amber-500/25"
+                            >
+                              <Download className="h-3 w-3" />
+                              Export
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setSelectedArchiveId(isOpen ? null : rec.id)}
                               className="cursor-pointer rounded-lg border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 font-extrabold text-sky-300 hover:bg-sky-500/25"
                             >
@@ -5133,7 +5276,7 @@ export function TournamentHubPage() {
                         className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1 text-[10px] font-extrabold text-slate-950 hover:bg-emerald-400"
                       >
                         <Plus className="h-3 w-3" />
-                        + New Tournament
+                        New Tournament
                       </button>
                     </div>
 
@@ -5158,10 +5301,10 @@ export function TournamentHubPage() {
                                   Active
                                 </span>
                               )}
-                              {slot.championName ? (
+                              {slot.tournamentStatus === 'FINISHED' || slot.championName ? (
                                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-emerald-300">
                                   <Crown className="h-3 w-3 text-amber-300" />
-                                  FINISHED · {slot.championName}
+                                  {slot.championName ? `FINISHED · ${slot.championName}` : 'FINISHED'}
                                 </span>
                               ) : slot.tournamentStatus === 'PAUSED' ? (
                                 <span className="rounded-full bg-amber-500/20 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-amber-300">
@@ -5200,6 +5343,20 @@ export function TournamentHubPage() {
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
+                            {(slot.tournamentStatus === 'FINISHED' || slot.championName) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSwitcherModalOpen(false);
+                                  handleOpenSlotExport(slot);
+                                }}
+                                title={`Export official results for ${slot.eventMeta.eventName} (PDF, Excel, Docs)`}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#D94A10] px-2.5 py-1.5 font-extrabold text-white hover:bg-[#F05A1A]"
+                              >
+                                <Download className="h-3 w-3" />
+                                Export
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleToggleSlotLock(slot)}
@@ -5267,6 +5424,294 @@ export function TournamentHubPage() {
                   </div>
                 );
               })()}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* OFFICIAL TOURNAMENT RESULTS & EXPORT MODAL (PDF · EXCEL · DOCS) */}
+      {exportReportModalData && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="export-report-title"
+          onClick={() => setExportReportModalData(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#040812]/85 p-3 backdrop-blur-md sm:p-5"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex max-h-[90dvh] w-full max-w-4xl flex-col gap-4 overflow-hidden rounded-2xl border border-[#F59E0B]/40 bg-[#0b1324] p-5 text-[#f1f5fb] shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)]"
+          >
+            <span
+              className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
+              aria-hidden="true"
+            />
+
+            {/* Header */}
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.08] pb-3.5">
+              <div>
+                <div className="flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-wider text-[#F59E0B]">
+                  <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Official Tournament Results &amp; Export</span>
+                </div>
+                <h2
+                  id="export-report-title"
+                  className="mt-1 font-display text-[22px] font-semibold tracking-[-0.02em] text-white"
+                >
+                  {exportReportModalData.eventName}
+                </h2>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11.5px] text-[#9eb0c9]">
+                  <span className="inline-flex items-center gap-1">
+                    <Calendar className="h-3.5 w-3.5 text-[#F59E0B]" />
+                    {exportReportModalData.eventDateLabel}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="h-3.5 w-3.5 text-[#0EA5E9]" />
+                    {exportReportModalData.scheduleLabel}
+                  </span>
+                  <span>· Generated {exportReportModalData.generatedAtLabel}</span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setExportReportModalData(null)}
+                aria-label="Close Official Results Modal"
+                className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.04] text-[#9eb0c9] transition-colors hover:border-white/[0.24] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Export Action Bar (PDF · Excel · Docs) */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-white/[0.08] bg-[#070d19] p-3">
+              <div className="font-mono text-[11px] font-semibold text-[#9eb0c9]">
+                Export complete standings, points, total goals &amp; match log:
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => exportTournamentPdf(exportReportModalData)}
+                  title="Open print-ready Official Tournament Report and save as PDF"
+                  className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg bg-[#D94A10] px-3.5 font-mono text-[11.5px] font-extrabold uppercase tracking-wider text-white transition-colors hover:bg-[#F05A1A] active:scale-95"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  Export PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportTournamentExcel(exportReportModalData)}
+                  title="Download 2-sheet Microsoft Excel workbook (.xls) with Standings & Match Results"
+                  className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg bg-[#059669] px-3.5 font-mono text-[11.5px] font-extrabold uppercase tracking-wider text-white transition-colors hover:bg-[#10B981] active:scale-95"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  Export Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportTournamentDoc(exportReportModalData)}
+                  title="Download formatted Word / Google Docs report (.doc)"
+                  className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg bg-[#0284C7] px-3.5 font-mono text-[11.5px] font-extrabold uppercase tracking-wider text-white transition-colors hover:bg-[#0EA5E9] active:scale-95"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  Export Docs
+                </button>
+              </div>
+            </div>
+
+            {/* 4-Card Summary KPI Strip */}
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div className="rounded-xl border border-[#F59E0B]/30 bg-[#070d19] px-3.5 py-2.5">
+                <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#9eb0c9]">
+                  Champion
+                </div>
+                <div className="mt-0.5 truncate font-display text-[17px] font-bold text-[#fcd34d]">
+                  {exportReportModalData.championName}
+                </div>
+              </div>
+              <div className="rounded-xl border border-white/[0.08] bg-[#070d19] px-3.5 py-2.5">
+                <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#9eb0c9]">
+                  Teams / Players
+                </div>
+                <div className="mt-0.5 font-display text-[17px] font-bold tabular-nums text-white">
+                  {exportReportModalData.totalTeams}
+                </div>
+              </div>
+              <div className="rounded-xl border border-white/[0.08] bg-[#070d19] px-3.5 py-2.5">
+                <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#9eb0c9]">
+                  Matches Played
+                </div>
+                <div className="mt-0.5 font-display text-[17px] font-bold tabular-nums text-[#38bdf8]">
+                  {exportReportModalData.matchesPlayed} / {exportReportModalData.totalMatches}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[#10B981]/30 bg-[#070d19] px-3.5 py-2.5">
+                <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#9eb0c9]">
+                  Total Goals
+                </div>
+                <div className="mt-0.5 font-display text-[17px] font-bold tabular-nums text-[#6ee7b7]">
+                  {exportReportModalData.totalGoals}
+                </div>
+              </div>
+            </div>
+
+            {/* View Switcher: Standings vs Match Log */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex rounded-lg border border-white/[0.1] bg-[#070d19] p-0.5 font-mono text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setExportModalTab('standings')}
+                  className={`cursor-pointer rounded-md px-3 py-1 font-bold transition-colors ${
+                    exportModalTab === 'standings'
+                      ? 'bg-[#F59E0B] text-slate-950'
+                      : 'text-[#9eb0c9] hover:text-white'
+                  }`}
+                >
+                  Official Standings ({exportReportModalData.standings.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExportModalTab('matches')}
+                  className={`cursor-pointer rounded-md px-3 py-1 font-bold transition-colors ${
+                    exportModalTab === 'matches'
+                      ? 'bg-[#F59E0B] text-slate-950'
+                      : 'text-[#9eb0c9] hover:text-white'
+                  }`}
+                >
+                  Match Results ({exportReportModalData.matches.length})
+                </button>
+              </div>
+              <span className="font-mono text-[10.5px] text-[#7e93b0]">
+                Points = 3 pts / win · GF = Goals For · GA = Goals Against · GD = Goal Diff
+              </span>
+            </div>
+
+            {/* Table Area */}
+            <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#070d19]">
+              {exportModalTab === 'standings' ? (
+                <table className="w-full border-collapse text-left font-mono text-[12px] tabular-nums">
+                  <thead className="sticky top-0 bg-[#0d172b] text-[10px] uppercase tracking-wider text-[#8da2bf]">
+                    <tr className="border-b border-white/[0.08]">
+                      <th className="px-3 py-2.5 text-center">#</th>
+                      <th className="px-3 py-2.5">Team / Player</th>
+                      <th className="px-2.5 py-2.5 text-center" title="Matches Played">P</th>
+                      <th className="px-2.5 py-2.5 text-center" title="Wins">W</th>
+                      <th className="px-2.5 py-2.5 text-center" title="Losses">L</th>
+                      <th className="px-2.5 py-2.5 text-center text-[#fcd34d]" title="Tournament Points (3 per Win)">PTS</th>
+                      <th className="px-2.5 py-2.5 text-center" title="Goals For (Total Goals Scored)">GF</th>
+                      <th className="px-2.5 py-2.5 text-center" title="Goals Against">GA</th>
+                      <th className="px-2.5 py-2.5 text-center" title="Goal Difference">GD</th>
+                      <th className="px-2.5 py-2.5 text-center" title="Win Rate Percentage">WIN %</th>
+                      <th className="px-3 py-2.5 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {exportReportModalData.standings.length === 0 ? (
+                      <tr>
+                        <td colSpan={11} className="px-4 py-8 text-center text-[#7e93b0]">
+                          No standings recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      exportReportModalData.standings.map((s) => (
+                        <tr
+                          key={`exp-row-${s.teamName}`}
+                          className="border-b border-white/[0.05] last:border-b-0 hover:bg-white/[0.02]"
+                        >
+                          <td className="px-3 py-2.5 text-center font-bold text-[#9eb0c9]">
+                            {s.rank}
+                          </td>
+                          <td className="px-3 py-2.5 font-bold text-white">{s.teamName}</td>
+                          <td className="px-2.5 py-2.5 text-center text-[#cbd5e1]">{s.played}</td>
+                          <td className="px-2.5 py-2.5 text-center font-bold text-[#6ee7b7]">
+                            {s.wins}
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center text-rose-300">{s.losses}</td>
+                          <td className="px-2.5 py-2.5 text-center font-extrabold text-[#fcd34d]">
+                            {s.points}
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center text-white">{s.goalsFor}</td>
+                          <td className="px-2.5 py-2.5 text-center text-[#9eb0c9]">
+                            {s.goalsAgainst}
+                          </td>
+                          <td
+                            className={`px-2.5 py-2.5 text-center font-bold ${
+                              s.goalDiff > 0
+                                ? 'text-[#6ee7b7]'
+                                : s.goalDiff < 0
+                                  ? 'text-rose-300'
+                                  : 'text-[#9eb0c9]'
+                            }`}
+                          >
+                            {s.goalDiff > 0 ? `+${s.goalDiff}` : s.goalDiff}
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center text-[#cbd5e1]">
+                            {s.winRatePct}%
+                          </td>
+                          <td className="px-3 py-2.5 text-right">
+                            <span
+                              className={`inline-flex rounded px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                                s.status === 'CHAMPION'
+                                  ? 'bg-[#F59E0B]/20 text-[#fcd34d]'
+                                  : s.status === 'FINALIST'
+                                    ? 'bg-[#0EA5E9]/20 text-[#7dd3fc]'
+                                    : s.status === 'ACTIVE'
+                                      ? 'bg-[#10B981]/20 text-[#6ee7b7]'
+                                      : 'bg-white/[0.06] text-[#9eb0c9]'
+                              }`}
+                            >
+                              {s.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="w-full border-collapse text-left font-mono text-[12px] tabular-nums">
+                  <thead className="sticky top-0 bg-[#0d172b] text-[10px] uppercase tracking-wider text-[#8da2bf]">
+                    <tr className="border-b border-white/[0.08]">
+                      <th className="px-3 py-2.5">Round</th>
+                      <th className="px-3 py-2.5">Match</th>
+                      <th className="px-2.5 py-2.5 text-center">Format</th>
+                      <th className="px-3 py-2.5">Matchup</th>
+                      <th className="px-3 py-2.5 text-center">Score</th>
+                      <th className="px-3 py-2.5 text-right">Winner</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {exportReportModalData.matches.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-8 text-center text-[#7e93b0]">
+                          No matches recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      exportReportModalData.matches.map((m, i) => (
+                        <tr
+                          key={`exp-m-${i}`}
+                          className="border-b border-white/[0.05] last:border-b-0 hover:bg-white/[0.02]"
+                        >
+                          <td className="px-3 py-2.5 text-[#9eb0c9]">{m.roundTitle}</td>
+                          <td className="px-3 py-2.5 font-bold text-white">{m.label}</td>
+                          <td className="px-2.5 py-2.5 text-center text-[#38bdf8]">
+                            {m.formatLabel}
+                          </td>
+                          <td className="px-3 py-2.5 text-[#dce7f7]">
+                            {m.homeTeam} <span className="text-[#64748b]">vs</span> {m.awayTeam}
+                          </td>
+                          <td className="px-3 py-2.5 text-center font-extrabold text-white">
+                            {m.scoreHome} - {m.scoreAway}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-bold text-[#6ee7b7]">
+                            {m.winnerName}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
             </div>
           </div>
         </div>

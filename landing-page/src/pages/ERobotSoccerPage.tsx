@@ -630,15 +630,17 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
           const timeLabel = formatScheduleWindow(meta.startTime, meta.endTime);
           const roomCount = selectedTournament.roomCount;
           const statusText =
-            selectedTournament.tournamentStatus === 'PAUSED'
-              ? 'Paused by Management'
-              : selectedTournament.tournamentStatus === 'STARTED'
-                ? 'Live in progress'
-                : selectedTournament.tournamentStatus === 'COUNTDOWN'
-                  ? 'Starting now'
-                  : isActiveChoice
-                    ? 'Standby · Open lobby'
-                    : 'Scheduled · Standby';
+            selectedTournament.tournamentStatus === 'FINISHED'
+              ? 'Finished · Final standings'
+              : selectedTournament.tournamentStatus === 'PAUSED'
+                ? 'Paused by Management'
+                : selectedTournament.tournamentStatus === 'STARTED'
+                  ? 'Live in progress'
+                  : selectedTournament.tournamentStatus === 'COUNTDOWN'
+                    ? 'Starting now'
+                    : isActiveChoice
+                      ? 'Standby · Open lobby'
+                      : 'Scheduled · Standby';
 
           return (
             <div
