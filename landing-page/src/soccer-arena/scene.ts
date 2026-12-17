@@ -150,6 +150,119 @@ function createHalfOvalWallShape(
   return shape;
 }
 
+function drawErovoutikaGearE(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  outerR: number,
+  alpha = 0.9,
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.globalAlpha = alpha;
+
+  // 1. 8-tooth metallic robotics gear silhouette
+  const teeth = 8;
+  const innerGearR = outerR * 0.76;
+  const toothTipR = outerR;
+  const step = (Math.PI * 2) / teeth;
+
+  ctx.beginPath();
+  for (let i = 0; i < teeth; i++) {
+    const a0 = i * step - Math.PI / 2;
+    const a1 = a0 + step * 0.16;
+    const a2 = a0 + step * 0.24;
+    const a3 = a0 + step * 0.56;
+    const a4 = a0 + step * 0.64;
+    const p0x = Math.cos(a0) * innerGearR;
+    const p0y = Math.sin(a0) * innerGearR;
+    if (i === 0) ctx.moveTo(p0x, p0y);
+    else ctx.lineTo(p0x, p0y);
+    ctx.lineTo(Math.cos(a1) * innerGearR, Math.sin(a1) * innerGearR);
+    ctx.lineTo(Math.cos(a2) * toothTipR, Math.sin(a2) * toothTipR);
+    ctx.lineTo(Math.cos(a3) * toothTipR, Math.sin(a3) * toothTipR);
+    ctx.lineTo(Math.cos(a4) * innerGearR, Math.sin(a4) * innerGearR);
+  }
+  ctx.closePath();
+
+  const gearGrad = ctx.createLinearGradient(-outerR, -outerR, outerR, outerR);
+  gearGrad.addColorStop(0, '#cbd5e1');
+  gearGrad.addColorStop(0.5, '#94a3b8');
+  gearGrad.addColorStop(1, '#475569');
+  ctx.fillStyle = gearGrad;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.2, outerR * 0.032);
+  ctx.strokeStyle = 'rgba(248, 250, 252, 0.45)';
+  ctx.stroke();
+
+  // 2. Royal-blue circular robotics core
+  const coreR = outerR * 0.58;
+  const coreGrad = ctx.createRadialGradient(-coreR * 0.25, -coreR * 0.25, coreR * 0.1, 0, 0, coreR);
+  coreGrad.addColorStop(0, '#2563eb');
+  coreGrad.addColorStop(0.6, '#1d4ed8');
+  coreGrad.addColorStop(1, '#0f256e');
+  ctx.beginPath();
+  ctx.arc(0, 0, coreR, 0, Math.PI * 2);
+  ctx.fillStyle = coreGrad;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.2, outerR * 0.035);
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.stroke();
+
+  // 3. Crisp geometric white Erovoutika "E" with robotics circuit bar
+  const eW = coreR * 0.96;
+  const eH = coreR * 1.04;
+  const barH = eH * 0.22;
+  const stemW = eW * 0.28;
+  const left = -eW * 0.48;
+  const top = -eH * 0.5;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(left, top, stemW, eH);
+  ctx.fillRect(left, top, eW, barH);
+  ctx.fillRect(left, -barH * 0.5, eW * 0.86, barH);
+  ctx.fillRect(left, top + eH - barH, eW, barH);
+
+  // Small cyan circuit node at the end of the middle bar
+  ctx.beginPath();
+  ctx.arc(left + eW * 0.94, 0, barH * 0.42, 0, Math.PI * 2);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawCurvedArcText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  cx: number,
+  cy: number,
+  radius: number,
+  startAngle: number,
+  endAngle: number,
+  faceInward: boolean,
+): void {
+  const chars = text.split('');
+  if (chars.length === 0) return;
+  const totalAngle = endAngle - startAngle;
+  const step = chars.length > 1 ? totalAngle / (chars.length - 1) : 0;
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < chars.length; i++) {
+    const angle = startAngle + step * i;
+    const x = cx + Math.cos(angle) * radius;
+    const y = cy + Math.sin(angle) * radius;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle + (faceInward ? -Math.PI / 2 : Math.PI / 2));
+    ctx.fillText(chars[i], 0, 0);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
 function createPitchTexture(): PitchTextureController {
   const w = 1200;
   const h = 800;
@@ -169,9 +282,8 @@ function createPitchTexture(): PitchTextureController {
   }
 
   let currentMode: GameMode = '1v1-cpu';
-  let loadedLogo: HTMLImageElement | undefined;
 
-  // Helper to paint all pitch markings + ERovoutika logo & dynamic team goal floor glows cleanly
+  // Helper to paint all pitch markings + Erovoutika E gear emblem & curved goal-arc text cleanly
   const renderPitch = () => {
     const is3v3 = currentMode === '3v3-cpu' || currentMode === '2v2-cpu';
     const leftRgb = is3v3 ? '56, 189, 248' : '240, 90, 26';
@@ -214,16 +326,6 @@ function createPitchTexture(): PitchTextureController {
     ctx.fillStyle = rightGlow;
     ctx.fillRect(w - 290, 0, 290, h);
 
-    // Center-circle ERovoutika logo watermark (championship court style)
-    if (loadedLogo && loadedLogo.naturalWidth > 0 && loadedLogo.naturalHeight > 0) {
-      const targetW = 164;
-      const targetH = (loadedLogo.naturalHeight / loadedLogo.naturalWidth) * targetW;
-      ctx.save();
-      ctx.globalAlpha = 0.24;
-      ctx.drawImage(loadedLogo, w / 2 - targetW / 2, h / 2 - targetH / 2 - 4, targetW, targetH);
-      ctx.restore();
-    }
-
     // Crisp white stadium-oval pitch markings
     ctx.strokeStyle = 'rgba(241, 245, 249, 0.88)';
     ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
@@ -237,20 +339,21 @@ function createPitchTexture(): PitchTextureController {
     ctx.roundRect(pad, pad, w - pad * 2, h - pad * 2, Math.max(40, cornerR));
     ctx.stroke();
 
-    // Halfway line (stops cleanly above bottom ERovoutika brand strip so line never cuts through text)
+    // Halfway line (stops cleanly outside center circle and above bottom Erovoutika brand strip)
     ctx.beginPath();
     ctx.moveTo(w / 2, pad);
+    ctx.lineTo(w / 2, h / 2 - 108);
+    ctx.moveTo(w / 2, h / 2 + 108);
     ctx.lineTo(w / 2, h - 84);
     ctx.stroke();
 
-    // Center circle & center spot
+    // Center circle
     ctx.beginPath();
     ctx.arc(w / 2, h / 2, 108, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.beginPath();
-    ctx.arc(w / 2, h / 2, 11, 0, Math.PI * 2);
-    ctx.fill();
+    // Center-circle Erovoutika "E" Gear Emblem (not EIRA)
+    drawErovoutikaGearE(ctx, w / 2, h / 2, 86, 0.86);
 
     // Left & right goal creases (semicircular hockey/soccer arcs)
     const creaseR = 148;
@@ -262,6 +365,14 @@ function createPitchTexture(): PitchTextureController {
     ctx.arc(w - pad, h / 2, creaseR, Math.PI / 2, Math.PI * 1.5);
     ctx.stroke();
 
+    // Curved "EROVOUTIKA" name hugging both goal creases
+    ctx.save();
+    ctx.font = '800 21px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
+    ctx.fillStyle = 'rgba(241, 245, 249, 0.72)';
+    drawCurvedArcText(ctx, 'EROVOUTIKA', pad, h / 2, creaseR - 24, -Math.PI * 0.35, Math.PI * 0.35, false);
+    drawCurvedArcText(ctx, 'EROVOUTIKA', w - pad, h / 2, creaseR - 24, Math.PI * 1.35, Math.PI * 0.65, true);
+    ctx.restore();
+
     // Penalty spots
     ctx.beginPath();
     ctx.arc(pad + 190, h / 2, 7, 0, Math.PI * 2);
@@ -271,7 +382,7 @@ function createPitchTexture(): PitchTextureController {
     ctx.arc(w - pad - 190, h / 2, 7, 0, Math.PI * 2);
     ctx.fill();
 
-    // Bottom sideline ERovoutika logo + text lockup
+    // Bottom sideline Erovoutika "E" Gear logo + text lockup
     const brandY = h - 52;
     ctx.save();
     ctx.textBaseline = 'middle';
@@ -282,21 +393,17 @@ function createPitchTexture(): PitchTextureController {
     ctx.font = '700 18px ui-monospace, SFMono-Regular, Menlo, monospace';
     const subW = ctx.measureText(subText).width;
 
-    const hasLogo = Boolean(loadedLogo && loadedLogo.naturalWidth > 0 && loadedLogo.naturalHeight > 0);
-    const logoH = 44;
-    const logoW = hasLogo && loadedLogo ? (loadedLogo.naturalWidth / loadedLogo.naturalHeight) * logoH : 0;
-    const gap1 = hasLogo ? 14 : 0;
+    const gearR = 20;
+    const logoW = gearR * 2;
+    const gap1 = 14;
     const dotGap = 24;
     const totalW = logoW + gap1 + mainW + dotGap + subW;
     let curX = w / 2 - totalW / 2;
 
-    if (hasLogo && loadedLogo) {
-      ctx.globalAlpha = 0.88;
-      ctx.drawImage(loadedLogo, curX, brandY - logoH / 2 - 2, logoW, logoH);
-      curX += logoW + gap1;
-    }
+    drawErovoutikaGearE(ctx, curX + gearR, brandY - 1, gearR, 0.94);
+    curX += logoW + gap1;
 
-    ctx.globalAlpha = 0.86;
+    ctx.globalAlpha = 0.88;
     ctx.textAlign = 'left';
     ctx.font = '800 28px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
     ctx.fillStyle = '#f8fafc';
@@ -310,7 +417,7 @@ function createPitchTexture(): PitchTextureController {
     ctx.fill();
     curX += dotGap / 2;
 
-    ctx.globalAlpha = 0.62;
+    ctx.globalAlpha = 0.64;
     ctx.font = '700 18px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.fillStyle = '#e2e8f0';
     ctx.fillText(subText, curX, brandY + 1);
@@ -318,15 +425,6 @@ function createPitchTexture(): PitchTextureController {
   };
 
   renderPitch();
-
-  const logoImg = new Image();
-  logoImg.crossOrigin = 'anonymous';
-  logoImg.onload = () => {
-    loadedLogo = logoImg;
-    renderPitch();
-    texture.needsUpdate = true;
-  };
-  logoImg.src = `${import.meta.env.BASE_URL}erovoutika-logo-white.png`;
 
   return {
     texture,
