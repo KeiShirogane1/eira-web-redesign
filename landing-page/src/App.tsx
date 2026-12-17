@@ -11,8 +11,8 @@ import { Navbar, type UserSession } from './components/Navbar';
 import { Toast } from './components/Toast';
 import type { LegalDocKey, ProgramItem, ProgramTab } from './data/eiraData';
 
-const YansheeStoryTest = lazy(() =>
-  import('./pages/YansheeStoryTest').then((m) => ({ default: m.YansheeStoryTest })),
+const YansheeAvelonStory = lazy(() =>
+  import('./pages/YansheeAvelonStory').then((m) => ({ default: m.YansheeAvelonStory })),
 );
 const PhoneControllerPage = lazy(() =>
   import('./soccer-arena/PhoneControllerPage').then((m) => ({ default: m.PhoneControllerPage })),
@@ -408,8 +408,8 @@ export default function App() {
             <ERobotSoccerPage access="public" />
           </Suspense>
         ) : stage === 'story' ? (
-          <Suspense fallback={<div className="min-h-screen bg-[#06080d]" />}>
-            <YansheeStoryTest
+          <Suspense fallback={<div className="min-h-screen bg-[#000000]" />}>
+            <YansheeAvelonStory
               darkMode={darkMode}
               onToggleDark={() => setDarkMode((d) => !d)}
               onEnterAcademy={handleEnterAcademyFromStory}
