@@ -91,13 +91,28 @@ const SHOWCASE_MODELS: FleetModelSpec[] = [
       { label: 'Competition Track', value: 'Autonomous Micromouse & Maze' },
     ],
   },
+  {
+    id: 'archery',
+    name: 'E-Archery V1',
+    tag: 'Autonomous Bow Launcher',
+    summary: 'Recurve bow launcher with MG996R elevation servo, HC-SR04 ultrasonic targeting, and ESP32 + 2×18650 power.',
+    glb: 'robots/e-archery-v1.glb',
+    specs: [
+      { label: 'Launcher System', value: 'Recurve Bow Launcher' },
+      { label: 'Elevation Control', value: 'MG996R Elevation Servo' },
+      { label: 'Range Targeting', value: 'HC-SR04 Ultrasonic Sensor' },
+      { label: 'Compute & Power', value: 'ESP32 + 2×18650 Battery Pack' },
+      { label: 'Competition Track', value: 'eROBOLUTION Autonomous Target Arena' },
+    ],
+  },
 ];
 
 const FLEET_CAR_PATHS = [
-  { id: 'linebot', path: 'robots/e-linebot-v1.glb', targetSize: 1.34 },
-  { id: 'soccerbot', path: 'robots/e-soccerbot-v1.glb', targetSize: 1.34 },
-  { id: 'megasumo', path: 'robots/e-mega-sumo-v1.glb', targetSize: 1.38 },
-  { id: 'mazebot', path: 'robots/e-mazebot-v1.glb', targetSize: 1.28 },
+  { id: 'linebot', path: 'robots/e-linebot-v1.glb', targetSize: 1.34, isWheeled: true },
+  { id: 'soccerbot', path: 'robots/e-soccerbot-v1.glb', targetSize: 1.34, isWheeled: true },
+  { id: 'megasumo', path: 'robots/e-mega-sumo-v1.glb', targetSize: 1.38, isWheeled: true },
+  { id: 'mazebot', path: 'robots/e-mazebot-v1.glb', targetSize: 1.28, isWheeled: true },
+  { id: 'archery', path: 'robots/e-archery-v1.glb', targetSize: 1.48, isWheeled: false },
 ] as const;
 
 const PARADE_ORDER = [
@@ -105,7 +120,69 @@ const PARADE_ORDER = [
   { id: 'soccerbot', label: 'E-SoccerBot V1' },
   { id: 'megasumo', label: 'E-MEGA SUMO V1' },
   { id: 'mazebot', label: 'ERO-MAZEBOT V1' },
+  { id: 'archery', label: 'E-Archery V1' },
 ] as const;
+
+interface WheelSpinHandle {
+  obj: THREE.Object3D;
+  axis: 'x' | 'y' | 'z';
+  radius: number;
+}
+
+function getLineTrackPoint(u: number): { x: number; z: number } {
+  const t = clamp(u, 0, 1);
+  return {
+    x: lerp(0.05, 1.85, t),
+    z: Math.sin(t * Math.PI * 2 - Math.PI * 0.5) * 0.68,
+  };
+}
+
+function createLineFollowerTrackMesh(): THREE.Mesh {
+  const segments = 64;
+  const halfWidth = 0.034;
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= segments; i++) {
+    const u = i / segments;
+    const p = getLineTrackPoint(u);
+    const pPrev = getLineTrackPoint(Math.max(0, u - 0.005));
+    const pNext = getLineTrackPoint(Math.min(1, u + 0.005));
+    const tx = pNext.x - pPrev.x;
+    const tz = pNext.z - pPrev.z;
+    const len = Math.hypot(tx, tz) || 1;
+    // Perpendicular on XZ plane
+    const nx = -tz / len;
+    const nz = tx / len;
+
+    positions.push(p.x - nx * halfWidth, -1.429, p.z - nz * halfWidth);
+    positions.push(p.x + nx * halfWidth, -1.429, p.z + nz * halfWidth);
+
+    if (i < segments) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0x18181b,
+    transparent: true,
+    opacity: 0.84,
+    side: THREE.DoubleSide,
+    depthWrite: true,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.visible = false;
+  return mesh;
+}
 
 const MANIFESTO_WORDS =
   'A real robotics academy, not a slide deck: from Yanshee humanoids to autonomous sumobots, every learner builds, programs, and certifies on live hardware across the Philippines.'.split(
@@ -651,11 +728,16 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     const baseArmRRot = new THREE.Euler();
     const baseArmLRot = new THREE.Euler();
 
-    // 4 Real 3D Erovoutika Robot Cars (Draco GLBs) + per-car grounded contact shadows
+    // 5 Real 3D Erovoutika Fleet Platforms (4 Wheeled Cars + E-Archery V1) + per-robot contact shadows
     const fleetGroup = new THREE.Group();
     scene.add(fleetGroup);
     const carRoots = new Map<string, THREE.Group>();
+    const carWheels = new Map<string, WheelSpinHandle[]>();
     const carShadowMats: THREE.MeshBasicMaterial[] = [];
+
+    // Curved matte line-follower track ribbon flush on floor for Ch 6 real S-curve drive
+    const trackMesh = createLineFollowerTrackMesh();
+    scene.add(trackMesh);
 
     const draco = new DRACOLoader();
     draco.setDecoderPath(`${import.meta.env.BASE_URL}draco/`);
@@ -841,7 +923,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         yansheeRoot.add(model);
         setModelReady(true);
 
-        // 2. After Yanshee mounts, asynchronously load the 4 real 3D Erovoutika robot cars
+        // 2. After Yanshee mounts, asynchronously load all 5 real 3D Erovoutika platforms
         FLEET_CAR_PATHS.forEach((carSpec) => {
           loader.load(
             `${import.meta.env.BASE_URL}${carSpec.path}`,
@@ -855,8 +937,49 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
               const cs = new THREE.Vector3();
               cb.getSize(cs);
               const maxDim = Math.max(cs.x, cs.y, cs.z, 0.001);
-              car.scale.setScalar(carSpec.targetSize / maxDim);
+              const normScale = carSpec.targetSize / maxDim;
+              car.scale.setScalar(normScale);
               car.updateMatrixWorld(true);
+
+              // Collect & re-center wheel pivots on wheeled cars so tires roll cleanly in place
+              if (carSpec.isWheeled) {
+                const wheels: WheelSpinHandle[] = [];
+                car.traverse((obj) => {
+                  if (!/wheel/i.test(obj.name) || /controller|shield|pcb/i.test(obj.name)) return;
+                  if (obj instanceof THREE.Mesh && obj.geometry) {
+                    obj.geometry.computeBoundingBox();
+                    const wb = obj.geometry.boundingBox;
+                    if (wb) {
+                      const wCtr = new THREE.Vector3();
+                      const wSize = new THREE.Vector3();
+                      wb.getCenter(wCtr);
+                      wb.getSize(wSize);
+                      if (wCtr.length() > 0.0015) {
+                        obj.geometry.translate(-wCtr.x, -wCtr.y, -wCtr.z);
+                        obj.position.add(wCtr);
+                      }
+                      const axis: 'x' | 'y' | 'z' =
+                        wSize.x <= wSize.y && wSize.x <= wSize.z
+                          ? 'x'
+                          : wSize.y <= wSize.z
+                            ? 'y'
+                            : 'z';
+                      const wheelDiam =
+                        axis === 'x'
+                          ? Math.max(wSize.y, wSize.z)
+                          : axis === 'y'
+                            ? Math.max(wSize.x, wSize.z)
+                            : Math.max(wSize.x, wSize.y);
+                      wheels.push({
+                        obj,
+                        axis,
+                        radius: Math.max(0.05, (wheelDiam * 0.5) * normScale),
+                      });
+                    }
+                  }
+                });
+                carWheels.set(carSpec.id, wheels);
+              }
 
               const sb = new THREE.Box3().setFromObject(car);
               const sc = new THREE.Vector3();
@@ -869,7 +992,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
               wrapper.visible = false;
               wrapper.add(car);
 
-              // Per-car grounded contact shadow so each car carries its own clean shadow
+              // Per-robot grounded contact shadow
               const carShadowMat = new THREE.MeshBasicMaterial({
                 map: shadowTex,
                 transparent: true,
@@ -892,7 +1015,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             },
             undefined,
             () => {
-              // Non-fatal if a secondary car fails to fetch
+              // Non-fatal if a secondary robot fails to fetch
             },
           );
         });
@@ -949,12 +1072,24 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         pointerRef.current.ny = 0;
       }
 
-      // Reset all car visibilities each frame before computing chapter state
+      // Reset all car visibilities & track ribbon each frame before computing chapter state
       carRoots.forEach((g) => {
         g.visible = false;
         g.rotation.set(0, 0, 0);
         g.scale.setScalar(1);
       });
+      trackMesh.visible = false;
+
+      const setCarWheelTravel = (id: string, distTraveled: number) => {
+        const wheels = carWheels.get(id);
+        if (!wheels) return;
+        const dist = reducedMotion ? 0 : distTraveled;
+        for (let i = 0; i < wheels.length; i++) {
+          const w = wheels[i];
+          // Local -Z is nose-forward on all 4 wheeled GLBs; negative X rotation rolls top of tire toward -Z
+          w.obj.rotation[w.axis] = -(dist / w.radius);
+        }
+      };
 
       let tYansheeVis = true;
       let tYansheeX = 0.0;
@@ -996,52 +1131,106 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         tYansheeYaw = lerp(Math.PI * 0.5, 0.28, t);
         tYansheeX = lerp(0.0, -0.35, t);
       } else if (p < 0.63) {
-        // CH 5: 3D ROBOT CAR DRIVE-BY PARADE (4 Real 3D Cars Driving Across the Lower-Middle Stage)
+        // CH 5: 3D FLEET FORWARD DRIVE-BY PARADE (4 Wheeled Cars Driving Forward Left->Right + E-Archery V1)
         const t = clamp((p - 0.49) / 0.14, 0, 1);
+        const travel = t * 9.2;
         tYansheeVis = false;
-        targetCamPos.set(0.0, 0.24, 5.75);
-        targetLookAt.set(0.0, -0.78, 0.0);
+        targetCamPos.set(0.0, 0.24, 5.85);
+        targetLookAt.set(0.0, -0.76, 0.0);
 
         PARADE_ORDER.forEach((item, idx) => {
           const g = carRoots.get(item.id);
           if (!g) return;
           g.visible = true;
-          // 4 normalized cars ride smoothly right-to-left in the lower-middle band (zero clipping)
-          const xPos = 1.65 - t * 6.6 + idx * 1.65;
-          g.position.set(xPos, 0.0, idx % 2 === 0 ? 0.16 : -0.16);
-          g.rotation.set(0.03, -Math.PI * 0.36 + Math.sin(t * Math.PI + idx) * 0.1, 0.0);
+          // Drive LEFT-TO-RIGHT (-X -> +X) so every wheeled car drives forward nose-first with spinning wheels
+          const xPos = -1.7 + travel - idx * 1.55;
+          const zPos = idx % 2 === 0 ? 0.14 : -0.14;
+          if (item.id === 'archery') {
+            // Slightly scaled down & floor-compensated so tall yellow bow has crisp clearance below subcopy
+            const archeryScale = 0.86;
+            g.scale.setScalar(archeryScale);
+            g.position.set(xPos, 1.43 * (archeryScale - 1), zPos);
+            g.rotation.set(0.0, 0.42, 0.0);
+          } else {
+            g.position.set(xPos, 0.0, zPos);
+            // Local -Z faces +X at yaw = -PI/2; slight camera-facing 3/4 yaw shows nose + spinning side wheels
+            g.rotation.set(0.0, -Math.PI * 0.45, 0.0);
+            setCarWheelTravel(item.id, travel);
+          }
         });
       } else if (p < 0.75) {
-        // CH 6: Hero 3D Car 180° Scroll Orbit (E-LineBot V1 on right, Competition Copy on left)
+        // CH 6: Hero E-LineBot V1 REAL Sweeping S-Curve Line-Follower Track Drive (NO turntable rotation!)
         const t = smoothstep(0.63, 0.75, p);
+        const u = reducedMotion ? 0.5 : t;
         tYansheeVis = false;
-        targetCamPos.set(-0.45, lerp(0.95, 0.32, t), lerp(4.35, 4.15, t));
-        targetLookAt.set(-0.48, -1.08, 0.0);
+        trackMesh.visible = true;
+
+        const pt = getLineTrackPoint(u);
+        const ptPrev = getLineTrackPoint(Math.max(0, u - 0.008));
+        const ptNext = getLineTrackPoint(Math.min(1, u + 0.008));
+        const dx = ptNext.x - ptPrev.x;
+        const dz = ptNext.z - ptPrev.z;
+        const headingYaw = Math.atan2(-dx, -dz);
+
+        // Curvature estimate for subtle cornering body lean (±0.03 rad)
+        const ptPrev2 = getLineTrackPoint(Math.max(0, u - 0.025));
+        const ptNext2 = getLineTrackPoint(Math.min(1, u + 0.025));
+        const yawA = Math.atan2(-(pt.x - ptPrev2.x), -(pt.z - ptPrev2.z));
+        const yawB = Math.atan2(-(ptNext2.x - pt.x), -(ptNext2.z - pt.z));
+        const cornerLean = reducedMotion ? 0 : clamp((yawB - yawA) * 0.14, -0.032, 0.032);
+
         const linebot = carRoots.get('linebot');
         if (linebot) {
+          const lineScale = 1.18;
           linebot.visible = true;
-          linebot.position.set(isPortrait ? 0.0 : 0.38, 0.0, 0.0);
-          linebot.scale.setScalar(1.32);
-          linebot.rotation.set(lerp(0.22, 0.04, t), lerp(-0.85, Math.PI * 0.95, t), 0.0);
+          // Compensate Y for wrapper scale so tires sit flush ON TOP of y = -1.43 floor & track ribbon
+          linebot.position.set(pt.x, 1.43 * (lineScale - 1), pt.z);
+          linebot.scale.setScalar(lineScale);
+          linebot.rotation.set(0.0, headingYaw, cornerLean);
+          setCarWheelTravel('linebot', u * 3.85);
+        }
+
+        // Camera smoothly tracks/chases the driving E-LineBot V1 while keeping left copy & track cleanly separated
+        if (isPortrait) {
+          targetCamPos.set(pt.x, 0.72, 4.65 + pt.z * 0.35);
+          targetLookAt.set(pt.x, -0.96, pt.z * 0.5);
+        } else {
+          targetCamPos.set(pt.x - 1.38, 0.64, 4.45 + pt.z * 0.35);
+          targetLookAt.set(pt.x - 0.82, -1.04, pt.z * 0.5);
         }
       } else if (p < 0.87) {
-        // CH 7: Obsidian Contrast Chapter — Original Yanshee + E-MEGA SUMO V1 Duo on Left, Impact Stats on Right
+        // CH 7: Obsidian Contrast Chapter — Yanshee + E-MEGA SUMO V1 Driving Forward into Formation & Braking
         const t = smoothstep(0.75, 0.87, p);
+        const driveT = reducedMotion ? 1.0 : smoothstep(0.0, 0.72, t);
         targetCamPos.set(0.92, 0.22, 6.35);
         targetLookAt.set(0.88, 0.08, 0.0);
         tYansheeX = -0.35;
-        tYansheeYaw = lerp(0.18, 0.42, t);
+        tYansheeYaw = lerp(0.18, 0.36, t);
         tHeadYaw = 0.08;
+
         const sumo = carRoots.get('megasumo');
         if (sumo) {
           sumo.visible = true;
-          sumo.position.set(0.76, 0.0, 0.25);
+          const startX = 2.65;
+          const startZ = 1.45;
+          const endX = 0.76;
+          const endZ = 0.25;
+          const sx = lerp(startX, endX, driveT);
+          const sz = lerp(startZ, endZ, driveT);
+          const travelDist = Math.hypot(endX - startX, endZ - startZ);
+          const approachYaw = Math.atan2(-(endX - startX), -(endZ - startZ));
+          // Subtle braking nose-dip as SUMO settles into formation beside Yanshee
+          const brakePhase = clamp((t - 0.58) / 0.22, 0, 1);
+          const brakeDip = reducedMotion ? 0 : Math.sin(brakePhase * Math.PI) * 0.032;
+
+          sumo.position.set(sx, 0.0, sz);
           sumo.scale.setScalar(0.90);
-          sumo.rotation.set(0.0, lerp(-0.5, 0.35, t), 0.0);
+          sumo.rotation.set(brakeDip, approachYaw, 0.0);
+          setCarWheelTravel('megasumo', driveT * travelDist);
         }
         tShadowX = -0.35;
       } else {
-        // CH 8: Avelon Interactive 5-Model 3D Studio Finale + Bottom Bento Bar
+        // CH 8: Avelon Interactive 6-Model 3D Studio Finale + Bottom Bento Bar
         const activeModel = SHOWCASE_MODELS[activeIdx] ?? SHOWCASE_MODELS[0];
         if (activeModel.glb === null) {
           tYansheeVis = true;
@@ -1049,6 +1238,19 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           tYansheeYaw = 0.22;
           targetCamPos.set(0.0, 0.18, 7.45);
           targetLookAt.set(0.0, isPortrait ? -0.22 : -0.12, 0.0);
+        } else if (activeModel.id === 'archery') {
+          // Tall recurve bow launcher framed cleanly between navbar and bottom bento bar
+          tYansheeVis = false;
+          targetCamPos.set(0.0, 0.15, isPortrait ? 4.85 : 4.25);
+          targetLookAt.set(0.0, isPortrait ? -0.95 : -0.82, 0.0);
+          const archery = carRoots.get('archery');
+          if (archery) {
+            archery.visible = true;
+            archery.position.set(0.0, 0.0, 0.0);
+            archery.scale.setScalar(1.05);
+            const autoTurn = reducedMotion ? 0.45 : 0.45 + Math.sin(now * 0.00055) * 0.30;
+            archery.rotation.set(0.0, autoTurn + dragOrbitRef.current.yawOffset, 0.0);
+          }
         } else {
           tYansheeVis = false;
           targetCamPos.set(0.0, 0.48, 4.15);
@@ -1060,6 +1262,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             car.scale.setScalar(1.18);
             const autoTurn = reducedMotion ? 0.55 : 0.55 + Math.sin(now * 0.00055) * 0.32;
             car.rotation.set(0.04, autoTurn + dragOrbitRef.current.yawOffset, 0.0);
+            setCarWheelTravel(activeModel.id, 0);
           }
         }
       }
@@ -1067,8 +1270,10 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       // Portrait / mobile camera framing compensation — keep robots cleanly below upper text
       if (isPortrait) {
         const pf = clamp((0.85 - camera.aspect) / 0.4, 0, 1);
-        targetCamPos.x *= 0.22;
-        targetLookAt.x *= 0.22;
+        if (p < 0.63 || p >= 0.75) {
+          targetCamPos.x *= 0.22;
+          targetLookAt.x *= 0.22;
+        }
         targetCamPos.z += pf * 1.65;
         if (p >= 0.38 && p < 0.63) {
           targetLookAt.y += pf * 0.32;
@@ -1166,6 +1371,8 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       shadowTex.dispose();
       shadowMat.dispose();
       carShadowMats.forEach((m) => m.dispose());
+      trackMesh.geometry.dispose();
+      (trackMesh.material as THREE.Material).dispose();
       chestEmblem3DMat.dispose();
       envTarget?.dispose();
       renderer.dispose();
@@ -1195,13 +1402,13 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     smoothstep(0.38, 0.41, scrollP) * (1 - smoothstep(0.47, 0.50, scrollP));
   const manifestoWordProgress = clamp((scrollP - 0.39) / 0.08, 0, 1);
 
-  // Ch5 3D Robot Car Parade header & active center-stage indicator (0.49..0.63)
+  // Ch5 3D Fleet Parade header & active center-stage indicator (0.49..0.63)
   const paradeOpacity = smoothstep(0.49, 0.53, scrollP) * (1 - smoothstep(0.60, 0.63, scrollP));
   const paradeT = clamp((scrollP - 0.49) / 0.14, 0, 1);
   let activeParadeIdx = 0;
   let minParadeDist = Infinity;
   PARADE_ORDER.forEach((_, idx) => {
-    const dist = Math.abs(1.65 - paradeT * 6.6 + idx * 1.65);
+    const dist = Math.abs(-1.7 + paradeT * 9.2 - idx * 1.55);
     if (dist < minParadeDist) {
       minParadeDist = dist;
       activeParadeIdx = idx;
@@ -1596,8 +1803,8 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                 Engineered in Makati. Built to compete.
               </h2>
               <p className="mx-auto mt-2.5 max-w-lg text-sm leading-[1.55] text-[#52525B] sm:text-[15px]">
-                E-LineBot, E-SoccerBot, E-MEGA SUMO, and ERO-MAZEBOT — real autonomous platforms
-                programmed by students across the Philippines.
+                E-LineBot, E-SoccerBot, E-MEGA SUMO, ERO-MAZEBOT, and E-Archery — real autonomous
+                platforms programmed by students across the Philippines.
               </p>
             </div>
 
