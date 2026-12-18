@@ -2139,12 +2139,12 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             sumo1Wheels = 3.15 - zoomOutT * 0.65;
             sumo2Wheels = -zoomOutT * 0.65;
           } else {
-            // Flush steel-to-steel contact at halfGap = 0.80 (ZERO plow mesh intersection!)
+            // Exact flush steel-to-steel plow-tip contact at halfGap = 0.762 (tips touch cleanly without intersecting!)
             const slamRecoil =
               !reducedMotion && p >= 0.660 && p < 0.668
-                ? Math.sin(((p - 0.660) / 0.008) * Math.PI) * 0.045
+                ? Math.sin(((p - 0.660) / 0.008) * Math.PI) * 0.018
                 : 0;
-            const halfGap = lerp(1.24, 0.80, slamT) + slamRecoil;
+            const halfGap = lerp(1.24, 0.762, slamT) + slamRecoil;
             const pushOffset =
               p >= 0.662 && !reducedMotion
                 ? Math.sin(pushT * Math.PI * 3.0) * 0.42 * (1 - gapZoomT * 0.88)
