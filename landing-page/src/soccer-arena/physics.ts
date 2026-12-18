@@ -648,21 +648,34 @@ export function repairRobot(state: MatchState, slot: PlayerSlot): boolean {
   return true;
 }
 
-/** Exact distance (m) from a robot's outer rim to the nearest arena wall (0 = touching wall) */
-function distanceToNearestArenaWall(robot: RobotState): number {
+/**
+ * Distance (m) from a robot's outer rim to the TOP / BOTTOM SIDEWALLS ONLY.
+ * Returns Infinity on the left/right goal sides and goal poles so breakdowns NEVER trigger there.
+ */
+function distanceToSidewallOnly(robot: RobotState): number {
   const r = ARENA_DIM.robotRadius;
-  const dxWall = Math.max(0, activeDim.pitchHalfX - r - Math.abs(robot.x));
-  const dzWall = Math.max(0, activeDim.pitchHalfZ - r - Math.abs(robot.z));
-  let best = Math.min(dxWall, dzWall);
+  // Strictly exclude left/right goal mouths and goal poles
+  if (Math.abs(robot.z) <= activeDim.goalHalfZ + 0.35) {
+    return Infinity;
+  }
 
+  // Straight top/bottom sidewalls
   const cx = activeDim.pitchHalfX - activeDim.cornerRadius;
   const cz = activeDim.pitchHalfZ - activeDim.cornerRadius;
-  if (Math.abs(robot.x) > cx && Math.abs(robot.z) > cz) {
-    const dCorner = Math.hypot(Math.abs(robot.x) - cx, Math.abs(robot.z) - cz);
-    const maxCornerR = Math.max(0.05, activeDim.cornerRadius - r);
-    best = Math.min(best, Math.max(0, maxCornerR - dCorner));
+  if (Math.abs(robot.x) <= cx) {
+    return Math.max(0, activeDim.pitchHalfZ - r - Math.abs(robot.z));
   }
-  return best;
+
+  // Curved corner: ONLY count the sidewall-facing half (|dz| > |dx|), never the goal-side half!
+  if (Math.abs(robot.z) > cz) {
+    const dx = Math.abs(robot.x) - cx;
+    const dz = Math.abs(robot.z) - cz;
+    if (dz > dx) {
+      const maxCornerR = Math.max(0.05, activeDim.cornerRadius - r);
+      return Math.max(0, maxCornerR - Math.hypot(dx, dz));
+    }
+  }
+  return Infinity;
 }
 
 function stepRobotKinematics(
@@ -2072,14 +2085,14 @@ export function stepMatchPhysics(
           }
           if (boostingAttackers < requiredAttackers) continue;
 
-          // Pick ONLY the single opposing robot in this chain that is touching & CLOSEST to the wall!
+          // Pick ONLY the single opposing robot in this chain that is touching & CLOSEST to a SIDEWALL!
+          // (Goal poles and left/right goal-side walls return Infinity and NEVER trigger breakdown.)
           let closestVictim: RobotState | null = null;
           let closestWallDist = Infinity;
           for (const bot of cluster) {
             if (bot.team === attackTeam || bot.broken) continue;
-            const dWall = distanceToNearestArenaWall(bot);
-            const touchingWall = wallHitIds.has(bot.id) || dWall <= 0.14;
-            if (!touchingWall) continue;
+            const dWall = distanceToSidewallOnly(bot);
+            if (dWall > 0.14) continue;
             if (dWall < closestWallDist) {
               closestWallDist = dWall;
               closestVictim = bot;
