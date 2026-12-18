@@ -1243,7 +1243,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
 
       const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
       lastNow = now;
-      const damp = reducedMotion ? 1 : 1 - Math.exp(-dt * 7.2);
+      const damp = reducedMotion ? 1 : 1 - Math.exp(-dt * 5.2);
 
       const p = scrollPRef.current;
       const activeIdx = selectedModelIdxRef.current;
@@ -1352,7 +1352,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             const archeryScale = 0.86;
             g.scale.setScalar(archeryScale);
             g.position.set(xPos, 1.43 * (archeryScale - 1), zPos);
-            g.rotation.set(0.0, 0.42, 0.0);
+            g.rotation.set(0.0, Math.PI * 0.45, 0.0);
           } else {
             g.position.set(xPos, 0.0, zPos);
             g.rotation.set(0.0, -Math.PI * 0.45, 0.0);
@@ -1851,7 +1851,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         backgroundColor: isLightTheme ? '#FFFFFF' : '#000000',
         transition: 'background-color 320ms cubic-bezier(0.22, 1, 0.36, 1)',
       }}
-      className="relative h-[1650vh] w-full overflow-x-clip font-sans antialiased"
+      className="relative h-[2800vh] w-full overflow-x-clip font-sans antialiased"
     >
       <style>{`
         @keyframes eiraScrollGlide {
