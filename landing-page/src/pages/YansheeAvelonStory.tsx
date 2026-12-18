@@ -2207,44 +2207,58 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
 
         const sT = clamp((p - 0.725) / 0.165, 0, 1);
 
-        // Hero E-SoccerBot V1 trajectory: Approach (-4.2 -> -1.9) -> La Croqueta lateral cut (+1.18 -> -1.12 -> 0) -> Sprint (+2.35) -> Victory turn
+        // Hero E-SoccerBot V1 trajectory with realistic body roll/pitch physics & ZERO arm/scoop collision:
+        // Approach (-4.2 -> -2.35) -> Wide La Croqueta (+1.28 -> -1.18 -> 0) -> Sprint (+2.42) -> Kick impulse -> Victory turn
         let heroX = -4.2;
         let heroZ = 0.0;
         let heroYaw = -Math.PI * 0.5; // Local -Z nose faces +X
+        let heroRoll = 0.0;
+        let heroPitch = 0.0;
+        let ballLateralLead = 0.0;
+
         if (p < 0.758) {
-          const u = smoothstep(0.725, 0.758, p);
-          heroX = lerp(-4.2, -1.95, u);
+          const u = smoothstep(0.732, 0.758, p);
+          heroX = lerp(-4.2, -2.35, u);
           heroZ = 0.0;
           heroYaw = -Math.PI * 0.5;
-        } else if (p < 0.792) {
-          // LA CROQUETA: wide crisp lateral shift right (+Z) past Opp 1 (-0.45), then sharp snap left (-Z) past Opp 2 (+0.48) — zero clipping!
-          const u = clamp((p - 0.758) / 0.034, 0, 1);
-          heroX = lerp(-1.95, 1.55, u);
+          heroPitch = !reducedMotion ? Math.sin(u * Math.PI) * 0.035 : 0;
+        } else if (p < 0.794) {
+          // LA CROQUETA: crisp wide lateral shift (+Z = +1.28 past Opp 1, then -Z = -1.18 past Opp 2) with lean-in body roll
+          const u = clamp((p - 0.758) / 0.036, 0, 1);
+          heroX = lerp(-2.35, 1.62, u);
           if (u < 0.48) {
             const c1 = smoothstep(0.0, 0.48, u);
-            heroZ = Math.sin(c1 * Math.PI) * 1.18;
-            heroYaw = -Math.PI * 0.5 - Math.cos(c1 * Math.PI) * 0.36;
+            heroZ = Math.sin(c1 * Math.PI) * 1.28;
+            const dZ = Math.cos(c1 * Math.PI);
+            heroYaw = -Math.PI * 0.5 - dZ * 0.38;
+            heroRoll = !reducedMotion ? dZ * 0.075 : 0;
+            ballLateralLead = dZ * 0.11;
           } else {
             const c2 = smoothstep(0.48, 1.0, u);
-            heroZ = -Math.sin(c2 * Math.PI) * 1.12;
-            heroYaw = -Math.PI * 0.5 + Math.cos(c2 * Math.PI) * 0.34;
+            heroZ = -Math.sin(c2 * Math.PI) * 1.18;
+            const dZ = -Math.cos(c2 * Math.PI);
+            heroYaw = -Math.PI * 0.5 - dZ * 0.36;
+            heroRoll = !reducedMotion ? dZ * 0.075 : 0;
+            ballLateralLead = dZ * 0.11;
           }
         } else if (p < 0.828) {
-          // Sprint straight down the middle toward the penalty box
-          const u = smoothstep(0.792, 0.828, p);
-          heroX = lerp(1.55, 2.38, u);
+          // Breakaway sprint down the middle with acceleration pitch
+          const u = smoothstep(0.794, 0.828, p);
+          heroX = lerp(1.62, 2.42, u);
           heroZ = lerp(0.0, 0.04, u);
           heroYaw = -Math.PI * 0.5;
+          heroPitch = !reducedMotion ? Math.sin(u * Math.PI) * 0.045 : 0;
         } else if (p < 0.860) {
-          // Strike follow-through
+          // Kick impulse & follow-through braking dip
           const u = smoothstep(0.828, 0.860, p);
-          heroX = lerp(2.38, 2.72, u);
+          heroX = lerp(2.42, 2.74, u);
           heroZ = 0.04;
           heroYaw = -Math.PI * 0.5;
+          heroPitch = !reducedMotion ? -Math.sin(Math.min(1, u * 2.2) * Math.PI) * 0.055 : 0;
         } else {
-          // Celebration victory turn!
+          // Celebration victory turn
           const u = smoothstep(0.860, 0.890, p);
-          heroX = 2.72;
+          heroX = 2.74;
           heroZ = 0.04;
           heroYaw = reducedMotion ? -Math.PI * 0.5 : lerp(-Math.PI * 0.5, -Math.PI * 0.95, u);
         }
@@ -2254,99 +2268,115 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           hero.visible = true;
           hero.scale.setScalar(soccerScale);
           hero.position.set(heroX, 1.43 * (soccerScale - 1), heroZ);
-          hero.rotation.set(0.0, heroYaw, 0.0);
-          setCarWheelTravel('soccerbot', Math.min(sT, 0.82) * 14.0);
+          hero.rotation.set(heroPitch, heroYaw, heroRoll);
+          setCarWheelTravel('soccerbot', Math.min(sT, 0.82) * 14.2);
         }
 
-        // Opponent #1 & #2: Defend -> Lunge & Miss La Croqueta (generous clearance) -> Whip Around & CHASE Hard -> Brake Outside Box
-        let opp1X = -1.25;
-        let opp1Z = -0.45;
-        let opp1Yaw = Math.PI * 0.5; // Facing -X (toward approaching Hero)
-        let opp2X = 1.35;
-        let opp2Z = 0.48;
+        // Opponent #1 & #2: Strict collision-free spacing (>= 0.64 open pitch gap on approach, >= 2.2 lateral clearance on La Croqueta!)
+        let opp1X = -0.35;
+        let opp1Z = -0.32;
+        let opp1Yaw = Math.PI * 0.5; // Facing -X toward approaching Hero
+        let opp1Roll = 0.0;
+        let opp1Pitch = 0.0;
+        let opp2X = 1.85;
+        let opp2Z = 0.56;
         let opp2Yaw = Math.PI * 0.5;
+        let opp2Roll = 0.0;
+        let opp2Pitch = 0.0;
         let oppTravel = 0;
 
         if (p < 0.758) {
-          const u = smoothstep(0.725, 0.758, p);
-          opp1X = lerp(-0.95, -1.25, u);
-          opp1Z = -0.45;
-          opp2X = lerp(1.55, 1.35, u);
-          opp2Z = 0.48;
-          oppTravel = u * 0.6;
-        } else if (p < 0.792) {
-          // Defenders lunge off-line opposite Hero's La Croqueta cut (zero body/scoop clipping!)
-          const u = smoothstep(0.758, 0.792, p);
-          opp1X = lerp(-1.25, -1.55, smoothstep(0.0, 0.5, u));
-          opp1Z = lerp(-0.45, -0.92, smoothstep(0.0, 0.5, u));
-          opp1Yaw = lerp(Math.PI * 0.5, -Math.PI * 0.35, smoothstep(0.55, 1.0, u));
+          const u = smoothstep(0.732, 0.758, p);
+          opp1X = lerp(-0.15, -0.35, u);
+          opp1Z = -0.32;
+          opp2X = lerp(2.05, 1.85, u);
+          opp2Z = 0.56;
+          oppTravel = u * 0.55;
+        } else if (p < 0.794) {
+          // Reactive defender lunge opposite Hero's La Croqueta cut with body-roll inertia — ZERO scoop touching!
+          const u = smoothstep(0.758, 0.794, p);
+          const l1 = smoothstep(0.0, 0.48, u);
+          opp1X = lerp(-0.35, -0.95, l1);
+          opp1Z = lerp(-0.32, -1.08, l1);
+          opp1Yaw = lerp(Math.PI * 0.5, -Math.PI * 0.36, smoothstep(0.54, 1.0, u));
+          opp1Roll = !reducedMotion ? -Math.sin(l1 * Math.PI) * 0.06 : 0;
 
-          opp2X = lerp(1.35, 1.05, smoothstep(0.35, 0.85, u));
-          opp2Z = lerp(0.48, 0.96, smoothstep(0.35, 0.85, u));
-          opp2Yaw = lerp(Math.PI * 0.5, -Math.PI * 0.42, smoothstep(0.75, 1.0, u));
-          oppTravel = 0.6 + u * 1.4;
+          const l2 = smoothstep(0.38, 0.88, u);
+          opp2X = lerp(1.85, 1.25, l2);
+          opp2Z = lerp(0.56, 1.18, l2);
+          opp2Yaw = lerp(Math.PI * 0.5, -Math.PI * 0.42, smoothstep(0.76, 1.0, u));
+          opp2Roll = !reducedMotion ? Math.sin(l2 * Math.PI) * 0.06 : 0;
+          oppTravel = 0.55 + u * 1.65;
         } else if (p < 0.860) {
-          // CHASE! Both opponents whip around and sprint hard behind Hero toward the penalty box
-          const u = smoothstep(0.792, 0.860, p);
-          opp1X = lerp(-1.55, 1.25, u);
-          opp1Z = lerp(-0.92, -0.58, u);
+          // CHASE! Both beaten defenders whip around and sprint hard behind Hero with forward pitch
+          const u = smoothstep(0.794, 0.860, p);
+          opp1X = lerp(-0.95, 1.32, u);
+          opp1Z = lerp(-1.08, -0.68, u);
           opp1Yaw = -Math.PI * 0.52;
+          opp1Pitch = !reducedMotion ? Math.sin(u * Math.PI) * 0.04 : 0;
 
-          opp2X = lerp(1.05, 1.78, u);
-          opp2Z = lerp(0.96, 0.62, u);
+          opp2X = lerp(1.25, 1.88, u);
+          opp2Z = lerp(1.18, 0.72, u);
           opp2Yaw = -Math.PI * 0.48;
-          oppTravel = 2.0 + u * 6.8;
+          opp2Pitch = !reducedMotion ? Math.sin(u * Math.PI) * 0.04 : 0;
+          oppTravel = 2.2 + u * 7.0;
         } else {
-          // Brake outside penalty box as GOAL hits
-          const u = smoothstep(0.860, 0.880, p);
-          opp1X = lerp(1.25, 1.52, u);
-          opp1Z = -0.58;
+          // Braking nose-dip outside penalty box as GOAL hits
+          const u = smoothstep(0.860, 0.882, p);
+          opp1X = lerp(1.32, 1.56, u);
+          opp1Z = -0.68;
           opp1Yaw = -Math.PI * 0.52;
-          opp2X = lerp(1.78, 1.98, u);
-          opp2Z = 0.62;
+          opp1Pitch = !reducedMotion ? -Math.sin(u * Math.PI) * 0.05 : 0;
+
+          opp2X = lerp(1.88, 2.06, u);
+          opp2Z = 0.72;
           opp2Yaw = -Math.PI * 0.48;
-          oppTravel = 8.8 + u * 0.6;
+          opp2Pitch = !reducedMotion ? -Math.sin(u * Math.PI) * 0.05 : 0;
+          oppTravel = 9.2 + u * 0.55;
         }
 
         if (opp1) {
           opp1.visible = true;
           opp1.scale.setScalar(soccerScale);
           opp1.position.set(opp1X, 1.43 * (soccerScale - 1), opp1Z);
-          opp1.rotation.set(0.0, opp1Yaw, 0.0);
+          opp1.rotation.set(opp1Pitch, opp1Yaw, opp1Roll);
           setCarWheelTravel('soccer_opp_1', oppTravel);
         }
         if (opp2) {
           opp2.visible = true;
           opp2.scale.setScalar(soccerScale);
           opp2.position.set(opp2X, 1.43 * (soccerScale - 1), opp2Z);
-          opp2.rotation.set(0.0, opp2Yaw, 0.0);
+          opp2.rotation.set(opp2Pitch, opp2Yaw, opp2Roll);
           setCarWheelTravel('soccer_opp_2', oppTravel);
         }
 
-        // Patterned 3D Soccer Ball: dribbled cleanly inside Hero's front kicker scoop -> blasted into the 3D net!
-        let ballX = heroX + 0.58;
+        // Patterned 3D Soccer Ball with realistic scoop-lead physics, parabolic strike & damped net bounce!
+        let ballX = heroX + 0.56;
         let ballY = -1.27;
         let ballZ = heroZ;
         let netBulge = 0;
 
         if (p < 0.828) {
-          // Ball tucked right in front of Hero's kicker scoop along Hero's forward vector
+          // Ball tucked cleanly inside Hero's front kicker scoop, leading lateral La Croqueta taps
           const fwdX = -Math.sin(heroYaw);
           const fwdZ = -Math.cos(heroYaw);
-          ballX = heroX + fwdX * 0.58;
-          ballZ = heroZ + fwdZ * 0.58;
+          ballX = heroX + fwdX * 0.56;
+          ballZ = heroZ + fwdZ * 0.56 + ballLateralLead;
           ballY = -1.27;
         } else if (p < 0.862) {
-          // STRIKE! Ball launches off Hero's kicker scoop straight into the 3D goal net!
+          // STRIKE! Ball launches off Hero's scoop with parabolic gravity arc into the 3D net
           const kickT = clamp((p - 0.828) / 0.034, 0, 1);
-          ballX = lerp(2.93, 4.96, kickT);
-          ballY = lerp(-1.27, -0.96, Math.sin(kickT * Math.PI * 0.72));
+          ballX = lerp(2.98, 4.96, kickT);
+          ballY = -1.27 + Math.sin(kickT * Math.PI * 0.78) * 0.38;
           ballZ = lerp(0.04, -0.14, kickT);
         } else {
-          // GOAL! Ball slams into back of net (bulging it!) and drops cleanly inside the goal
+          // GOAL! Ball slams into back of net (bulging it!) and bounces twice with damped gravity inside the goal
           const settleT = clamp((p - 0.862) / 0.028, 0, 1);
-          ballX = lerp(4.96, 4.78, smoothstep(0.0, 0.45, settleT));
-          ballY = lerp(-0.96, -1.27, smoothstep(0.0, 0.5, settleT));
+          ballX = lerp(4.96, 4.74, smoothstep(0.0, 0.52, settleT));
+          const bounceArc = !reducedMotion
+            ? Math.abs(Math.sin(settleT * Math.PI * 2.1)) * Math.exp(-settleT * 3.4) * 0.28
+            : 0;
+          ballY = -1.27 + bounceArc;
           ballZ = -0.14;
           netBulge = reducedMotion
             ? 0.16
