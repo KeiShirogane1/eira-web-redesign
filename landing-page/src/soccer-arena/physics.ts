@@ -648,19 +648,21 @@ export function repairRobot(state: MatchState, slot: PlayerSlot): boolean {
   return true;
 }
 
-function isNearArenaWall(robot: RobotState, margin = 0.14): boolean {
-  const maxX = activeDim.pitchHalfX - ARENA_DIM.robotRadius - margin;
-  const maxZ = activeDim.pitchHalfZ - ARENA_DIM.robotRadius - margin;
-  if (Math.abs(robot.x) >= maxX || Math.abs(robot.z) >= maxZ) return true;
+/** Exact distance (m) from a robot's outer rim to the nearest arena wall (0 = touching wall) */
+function distanceToNearestArenaWall(robot: RobotState): number {
+  const r = ARENA_DIM.robotRadius;
+  const dxWall = Math.max(0, activeDim.pitchHalfX - r - Math.abs(robot.x));
+  const dzWall = Math.max(0, activeDim.pitchHalfZ - r - Math.abs(robot.z));
+  let best = Math.min(dxWall, dzWall);
+
   const cx = activeDim.pitchHalfX - activeDim.cornerRadius;
   const cz = activeDim.pitchHalfZ - activeDim.cornerRadius;
   if (Math.abs(robot.x) > cx && Math.abs(robot.z) > cz) {
-    const dx = Math.abs(robot.x) - cx;
-    const dz = Math.abs(robot.z) - cz;
-    const maxCornerR = Math.max(0.05, activeDim.cornerRadius - ARENA_DIM.robotRadius - margin);
-    if (Math.hypot(dx, dz) >= maxCornerR) return true;
+    const dCorner = Math.hypot(Math.abs(robot.x) - cx, Math.abs(robot.z) - cz);
+    const maxCornerR = Math.max(0.05, activeDim.cornerRadius - r);
+    best = Math.min(best, Math.max(0, maxCornerR - dCorner));
   }
-  return false;
+  return best;
 }
 
 function stepRobotKinematics(
@@ -1148,13 +1150,18 @@ function clampBallSpeed(ball: BallState): void {
 function resolveRobotVsRobot(
   a: RobotState,
   b: RobotState,
-  state?: MatchState,
   wallHitIds?: Set<string>,
+  frameContactPairs?: Set<string>,
 ): void {
   const dx = b.x - a.x;
   const dz = b.z - a.z;
   const dist = Math.hypot(dx, dz);
   const minDist = ARENA_DIM.robotRadius * 2 + 0.02;
+
+  // Record physically linked/touching cars for live wall-pin chain detection (slight +0.05m bumper contact tolerance)
+  if (frameContactPairs && dist < minDist + 0.05) {
+    frameContactPairs.add(`${a.id}|${b.id}`);
+  }
 
   if (dist < minDist) {
     const nx = dist > 0.0001 ? dx / dist : 1;
@@ -1175,33 +1182,6 @@ function resolveRobotVsRobot(
     const bMotorN = Math.max(0, -(bFwdX * bMotorLin * nx + bFwdZ * bMotorLin * nz));
     const bVelN = Math.max(0, -(b.vx * nx + b.vz * nz));
     const bBoosting = !b.broken && Math.max(Math.abs(b.pwmLeft), Math.abs(b.pwmRight)) > 255;
-
-    // Track boosting opponent impacts ONLY when the victim is physically pinned against the wall right now
-    // (Mid-field slams never carry over to later wall touches!)
-    const aCpuBoosting = a.controller === 'cpu' && Math.max(Math.abs(a.pwmLeft), Math.abs(a.pwmRight)) >= 230;
-    const bCpuBoosting = b.controller === 'cpu' && Math.max(Math.abs(b.pwmLeft), Math.abs(b.pwmRight)) >= 230;
-    if (state && state.phase === 'PLAYING' && state.breakdownEnabled !== false && a.team !== b.team) {
-      if (
-        (aBoosting || aCpuBoosting) &&
-        (aMotorN > 0.15 || aVelN > 0.35) &&
-        !b.broken &&
-        (b.breakdownCooldown ?? 0) <= 0 &&
-        isNearArenaWall(b, 0.16)
-      ) {
-        if (!b.boostHitTimestamps) b.boostHitTimestamps = {};
-        b.boostHitTimestamps[a.id] = state.elapsedTime;
-      }
-      if (
-        (bBoosting || bCpuBoosting) &&
-        (bMotorN > 0.15 || bVelN > 0.35) &&
-        !a.broken &&
-        (a.breakdownCooldown ?? 0) <= 0 &&
-        isNearArenaWall(a, 0.16)
-      ) {
-        if (!a.boostHitTimestamps) a.boostHitTimestamps = {};
-        a.boostHitTimestamps[b.id] = state.elapsedTime;
-      }
-    }
 
     // Momentum- & thrust-weighted separation: a broken robot acts as heavy dead-weight (can be pushed slowly)
     const aPower = (a.broken ? 0.95 : 0.35) + aMotorN * (aBoosting ? 1.55 : 1.0) + aVelN * 0.45;
@@ -1905,6 +1885,7 @@ export function stepMatchPhysics(
   let homeTouchedBall = false;
   let awayTouchedBall = false;
   const wallHitIds = new Set<string>();
+  const frameContactPairs = new Set<string>();
 
   for (let step = 0; step < PHYSICS_SUBSTEPS; step++) {
     const contacts: ContactNormal[] = [];
@@ -1930,7 +1911,7 @@ export function stepMatchPhysics(
       if (state.robots[i].hidden) continue;
       for (let j = i + 1; j < state.robots.length; j++) {
         if (state.robots[j].hidden) continue;
-        resolveRobotVsRobot(state.robots[i], state.robots[j], state, wallHitIds);
+        resolveRobotVsRobot(state.robots[i], state.robots[j], wallHitIds, frameContactPairs);
       }
     }
 
@@ -2017,38 +1998,100 @@ export function stepMatchPhysics(
     resolveWallPinch(state.ball, state.robots, contacts, subDt);
   }
 
-  // Evaluate Wall-Slam Breakdown Challenge (TEST MODE: 100% chance; production values: 1v1 5%, 2v2 10%, 3v3 20%)
+  // Evaluate Linked-Chain Wall-Pin Breakdown Challenge (TEST MODE: 100% chance; production: 1v1 5%, 2v2 10%, 3v3 20%)
+  // Mechanics: When a connected contact chain links [WALL - Enemy(s) - N Boosting Opponents],
+  // ONLY the single enemy robot touching & closest to the wall rolls to break (linked enemies further from the wall do NOT break).
   if (state.breakdownEnabled !== false) {
-    const requiredAttackers =
-      state.mode === '3v3-cpu' ? 3 : state.mode === '2v2-cpu' ? 2 : 1;
-    const breakChance = 1.0;
     for (const r of state.robots) {
-      if (r.hidden) continue;
       if ((r.breakdownCooldown ?? 0) > 0) {
         r.breakdownCooldown = Math.max(0, (r.breakdownCooldown ?? 0) - dt);
-        continue;
       }
-      if (r.broken || !r.boostHitTimestamps) continue;
-      // Clear immediately if the car is NOT touching/pinned against the wall right now
-      if (!wallHitIds.has(r.id) && !isNearArenaWall(r, 0.16)) {
-        r.boostHitTimestamps = undefined;
-        continue;
+    }
+
+    if (frameContactPairs.size > 0) {
+      const requiredAttackers =
+        state.mode === '3v3-cpu' ? 3 : state.mode === '2v2-cpu' ? 2 : 1;
+      const breakChance = 1.0;
+
+      // Build live adjacency map of robots physically touching in this frame
+      const adj = new Map<string, string[]>();
+      for (const pair of frameContactPairs) {
+        const sep = pair.indexOf('|');
+        const idA = pair.slice(0, sep);
+        const idB = pair.slice(sep + 1);
+        let listA = adj.get(idA);
+        if (!listA) { listA = []; adj.set(idA, listA); }
+        listA.push(idB);
+        let listB = adj.get(idB);
+        if (!listB) { listB = []; adj.set(idB, listB); }
+        listB.push(idA);
       }
 
-      // Tight 0.18s simultaneous-pin window so the booster(s) and wall are connected right now (zero delayed breaks)
-      let activeBoostAttackers = 0;
-      for (const [attackerId, hitTime] of Object.entries(r.boostHitTimestamps)) {
-        if (state.elapsedTime - hitTime <= 0.18) {
-          activeBoostAttackers += 1;
-        } else {
-          delete r.boostHitTimestamps[attackerId];
+      const byId = new Map<string, RobotState>();
+      const isBoostingById = new Set<string>();
+      for (let i = 0; i < state.robots.length; i++) {
+        const r = state.robots[i];
+        if (r.hidden) continue;
+        byId.set(r.id, r);
+        const maxPwm = Math.max(Math.abs(pwms[i].pwmLeft), Math.abs(pwms[i].pwmRight));
+        if (!r.broken && (maxPwm > 255 || (r.controller === 'cpu' && maxPwm >= 230))) {
+          isBoostingById.add(r.id);
         }
       }
-      if (activeBoostAttackers >= requiredAttackers) {
-        r.breakdownCooldown = 1.6;
-        r.boostHitTimestamps = undefined;
-        if (Math.random() < breakChance) {
-          triggerRobotBreakdown(r);
+
+      // BFS each physically connected cluster of cars
+      const visited = new Set<string>();
+      for (const startId of adj.keys()) {
+        if (visited.has(startId)) continue;
+        const cluster: RobotState[] = [];
+        const queue: string[] = [startId];
+        visited.add(startId);
+        while (queue.length > 0) {
+          const cur = queue.pop()!;
+          const bot = byId.get(cur);
+          if (bot) cluster.push(bot);
+          const nbrs = adj.get(cur);
+          if (nbrs) {
+            for (const nxt of nbrs) {
+              if (!visited.has(nxt)) {
+                visited.add(nxt);
+                queue.push(nxt);
+              }
+            }
+          }
+        }
+        if (cluster.length < 2) continue;
+
+        // Check each attacking team ('home' and 'away') inside this connected contact chain
+        for (const attackTeam of ['home', 'away'] as const) {
+          let boostingAttackers = 0;
+          for (const bot of cluster) {
+            if (bot.team === attackTeam && isBoostingById.has(bot.id)) {
+              boostingAttackers += 1;
+            }
+          }
+          if (boostingAttackers < requiredAttackers) continue;
+
+          // Pick ONLY the single opposing robot in this chain that is touching & CLOSEST to the wall!
+          let closestVictim: RobotState | null = null;
+          let closestWallDist = Infinity;
+          for (const bot of cluster) {
+            if (bot.team === attackTeam || bot.broken) continue;
+            const dWall = distanceToNearestArenaWall(bot);
+            const touchingWall = wallHitIds.has(bot.id) || dWall <= 0.14;
+            if (!touchingWall) continue;
+            if (dWall < closestWallDist) {
+              closestWallDist = dWall;
+              closestVictim = bot;
+            }
+          }
+
+          if (closestVictim && (closestVictim.breakdownCooldown ?? 0) <= 0) {
+            closestVictim.breakdownCooldown = 1.6;
+            if (Math.random() < breakChance) {
+              triggerRobotBreakdown(closestVictim);
+            }
+          }
         }
       }
     }
