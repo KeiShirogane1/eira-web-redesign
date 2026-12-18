@@ -1210,6 +1210,55 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       });
     }
 
+    // Steel-to-steel Sumo slam effects: expanding shockwave ring + 14 flying spark streaks
+    const clashEffectGroup = new THREE.Group();
+    scene.add(clashEffectGroup);
+    const clashRingGeo = new THREE.RingGeometry(0.05, 0.115, 36);
+    const clashRingMat = new THREE.MeshBasicMaterial({
+      color: 0xf05a1a,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const clashRing = new THREE.Mesh(clashRingGeo, clashRingMat);
+    clashRing.visible = false;
+    clashRing.renderOrder = 4;
+    clashEffectGroup.add(clashRing);
+
+    const clashSparkGeo = new THREE.PlaneGeometry(0.11, 0.018);
+    const clashSparks: {
+      mesh: THREE.Mesh;
+      mat: THREE.MeshBasicMaterial;
+      vx: number;
+      vy: number;
+      vz: number;
+    }[] = [];
+    for (let i = 0; i < 14; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0xfbbf24 : 0xf05a1a,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(clashSparkGeo, mat);
+      mesh.visible = false;
+      mesh.renderOrder = 5;
+      clashEffectGroup.add(mesh);
+      const angle = (i / 13) * Math.PI * 0.88 + Math.PI * 0.06;
+      const speed = 0.72 + (i % 4) * 0.24;
+      clashSparks.push({
+        mesh,
+        mat,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed * 1.15 + 0.18,
+        vz: ((i % 3) - 1) * 0.28,
+      });
+    }
+
     // Dynamic teal elastic band, sliding sight block & release lever references inside E-Archery V1
     let archerCarNode: THREE.Object3D | null = null;
     let archerStaticBand: THREE.Object3D | null = null;
@@ -1759,6 +1808,12 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         smokePuffs[i].mesh.visible = false;
         smokePuffs[i].mat.opacity = 0;
       }
+      clashRing.visible = false;
+      clashRingMat.opacity = 0;
+      for (let i = 0; i < clashSparks.length; i++) {
+        clashSparks[i].mesh.visible = false;
+        clashSparks[i].mat.opacity = 0;
+      }
       if (archerStaticBand) archerStaticBand.visible = true;
       if (archerDynBandTop) archerDynBandTop.visible = false;
       if (archerDynBandBot) archerDynBandBot.visible = false;
@@ -2139,12 +2194,12 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             sumo1Wheels = 3.15 - zoomOutT * 0.65;
             sumo2Wheels = -zoomOutT * 0.65;
           } else {
-            // Exact flush steel-to-steel plow-tip contact at halfGap = 0.762 (tips touch cleanly without intersecting!)
+            // Dead-flush steel-to-steel plow contact at halfGap = 0.740 (ZERO white gap!) + shockwave & spark burst
             const slamRecoil =
               !reducedMotion && p >= 0.660 && p < 0.668
-                ? Math.sin(((p - 0.660) / 0.008) * Math.PI) * 0.018
+                ? Math.sin(((p - 0.660) / 0.008) * Math.PI) * 0.012
                 : 0;
-            const halfGap = lerp(1.24, 0.762, slamT) + slamRecoil;
+            const halfGap = lerp(1.24, 0.740, slamT) + slamRecoil;
             const pushOffset =
               p >= 0.662 && !reducedMotion
                 ? Math.sin(pushT * Math.PI * 3.0) * 0.42 * (1 - gapZoomT * 0.88)
@@ -2155,13 +2210,35 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
               shudder = Math.sin((slamT + pushT) * Math.PI * 18) * 0.024;
               const impactShake =
                 p >= 0.659 && p < 0.669
-                  ? Math.sin(((p - 0.659) / 0.010) * Math.PI * 5) * Math.exp(-(p - 0.659) * 220) * 0.068
+                  ? Math.sin(((p - 0.659) / 0.010) * Math.PI * 5) * Math.exp(-(p - 0.659) * 220) * 0.072
                   : 0;
               shakeX = impactShake;
-              shakeY = Math.abs(impactShake) * 0.6;
+              shakeY = Math.abs(impactShake) * 0.65;
             }
+            const seamX = (sumo1X + sumo2X) * 0.5;
             if (slamSmokeT > 0 && slamSmokeT < 1) {
-              updateSmokeBurst((sumo1X + sumo2X) * 0.5, 0.25, slamSmokeT, 0.54);
+              updateSmokeBurst(seamX, 0.25, slamSmokeT, 0.76);
+            }
+            // Shockwave ring + 14 flying steel-clash sparks right at the plow contact seam
+            const clashFxT = clamp((p - 0.659) / 0.020, 0, 1);
+            if (!reducedMotion && clashFxT > 0 && clashFxT < 1) {
+              clashRing.visible = true;
+              clashRing.position.set(seamX, -1.22, 0.22);
+              clashRing.scale.setScalar(lerp(0.25, 4.2, clashFxT));
+              clashRingMat.opacity = Math.sin(clashFxT * Math.PI) * (1 - clashFxT * 0.45) * 0.85;
+
+              for (let i = 0; i < clashSparks.length; i++) {
+                const sp = clashSparks[i];
+                sp.mesh.visible = true;
+                const sx = seamX + sp.vx * clashFxT * 1.15;
+                const sy = -1.24 + sp.vy * clashFxT * 1.1 - 0.85 * clashFxT * clashFxT;
+                const sz = 0.24 + sp.vz * clashFxT;
+                sp.mesh.position.set(sx, Math.max(-1.41, sy), sz);
+                const dy = sp.vy * 1.1 - 1.7 * clashFxT;
+                sp.mesh.rotation.set(0, 0, Math.atan2(dy, sp.vx * 1.15));
+                sp.mesh.scale.set(lerp(1.25, 0.35, clashFxT), 1, 1);
+                sp.mat.opacity = Math.sin(clashFxT * Math.PI) * 0.95;
+              }
             }
             sumo1Wheels = 2.5 + slamT * 1.5 + pushT * 4.8;
             sumo2Wheels = -0.65 + slamT * 1.5 + pushT * 4.8;
@@ -2601,6 +2678,10 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       smokePuffTex.dispose();
       smokePuffGeo.dispose();
       smokePuffs.forEach((sp) => sp.mat.dispose());
+      clashRingGeo.dispose();
+      clashRingMat.dispose();
+      clashSparkGeo.dispose();
+      clashSparks.forEach((sp) => sp.mat.dispose());
       dynBandGeo.dispose();
       dynBandMat.dispose();
       chestEmblem3DMat.dispose();
