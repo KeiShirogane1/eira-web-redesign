@@ -2028,9 +2028,9 @@ export function stepMatchPhysics(
     resolveWallPinch(state.ball, state.robots, contacts, subDt);
   }
 
-  // Evaluate Linked-Chain Wall-Pin Breakdown Challenge (TEST MODE: 100% chance; production: 1v1 5%, 2v2 10%, 3v3 20%)
-  // Mechanics: When a connected contact chain links [WALL - Enemy(s) - N Boosting Opponents],
-  // ONLY the single enemy robot touching & closest to the wall rolls to break (linked enemies further from the wall do NOT break).
+  // Evaluate Linked-Chain Sidewall Breakdown Challenge (FINAL: >= 15% boost spent; 1v1 30%, 2v2 40%, 3v3 50%)
+  // Mechanics: When a connected contact chain links [SIDEWALL - Enemy(s) - N Boosting Opponents],
+  // ONLY the single enemy robot touching & closest to the sidewall rolls to break (linked enemies further from the wall do NOT break).
   if (state.breakdownEnabled !== false) {
     for (const r of state.robots) {
       if ((r.breakdownCooldown ?? 0) > 0) {
@@ -2041,7 +2041,8 @@ export function stepMatchPhysics(
     if (frameContactPairs.size > 0) {
       const requiredAttackers =
         state.mode === '3v3-cpu' ? 3 : state.mode === '2v2-cpu' ? 2 : 1;
-      const breakChance = 1.0;
+      const breakChance =
+        state.mode === '3v3-cpu' ? 0.5 : state.mode === '2v2-cpu' ? 0.4 : 0.3;
 
       // Build live adjacency map of robots physically touching in this frame
       const adj = new Map<string, string[]>();
@@ -2065,8 +2066,8 @@ export function stepMatchPhysics(
         byId.set(r.id, r);
         const maxPwm = Math.max(Math.abs(pwms[i].pwmLeft), Math.abs(pwms[i].pwmRight));
         const isActivelyBoosting = maxPwm > 255 || (r.controller === 'cpu' && maxPwm >= 230);
-        // Attacker must have spent at least 30% of their boost bar on this push (1% taps never trigger repair!)
-        if (!r.broken && isActivelyBoosting && (r.boostSpentInBurst ?? 0) >= 30) {
+        // Attacker must have spent at least 15% of their boost bar on this push (1% taps never trigger repair!)
+        if (!r.broken && isActivelyBoosting && (r.boostSpentInBurst ?? 0) >= 15) {
           isBoostingById.add(r.id);
         }
       }

@@ -5354,7 +5354,7 @@ export function TournamentHubPage() {
                   rt.match.breakdownEnabled = next;
                 }
               }}
-              title="Toggle Wall-Slam Breakdown Challenge (1v1: 5%, 2v2: 10% w/ 2 boosters, 3v3: 20% w/ 3 boosters)"
+              title="Toggle Sidewall Breakdown Challenge (>=15% boost: 1v1 30%, 2v2 40% w/ 2 boosters, 3v3 50% w/ 3 boosters)"
               className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[10.5px] font-bold transition-colors ${
                 breakdownEnabled
                   ? 'border-amber-400/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'

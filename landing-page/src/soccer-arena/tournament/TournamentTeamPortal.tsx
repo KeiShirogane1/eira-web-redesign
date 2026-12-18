@@ -42,7 +42,7 @@ import {
   stepMatchPhysics,
 } from '../physics';
 import { SnapshotInterpolator } from '../netInterp';
-import { AllyRepairPipCamera } from '../RobotRepairPuzzle';
+import { AllyRepairPipCamera, preloadRepairRobotGlb } from '../RobotRepairPuzzle';
 import {
   createSoccerArenaScene,
   getStoredGraphicsQuality,
@@ -477,6 +477,9 @@ export function TournamentTeamPortal({
     }>
   >([]);
   const brokenAlliesSigRef = useRef<string>('');
+  useEffect(() => {
+    void preloadRepairRobotGlb();
+  }, []);
   const [verifiedMgmtRoomCode, setVerifiedMgmtRoomCode] = useState<string>('');
   const [pcOutcomeModal, setPcOutcomeModal] = useState<{
     matchId: string;

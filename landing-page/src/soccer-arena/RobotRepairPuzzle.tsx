@@ -67,10 +67,11 @@ interface ScatteredPart {
   attached: boolean;
 }
 
-// Module-level cached GLB promise so opening Repair Puzzle / Ally PiP Camera is instant
+// Module-level cached GLB promise + resolved cache so opening Repair Puzzle / Ally PiP Camera is 0ms instant!
 let cachedRobotGlbPromise: Promise<THREE.Group | null> | null = null;
+let cachedRobotGlbSync: THREE.Group | null = null;
 
-function loadCachedSoccerBotGlb(): Promise<THREE.Group | null> {
+export function preloadRepairRobotGlb(): Promise<THREE.Group | null> {
   if (cachedRobotGlbPromise) return cachedRobotGlbPromise;
   cachedRobotGlbPromise = new Promise((resolve) => {
     const dracoLoader = new DRACOLoader();
@@ -81,6 +82,7 @@ function loadCachedSoccerBotGlb(): Promise<THREE.Group | null> {
       `${import.meta.env.BASE_URL}robots/e-soccerbot-v1.glb`,
       (gltf) => {
         dracoLoader.dispose();
+        cachedRobotGlbSync = gltf.scene;
         resolve(gltf.scene);
       },
       undefined,
@@ -199,6 +201,12 @@ function RepairRobot3DCanvas({
   stateRef.current = { stage, bodyHex, armHex, wheelL, wheelR, bat1, bat2 };
   const onTargetsMeasuredRef = useRef(onTargetsMeasured);
   onTargetsMeasuredRef.current = onTargetsMeasured;
+  const wakeRenderRef = useRef<(() => void) | null>(null);
+
+  // Wake demand-driven 3D renderer immediately whenever stage, colors, or part visibility changes
+  useEffect(() => {
+    wakeRenderRef.current?.();
+  }, [stage, bodyHex, armHex, wheelL, wheelR, bat1, bat2]);
 
   useEffect(() => {
     const container = hostRef.current;
@@ -216,12 +224,13 @@ function RepairRobot3DCanvas({
     camera.updateMatrixWorld(true);
     camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
 
+    const dpr = Math.min(window.devicePixelRatio || 1, compact ? 1.25 : 1.5);
     const renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: !compact && dpr <= 1.25,
       alpha: true,
       powerPreference: 'high-performance',
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, compact ? 1.5 : 2));
+    renderer.setPixelRatio(dpr);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.18;
@@ -300,10 +309,66 @@ function RepairRobot3DCanvas({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h, false);
+      wakeRenderRef.current?.();
     };
     syncResize();
 
-    void loadCachedSoccerBotGlb().then((source) => {
+    let currentFlip = stateRef.current.stage === 'battery' ? Math.PI : 0;
+    let lastBody = stateRef.current.bodyHex;
+    let lastArm = stateRef.current.armHex;
+    let prevTime = performance.now();
+
+    const renderFrameNow = (dt: number): boolean => {
+      const s = stateRef.current;
+      if (s.bodyHex !== lastBody || s.armHex !== lastArm) {
+        lastBody = s.bodyHex;
+        lastArm = s.armHex;
+        applyColors(s.bodyHex, s.armHex);
+      }
+
+      // FAST, snappy real 3D 180° flip between Top View (0) and Bottom View (Math.PI) (~0.18s)
+      const targetFlip = s.stage === 'battery' ? Math.PI : 0;
+      const alpha = 1 - Math.exp(-20 * dt);
+      currentFlip += (targetFlip - currentFlip) * alpha;
+      const stillFlipping = Math.abs(targetFlip - currentFlip) >= 0.004;
+      if (!stillFlipping) {
+        currentFlip = targetFlip;
+      }
+      flipPivot.rotation.x = currentFlip;
+      flipPivot.position.y = Math.sin(currentFlip) * 0.025;
+
+      // Live visibility of 3D wheels & individual 18650 batteries
+      for (const obj of wheelLObjs) obj.visible = s.wheelL;
+      for (const obj of wheelRObjs) obj.visible = s.wheelR;
+      cell1Mesh.visible = s.bat1;
+      cell2Mesh.visible = s.bat2;
+
+      renderer.render(scene, camera);
+      return stillFlipping;
+    };
+
+    const tick = (now: number) => {
+      rafId = 0;
+      if (disposed) return;
+      const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
+      prevTime = now;
+      if (renderFrameNow(dt)) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const wakeRender = () => {
+      if (disposed) return;
+      prevTime = performance.now();
+      // Render synchronously right now for 0ms latency, then animate only if mid-flip!
+      const needsMore = renderFrameNow(0.016);
+      if (needsMore && !rafId) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+    wakeRenderRef.current = wakeRender;
+
+    const mountGlbSource = (source: THREE.Group | null) => {
       if (disposed || !source) return;
       const clone = source.clone(true);
 
@@ -364,7 +429,6 @@ function RepairRobot3DCanvas({
 
       // Measure EXACT 3D -> 2D projected guide rectangles for Top View (wheels) and Bottom View (batteries)!
       if (onTargetsMeasuredRef.current) {
-        // Ensure camera matrices are 100% up-to-date even when GLB resolves from cache before the 1st render!
         camera.aspect = CAR_BOX_W / CAR_BOX_H;
         camera.updateProjectionMatrix();
         camera.updateMatrixWorld(true);
@@ -374,7 +438,6 @@ function RepairRobot3DCanvas({
         const savedPosY = flipPivot.position.y;
         flipPivot.position.y = 0;
 
-        // 1) Top View (rotation.x = 0) -> project Wheel_L & Wheel_R
         flipPivot.rotation.x = 0;
         scene.updateMatrixWorld(true);
         const wLProj = wheelLObjs[0]
@@ -384,7 +447,6 @@ function RepairRobot3DCanvas({
           ? projectObjToWorkbench(wheelRObjs[0], camera, CAR_BOX_W, CAR_BOX_H, CAR_BOX_LEFT, CAR_BOX_TOP)
           : null;
 
-        // 2) Bottom View (rotation.x = Math.PI) -> project cell1Mesh & cell2Mesh
         flipPivot.rotation.x = Math.PI;
         scene.updateMatrixWorld(true);
         const b1Proj = projectObjToWorkbench(cell1Mesh, camera, CAR_BOX_W, CAR_BOX_H, CAR_BOX_LEFT, CAR_BOX_TOP);
@@ -401,52 +463,25 @@ function RepairRobot3DCanvas({
           bat2: sanitizeTargetRect(b2Proj, FALLBACK_TARGETS.bat2),
         });
       }
-    });
+
+      // Synchronous Frame-0 render — ZERO late pop-in!
+      wakeRender();
+    };
+
+    // If GLB is already preloaded in memory, mount & render synchronously on Frame 0!
+    if (cachedRobotGlbSync) {
+      mountGlbSource(cachedRobotGlbSync);
+    } else {
+      void preloadRepairRobotGlb().then(mountGlbSource);
+    }
 
     const ro = new ResizeObserver(syncResize);
     ro.observe(container);
 
-    let currentFlip = stateRef.current.stage === 'battery' ? Math.PI : 0;
-    let lastBody = stateRef.current.bodyHex;
-    let lastArm = stateRef.current.armHex;
-    let prevTime = performance.now();
-
-    const tick = (now: number) => {
-      if (disposed) return;
-      const dt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
-      prevTime = now;
-
-      const s = stateRef.current;
-      if (s.bodyHex !== lastBody || s.armHex !== lastArm) {
-        lastBody = s.bodyHex;
-        lastArm = s.armHex;
-        applyColors(s.bodyHex, s.armHex);
-      }
-
-      // FAST, snappy real 3D 180° flip between Top View (0) and Bottom View (Math.PI) (~0.2s)
-      const targetFlip = s.stage === 'battery' ? Math.PI : 0;
-      const alpha = 1 - Math.exp(-18.5 * dt);
-      currentFlip += (targetFlip - currentFlip) * alpha;
-      if (Math.abs(targetFlip - currentFlip) < 0.005) {
-        currentFlip = targetFlip;
-      }
-      flipPivot.rotation.x = currentFlip;
-      flipPivot.position.y = Math.sin(currentFlip) * 0.028;
-
-      // Live visibility of 3D wheels & individual 18650 batteries
-      for (const obj of wheelLObjs) obj.visible = s.wheelL;
-      for (const obj of wheelRObjs) obj.visible = s.wheelR;
-      cell1Mesh.visible = s.bat1;
-      cell2Mesh.visible = s.bat2;
-
-      renderer.render(scene, camera);
-      rafId = window.requestAnimationFrame(tick);
-    };
-    rafId = window.requestAnimationFrame(tick);
-
     return () => {
       disposed = true;
-      window.cancelAnimationFrame(rafId);
+      wakeRenderRef.current = null;
+      if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
       cellGeo.dispose();
       cellMat.dispose();

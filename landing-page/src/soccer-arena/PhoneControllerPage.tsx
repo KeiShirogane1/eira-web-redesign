@@ -43,7 +43,7 @@ import {
 } from 'lucide-react';
 import jsQR from 'jsqr';
 import { ColorWheelPicker } from './ColorWheelPicker';
-import { RobotRepairPuzzle } from './RobotRepairPuzzle';
+import { preloadRepairRobotGlb, RobotRepairPuzzle } from './RobotRepairPuzzle';
 import { ChampionConfetti, FinalTenCountdown } from './tournament/ChampionConfetti';
 import { BOOST_SPEED_LEVEL, getArenaDimForMode, SPEED_PWM_TABLE } from './physics';
 import {
@@ -746,6 +746,9 @@ export function PhoneControllerPage({
       : '',
   );
   const isSlotBrokenRemote = Boolean(lobby?.brokenSlots?.[selectedSlot]);
+  useEffect(() => {
+    void preloadRepairRobotGlb();
+  }, []);
   useEffect(() => {
     if (!isSlotBrokenRemote && repairDismissedLocally) {
       setRepairDismissedLocally(false);

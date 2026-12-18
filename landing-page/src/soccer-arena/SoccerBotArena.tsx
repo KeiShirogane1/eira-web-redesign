@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { ColorWheelPicker } from './ColorWheelPicker';
-import { AllyRepairPipCamera, RobotRepairPuzzle } from './RobotRepairPuzzle';
+import { AllyRepairPipCamera, preloadRepairRobotGlb, RobotRepairPuzzle } from './RobotRepairPuzzle';
 import { FinalTenCountdown } from './tournament/ChampionConfetti';
 import { ErovoutikaSteerWing, ErovoutikaThrottleWing } from './ErovoutikaSideDock';
 import { MobileJoystick, type JoystickOutput } from './MobileJoystick';
@@ -604,6 +604,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
   // Optional ?testRepair=1 query trigger for instant QA verification of the 3D Repair Puzzle
   useEffect(() => {
+    void preloadRepairRobotGlb();
     if (typeof window === 'undefined') return;
     if (!new URLSearchParams(window.location.search).has('testRepair')) return;
     const s = matchRef.current;
