@@ -281,6 +281,10 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               setJoinRoomCode('');
               setPublicChoice(isMobileDevice ? 'choose' : 'tournament');
             }}
+            onBackToChooser={() => {
+              setJoinRoomCode('');
+              setPublicChoice('choose');
+            }}
           />
         </Suspense>
       );

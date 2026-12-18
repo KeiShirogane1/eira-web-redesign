@@ -42,7 +42,6 @@ export interface MobileJoystickProps {
 const BASE_SIZE = 140;
 const KNOB_SIZE = 54;
 const MAX_RADIUS = 54;
-const FOLLOW_THRESHOLD = 72; // Mobile Legends-style soft follow when thumb drifts far past rim
 const DEADZONE = 0.09;
 
 const TOUCH_SURFACE_STYLE: CSSProperties = {
@@ -91,7 +90,6 @@ function FloatingStickZone({
   onChangeRef.current = onChange;
 
   const [dragging, setDragging] = useState(false);
-  const [spawnPos, setSpawnPos] = useState<{ x: number; y: number } | null>(null);
   const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [dragAngleDeg, setDragAngleDeg] = useState<number>(0);
   const [dragMag, setDragMag] = useState<number>(0);
@@ -151,44 +149,22 @@ function FloatingStickZone({
   const beginStickAt = useCallback(
     (clientX: number, clientY: number) => {
       const local = clientToZoneLocal(clientX, clientY);
-      const half = BASE_SIZE * 0.5;
-      const clampedX = Math.max(half * 0.7, Math.min(local.w - half * 0.7, local.x));
-      const clampedY = Math.max(half * 0.7, Math.min(local.h - half * 0.7, local.y));
+      // Outer circle stays fixed in its anchor position; tapping immediately moves only the inner knob!
+      const fixedX = side === 'left' ? 18 + BASE_SIZE * 0.5 : local.w - 18 - BASE_SIZE * 0.5;
+      const fixedY = centerVertically ? local.h * 0.5 : local.h - 18 - BASE_SIZE * 0.5;
 
-      originLocalRef.current = { x: clampedX, y: clampedY };
-      setSpawnPos({ x: clampedX, y: clampedY });
-      setKnobOffset({ x: 0, y: 0 });
-      setDragMag(0);
+      originLocalRef.current = { x: fixedX, y: fixedY };
       setDragging(true);
-      onChangeRef.current({ throttle: 0, turn: 0, active: true });
+      emitFromLocalDelta(local.x - fixedX, local.y - fixedY);
     },
-    [clientToZoneLocal],
+    [clientToZoneLocal, emitFromLocalDelta, side, centerVertically],
   );
 
   const moveStickTo = useCallback(
     (clientX: number, clientY: number) => {
       const local = clientToZoneLocal(clientX, clientY);
-      let dx = local.x - originLocalRef.current.x;
-      let dy = local.y - originLocalRef.current.y;
-      const dist = Math.hypot(dx, dy);
-
-      if (dist > FOLLOW_THRESHOLD && dist > 0.001) {
-        const pull = (dist - FOLLOW_THRESHOLD) * 0.55;
-        const half = BASE_SIZE * 0.5;
-        const nextOriginX = Math.max(
-          half * 0.65,
-          Math.min(local.w - half * 0.65, originLocalRef.current.x + (dx / dist) * pull),
-        );
-        const nextOriginY = Math.max(
-          half * 0.65,
-          Math.min(local.h - half * 0.65, originLocalRef.current.y + (dy / dist) * pull),
-        );
-        originLocalRef.current = { x: nextOriginX, y: nextOriginY };
-        setSpawnPos({ x: nextOriginX, y: nextOriginY });
-        dx = local.x - nextOriginX;
-        dy = local.y - nextOriginY;
-      }
-
+      const dx = local.x - originLocalRef.current.x;
+      const dy = local.y - originLocalRef.current.y;
       emitFromLocalDelta(dx, dy);
     },
     [clientToZoneLocal, emitFromLocalDelta],
@@ -199,7 +175,6 @@ function FloatingStickZone({
     activeTouchIdRef.current = null;
     activeMousePointerIdRef.current = null;
     setDragging(false);
-    setSpawnPos(null);
     setKnobOffset({ x: 0, y: 0 });
     setDragMag(0);
     onChangeRef.current({ throttle: 0, turn: 0, active: false });
@@ -239,7 +214,6 @@ function FloatingStickZone({
       e.stopPropagation();
       activeTouchIdRef.current = null;
       setDragging(false);
-      setSpawnPos(null);
       setKnobOffset({ x: 0, y: 0 });
       setDragMag(0);
       onChangeRef.current({ throttle: 0, turn: 0, active: false });
@@ -372,32 +346,25 @@ function FloatingStickZone({
     >
       <div
         style={
-          spawnPos
-            ? {
-                width: BASE_SIZE,
-                height: BASE_SIZE,
-                left: spawnPos.x - BASE_SIZE * 0.5,
-                top: spawnPos.y - BASE_SIZE * 0.5,
-              }
-            : centerVertically
-              ? side === 'left'
-                ? {
-                    width: BASE_SIZE,
-                    height: BASE_SIZE,
-                    left: 18,
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                  }
-                : {
-                    width: BASE_SIZE,
-                    height: BASE_SIZE,
-                    right: 18,
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                  }
-              : side === 'left'
-                ? { width: BASE_SIZE, height: BASE_SIZE, left: 18, bottom: 18 }
-                : { width: BASE_SIZE, height: BASE_SIZE, right: 18, bottom: 18 }
+          centerVertically
+            ? side === 'left'
+              ? {
+                  width: BASE_SIZE,
+                  height: BASE_SIZE,
+                  left: 18,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                }
+              : {
+                  width: BASE_SIZE,
+                  height: BASE_SIZE,
+                  right: 18,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                }
+            : side === 'left'
+              ? { width: BASE_SIZE, height: BASE_SIZE, left: 18, bottom: 18 }
+              : { width: BASE_SIZE, height: BASE_SIZE, right: 18, bottom: 18 }
         }
         className={`pointer-events-none absolute flex items-center justify-center rounded-full border backdrop-blur-sm transition-opacity duration-150 ${
           dragging ? baseActiveClass : baseIdleClass

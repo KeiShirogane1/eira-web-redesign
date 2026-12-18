@@ -31,6 +31,7 @@ import {
   VolumeX,
   Wifi,
   X,
+  Zap,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import {
@@ -39,9 +40,26 @@ import {
   setRobotColors,
   stepMatchPhysics,
 } from '../physics';
-import { createSoccerArenaScene, type SoccerArenaSceneController } from '../scene';
+import { SnapshotInterpolator } from '../netInterp';
+import {
+  createSoccerArenaScene,
+  getStoredGraphicsQuality,
+  setStoredGraphicsQuality,
+  type GraphicsQuality,
+  type SoccerArenaSceneController,
+} from '../scene';
 import { isSoundMuted, setSoundMuted } from '../soundFx';
-import type { CameraMode, DriveInput, GameMode, MatchPhase, MatchState, PlayerSlot, RobotColor } from '../types';
+import {
+  cameraModeLabel,
+  nextCameraMode,
+  type CameraMode,
+  type DriveInput,
+  type GameMode,
+  type MatchPhase,
+  type MatchState,
+  type PlayerSlot,
+  type RobotColor,
+} from '../types';
 import {
   buildRoomJoinUrl,
   connectSpectatorClient,
@@ -431,6 +449,10 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const latestTournamentStateRef = useRef<SavedTournamentState>(tournamentState);
   latestTournamentStateRef.current = tournamentState;
   const [kickedNotice, setKickedNotice] = useState<string | null>(null);
+  const [roomDeletedNotice, setRoomDeletedNotice] = useState<string | null>(null);
+  const handledDeletedRoomEpochRef = useRef<number>(
+    tournamentState.deletedRoomNotice?.epoch ?? 0,
+  );
   const stepRef = useRef<PortalStep>(step);
   stepRef.current = step;
   const selectedModeRef = useRef<GameMode>(selectedMode);
@@ -485,6 +507,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const inlineSpecCanvasRef = useRef<HTMLDivElement>(null);
   const inlineSpecSceneRef = useRef<SoccerArenaSceneController | null>(null);
   const inlineSpecFrameRef = useRef<SpectatorStateSnapshot | null>(null);
+  const inlineSpecInterpRef = useRef<SnapshotInterpolator>(new SnapshotInterpolator());
   const inlineSpecMatchRef = useRef<MatchState | null>(null);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState<boolean>(false);
   const prevMatchIdRef = useRef<string | null>(null);
@@ -501,6 +524,9 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   duelFlippedOverheadRef.current = duelFlippedOverhead;
   const duelFlipAutoAppliedSideRef = useRef<'home' | 'away' | null>(null);
   const [duelMuted, setDuelMuted] = useState<boolean>(() => isSoundMuted());
+  const [duelGfxQuality, setDuelGfxQuality] = useState<GraphicsQuality>(() =>
+    getStoredGraphicsQuality(),
+  );
   const [duelFullscreen, setDuelFullscreen] = useState<boolean>(false);
   const [duelSettingsOpen, setDuelSettingsOpen] = useState<boolean>(false);
   const duelRegisteredRef = useRef<{ p1: string }>({ p1: '' });
@@ -516,7 +542,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
   const duelSceneRef = useRef<SoccerArenaSceneController | null>(null);
   const mgmtSpecFrameRef = useRef<SpectatorStateSnapshot | null>(null);
   const mgmtSpecFrameAtRef = useRef<number>(0);
-  const mgmtRobotVelRef = useRef<Record<string, { vx: number; vz: number; x: number; z: number; at: number }>>({});
+  const mgmtInterpRef = useRef<SnapshotInterpolator>(new SnapshotInterpolator());
   const mgmtSpecClientRef = useRef<SpectatorClient | null>(null);
 
   // WebRTC Host + QR state for the Team's Screen
@@ -556,6 +582,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       joinedDisconnectEpochRef.current =
         incoming.disconnectAllEpoch ?? joinedDisconnectEpochRef.current;
       joinedSlotIdRef.current = incoming.activeSlotId ?? joinedSlotIdRef.current;
+      if (incoming.deletedRoomNotice?.epoch) {
+        handledDeletedRoomEpochRef.current = Math.max(
+          handledDeletedRoomEpochRef.current,
+          incoming.deletedRoomNotice.epoch,
+        );
+      }
       return;
     }
 
@@ -565,6 +597,61 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       Boolean(joinedSlotIdRef.current) &&
       Boolean(incoming.activeSlotId) &&
       incoming.activeSlotId !== joinedSlotIdRef.current;
+
+    const deletedNotice = incoming.deletedRoomNotice;
+    const myNormTeam = activeTeamNameRef.current.trim().toUpperCase();
+    const myCid = portalClientIdRef.current;
+    // Never fire a false "Room Deleted" popup if this PC's team/clientId is STILL present in an active bracket match!
+    const stillActiveInBracket = incoming.bracket.some(
+      (bm) =>
+        !bm.isBye &&
+        ((myCid && (bm.homeClientId === myCid || bm.awayClientId === myCid)) ||
+          (myNormTeam &&
+            (bm.homeTeam.trim().toUpperCase() === myNormTeam ||
+              bm.awayTeam.trim().toUpperCase() === myNormTeam))),
+    );
+    const deletedRoomMatchesMe =
+      Boolean(deletedNotice) &&
+      Boolean(myNormTeam) &&
+      !stillActiveInBracket &&
+      deletedNotice!.epoch > handledDeletedRoomEpochRef.current &&
+      ((myCid && deletedNotice!.clientIds.includes(myCid)) ||
+        deletedNotice!.teamNames.some((n) => n.trim().toUpperCase() === myNormTeam));
+
+    if ((!myNormTeam || stillActiveInBracket) && deletedNotice?.epoch) {
+      handledDeletedRoomEpochRef.current = Math.max(
+        handledDeletedRoomEpochRef.current,
+        deletedNotice.epoch,
+      );
+    }
+
+    if (deletedRoomMatchesMe && deletedNotice) {
+      handledDeletedRoomEpochRef.current = deletedNotice.epoch;
+      clearPortalTeamSession();
+      clearPortalNav();
+      destroyHost();
+      try {
+        mgmtSpecClientRef.current?.disconnect();
+      } catch {
+        // ignore
+      }
+      mgmtSpecClientRef.current = null;
+      mgmtSpecFrameRef.current = null;
+      mgmtInterpRef.current.reset();
+
+      activeTeamNameRef.current = '';
+      setActiveTeamName('');
+      duelRegisteredRef.current = { p1: '' };
+      handedOffRoomKeysRef.current.clear();
+      localDrivesBySlotRef.current = {};
+      prevMatchIdRef.current = null;
+      setDuelP1Team('');
+      setDuelArenaOpen(false);
+      setTeamArenaOpen(false);
+      setLeaveConfirmOpen(false);
+      setRoomDeletedNotice(`${deletedNotice.label} has been deleted by Management.`);
+      return;
+    }
 
     if (epochAdvanced || slotChanged) {
       joinedDisconnectEpochRef.current = Math.max(joinedDisconnectEpochRef.current, incomingEpoch);
@@ -946,7 +1033,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         onDrive: (pkt) => {
           const shouldInvertFlipped =
             duelFlippedOverheadRef.current &&
-            duelCameraModeRef.current === 'overhead' &&
+            duelCameraModeRef.current !== 'chase' &&
             pkt.controlMode === 'arcade';
           const adjThrottle = shouldInvertFlipped ? -pkt.throttle : pkt.throttle;
           const adjTurn = shouldInvertFlipped ? -pkt.turn : pkt.turn;
@@ -978,7 +1065,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         },
         onAction: (pkt) => {
           if (pkt.action === 'camera') {
-            setDuelCameraMode((prev) => (prev === 'overhead' ? 'chase' : 'overhead'));
+            setDuelCameraMode((prev) =>
+              pkt.payload === 'overhead' || pkt.payload === 'top' || pkt.payload === 'chase'
+                ? pkt.payload
+                : nextCameraMode(prev),
+            );
           } else if (pkt.action === 'flip_camera') {
             setDuelFlippedOverhead((prev) => !prev);
           }
@@ -1217,7 +1308,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         },
         onAction: (pkt) => {
           if (pkt.action === 'camera') {
-            setDuelCameraMode((prev) => (prev === 'overhead' ? 'chase' : 'overhead'));
+            setDuelCameraMode((prev) =>
+              pkt.payload === 'overhead' || pkt.payload === 'top' || pkt.payload === 'chase'
+                ? pkt.payload
+                : nextCameraMode(prev),
+            );
           } else if (pkt.action === 'flip_camera') {
             setDuelFlippedOverhead((prev) => !prev);
           }
@@ -1503,6 +1598,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     mgmtSpecClientRef.current?.disconnect();
     mgmtSpecClientRef.current = null;
     mgmtSpecFrameRef.current = null;
+    mgmtInterpRef.current.reset();
     setVerifiedMgmtRoomCode('');
     setMgmtLobby(null);
     if ((step !== 'duel1v1' && step !== 'screen') || !managementRoomCode) {
@@ -1529,34 +1625,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
         onFrame: (frame) => {
           if (cancelled) return;
           const recvAt = performance.now();
-          const velMap = mgmtRobotVelRef.current;
-          for (const sr of frame.robots) {
-            const prev = velMap[sr.slot];
-            if (prev) {
-              const dtSec = (recvAt - prev.at) / 1000;
-              if (dtSec > 0.008 && dtSec < 0.25) {
-                const rawVx = (sr.x - prev.x) / dtSec;
-                const rawVz = (sr.z - prev.z) / dtSec;
-                if (Math.hypot(sr.x - prev.x, sr.z - prev.z) < 0.9) {
-                  const clampedVx = Math.max(-4.2, Math.min(4.2, rawVx));
-                  const clampedVz = Math.max(-4.2, Math.min(4.2, rawVz));
-                  prev.vx = prev.vx * 0.35 + clampedVx * 0.65;
-                  prev.vz = prev.vz * 0.35 + clampedVz * 0.65;
-                } else {
-                  prev.vx = 0;
-                  prev.vz = 0;
-                }
-              } else {
-                prev.vx = 0;
-                prev.vz = 0;
-              }
-              prev.x = sr.x;
-              prev.z = sr.z;
-              prev.at = recvAt;
-            } else {
-              velMap[sr.slot] = { vx: 0, vz: 0, x: sr.x, z: sr.z, at: recvAt };
-            }
-          }
+          mgmtInterpRef.current.push(frame, recvAt);
           mgmtSpecFrameRef.current = frame;
           mgmtSpecFrameAtRef.current = recvAt;
           if (frame.roomCode === managementRoomCode) {
@@ -1595,9 +1664,26 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
           if (cancelled || !pkt.targetRoomCode) return;
           // Follow Management's immediate room transfer so this PC never stays stuck on a finished arena!
           mgmtSpecFrameRef.current = null;
+          mgmtInterpRef.current.reset();
           setLiveDuelPhase('READY');
           setLiveDuelCountdown(0);
           setTransferBanner(`Advancing to ${pkt.roomLabel}…`);
+        },
+        onRoomDeleted: (reason) => {
+          if (cancelled) return;
+          clearPortalTeamSession();
+          clearPortalNav();
+          destroyHost();
+          mgmtSpecClientRef.current = null;
+          mgmtSpecFrameRef.current = null;
+          mgmtInterpRef.current.reset();
+          activeTeamNameRef.current = '';
+          setActiveTeamName('');
+          setDuelP1Team('');
+          setDuelArenaOpen(false);
+          setTeamArenaOpen(false);
+          setLeaveConfirmOpen(false);
+          setRoomDeletedNotice(reason || 'This room has been deleted by Management.');
         },
         onStateChange: (st) => {
           if (cancelled) return;
@@ -1627,6 +1713,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       mgmtSpecClientRef.current?.disconnect();
       mgmtSpecClientRef.current = null;
       mgmtSpecFrameRef.current = null;
+      mgmtInterpRef.current.reset();
       setVerifiedMgmtRoomCode('');
       setMgmtLobby(null);
     };
@@ -1689,68 +1776,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
       if (m) {
         if (liveMgmt) {
-          // 60fps/120fps tight dead-reckoning + crisp catch-up (zero rubber-banding at 340 PWM boost!)
-          const alpha = 1 - Math.exp(-34 * dt);
-          const leadSec =
-            liveMgmt.phase === 'PLAYING'
-              ? Math.min(0.032, Math.max(0, (now - mgmtSpecFrameAtRef.current) / 1000))
-              : 0;
-          m.phase = liveMgmt.phase;
-          m.scoreHome = liveMgmt.scoreHome;
-          m.scoreAway = liveMgmt.scoreAway;
-          m.matchTimeRemaining = liveMgmt.matchTimeRemaining;
-          const predBallX = liveMgmt.ball.x + liveMgmt.ball.vx * leadSec;
-          const predBallZ = liveMgmt.ball.z + liveMgmt.ball.vz * leadSec;
-          const bDist = Math.hypot(predBallX - m.ball.x, predBallZ - m.ball.z);
-          if (bDist > 1.2) {
-            m.ball.x = liveMgmt.ball.x;
-            m.ball.z = liveMgmt.ball.z;
-          } else {
-            m.ball.x += (predBallX - m.ball.x) * alpha;
-            m.ball.z += (predBallZ - m.ball.z) * alpha;
-          }
-          m.ball.vx = liveMgmt.ball.vx;
-          m.ball.vz = liveMgmt.ball.vz;
-          const activeSlotsInFrame = new Set(liveMgmt.robots.map((sr) => sr.slot));
-          if (activeSlotsInFrame.size > 0) {
-            for (const target of m.robots) {
-              if (!activeSlotsInFrame.has(target.slot)) {
-                target.hidden = true;
-              }
-            }
-          }
-          const velMap = mgmtRobotVelRef.current;
-          liveMgmt.robots.forEach((sr) => {
-            const target = m.robots.find((r) => r.slot === sr.slot);
-            if (!target) return;
-            const wasHidden = target.hidden;
-            target.hidden = false;
-            const vel = velMap[sr.slot];
-            const predX = vel ? sr.x + vel.vx * leadSec : sr.x;
-            const predZ = vel ? sr.z + vel.vz * leadSec : sr.z;
-            const rDist = Math.hypot(predX - target.x, predZ - target.z);
-            if (wasHidden || rDist > 1.2) {
-              target.x = sr.x;
-              target.z = sr.z;
-              target.heading = sr.heading;
-            } else {
-              target.x += (predX - target.x) * alpha;
-              target.z += (predZ - target.z) * alpha;
-              let dH = sr.heading - target.heading;
-              while (dH > Math.PI) dH -= Math.PI * 2;
-              while (dH < -Math.PI) dH += Math.PI * 2;
-              target.heading += dH * alpha;
-            }
-            target.wheelAngleLeft = sr.wheelAngleLeft;
-            target.wheelAngleRight = sr.wheelAngleRight;
-            target.color = sr.color;
-            target.armColor = sr.armColor;
-            target.playerName = sr.playerName;
-            target.isReady = sr.isReady;
-          });
+          // Adaptive jitter-buffered interpolation + damped velocity coasting (silky smooth across 1v1, 2v2, and 3v3!)
+          mgmtInterpRef.current.applyToMatch(m, now, { hideMissingSlots: true });
           controller.syncState(m, dt);
           if (
-            now - lastPhoneFrameAt >= 48 &&
+            now - lastPhoneFrameAt >= 45 &&
             hostRef.current &&
             hostRef.current.getTotalConnectionCount() > 0
           ) {
@@ -1951,23 +1981,41 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     const ro = new ResizeObserver(() => controller.resize());
     ro.observe(container);
 
+    inlineSpecInterpRef.current.reset();
     const specClient = connectSpectatorClient({
       roomCode: inlineSpectateTarget.roomCode,
       onFrame: (frame) => {
         if (cancelled) return;
+        inlineSpecInterpRef.current.push(frame, performance.now());
         inlineSpecFrameRef.current = frame;
-        setInlineSpecConn('connected');
-        setInlineSpecHud({
-          phase: frame.phase,
-          scoreHome: frame.scoreHome,
-          scoreAway: frame.scoreAway,
-          timeRemaining: frame.matchTimeRemaining,
-          countdownInt:
-            frame.phase === 'COUNTDOWN' ? Math.max(0, Math.ceil(frame.countdownTimer)) : 0,
-          overtime: Boolean(frame.overtime),
-          teamHome: frame.teamNames?.home || inlineSpectateTarget.homeTeam,
-          teamAway: frame.teamNames?.away || inlineSpectateTarget.awayTeam,
-        });
+        setInlineSpecConn((prev) => (prev === 'connected' ? prev : 'connected'));
+        const nextSec = Math.floor(frame.matchTimeRemaining || 0);
+        const nextCountdown =
+          frame.phase === 'COUNTDOWN' ? Math.max(0, Math.ceil(frame.countdownTimer)) : 0;
+        const nextHome = frame.teamNames?.home || inlineSpectateTarget.homeTeam;
+        const nextAway = frame.teamNames?.away || inlineSpectateTarget.awayTeam;
+        setInlineSpecHud((prev) =>
+          prev &&
+          prev.phase === frame.phase &&
+          prev.scoreHome === frame.scoreHome &&
+          prev.scoreAway === frame.scoreAway &&
+          prev.timeRemaining === nextSec &&
+          prev.countdownInt === nextCountdown &&
+          prev.overtime === Boolean(frame.overtime) &&
+          prev.teamHome === nextHome &&
+          prev.teamAway === nextAway
+            ? prev
+            : {
+                phase: frame.phase,
+                scoreHome: frame.scoreHome,
+                scoreAway: frame.scoreAway,
+                timeRemaining: nextSec,
+                countdownInt: nextCountdown,
+                overtime: Boolean(frame.overtime),
+                teamHome: nextHome,
+                teamAway: nextAway,
+              },
+        );
       },
       onLobbyUpdate: (snap) => {
         if (cancelled) return;
@@ -1988,49 +2036,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
       const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
       lastT = now;
       const m = inlineSpecMatchRef.current;
-      const frame = inlineSpecFrameRef.current;
-      if (m && frame) {
-        const alpha = 1 - Math.exp(-24 * dt);
-        m.phase = frame.phase;
-        m.scoreHome = frame.scoreHome;
-        m.scoreAway = frame.scoreAway;
-        m.matchTimeRemaining = frame.matchTimeRemaining;
-        const bDist = Math.hypot(frame.ball.x - m.ball.x, frame.ball.z - m.ball.z);
-        if (bDist > 1.2) {
-          m.ball.x = frame.ball.x;
-          m.ball.z = frame.ball.z;
-        } else {
-          m.ball.x += (frame.ball.x - m.ball.x) * alpha;
-          m.ball.z += (frame.ball.z - m.ball.z) * alpha;
-        }
-        m.ball.vx = frame.ball.vx;
-        m.ball.vz = frame.ball.vz;
-        const activeSlots = new Set(frame.robots.map((r) => r.slot));
-        for (const r of m.robots) {
-          r.hidden = activeSlots.size > 0 && !activeSlots.has(r.slot);
-        }
-        for (const sr of frame.robots) {
-          const target = m.robots.find((r) => r.slot === sr.slot);
-          if (!target) continue;
-          const rDist = Math.hypot(sr.x - target.x, sr.z - target.z);
-          if (rDist > 1.2) {
-            target.x = sr.x;
-            target.z = sr.z;
-            target.heading = sr.heading;
-          } else {
-            target.x += (sr.x - target.x) * alpha;
-            target.z += (sr.z - target.z) * alpha;
-            let dH = sr.heading - target.heading;
-            while (dH > Math.PI) dH -= Math.PI * 2;
-            while (dH < -Math.PI) dH += Math.PI * 2;
-            target.heading += dH * alpha;
-          }
-          target.wheelAngleLeft = sr.wheelAngleLeft;
-          target.wheelAngleRight = sr.wheelAngleRight;
-          target.playerName = sr.playerName;
-          target.isReady = sr.isReady;
-          setRobotColors(m, sr.slot, sr.color, sr.armColor);
-        }
+      if (m && inlineSpecInterpRef.current.hasSnapshots()) {
+        inlineSpecInterpRef.current.applyToMatch(m, now, {
+          hideMissingSlots: true,
+          applyColors: (match, slot, body, arm) => setRobotColors(match, slot, body, arm),
+        });
         controller.syncState(m, dt);
       }
       rafId = window.requestAnimationFrame(tick);
@@ -2070,6 +2080,16 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
+
+  const handleToggleDuelGfx = () => {
+    setDuelGfxQuality((prev) => {
+      const next: GraphicsQuality = prev === 'high' ? 'fast' : 'high';
+      setStoredGraphicsQuality(next);
+      duelSceneRef.current?.setGraphicsQuality(next);
+      inlineSpecSceneRef.current?.setGraphicsQuality(next);
+      return next;
+    });
+  };
 
   const handleToggleDuelFullscreen = () => {
     const el = duelArenaWrapRef.current;
@@ -3295,14 +3315,12 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
               <button
                 type="button"
-                onClick={() =>
-                  setDuelCameraMode((m) => (m === 'overhead' ? 'chase' : 'overhead'))
-                }
-                title="Switch Camera POV (Overhead / Chase)"
+                onClick={() => setDuelCameraMode((m) => nextCameraMode(m))}
+                title="Switch Camera POV (Overhead / Top View / Chase)"
                 className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-slate-800"
               >
                 <Camera className="h-3.5 w-3.5 text-sky-400" />
-                {duelCameraMode === 'overhead' ? 'Overhead' : 'Chase'}
+                {cameraModeLabel(duelCameraMode)}
               </button>
 
               <button
@@ -3317,6 +3335,24 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               >
                 <FlipHorizontal2 className="h-3.5 w-3.5 text-sky-400" />
                 Flip
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleDuelGfx}
+                title={
+                  duelGfxQuality === 'fast'
+                    ? 'Fast Esports 3D Mode (Lowest GPU lag — click for High PBR)'
+                    : 'High 3D Graphics (Click for Fast Esports Mode on older laptops)'
+                }
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                  duelGfxQuality === 'fast'
+                    ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                    : 'border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800'
+                }`}
+              >
+                <Zap className="h-3.5 w-3.5 text-emerald-400" />
+                {duelGfxQuality === 'fast' ? 'Fast 3D' : 'High 3D'}
               </button>
 
               <button
@@ -3379,19 +3415,19 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               return (
                 <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex items-center justify-between px-4">
                   <div
-                    className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-xs font-extrabold shadow-lg backdrop-blur-sm ${
+                    className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-xs font-extrabold shadow-lg ${
                       leftIsOrange
-                        ? 'border-[#F05A1A]/45 bg-[#26120b]/85 text-[#F05A1A]'
-                        : 'border-sky-400/40 bg-sky-950/85 text-sky-300'
+                        ? 'border-[#F05A1A]/45 bg-[#26120b]/92 text-[#F05A1A]'
+                        : 'border-sky-400/40 bg-sky-950/92 text-sky-300'
                     }`}
                   >
                     <span className="max-w-[130px] truncate uppercase">{leftName}</span>
-                    <span className="rounded bg-slate-950/80 px-2 py-0.5 text-sm text-white">
+                    <span className="rounded bg-slate-950/85 px-2 py-0.5 text-sm text-white">
                       {leftScore}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <div className="rounded-xl border border-white/15 bg-slate-950/85 px-3.5 py-1.5 font-mono text-xs font-extrabold text-white shadow-lg backdrop-blur-sm">
+                    <div className="rounded-xl border border-white/15 bg-slate-950/92 px-3.5 py-1.5 font-mono text-xs font-extrabold text-white shadow-lg">
                       {liveDuelHud.overtime
                         ? 'OT · GOLDEN GOAL'
                         : `${Math.floor(liveDuelHud.timeRemaining / 60)}:${String(
@@ -3400,7 +3436,7 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                     </div>
                     <div
                       title="Live spectators watching this match"
-                      className="inline-flex items-center gap-1 rounded-xl border border-sky-400/35 bg-slate-950/85 px-2.5 py-1.5 font-mono text-[11px] font-extrabold text-sky-300 shadow-lg backdrop-blur-sm"
+                      className="inline-flex items-center gap-1 rounded-xl border border-sky-400/35 bg-slate-950/92 px-2.5 py-1.5 font-mono text-[11px] font-extrabold text-sky-300 shadow-lg"
                     >
                       <Eye className="h-3.5 w-3.5" />
                       <span>{liveDuelHud.spectatorCount}</span>
@@ -3409,17 +3445,17 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                       <button
                         type="button"
                         onClick={() => handleSetByeAi(false)}
-                        className="pointer-events-auto cursor-pointer rounded-xl border border-amber-400/60 bg-amber-500/20 px-3 py-1.5 font-mono text-[10px] font-extrabold uppercase text-amber-200 shadow-lg backdrop-blur-sm hover:bg-amber-500/30"
+                        className="pointer-events-auto cursor-pointer rounded-xl border border-amber-400/60 bg-amber-950/92 px-3 py-1.5 font-mono text-[10px] font-extrabold uppercase text-amber-200 shadow-lg hover:bg-amber-900/95"
                       >
                         Stop AI · Keep Waiting
                       </button>
                     )}
                   </div>
                   <div
-                    className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-xs font-extrabold shadow-lg backdrop-blur-sm ${
+                    className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-xs font-extrabold shadow-lg ${
                       leftIsOrange
-                        ? 'border-sky-400/40 bg-sky-950/85 text-sky-300'
-                        : 'border-[#F05A1A]/45 bg-[#26120b]/85 text-[#F05A1A]'
+                        ? 'border-sky-400/40 bg-sky-950/92 text-sky-300'
+                        : 'border-[#F05A1A]/45 bg-[#26120b]/92 text-[#F05A1A]'
                     }`}
                   >
                     <span className="rounded bg-slate-950/80 px-2 py-0.5 text-sm text-white">
@@ -3460,14 +3496,14 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
                   <div className="grid grid-cols-2 gap-2 font-mono text-xs">
                     <button
                       type="button"
-                      onClick={() =>
-                        setDuelCameraMode((m) => (m === 'overhead' ? 'chase' : 'overhead'))
-                      }
+                      onClick={() => setDuelCameraMode((m) => nextCameraMode(m))}
                       className="flex cursor-pointer flex-col items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 p-3 hover:border-sky-400"
                     >
                       <Camera className="h-4 w-4 text-sky-400" />
                       <span className="font-bold text-white">Camera POV</span>
-                      <span className="text-[10px] text-sky-300 uppercase">{duelCameraMode}</span>
+                      <span className="text-[10px] text-sky-300 uppercase">
+                        {cameraModeLabel(duelCameraMode)}
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -4898,13 +4934,11 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               <div className="flex items-center gap-1.5 font-mono text-[10px]">
                 <button
                   type="button"
-                  onClick={() =>
-                    setInlineSpecCamera((c) => (c === 'overhead' ? 'chase' : 'overhead'))
-                  }
+                  onClick={() => setInlineSpecCamera((c) => nextCameraMode(c))}
                   className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 font-bold text-slate-200 hover:bg-slate-800"
                 >
                   <Camera className="h-3 w-3 text-sky-400" />
-                  {inlineSpecCamera === 'overhead' ? 'Overhead' : 'Chase'}
+                  {cameraModeLabel(inlineSpecCamera)}
                 </button>
                 <button
                   type="button"
@@ -4935,18 +4969,18 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
 
               {inlineSpecHud && (
                 <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex items-center justify-between px-4">
-                  <div className="inline-flex items-center gap-2 rounded-xl border border-sky-400/40 bg-sky-950/85 px-3 py-1.5 font-mono text-xs font-extrabold text-sky-300 backdrop-blur-sm">
+                  <div className="inline-flex items-center gap-2 rounded-xl border border-sky-400/40 bg-sky-950/92 px-3 py-1.5 font-mono text-xs font-extrabold text-sky-300">
                     <span>{inlineSpecHud.teamHome}</span>
                     <span className="text-white">{inlineSpecHud.scoreHome}</span>
                   </div>
-                  <div className="rounded-xl border border-white/15 bg-slate-950/85 px-3.5 py-1.5 font-mono text-xs font-extrabold text-white backdrop-blur-sm">
+                  <div className="rounded-xl border border-white/15 bg-slate-950/92 px-3.5 py-1.5 font-mono text-xs font-extrabold text-white">
                     {inlineSpecHud.overtime
                       ? 'OT · GOLDEN GOAL'
                       : `${Math.floor(inlineSpecHud.timeRemaining / 60)}:${String(
                           Math.floor(inlineSpecHud.timeRemaining % 60),
                         ).padStart(2, '0')}`}
                   </div>
-                  <div className="inline-flex items-center gap-2 rounded-xl border border-[#F05A1A]/45 bg-[#26120b]/85 px-3 py-1.5 font-mono text-xs font-extrabold text-[#F05A1A] backdrop-blur-sm">
+                  <div className="inline-flex items-center gap-2 rounded-xl border border-[#F05A1A]/45 bg-[#26120b]/92 px-3 py-1.5 font-mono text-xs font-extrabold text-[#F05A1A]">
                     <span className="text-white">{inlineSpecHud.scoreAway}</span>
                     <span>{inlineSpecHud.teamAway}</span>
                   </div>
@@ -5078,6 +5112,45 @@ export function TournamentTeamPortal({ onBack, onJoinRoomCode }: TournamentTeamP
               </div>
             )}
         </>
+      )}
+
+      {/* ROOM DELETED BY MANAGEMENT MODAL -> BACK TO CHOOSE YOUR ROLE */}
+      {roomDeletedNotice && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[99] flex items-center justify-center bg-slate-950/90 p-4"
+        >
+          <div className="flex w-full max-w-md flex-col items-center gap-3.5 rounded-3xl border border-rose-500/45 bg-slate-900 p-6 text-center text-slate-100 shadow-2xl">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 py-1 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-rose-300">
+              Room Closed
+            </span>
+            <h3 className="font-display text-xl font-extrabold text-white">
+              Room Has Been Deleted
+            </h3>
+            <p className="font-mono text-xs leading-relaxed text-slate-300">
+              {roomDeletedNotice}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setRoomDeletedNotice(null);
+                clearPortalTeamSession();
+                clearPortalNav();
+                try {
+                  window.sessionStorage.removeItem('eira_soccer_public_choice_v1');
+                } catch {
+                  // ignore
+                }
+                onBack();
+              }}
+              className="mt-1 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-sky-500 px-5 py-3 font-display text-sm font-extrabold text-slate-950 transition-colors hover:bg-sky-400"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to Choose Your Role
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

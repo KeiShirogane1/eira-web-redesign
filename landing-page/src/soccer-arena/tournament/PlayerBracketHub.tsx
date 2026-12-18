@@ -48,6 +48,7 @@ import {
   unlockAudio,
 } from '../soundFx';
 import {
+  nextCameraMode,
   resolveRobotHex,
   type CameraMode,
   type MatchPhase,
@@ -805,7 +806,7 @@ function InlineSpectatorViewer({
         handleStepRoom(1);
       } else if (e.key === 'c' || e.key === 'C') {
         e.preventDefault();
-        setCameraMode((m) => (m === 'overhead' ? 'chase' : 'overhead'));
+        setCameraMode((m) => nextCameraMode(m));
       } else if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
         onToggleMute();
@@ -942,6 +943,19 @@ function InlineSpectatorViewer({
             >
               <Camera className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
               <span>Overhead</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCameraMode('top')}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 font-bold transition-colors sm:px-2.5 ${
+                cameraMode === 'top'
+                  ? 'bg-[#F05A1A] text-white'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+              title="Top View Camera (C)"
+            >
+              <Camera className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+              <span>Top View</span>
             </button>
             <button
               type="button"

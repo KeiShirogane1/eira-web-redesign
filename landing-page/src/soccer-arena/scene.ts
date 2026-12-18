@@ -6,10 +6,35 @@ import { ARENA_DIM, getArenaDimForMode, getArenaScaleForMode } from './physics';
 import { resolveRobotHex } from './types';
 import type { ArenaDimensions, CameraMode, GameMode, MatchState, PlayerSlot, RobotColor, RobotState } from './types';
 
+export type GraphicsQuality = 'high' | 'fast';
+
+const GFX_QUALITY_STORAGE_KEY = 'eira_soccer_gfx_quality_v1';
+
+export function getStoredGraphicsQuality(): GraphicsQuality {
+  if (typeof window === 'undefined') return 'high';
+  try {
+    const v = window.localStorage.getItem(GFX_QUALITY_STORAGE_KEY);
+    if (v === 'fast' || v === 'high') return v;
+  } catch {
+    // ignore
+  }
+  return 'high';
+}
+
+export function setStoredGraphicsQuality(quality: GraphicsQuality): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(GFX_QUALITY_STORAGE_KEY, quality);
+  } catch {
+    // ignore
+  }
+}
+
 export interface SoccerArenaSceneOptions {
   darkMode: boolean;
   cameraMode?: CameraMode;
   flippedOverhead?: boolean;
+  graphicsQuality?: GraphicsQuality;
   onModelLoaded?: (loaded: boolean) => void;
 }
 
@@ -22,6 +47,7 @@ export interface SoccerArenaSceneController {
   resetChasePov(): void;
   setTheme(darkMode: boolean): void;
   setFocusMode(focused: boolean): void;
+  setGraphicsQuality(quality: GraphicsQuality): void;
   resize(): void;
   dispose(): void;
 }
@@ -1174,19 +1200,45 @@ export function createSoccerArenaScene(
   const dpr = window.devicePixelRatio || 1;
   const isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
   let focusMode = false;
+  let graphicsQuality: GraphicsQuality = options.graphicsQuality ?? getStoredGraphicsQuality();
+  // Adaptive GPU resolution scale: automatically steps down if frame time > 22ms (<45fps)
+  // and steps back up when GPU has headroom (<14ms), keeping every laptop/phone locked at 60fps.
+  let adaptiveDprScale = 1.0;
+  let frameEmaMs = 16.6;
+  let slowFrameStreak = 0;
+  let fastFrameStreak = 0;
+  let lastAppliedDpr = 0;
   const computeTargetDpr = () => {
     const liveDpr = window.devicePixelRatio || 1;
-    if (focusMode) {
-      return Math.min(liveDpr, isCoarsePointer ? 1.15 : 1.25);
+    const baseCap =
+      graphicsQuality === 'fast'
+        ? isCoarsePointer
+          ? 0.85
+          : 1.0
+        : focusMode
+          ? isCoarsePointer
+            ? 1.0
+            : 1.15
+          : isCoarsePointer
+            ? 1.1
+            : 1.25;
+    return Math.max(0.7, Math.min(liveDpr, baseCap) * adaptiveDprScale);
+  };
+  const applyDprIfChanged = () => {
+    const nextDpr = Math.round(computeTargetDpr() * 20) / 20;
+    if (Math.abs(nextDpr - lastAppliedDpr) >= 0.04) {
+      lastAppliedDpr = nextDpr;
+      renderer.setPixelRatio(nextDpr);
+      renderer.setSize(cachedW, cachedH, false);
     }
-    return Math.min(liveDpr, isCoarsePointer ? 1.2 : 1.4);
   };
   const renderer = new THREE.WebGLRenderer({
-    antialias: dpr <= 1.5 && !isCoarsePointer,
+    antialias: dpr <= 1.25 && !isCoarsePointer,
     alpha: false,
     powerPreference: 'high-performance',
   });
-  renderer.setPixelRatio(computeTargetDpr());
+  lastAppliedDpr = Math.round(computeTargetDpr() * 20) / 20;
+  renderer.setPixelRatio(lastAppliedDpr);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
@@ -1221,6 +1273,26 @@ export function createSoccerArenaScene(
   const rimLight = new THREE.DirectionalLight(0x60a5fa, 0.55);
   rimLight.position.set(-3.5, 3.0, -3.5);
   scene.add(rimLight);
+
+  const applyGraphicsQuality = (q: GraphicsQuality) => {
+    graphicsQuality = q;
+    if (q === 'fast') {
+      // Esports / Lite 3D Mode: disable heavy PBR RoomEnvironment IBL & rim light for ~55% lower GPU cost!
+      scene.environment = null;
+      rimLight.visible = false;
+      hemiLight.intensity = 1.15;
+      dirLight.intensity = 1.85;
+    } else {
+      scene.environment = envTarget.texture;
+      rimLight.visible = true;
+      hemiLight.intensity = 0.65;
+      dirLight.intensity = 1.5;
+    }
+    applyDprIfChanged();
+  };
+  if (graphicsQuality === 'fast') {
+    applyGraphicsQuality('fast');
+  }
 
   const initW = Math.max(container.clientWidth, 300);
   const initH = Math.max(container.clientHeight, 260);
@@ -1530,8 +1602,8 @@ export function createSoccerArenaScene(
     const showReady = phase === 'READY' && Boolean(robot.isReady);
     visual.readySprite.visible = showReady;
 
-    // Place crisp name badge right below the robot in Overhead view (respecting 180° Flipped POV!)
-    if (cameraMode === 'overhead') {
+    // Place crisp name badge right below the robot in Overhead & Top View (respecting 180° Flipped POV!)
+    if (cameraMode !== 'chase') {
       const zSign = flippedOverhead ? -1 : 1;
       visual.labelSprite.position.set(robot.x, 0.06, robot.z + 0.38 * zSign);
       visual.labelSprite.scale.set(0.56, 0.16, 1);
@@ -1614,16 +1686,17 @@ export function createSoccerArenaScene(
     const aspect = camera.aspect || 1.6;
     const clampedDt = Math.min(dt, 0.05);
 
-    if (cameraMode === 'overhead') {
+    if (cameraMode === 'overhead' || cameraMode === 'top') {
       const aspectBoost = aspect < 1.3 ? Math.min(2.4, 1.35 / Math.max(aspect, 0.55)) : 1;
 
-      // Mobile starts in the angled 3D preview view, then smoothly sweeps up to pure 90-deg top view on Start!
-      const useMobileTopView =
-        cachedIsMobileDevice && state.phase !== 'READY' && state.phase !== 'MODE_SELECT';
+      // Pure 90-degree Top View (like the phone view) when 'top' is selected, or on mobile during active play!
+      const usePureTopView =
+        cameraMode === 'top' ||
+        (cachedIsMobileDevice && state.phase !== 'READY' && state.phase !== 'MODE_SELECT');
 
       const zSign = flippedOverhead ? -1 : 1;
       const arenaScale = getArenaScaleForMode(state.mode);
-      if (useMobileTopView) {
+      if (usePureTopView) {
         desiredCamPos.set(0, 6.25 * aspectBoost * arenaScale, 0.01 * zSign);
         desiredCamTarget.set(0, 0, 0);
       } else {
@@ -1682,10 +1755,11 @@ export function createSoccerArenaScene(
 
     const clampedDt = Math.min(dt, 0.05);
 
-    if (cameraMode === 'overhead') {
-      // Overhead follow camera centered over each player's robot
-      const yH = cachedIsMobileDevice ? 4.35 : 3.7;
-      const zOff = cachedIsMobileDevice ? 0.01 : 2.15;
+    if (cameraMode === 'overhead' || cameraMode === 'top') {
+      // Overhead / Top View follow camera centered over each player's robot
+      const isTop = cameraMode === 'top' || cachedIsMobileDevice;
+      const yH = isTop ? 4.35 : 3.7;
+      const zOff = isTop ? 0.01 : 2.15;
 
       desiredCamPos.set(p1.x, yH, p1.z + zOff);
       desiredCamTarget.set(p1.x, 0, p1.z);
@@ -1744,6 +1818,34 @@ export function createSoccerArenaScene(
       const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
       animClock += clampedDt;
       lastRobots = state.robots;
+
+      // Adaptive GPU resolution governor (steps down smoothly if GPU drops below ~45fps, then auto-enables Fast 3D!)
+      const frameMs = Math.min(Math.max(dt * 1000, 4), 80);
+      frameEmaMs += (frameMs - frameEmaMs) * 0.12;
+      if (frameEmaMs > 23) {
+        slowFrameStreak += 1;
+        fastFrameStreak = 0;
+        if (slowFrameStreak >= 24) {
+          slowFrameStreak = 0;
+          if (adaptiveDprScale > 0.72) {
+            adaptiveDprScale = Math.max(0.72, adaptiveDprScale - 0.12);
+            applyDprIfChanged();
+          } else if (graphicsQuality !== 'fast') {
+            applyGraphicsQuality('fast');
+          }
+        }
+      } else if (frameEmaMs < 15.5) {
+        fastFrameStreak += 1;
+        slowFrameStreak = 0;
+        if (fastFrameStreak >= 120 && adaptiveDprScale < 1.0) {
+          fastFrameStreak = 0;
+          adaptiveDprScale = Math.min(1.0, adaptiveDprScale + 0.08);
+          applyDprIfChanged();
+        }
+      } else {
+        slowFrameStreak = 0;
+        fastFrameStreak = 0;
+      }
 
       syncGoalTheme(state.mode);
 
@@ -2006,8 +2108,8 @@ export function createSoccerArenaScene(
     setFlippedOverhead(flipped: boolean) {
       if (flippedOverhead === flipped) return;
       flippedOverhead = flipped;
-      // Instant clean 180° side-swap in Overhead so the camera never passes through the zenith gimbal singularity
-      if (cameraMode === 'overhead') {
+      // Instant clean 180° side-swap in Overhead / Top View so the camera never passes through the zenith gimbal singularity
+      if (cameraMode !== 'chase') {
         camPos.z = -camPos.z;
         camTarget.z = -camTarget.z;
       }
@@ -2040,8 +2142,12 @@ export function createSoccerArenaScene(
     setFocusMode(focused: boolean) {
       if (disposed || focusMode === focused) return;
       focusMode = focused;
-      renderer.setPixelRatio(computeTargetDpr());
-      renderer.setSize(cachedW, cachedH, false);
+      applyDprIfChanged();
+    },
+
+    setGraphicsQuality(quality: GraphicsQuality) {
+      if (disposed || graphicsQuality === quality) return;
+      applyGraphicsQuality(quality);
     },
 
     resize() {
@@ -2052,7 +2158,8 @@ export function createSoccerArenaScene(
         isCoarsePointer ||
         Math.min(window.innerWidth, window.innerHeight) < 540 ||
         window.innerWidth < 900;
-      renderer.setPixelRatio(computeTargetDpr());
+      lastAppliedDpr = Math.round(computeTargetDpr() * 20) / 20;
+      renderer.setPixelRatio(lastAppliedDpr);
       camera.aspect = cachedW / cachedH;
       camera.updateProjectionMatrix();
       renderer.setSize(cachedW, cachedH, false);

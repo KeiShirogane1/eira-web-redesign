@@ -35,7 +35,15 @@ export type MatchPhase =
   | 'GOAL_CELEBRATION'
   | 'GAME_OVER';
 
-export type CameraMode = 'overhead' | 'chase';
+export type CameraMode = 'overhead' | 'top' | 'chase';
+
+export function nextCameraMode(mode: CameraMode): CameraMode {
+  return mode === 'overhead' ? 'top' : mode === 'top' ? 'chase' : 'overhead';
+}
+
+export function cameraModeLabel(mode: CameraMode): string {
+  return mode === 'top' ? 'Top View' : mode === 'chase' ? 'Chase' : 'Overhead';
+}
 
 export type ControlMode = 'arcade' | 'car';
 

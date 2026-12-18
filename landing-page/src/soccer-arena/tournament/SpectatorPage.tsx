@@ -48,6 +48,7 @@ import {
   unlockAudio,
 } from '../soundFx';
 import {
+  nextCameraMode,
   resolveRobotHex,
   type CameraMode,
   type GameMode,
@@ -1250,9 +1251,9 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
         }
       } else if (e.key === 'c' || e.key === 'C') {
         e.preventDefault();
-        setCameraMode((m) => (m === 'overhead' ? 'chase' : 'overhead'));
+        setCameraMode((m) => nextCameraMode(m));
       } else if (e.key === 'r' || e.key === 'R') {
-        if (cameraModeRef.current === 'overhead') {
+        if (cameraModeRef.current !== 'chase') {
           e.preventDefault();
           setFlippedOverhead((f) => !f);
         }
@@ -2146,7 +2147,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
 
   const is3v3Mode = frameHud?.mode === '3v3-cpu' || frameHud?.mode === '2v2-cpu';
   const homeIsBlue = is3v3Mode;
-  const flipScoreSides = cameraMode === 'overhead' && flippedOverhead;
+  const flipScoreSides = cameraMode !== 'chase' && flippedOverhead;
 
   const leftTeamName = frameHud
     ? flipScoreSides
@@ -2285,10 +2286,23 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                   ? 'bg-[#F05A1A] text-white'
                   : 'text-slate-300 hover:text-white'
               }`}
-              title="Overhead Camera (C)"
+              title="Overhead 3D Camera (C)"
             >
               <Camera className="h-3.5 w-3.5" />
               Overhead
+            </button>
+            <button
+              type="button"
+              onClick={() => setCameraMode('top')}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 font-bold transition-colors ${
+                cameraMode === 'top'
+                  ? 'bg-[#F05A1A] text-white'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+              title="Top View Camera (C)"
+            >
+              <Camera className="h-3.5 w-3.5" />
+              Top View
             </button>
             <button
               type="button"
@@ -2305,7 +2319,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
             </button>
           </div>
 
-          {cameraMode === 'overhead' && (
+          {cameraMode !== 'chase' && (
             <button
               type="button"
               onClick={() => setFlippedOverhead((f) => !f)}

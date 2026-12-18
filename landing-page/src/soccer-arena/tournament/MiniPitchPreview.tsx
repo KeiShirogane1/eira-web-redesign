@@ -26,8 +26,18 @@ export function MiniPitchPreview({ getState, active }: MiniPitchPreviewProps) {
     const pitchW = w - padX * 2;
     const pitchH = h - padY * 2;
 
+    let lastSig = '';
     const draw = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const state = getState();
+      const sig = state
+        ? `${state.phase}|${state.mode}|${Math.round(state.ball.x * 40)},${Math.round(state.ball.z * 40)}|` +
+          state.robots
+            .map((r) => (r.hidden ? '' : `${Math.round(r.x * 40)},${Math.round(r.z * 40)},${Math.round(r.heading * 20)},${r.isReady ? 1 : 0}`))
+            .join(';')
+        : 'empty';
+      if (sig === lastSig) return;
+      lastSig = sig;
       const dim = getArenaDimForMode(state?.mode);
       const mapX = (x: number) => padX + ((x + dim.pitchHalfX) / dim.pitchLength) * pitchW;
       const mapZ = (z: number) => padY + ((z + dim.pitchHalfZ) / dim.pitchWidth) * pitchH;

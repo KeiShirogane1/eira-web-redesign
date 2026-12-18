@@ -79,6 +79,13 @@ export class GameRoomDO extends DurableObject<Env> {
       this.ctx.acceptWebSocket(server, ["host"]);
       server.serializeAttachment(attachment);
 
+      // Advertise zero-parse binary frame relay support to the host
+      try {
+        server.send(JSON.stringify({ _event: "relay_caps", binary: true }));
+      } catch {
+        // ignore
+      }
+
       // Notify all already-connected clients that the host is online
       const notice = JSON.stringify({ _event: "host_online" });
       for (const c of this.ctx.getWebSockets("client")) {
@@ -134,9 +141,29 @@ export class GameRoomDO extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (typeof message !== "string") return;
     const att = ws.deserializeAttachment() as RoomAttachment | null;
     if (!att) return;
+
+    // Zero-parse binary ArrayBuffer fan-out (Host -> Relay -> Spectators/Players with zero JSON overhead!)
+    if (message instanceof ArrayBuffer) {
+      if (att.role !== "host" || message.byteLength < 3) return;
+      const header = new Uint8Array(message, 0, 2);
+      if (header[0] !== 0xe5) return;
+      const targetCode = header[1];
+      const tag =
+        targetCode === 1 ? "spectator" : targetCode === 2 ? "player" : "client";
+      const payload = message.slice(2);
+      for (const target of this.ctx.getWebSockets(tag)) {
+        try {
+          target.send(payload);
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
+    if (typeof message !== "string") return;
 
     if (att.role === "client") {
       // Forward client packet directly to the room's host in 1 hop

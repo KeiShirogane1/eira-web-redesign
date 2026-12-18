@@ -72,6 +72,7 @@ import {
   type OutcomeBracketNode,
 } from './tournament/TournamentOutcomeBracketModal';
 import {
+  cameraModeLabel,
   resolveRobotHex,
   type ControlMode,
   type GameMode,
@@ -332,16 +333,12 @@ function ControllerLivePitch({
     const padY = 8;
     const pitchW = w - padX * 2;
     const pitchH = h - padY * 2;
-    const mapX = (x: number) => {
-      const f = flippedRef.current ? -1 : 1;
-      const dim = getArenaDimForMode(frameRef.current?.mode);
-      return padX + ((x * f + dim.pitchHalfX) / dim.pitchLength) * pitchW;
-    };
-    const mapZ = (z: number) => {
-      const f = flippedRef.current ? -1 : 1;
-      const dim = getArenaDimForMode(frameRef.current?.mode);
-      return padY + ((z * f + dim.pitchHalfZ) / dim.pitchWidth) * pitchH;
-    };
+    let frameDim = getArenaDimForMode(frameRef.current?.mode);
+    let frameFlipSign = flippedRef.current ? -1 : 1;
+    const mapX = (x: number) =>
+      padX + ((x * frameFlipSign + frameDim.pitchHalfX) / frameDim.pitchLength) * pitchW;
+    const mapZ = (z: number) =>
+      padY + ((z * frameFlipSign + frameDim.pitchHalfZ) / frameDim.pitchWidth) * pitchH;
 
     const smooth: {
       roomCode: string | null;
@@ -358,11 +355,17 @@ function ControllerLivePitch({
 
     const draw = (now: number) => {
       rafId = window.requestAnimationFrame(draw);
+      if (typeof document !== 'undefined' && document.hidden) {
+        lastTs = now;
+        return;
+      }
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      const alpha = 1 - Math.exp(-18 * dt);
+      const alpha = 1 - Math.exp(-20 * dt);
 
       const frame = frameRef.current;
+      frameDim = getArenaDimForMode(frame?.mode ?? modeRef.current);
+      frameFlipSign = flippedRef.current ? -1 : 1;
       const drawMode = frame?.mode ?? modeRef.current;
       const homeAccent = getTeamAccent('home', drawMode);
       const awayAccent = getTeamAccent('away', drawMode);
@@ -587,9 +590,11 @@ function ControllerLivePitch({
 
 export function PhoneControllerPage({
   onBack,
+  onBackToChooser,
   initialRoomCode,
 }: {
   onBack?: () => void;
+  onBackToChooser?: () => void;
   initialRoomCode?: string;
 } = {}) {
   const initial = useRef(getInitialQueryParams());
@@ -607,6 +612,7 @@ export function PhoneControllerPage({
     startRoom ? `Connecting to room ${startRoom}…` : 'Enter 4-letter room code to join',
   );
   const [slotError, setSlotError] = useState<string | null>(null);
+  const [roomDeletedNotice, setRoomDeletedNotice] = useState<string | null>(null);
   const [pendingTransfer, setPendingTransfer] = useState<HostTransferPacket | null>(null);
   const [outcomeModal, setOutcomeModal] = useState<{
     outcome: 'win' | 'lose' | 'champion';
@@ -1251,6 +1257,7 @@ export function PhoneControllerPage({
       isAutoRejoinRef.current = autoRejoin;
       slotTakenRetryCountRef.current = 0;
       resetAllPads();
+      setRoomDeletedNotice(null);
       setSlotError(null);
       setEliminatedInfo(null);
       setChampionPacket(null);
@@ -1846,6 +1853,33 @@ export function PhoneControllerPage({
             return next;
           });
         },
+        onRoomDeleted: (reason) => {
+          if (sessionId !== connectSessionIdRef.current) return;
+          clearPendingTimers();
+          manualDisconnectRef.current = true;
+          joinedOnceRef.current = false;
+          isAutoRejoinRef.current = false;
+          transferInFlightRef.current = false;
+          silentBracketBgRef.current = false;
+          clientRef.current?.disconnect();
+          clientRef.current = null;
+          connStateRef.current = 'disconnected';
+          setConnState('disconnected');
+          setConnectedRoomCode('');
+          setRoomInput('');
+          setTransferringInfo(null);
+          setIsReconnecting(false);
+          setReconnectExhausted(false);
+          setPendingTransfer(null);
+          setOutcomeModal(null);
+          setLeaveConfirmOpen(false);
+          try {
+            window.sessionStorage.removeItem('eira_soccer_public_choice_v1');
+          } catch {
+            // ignore
+          }
+          setRoomDeletedNotice(reason || 'This room has been deleted by Management.');
+        },
         onStateChange: (state, msg, acceptedSlot) => {
           if (sessionId !== connectSessionIdRef.current) return;
           if (state === 'slot_taken') {
@@ -2291,12 +2325,12 @@ export function PhoneControllerPage({
   }, [fireHaptic, lobby?.tournamentStarted, unlockAudioOnce]);
 
   const sendAction = useCallback(
-    (action: ControllerAction) => {
+    (action: ControllerAction, payload?: string) => {
       if (connStateRef.current !== 'connected') return;
       if (action === 'pause' && !canPlayerPauseRef.current) return;
       unlockAudioOnce();
       fireHaptic('tap');
-      clientRef.current?.sendAction(action);
+      clientRef.current?.sendAction(action, payload);
     },
     [fireHaptic, unlockAudioOnce],
   );
@@ -2755,9 +2789,7 @@ export function PhoneControllerPage({
     releaseRightPad(e.pointerId);
   };
 
-  // --- 360° MOBILE LEGENDS-STYLE DYNAMIC FLOATING JOYSTICK HANDLERS (Zero Re-Render GPU DOM Refs!) ---
-  const JOY_FOLLOW_THRESHOLD = 76;
-
+  // --- 360° FIXED-CIRCLE JOYSTICK HANDLERS (Outer circle stays locked in place; ONLY the knob moves!) ---
   const updateJoystick = (clientX: number, clientY: number, force = false) => {
     const pad = joyPadRef.current;
     if (!pad) return;
@@ -2768,27 +2800,6 @@ export function PhoneControllerPage({
 
     let dx = localX - joyOriginRef.current.x;
     let dy = localY - joyOriginRef.current.y;
-    const rawDist = Math.hypot(dx, dy);
-
-    if (rawDist > JOY_FOLLOW_THRESHOLD && rawDist > 0.001) {
-      const pull = (rawDist - JOY_FOLLOW_THRESHOLD) * 0.55;
-      const margin = 52;
-      const nextX = Math.max(
-        margin,
-        Math.min(rect.width - margin, joyOriginRef.current.x + (dx / rawDist) * pull),
-      );
-      const nextY = Math.max(
-        margin,
-        Math.min(rect.height - margin, joyOriginRef.current.y + (dy / rawDist) * pull),
-      );
-      joyOriginRef.current = { x: nextX, y: nextY };
-      if (joyRingElRef.current) {
-        joyRingElRef.current.style.left = `${nextX}px`;
-        joyRingElRef.current.style.top = `${nextY}px`;
-      }
-      dx = localX - nextX;
-      dy = localY - nextY;
-    }
 
     const dist = Math.hypot(dx, dy);
     if (dist > maxR && dist > 0) {
@@ -2832,22 +2843,10 @@ export function PhoneControllerPage({
 
     const rect = pad.getBoundingClientRect();
     joyPadRectRef.current = rect;
-    const margin = 56;
-    const clampedX = Math.max(margin, Math.min(rect.width - margin, e.clientX - rect.left));
-    const clampedY = Math.max(margin, Math.min(rect.height - margin, e.clientY - rect.top));
-    joyOriginRef.current = { x: clampedX, y: clampedY };
-    if (joyRingElRef.current) {
-      joyRingElRef.current.style.left = `${clampedX}px`;
-      joyRingElRef.current.style.top = `${clampedY}px`;
-    }
-    if (joyKnobElRef.current) {
-      joyKnobElRef.current.style.transform = 'translate3d(0px, 0px, 0)';
-    }
+    // Keep outer circle permanently fixed at the center of the pad; tapping immediately moves only the inner knob!
+    joyOriginRef.current = { x: rect.width * 0.5, y: rect.height * 0.5 };
     setJoyActive(true);
-    driveRef.current.throttle = 0;
-    driveRef.current.turn = 0;
-    driveRef.current.joyHeld = true;
-    emitDrive(true);
+    updateJoystick(e.clientX, e.clientY, true);
   };
 
   const handleJoyMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -2861,10 +2860,6 @@ export function PhoneControllerPage({
     joyPointerRef.current = null;
     joyPadRectRef.current = null;
     setJoyActive(false);
-    if (joyRingElRef.current) {
-      joyRingElRef.current.style.left = '50%';
-      joyRingElRef.current.style.top = '50%';
-    }
     if (joyKnobElRef.current) {
       joyKnobElRef.current.style.transform = 'translate3d(0px, 0px, 0)';
     }
@@ -3522,16 +3517,18 @@ export function PhoneControllerPage({
               className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9px] font-bold transition-colors sm:py-1 ${
                 (lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'chase'
                   ? 'border-amber-400/70 bg-amber-500/25 text-amber-200'
-                  : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                  : (lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'top'
+                    ? 'border-sky-400/70 bg-sky-500/25 text-sky-200'
+                    : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
               }`}
-              title="Switch Desktop Camera (Overhead / Chase)"
+              title="Switch Desktop Camera (Overhead / Top View / Chase)"
             >
               <Camera className="h-3 w-3" />
               {!isShortLand && (
                 <span>
-                  {(lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'chase'
-                    ? 'Chase'
-                    : 'Overhead'}
+                  {cameraModeLabel(
+                    lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead',
+                  )}
                 </span>
               )}
             </button>
@@ -5188,14 +5185,14 @@ export function PhoneControllerPage({
               </div>
             </div>
 
-            {/* Switch Desktop Camera View (Overhead vs Chase) */}
+            {/* Switch Desktop Camera View (Overhead / Top View / Chase + Flip) */}
             <div className="flex flex-col gap-1.5 border-t border-slate-800 pt-2.5">
               <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 <Camera className="h-3 w-3 text-violet-400" />
                 Desktop Camera View
               </span>
-              <div className="grid grid-cols-3 gap-2">
-                {(['overhead', 'chase'] as const).map((cam) => {
+              <div className="grid grid-cols-2 gap-2">
+                {(['overhead', 'top', 'chase'] as const).map((cam) => {
                   const activeCam =
                     lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead';
                   const isActive = activeCam === cam;
@@ -5205,7 +5202,7 @@ export function PhoneControllerPage({
                       type="button"
                       onClick={() => {
                         unlockAudioOnce();
-                        if (!isActive) sendAction('camera');
+                        if (!isActive) sendAction('camera', cam);
                       }}
                       className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[11px] font-bold transition-colors ${
                         isActive
@@ -5214,7 +5211,7 @@ export function PhoneControllerPage({
                       }`}
                     >
                       <Camera className="h-3.5 w-3.5" />
-                      {cam === 'overhead' ? 'Overhead' : 'Chase'}
+                      {cameraModeLabel(cam)}
                     </button>
                   );
                 })}
@@ -5457,6 +5454,57 @@ export function PhoneControllerPage({
                 Leave Room
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ROOM DELETED BY MANAGEMENT MODAL -> BACK TO CHOOSE YOUR ROLE */}
+      {roomDeletedNotice && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[99] flex items-center justify-center bg-slate-950/90 p-4"
+        >
+          <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border border-rose-500/45 bg-slate-900 p-6 text-center text-slate-100 shadow-2xl">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 py-1 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-rose-300">
+              Room Closed
+            </span>
+            <h3 className="font-display text-lg font-extrabold text-white">
+              Room Has Been Deleted
+            </h3>
+            <p className="font-mono text-xs leading-relaxed text-slate-300">
+              {roomDeletedNotice}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                clearPendingTimers();
+                manualDisconnectRef.current = true;
+                joinedOnceRef.current = false;
+                isAutoRejoinRef.current = false;
+                clientRef.current?.disconnect();
+                clientRef.current = null;
+                setRoomDeletedNotice(null);
+                setConnectedRoomCode('');
+                setRoomInput('');
+                try {
+                  window.sessionStorage.removeItem('eira_soccer_public_choice_v1');
+                } catch {
+                  // ignore
+                }
+                if (onBackToChooser) {
+                  onBackToChooser();
+                } else if (onBack) {
+                  onBack();
+                } else {
+                  window.location.replace('/soccer');
+                }
+              }}
+              className="mt-1 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-sky-500 px-5 py-3 font-display text-sm font-extrabold text-slate-950 transition-colors hover:bg-sky-400"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to Choose Your Role
+            </button>
           </div>
         </div>
       )}

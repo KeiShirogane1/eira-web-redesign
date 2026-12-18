@@ -731,6 +731,14 @@ export const DEFAULT_TOURNAMENT_VISIBILITY: TournamentVisibilitySettings = {
   showHistory: true,
 };
 
+export interface DeletedRoomNotice {
+  epoch: number;
+  roomId: number;
+  label: string;
+  teamNames: string[];
+  clientIds: string[];
+}
+
 export interface SavedTournamentState {
   tournamentId?: string;
   tournamentStatus?: TournamentStartStatus;
@@ -759,6 +767,8 @@ export interface SavedTournamentState {
   disconnectAllEpoch?: number;
   /** Human-readable reason shown to disconnected players when disconnectAllEpoch advances */
   disconnectAllReason?: string;
+  /** Targeted notice broadcast when Management deletes a specific room */
+  deletedRoomNotice?: DeletedRoomNotice;
   updatedAt?: number;
   lastRegisteredTeam?: string;
 }

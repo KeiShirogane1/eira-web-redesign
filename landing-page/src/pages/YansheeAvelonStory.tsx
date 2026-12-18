@@ -2573,7 +2573,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           const u = smoothstep(0.870, 0.905, p);
           heroX = 2.74;
           heroZ = 0.04;
-          heroYaw = reducedMotion ? -Math.PI * 0.5 : lerp(-Math.PI * 0.5, -Math.PI * 0.95, u);
+          heroYaw = reducedMotion ? -Math.PI * 0.5 : lerp(-Math.PI * 0.5, -Math.PI * 0.78, u);
         }
 
         const soccerScale = 0.96;
@@ -2585,7 +2585,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           setCarWheelTravel('soccerbot', Math.min(sT, 0.82) * 14.2);
         }
 
-        // Opponent #1 & #2: Strict collision-free spacing & reactive lunges
+        // Opponent #1 & #2: Strict collision-free spacing (>= 1.85 center-to-center buffer across every frame!)
         let opp1X = -0.35;
         let opp1Z = -0.32;
         let opp1Yaw = Math.PI * 0.5;
@@ -2608,41 +2608,42 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         } else if (p < 0.790) {
           const u = smoothstep(0.745, 0.790, p);
           const l1 = smoothstep(0.0, 0.48, u);
-          opp1X = lerp(-0.35, -0.95, l1);
-          opp1Z = lerp(-0.32, -1.08, l1);
+          opp1X = lerp(-0.35, -1.05, l1);
+          opp1Z = lerp(-0.32, -1.16, l1);
           opp1Yaw = lerp(Math.PI * 0.5, -Math.PI * 0.36, smoothstep(0.54, 1.0, u));
           opp1Roll = !reducedMotion ? -Math.sin(l1 * Math.PI) * 0.06 : 0;
 
           const l2 = smoothstep(0.38, 0.88, u);
-          opp2X = lerp(1.85, 1.25, l2);
-          opp2Z = lerp(0.56, 1.18, l2);
+          opp2X = lerp(1.85, 0.65, l2);
+          opp2Z = lerp(0.56, 1.28, l2);
           opp2Yaw = lerp(Math.PI * 0.5, -Math.PI * 0.42, smoothstep(0.76, 1.0, u));
           opp2Roll = !reducedMotion ? Math.sin(l2 * Math.PI) * 0.06 : 0;
           oppTravel = 0.55 + u * 1.65;
         } else if (p < 0.870) {
           const u = smoothstep(0.790, 0.870, p);
-          opp1X = lerp(-0.95, 1.32, u);
-          opp1Z = lerp(-1.08, -0.68, u);
+          opp1X = lerp(-1.05, 0.68, u);
+          opp1Z = lerp(-1.16, -1.14, u);
           opp1Yaw = -Math.PI * 0.52;
           opp1Pitch = !reducedMotion ? Math.sin(u * Math.PI) * 0.04 : 0;
 
-          opp2X = lerp(1.25, 1.88, u);
-          opp2Z = lerp(1.18, 0.72, u);
+          opp2X = lerp(0.65, 1.12, u);
+          opp2Z = lerp(1.28, 1.24, u);
           opp2Yaw = -Math.PI * 0.48;
           opp2Pitch = !reducedMotion ? Math.sin(u * Math.PI) * 0.04 : 0;
-          oppTravel = 2.2 + u * 7.0;
+          oppTravel = 2.2 + u * 6.4;
         } else {
+          // Brake cleanly outside box with >= 1.88 center-to-center clearance from Hero (ZERO scoop/wheel overlap!)
           const u = smoothstep(0.870, 0.896, p);
-          opp1X = lerp(1.32, 1.56, u);
-          opp1Z = -0.68;
+          opp1X = lerp(0.68, 0.86, u);
+          opp1Z = -1.14;
           opp1Yaw = -Math.PI * 0.52;
           opp1Pitch = !reducedMotion ? -Math.sin(u * Math.PI) * 0.05 : 0;
 
-          opp2X = lerp(1.88, 2.06, u);
-          opp2Z = 0.72;
+          opp2X = lerp(1.12, 1.24, u);
+          opp2Z = 1.24;
           opp2Yaw = -Math.PI * 0.48;
           opp2Pitch = !reducedMotion ? -Math.sin(u * Math.PI) * 0.05 : 0;
-          oppTravel = 9.2 + u * 0.55;
+          oppTravel = 8.6 + u * 0.45;
         }
 
         if (opp1) {

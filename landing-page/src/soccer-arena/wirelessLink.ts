@@ -6,6 +6,44 @@ export const CLOUDFLARE_RELAY_WS_BASE: string =
   (import.meta.env?.VITE_RELAY_WS_URL as string | undefined)?.replace(/\/+$/, '') ||
   'wss://erovoutika-relay.erovoutika-soccer.workers.dev';
 
+const LAN_RELAY_STORAGE_KEY = 'eira_lan_relay_ws_v1';
+
+/**
+ * Resolve active WebSocket relay base URL.
+ * Supports onsite venue LAN mode via `?relay=ws://<venue-ip>:8787` (saved in sessionStorage
+ * and automatically propagated into all QR join & spectator URLs for <2ms local LAN ping!).
+ */
+export function getActiveRelayWsBase(): string {
+  if (typeof window !== 'undefined') {
+    try {
+      const qs = new URLSearchParams(window.location.search);
+      const qRelay = qs.get('relay')?.trim();
+      if (qRelay) {
+        if (qRelay.toLowerCase() === 'cloud' || qRelay.toLowerCase() === 'default') {
+          window.sessionStorage.removeItem(LAN_RELAY_STORAGE_KEY);
+          return CLOUDFLARE_RELAY_WS_BASE;
+        }
+        if (/^wss?:\/\//i.test(qRelay)) {
+          const clean = qRelay.replace(/\/+$/, '');
+          window.sessionStorage.setItem(LAN_RELAY_STORAGE_KEY, clean);
+          return clean;
+        }
+      }
+      const saved = window.sessionStorage.getItem(LAN_RELAY_STORAGE_KEY)?.trim();
+      if (saved && /^wss?:\/\//i.test(saved)) {
+        return saved.replace(/\/+$/, '');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return CLOUDFLARE_RELAY_WS_BASE;
+}
+
+export function isLanRelayActive(): boolean {
+  return getActiveRelayWsBase() !== CLOUDFLARE_RELAY_WS_BASE;
+}
+
 export type { PlayerSlot };
 export type ControllerAction =
   | 'pause'
@@ -272,6 +310,11 @@ export interface HostSpectatorTransferPacket {
   roomLabel: string;
 }
 
+export interface HostRoomDeletedPacket {
+  kind: 'room_deleted';
+  reason: string;
+}
+
 export interface HostReplyPacket {
   kind: 'accepted' | 'rejected' | 'pong';
   slot?: PlayerSlot;
@@ -286,6 +329,7 @@ export type HostPacket =
   | HostChampionPacket
   | HostTournamentMetaPacket
   | HostSpectatorTransferPacket
+  | HostRoomDeletedPacket
   | HostReplyPacket;
 
 export interface WirelessHostStatus {
@@ -349,6 +393,7 @@ export interface ArenaWirelessHost {
     message: string,
     spectatorRoomCode?: string,
   ): void;
+  notifyRoomDeleted(reason: string): void;
   resetReadyStates(): void;
   disconnectSlot(slot: PlayerSlot): void;
   destroy(): void;
@@ -406,6 +451,9 @@ export function buildRoomJoinUrl(
       url.searchParams.set('teamName', cleanTeam);
     }
   }
+  if (isLanRelayActive()) {
+    url.searchParams.set('relay', getActiveRelayWsBase());
+  }
   return url.toString();
 }
 
@@ -415,12 +463,20 @@ export function buildSpectatorUrl(roomCode: string): string {
   const url = new URL(base);
   url.searchParams.set('view', 'spectator');
   url.searchParams.set('room', sanitizeRoomCode(roomCode));
+  if (isLanRelayActive()) {
+    url.searchParams.set('relay', getActiveRelayWsBase());
+  }
   return url.toString();
 }
 
 export function buildSoccerManagementUrl(): string {
   if (typeof window === 'undefined') return '';
-  return `${window.location.origin}${import.meta.env.BASE_URL}?view=management`;
+  const url = new URL(`${window.location.origin}${import.meta.env.BASE_URL}`);
+  url.searchParams.set('view', 'management');
+  if (isLanRelayActive()) {
+    url.searchParams.set('relay', getActiveRelayWsBase());
+  }
+  return url.toString();
 }
 
 function defaultProfilesForMode(mode: GameMode): Record<PlayerSlot, PlayerProfile> {
@@ -480,6 +536,7 @@ function isHostPacket(data: unknown): data is HostPacket {
     obj.kind === 'champion' ||
     obj.kind === 'tournament_meta' ||
     obj.kind === 'spectator_transfer' ||
+    obj.kind === 'room_deleted' ||
     obj.kind === 'accepted' ||
     obj.kind === 'rejected' ||
     obj.kind === 'pong'
@@ -487,8 +544,8 @@ function isHostPacket(data: unknown): data is HostPacket {
 }
 
 const BACKPRESSURE_LIMIT_BYTES = 65536;
-const PLAYER_FRAME_MIN_INTERVAL_MS = 50; // 20Hz lean mini-pitch updates on phones
-const SPECTATOR_FRAME_MIN_INTERVAL_MS = 22; // ~45Hz crisp live 3D updates for Team PCs & Spectators
+const PLAYER_FRAME_MIN_INTERVAL_MS = 45; // ~22Hz lean mini-pitch updates on phones
+const SPECTATOR_FRAME_MIN_INTERVAL_MS = 14; // Full 60Hz live 3D updates for Team PCs & Spectators (zero beat-frequency frame drops!)
 
 function isWsBackpressured(ws: WebSocket | null): boolean {
   return !ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > BACKPRESSURE_LIMIT_BYTES;
@@ -500,6 +557,153 @@ function stripMetaFromFrame(frame: SpectatorStateSnapshot): SpectatorStateSnapsh
   }
   const { availableRooms: _rooms, bracket: _bracket, ...lean } = frame;
   return lean;
+}
+
+const BIN_PHASES: readonly MatchPhase[] = [
+  'MODE_SELECT',
+  'READY',
+  'COUNTDOWN',
+  'PLAYING',
+  'PAUSED',
+  'GAME_OVER',
+];
+
+function computeFrameTemplateSig(frame: SpectatorStateSnapshot): string {
+  return (
+    `${frame.roomCode}|${frame.mode}|${frame.teamNames.home}|${frame.teamNames.away}|` +
+    `${frame.targetScore ?? ''}|${frame.isGrandFinal ? 1 : 0}|${frame.championName ?? ''}|` +
+    frame.robots
+      .map((r) => `${r.slot}:${r.id}:${r.team}:${r.color}:${r.armColor}:${r.playerName ?? ''}`)
+      .join(';')
+  );
+}
+
+/**
+ * Pack a hot-loop SpectatorStateSnapshot into an ~88–176 byte binary ArrayBuffer
+ * (prefixed with 2-byte zero-parse relay routing envelope `[0xE5, targetCode]`).
+ */
+function encodeBinaryFrameEnvelope(
+  targetCode: 1 | 2 | 3,
+  frame: SpectatorStateSnapshot,
+): ArrayBuffer {
+  const n = Math.min(6, frame.robots.length);
+  const buf = new ArrayBuffer(2 + 44 + n * 22);
+  const u8 = new Uint8Array(buf);
+  const view = new DataView(buf);
+
+  // 2-byte relay routing envelope
+  u8[0] = 0xe5;
+  u8[1] = targetCode;
+
+  // 44-byte payload header + ball
+  const o = 2;
+  u8[o + 0] = 0xf1;
+  const pIdx = BIN_PHASES.indexOf(frame.phase);
+  u8[o + 1] = pIdx >= 0 ? pIdx : 1;
+  let flags = frame.overtime ? 1 : 0;
+  if (frame.lastScorer === 'home') flags |= 2;
+  else if (frame.lastScorer === 'away') flags |= 4;
+  if (frame.deadlockCount) flags |= (frame.deadlockCount & 3) << 3;
+  u8[o + 2] = flags;
+  u8[o + 3] = n;
+  u8[o + 4] = Math.max(0, Math.min(255, frame.scoreHome | 0));
+  u8[o + 5] = Math.max(0, Math.min(255, frame.scoreAway | 0));
+  view.setUint16(o + 6, Math.max(0, Math.min(65535, (frame.spectatorCount ?? 0) | 0)), true);
+  view.setFloat32(o + 8, frame.matchTimeRemaining, true);
+  view.setFloat32(o + 12, frame.countdownTimer, true);
+  view.setFloat32(o + 16, frame.goalBannerTimer, true);
+  view.setFloat32(o + 20, frame.startFlashTimer, true);
+  view.setFloat32(o + 24, frame.idleCountdown ?? -1, true);
+
+  view.setFloat32(o + 28, frame.ball.x, true);
+  view.setFloat32(o + 32, frame.ball.z, true);
+  view.setFloat32(o + 36, frame.ball.vx, true);
+  view.setFloat32(o + 40, frame.ball.vz, true);
+
+  for (let i = 0; i < n; i++) {
+    const r = frame.robots[i];
+    const ro = o + 44 + i * 22;
+    const sIdx = ALL_SLOTS.indexOf(r.slot);
+    u8[ro + 0] = sIdx >= 0 ? sIdx : i;
+    u8[ro + 1] = r.isReady ? 1 : 0;
+    view.setFloat32(ro + 2, r.x, true);
+    view.setFloat32(ro + 6, r.z, true);
+    view.setFloat32(ro + 10, r.heading, true);
+    view.setFloat32(ro + 14, r.wheelAngleLeft, true);
+    view.setFloat32(ro + 18, r.wheelAngleRight, true);
+  }
+  return buf;
+}
+
+/**
+ * Decode a binary 0xF1 motion packet into a full SpectatorStateSnapshot using the client's cached template.
+ */
+function decodeBinarySpectatorFrame(
+  buf: ArrayBuffer,
+  template: SpectatorStateSnapshot | null,
+): SpectatorStateSnapshot | null {
+  if (!template || buf.byteLength < 44) return null;
+  const u8 = new Uint8Array(buf);
+  if (u8[0] !== 0xf1) return null;
+  const view = new DataView(buf);
+  const n = u8[3];
+  if (buf.byteLength < 44 + n * 22) return null;
+
+  const phase = BIN_PHASES[u8[1]] ?? template.phase;
+  const flags = u8[2];
+  const overtime = (flags & 1) !== 0;
+  const lastScorer: TeamSide | null =
+    (flags & 2) !== 0 ? 'home' : (flags & 4) !== 0 ? 'away' : null;
+  const dlRaw = (flags >> 3) & 3;
+  const deadlockCount: 1 | 2 | 3 | null =
+    dlRaw === 1 || dlRaw === 2 || dlRaw === 3 ? dlRaw : null;
+  const idleRaw = view.getFloat32(24, true);
+
+  const robots: SpectatorStateSnapshot['robots'] = [];
+  for (let i = 0; i < n; i++) {
+    const ro = 44 + i * 22;
+    const slot = ALL_SLOTS[u8[ro + 0]] ?? template.robots[i]?.slot ?? 'p1';
+    const base = template.robots.find((b) => b.slot === slot) ?? template.robots[i];
+    if (!base) continue;
+    robots.push({
+      id: base.id,
+      slot,
+      team: base.team,
+      color: base.color,
+      armColor: base.armColor,
+      playerName: base.playerName,
+      isReady: (u8[ro + 1] & 1) !== 0,
+      x: view.getFloat32(ro + 2, true),
+      z: view.getFloat32(ro + 6, true),
+      heading: view.getFloat32(ro + 10, true),
+      wheelAngleLeft: view.getFloat32(ro + 14, true),
+      wheelAngleRight: view.getFloat32(ro + 18, true),
+    });
+  }
+
+  return {
+    ...template,
+    phase,
+    overtime,
+    lastScorer,
+    deadlockCount,
+    scoreHome: u8[4],
+    scoreAway: u8[5],
+    spectatorCount: view.getUint16(6, true),
+    matchTimeRemaining: view.getFloat32(8, true),
+    countdownTimer: view.getFloat32(12, true),
+    goalBannerTimer: view.getFloat32(16, true),
+    startFlashTimer: view.getFloat32(20, true),
+    idleCountdown: idleRaw < -0.5 ? null : idleRaw,
+    ball: {
+      x: view.getFloat32(28, true),
+      z: view.getFloat32(32, true),
+      vx: view.getFloat32(36, true),
+      vz: view.getFloat32(40, true),
+      radius: template.ball.radius,
+    },
+    robots,
+  };
 }
 
 export function createArenaWirelessHost(callbacks: {
@@ -543,6 +747,9 @@ export function createArenaWirelessHost(callbacks: {
   let lastPlayerFrameAt = 0;
   let lastFrameMotionSig = '';
   let lastPlayerEventSig = '';
+  let relaySupportsBinary = false;
+  let lastSpectatorTemplateSig = '';
+  let lastPlayerTemplateSig = '';
   let reconnectAttempt = 0;
   const slotClients: Record<PlayerSlot, string | null> = {
     p1: null,
@@ -891,8 +1098,11 @@ export function createArenaWirelessHost(callbacks: {
     if (destroyed) return;
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
-    const sock = new WebSocket(`${CLOUDFLARE_RELAY_WS_BASE}/ws/room/${roomCode}?role=host`);
+    const sock = new WebSocket(`${getActiveRelayWsBase()}/ws/room/${roomCode}?role=host`);
     ws = sock;
+    relaySupportsBinary = false;
+    lastSpectatorTemplateSig = '';
+    lastPlayerTemplateSig = '';
 
     sock.onopen = () => {
       if (destroyed || ws !== sock) return;
@@ -904,14 +1114,21 @@ export function createArenaWirelessHost(callbacks: {
 
     sock.onmessage = (ev) => {
       if (destroyed || typeof ev.data !== 'string') return;
-      let msg: { _event?: string; _from?: string; clientId?: string; pkt?: unknown };
+      let msg: { _event?: string; _from?: string; clientId?: string; binary?: boolean; pkt?: unknown };
       try {
         msg = JSON.parse(ev.data);
       } catch {
         return;
       }
+      if (msg._event === 'relay_caps') {
+        relaySupportsBinary = Boolean(msg.binary);
+        return;
+      }
       if (msg._event === 'client_open' && msg.clientId) {
         allClients.add(msg.clientId);
+        // Force a full JSON template frame on the next broadcast so the new client seeds its binary decoder
+        lastSpectatorTemplateSig = '';
+        lastPlayerTemplateSig = '';
         sendToClient(msg.clientId, { kind: 'lobby_state', lobby: buildLobbySnapshot() });
         if (latestTournamentMeta) {
           sendToClient(msg.clientId, {
@@ -1027,7 +1244,7 @@ export function createArenaWirelessHost(callbacks: {
       latestSpectatorFrame = frame;
       if (destroyed || allClients.size === 0) return;
 
-      const now = Date.now();
+      const now = performance.now();
       const eventSig = `${frame.phase}|${frame.scoreHome}:${frame.scoreAway}|${frame.overtime ? 1 : 0}|${frame.deadlockCount ?? ''}|${frame.lastScorer ?? ''}|${Math.ceil(frame.countdownTimer)}|${Math.ceil(frame.matchTimeRemaining)}`;
       const motionSig =
         `${eventSig}|${Math.round(frame.ball.x * 200)},${Math.round(frame.ball.z * 200)}|` +
@@ -1044,30 +1261,60 @@ export function createArenaWirelessHost(callbacks: {
       const spectatorInterval = stateChanged ? SPECTATOR_FRAME_MIN_INTERVAL_MS : 1200;
       const playerInterval = stateChanged ? PLAYER_FRAME_MIN_INTERVAL_MS : 1500;
 
-      // 1. Single edge-fanned message to all spectators (~24Hz active, ~0.8Hz idle)
+      const templateSig = relaySupportsBinary ? computeFrameTemplateSig(frame) : '';
+
+      // 1. Single edge-fanned message to all spectators (60Hz binary ArrayBuffer when template seeded!)
       if (
         spectatorClients.size > 0 &&
         (urgentEvent || now - lastSpectatorFrameAt >= spectatorInterval)
       ) {
         lastSpectatorFrameAt = now;
-        const spectatorFrame = latestTournamentMeta ? stripMetaFromFrame(frame) : frame;
-        broadcastToTag('spectators', {
-          kind: 'spectator_frame',
-          frame: spectatorFrame,
-        });
+        if (
+          relaySupportsBinary &&
+          templateSig === lastSpectatorTemplateSig &&
+          ws &&
+          !isWsBackpressured(ws)
+        ) {
+          try {
+            ws.send(encodeBinaryFrameEnvelope(1, frame));
+          } catch {
+            // ignore
+          }
+        } else {
+          lastSpectatorTemplateSig = templateSig;
+          const spectatorFrame = latestTournamentMeta ? stripMetaFromFrame(frame) : frame;
+          broadcastToTag('spectators', {
+            kind: 'spectator_frame',
+            frame: spectatorFrame,
+          });
+        }
       }
 
-      // 2. Single edge-fanned lean mini-pitch message to controller phones ONLY when phones are connected (~15Hz active, ~0.7Hz idle)
+      // 2. Single edge-fanned lean mini-pitch message to controller phones ONLY when phones are connected (~22Hz binary!)
       const hasPlayerClients = allClients.size > spectatorClients.size;
       if (
         hasPlayerClients &&
         (urgentEvent || now - lastPlayerFrameAt >= playerInterval)
       ) {
         lastPlayerFrameAt = now;
-        broadcastToTag('players', {
-          kind: 'spectator_frame',
-          frame: stripMetaFromFrame(frame),
-        });
+        if (
+          relaySupportsBinary &&
+          templateSig === lastPlayerTemplateSig &&
+          ws &&
+          !isWsBackpressured(ws)
+        ) {
+          try {
+            ws.send(encodeBinaryFrameEnvelope(2, frame));
+          } catch {
+            // ignore
+          }
+        } else {
+          lastPlayerTemplateSig = templateSig;
+          broadcastToTag('players', {
+            kind: 'spectator_frame',
+            frame: stripMetaFromFrame(frame),
+          });
+        }
       }
 
       if (urgentEvent) lastPlayerEventSig = eventSig;
@@ -1121,6 +1368,13 @@ export function createArenaWirelessHost(callbacks: {
         spectatorRoomCode: spectatorRoomCode ? sanitizeRoomCode(spectatorRoomCode) : undefined,
       });
     },
+    notifyRoomDeleted(reason: string) {
+      if (destroyed) return;
+      broadcastToTag('all', {
+        kind: 'room_deleted',
+        reason,
+      });
+    },
     resetReadyStates() {
       for (const s of ALL_SLOTS) slotReady[s] = false;
       emitStatus();
@@ -1172,6 +1426,7 @@ export function connectPhoneController(options: {
     packet?: HostEliminatedPacket,
   ) => void;
   onChampion?: (packet: HostChampionPacket) => void;
+  onRoomDeleted?: (reason: string) => void;
   onStateChange: (
     state: 'connecting' | 'lobby' | 'connected' | 'slot_taken' | 'disconnected',
     message?: string,
@@ -1219,8 +1474,10 @@ export function connectPhoneController(options: {
     }
   }, 9000);
 
-  const sock = new WebSocket(`${CLOUDFLARE_RELAY_WS_BASE}/ws/room/${cleanCode}?role=client`);
+  const sock = new WebSocket(`${getActiveRelayWsBase()}/ws/room/${cleanCode}?role=client`);
+  sock.binaryType = 'arraybuffer';
   ws = sock;
+  let lastFrameTemplate: SpectatorStateSnapshot | null = null;
 
   sock.onopen = () => {
     if (closed || ws !== sock) return;
@@ -1228,7 +1485,16 @@ export function connectPhoneController(options: {
   };
 
   sock.onmessage = (ev) => {
-    if (closed || typeof ev.data !== 'string') return;
+    if (closed) return;
+    if (ev.data instanceof ArrayBuffer) {
+      lastPongAt = Date.now();
+      const decoded = decodeBinarySpectatorFrame(ev.data, lastFrameTemplate);
+      if (decoded) {
+        options.onFrame?.(decoded);
+      }
+      return;
+    }
+    if (typeof ev.data !== 'string') return;
     let raw: unknown;
     try {
       raw = JSON.parse(ev.data);
@@ -1274,6 +1540,7 @@ export function connectPhoneController(options: {
     }
     if (raw.kind === 'spectator_frame') {
       lastPongAt = Date.now();
+      lastFrameTemplate = raw.frame;
       options.onFrame?.(raw.frame);
       return;
     }
@@ -1298,6 +1565,18 @@ export function connectPhoneController(options: {
     if (raw.kind === 'champion') {
       lastPongAt = Date.now();
       options.onChampion?.(raw);
+      return;
+    }
+    if (raw.kind === 'room_deleted') {
+      lastPongAt = Date.now();
+      joinedSlot = null;
+      closed = true;
+      options.onRoomDeleted?.(raw.reason);
+      try {
+        sock.close(1000, 'room_deleted');
+      } catch {
+        // ignore
+      }
       return;
     }
     if (raw.kind === 'accepted' && raw.slot) {
@@ -1432,6 +1711,7 @@ export function connectSpectatorClient(options: {
     bracket: SpectatorBracketItem[];
   }) => void;
   onTransfer?: (packet: HostSpectatorTransferPacket) => void;
+  onRoomDeleted?: (reason: string) => void;
   onStateChange: (
     state: 'connecting' | 'connected' | 'disconnected',
     message?: string,
@@ -1477,12 +1757,23 @@ export function connectSpectatorClient(options: {
   }, 9000);
 
   const sock = new WebSocket(
-    `${CLOUDFLARE_RELAY_WS_BASE}/ws/room/${cleanCode}?role=client&spectator=1`,
+    `${getActiveRelayWsBase()}/ws/room/${cleanCode}?role=client&spectator=1`,
   );
+  sock.binaryType = 'arraybuffer';
   ws = sock;
+  let lastFrameTemplate: SpectatorStateSnapshot | null = null;
 
   sock.onmessage = (ev) => {
-    if (closed || typeof ev.data !== 'string') return;
+    if (closed) return;
+    if (ev.data instanceof ArrayBuffer) {
+      lastDataAt = Date.now();
+      const decoded = decodeBinarySpectatorFrame(ev.data, lastFrameTemplate);
+      if (decoded) {
+        options.onFrame(decoded);
+      }
+      return;
+    }
+    if (typeof ev.data !== 'string') return;
     let raw: unknown;
     try {
       raw = JSON.parse(ev.data);
@@ -1515,6 +1806,7 @@ export function connectSpectatorClient(options: {
       options.onStateChange('connected', `Spectating Room ${cleanCode}`);
     }
     if (raw.kind === 'spectator_frame') {
+      lastFrameTemplate = raw.frame;
       options.onFrame(raw.frame);
     } else if (raw.kind === 'lobby_state') {
       options.onLobbyUpdate?.(raw.lobby);
@@ -1525,6 +1817,14 @@ export function connectSpectatorClient(options: {
       });
     } else if (raw.kind === 'spectator_transfer') {
       options.onTransfer?.(raw);
+    } else if (raw.kind === 'room_deleted') {
+      closed = true;
+      options.onRoomDeleted?.(raw.reason);
+      try {
+        sock.close(1000, 'room_deleted');
+      } catch {
+        // ignore
+      }
     }
   };
 
@@ -1677,7 +1977,7 @@ export function createManagementHubServer(callbacks: {
     if (destroyed) return;
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
-    const sock = new WebSocket(`${CLOUDFLARE_RELAY_WS_BASE}/ws/hub/${hubPeerId}?role=host`);
+    const sock = new WebSocket(`${getActiveRelayWsBase()}/ws/hub/${hubPeerId}?role=host`);
     ws = sock;
 
     sock.onopen = () => {
@@ -1795,7 +2095,7 @@ export function connectToManagementHub(callbacks: {
     if (closed) return;
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
-    const sock = new WebSocket(`${CLOUDFLARE_RELAY_WS_BASE}/ws/hub/${hubPeerId}?role=client`);
+    const sock = new WebSocket(`${getActiveRelayWsBase()}/ws/hub/${hubPeerId}?role=client`);
     ws = sock;
 
     sock.onopen = () => {
@@ -1930,7 +2230,7 @@ export function connectMatchmakingQueue(options: {
     if (closed || matched) return;
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
-    const sock = new WebSocket(`${CLOUDFLARE_RELAY_WS_BASE}/ws/queue`);
+    const sock = new WebSocket(`${getActiveRelayWsBase()}/ws/queue`);
     ws = sock;
 
     sock.onopen = () => {

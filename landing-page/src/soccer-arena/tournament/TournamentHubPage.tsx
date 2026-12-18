@@ -96,6 +96,7 @@ import {
   getTournamentIdFromUrl,
   getTournamentStorageKey,
   getTournamentSyncChannel,
+  isPlaceholderTeamName,
   loadSavedTournamentState,
   register1v1InstantMatch,
   registerTournamentTeamToManagement,
@@ -474,6 +475,9 @@ export function TournamentHubPage() {
   const disconnectAllReasonRef = useRef<string | undefined>(
     initialSaved.current.disconnectAllReason,
   );
+  const deletedRoomNoticeRef = useRef<SavedTournamentState['deletedRoomNotice']>(
+    initialSaved.current.deletedRoomNotice,
+  );
   const [switcherModalOpen, setSwitcherModalOpen] = useState(false);
   const [openSlotMenuId, setOpenSlotMenuId] = useState<string | null>(null);
   const [liveCameraOpen, setLiveCameraOpen] = useState(false);
@@ -676,6 +680,7 @@ export function TournamentHubPage() {
       ),
       disconnectAllEpoch: disconnectAllEpochRef.current || undefined,
       disconnectAllReason: disconnectAllReasonRef.current,
+      deletedRoomNotice: deletedRoomNoticeRef.current,
       updatedAt: Date.now(),
     };
   }, [tournamentId]);
@@ -1703,25 +1708,27 @@ export function TournamentHubPage() {
             server.broadcastState(currentAuthState);
             return;
           }
+          deletedRoomNoticeRef.current = undefined;
           nextState = registerTournamentTeamToManagement({
             teamName: cmd.teamName,
             mode: cmd.mode,
             targetScore: cmd.targetScore,
             clientId: cmd.clientId,
-            currentState: currentAuthState,
+            currentState: { ...currentAuthState, deletedRoomNotice: undefined },
           }).state;
         } else if (cmd.kind === 'register_1v1') {
           if (tournamentLockedRef.current) {
             server.broadcastState(currentAuthState);
             return;
           }
+          deletedRoomNoticeRef.current = undefined;
           nextState = register1v1InstantMatch({
             homeName: cmd.homeName,
             awayName: cmd.awayName,
             targetScore: cmd.targetScore,
             pickRandomOpponent: cmd.pickRandomOpponent,
             clientId: cmd.clientId,
-            currentState: currentAuthState,
+            currentState: { ...currentAuthState, deletedRoomNotice: undefined },
           }).state;
         } else if (cmd.kind === 'sync_players') {
           nextState = syncTeamPlayersAndRandomEnemy({
@@ -3040,6 +3047,8 @@ export function TournamentHubPage() {
     let lastTime = performance.now();
     let hudTimer = 0;
     let lastSummariesSig = '';
+    let cachedBracketRef = bracketRef.current;
+    let cachedBracketById = new Map(cachedBracketRef.map((bm) => [bm.id, bm]));
 
     const stepAllRooms = (now: number, render3D: boolean) => {
       // Catch-up sub-stepping up to 0.45s so even if a browser tab throttles briefly, robots NEVER move in slow motion!
@@ -3051,9 +3060,16 @@ export function TournamentHubPage() {
 
       let directoryCache: SpectatorRoomDirectoryItem[] | null = null;
       let bracketCache: SpectatorBracketItem[] | null = null;
-      let bracketById = new Map(bracketRef.current.map((bm) => [bm.id, bm]));
+      if (bracketRef.current !== cachedBracketRef) {
+        cachedBracketRef = bracketRef.current;
+        cachedBracketById = new Map(cachedBracketRef.map((bm) => [bm.id, bm]));
+      }
+      let bracketById = cachedBracketById;
 
       for (const rt of roomsRef.current.values()) {
+        if (rt.match.phase === 'GAME_OVER' && rt.finishedReported && !rt.byeAiActive) {
+          continue;
+        }
         const freezeForCountdown =
           tournamentStatusRef.current === 'COUNTDOWN' || rt.match.phase === 'COUNTDOWN';
         const remoteInputs: Partial<Record<PlayerSlot, DriveInput>> = {};
@@ -3138,13 +3154,15 @@ export function TournamentHubPage() {
             handleMatchComplete(rt.roomId, rt.match.scoreHome, rt.match.scoreAway);
             directoryCache = null;
             bracketCache = null;
-            bracketById = new Map(bracketRef.current.map((bm) => [bm.id, bm]));
+            cachedBracketRef = bracketRef.current;
+            cachedBracketById = new Map(cachedBracketRef.map((bm) => [bm.id, bm]));
+            bracketById = cachedBracketById;
           }
         }
 
-        // Adaptive broadcast cadence: ~45Hz (22ms) for live PLAYING/COUNTDOWN rooms, ~18Hz (55ms) for READY warmup
+        // Full 60Hz live broadcast cadence (15ms) during PLAYING/COUNTDOWN so Player PC screens match Management smoothness across 1v1, 2v2, and 3v3!
         const roomBroadcastInterval =
-          rt.match.phase === 'PLAYING' || rt.match.phase === 'COUNTDOWN' ? 22 : 55;
+          rt.match.phase === 'PLAYING' || rt.match.phase === 'COUNTDOWN' ? 15 : 50;
         if (rt.host.getTotalConnectionCount() > 0 && now - rt.lastBroadcastAt >= roomBroadcastInterval) {
           rt.lastBroadcastAt = now;
           const matchNode =
@@ -3513,8 +3531,71 @@ export function TournamentHubPage() {
 
   const handleConfirmDeleteRoom = (roomId: number) => {
     clearAllTransferTimers();
+    const deletedSeed = seedRooms.find((r) => r.roomId === roomId);
+    const deletedMatch = bracketRef.current.find((m) => m.roomId === roomId);
+    const deletedRt = roomsRef.current.get(roomId);
+    const deletedLabel =
+      deleteRoomConfirm?.label || deletedMatch?.label || deletedRt?.label || `Room ${roomId}`;
+
+    const rawTeamNames = [
+      deletedSeed?.homeTeam,
+      deletedSeed?.awayTeam,
+      deletedMatch?.homeTeam,
+      deletedMatch?.awayTeam,
+      deletedRt?.teamNames.home,
+      deletedRt?.teamNames.away,
+    ];
+    const teamNames = Array.from(
+      new Set(
+        rawTeamNames
+          .map((n) => (n || '').trim())
+          .filter((n) => n && !isPlaceholderTeamName(n)),
+      ),
+    );
+    const clientIds = Array.from(
+      new Set(
+        [
+          deletedSeed?.homeClientId,
+          deletedSeed?.awayClientId,
+          deletedMatch?.homeClientId,
+          deletedMatch?.awayClientId,
+        ].filter((id): id is string => Boolean(id && id.trim())),
+      ),
+    );
+
+    // Notify all connected Phone Controllers & Spectators in this room before destroying its host!
+    if (deletedRt) {
+      if (deletedRt.autoStartTimer !== null) {
+        window.clearTimeout(deletedRt.autoStartTimer);
+        deletedRt.autoStartTimer = null;
+      }
+      deletedRt.host.notifyRoomDeleted(
+        `${deletedLabel} has been deleted by Management.`,
+      );
+      roomsRef.current.delete(roomId);
+      const hostToDestroy = deletedRt.host;
+      window.setTimeout(() => {
+        hostToDestroy.destroy();
+      }, 150);
+    }
+
+    const deleteEpoch = Date.now();
+    deletedRoomNoticeRef.current = {
+      epoch: deleteEpoch,
+      roomId,
+      label: deletedLabel,
+      teamNames,
+      clientIds,
+    };
+    window.setTimeout(() => {
+      if (deletedRoomNoticeRef.current?.epoch === deleteEpoch) {
+        deletedRoomNoticeRef.current = undefined;
+      }
+    }, 10000);
+
     const nextSeeds = seedRooms.filter((r) => r.roomId !== roomId);
     const freshBracket = buildDynamicBracket(nextSeeds, topPlacersCountRef.current);
+    seedRoomsRef.current = nextSeeds;
     bracketRef.current = freshBracket;
     metaVersionRef.current += 1;
     setSeedRooms(nextSeeds);
@@ -3524,6 +3605,11 @@ export function TournamentHubPage() {
       setSpotlightRoomId(nextSeeds[0]?.roomId ?? 0);
     }
     setDeleteRoomConfirm(null);
+
+    const st = buildCurrentSavedState();
+    lastSelfBroadcastAtRef.current = Date.now();
+    mgmtHubServerRef.current?.broadcastState(st);
+    saveAndBroadcastTournamentState(st, tournamentId);
   };
 
   const executeResetBracket = () => {
@@ -4612,6 +4698,16 @@ export function TournamentHubPage() {
                   >
                     <Camera className="h-3 w-3" />
                     Overhead
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCameraMode('top')}
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 font-bold ${
+                      cameraMode === 'top' ? 'bg-[#F05A1A] text-white' : 'text-slate-300'
+                    }`}
+                  >
+                    <Camera className="h-3 w-3" />
+                    Top View
                   </button>
                   <button
                     type="button"

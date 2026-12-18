@@ -393,7 +393,17 @@ export default function App() {
 
         {stage === 'controller' ? (
           <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
-            <PhoneControllerPage />
+            <PhoneControllerPage
+              onBackToChooser={() => {
+                try {
+                  window.sessionStorage.removeItem('eira_soccer_public_choice_v1');
+                  window.history.replaceState({}, '', '/soccer');
+                } catch {
+                  // ignore
+                }
+                setStage('soccer');
+              }}
+            />
           </Suspense>
         ) : stage === 'spectator' ? (
           <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>

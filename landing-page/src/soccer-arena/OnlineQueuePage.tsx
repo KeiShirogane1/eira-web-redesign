@@ -37,6 +37,7 @@ import {
   startCountdownInPlace,
   stepMatchPhysics,
 } from './physics';
+import { SnapshotInterpolator } from './netInterp';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from './scene';
 import {
   isSoundMuted,
@@ -51,6 +52,8 @@ import {
   unlockAudio,
 } from './soundFx';
 import {
+  cameraModeLabel,
+  nextCameraMode,
   resolveRobotHex,
   type CameraMode,
   type ControlMode,
@@ -424,6 +427,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   const guestSpecRef = useRef<SpectatorClient | null>(null);
   const guestLobbyRef = useRef<LobbySnapshot | null>(null);
   const guestFrameRef = useRef<SpectatorStateSnapshot | null>(null);
+  const guestInterpRef = useRef<SnapshotInterpolator>(new SnapshotInterpolator());
   const hostMatchRef = useRef<MatchState | null>(null);
   const hostRemoteDrivesRef = useRef<Partial<Record<PlayerSlot, DriveInput>>>({});
   const hostTeamNamesRef = useRef<{ home: string; away: string }>({ home: 'PLAYER 1', away: 'PLAYER 2' });
@@ -487,6 +491,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       guestSpecRef.current = null;
       guestLobbyRef.current = null;
       guestFrameRef.current = null;
+      guestInterpRef.current.reset();
       hostMatchRef.current = null;
       hostRemoteDrivesRef.current = {};
       hostSeenGuestRef.current = false;
@@ -1065,7 +1070,9 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         if (pkt.action === 'camera') {
           const targetSlot: 'p1' | 'p2' = pkt.slot === 'p2' ? 'p2' : 'p1';
           const nextCam: CameraMode =
-            cameraModeBySlotRef.current[targetSlot] === 'overhead' ? 'chase' : 'overhead';
+            pkt.payload === 'overhead' || pkt.payload === 'top' || pkt.payload === 'chase'
+              ? pkt.payload
+              : nextCameraMode(cameraModeBySlotRef.current[targetSlot]);
           cameraModeBySlotRef.current = {
             ...cameraModeBySlotRef.current,
             [targetSlot]: nextCam,
@@ -1157,8 +1164,9 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     const handleIncomingFrame = (frame: SpectatorStateSnapshot) => {
       if (cancelled) return;
       guestFrameRef.current = frame;
+      guestInterpRef.current.push(frame, performance.now());
       guestSeenOpponentRef.current = true;
-      setOpponentDisconnected(false);
+      setOpponentDisconnected((prev) => (prev ? false : prev));
     };
 
     const handleIncomingLobby = (snap: LobbySnapshot) => {
@@ -1474,21 +1482,6 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     let prevScoreAway = 0;
     let prevOvertime = false;
 
-    // Pre-allocated Guest velocity-lead dead-reckoning state (zero GC in RAF hot loop)
-    let lastNetFrame: SpectatorStateSnapshot | null = null;
-    let lastNetFrameAt = performance.now();
-    const guestRobotKinematics: Record<
-      PlayerSlot,
-      { lastX: number; lastZ: number; vx: number; vz: number; seeded: boolean }
-    > = {
-      p1: { lastX: 0, lastZ: 0, vx: 0, vz: 0, seeded: false },
-      p2: { lastX: 0, lastZ: 0, vx: 0, vz: 0, seeded: false },
-      p3: { lastX: 0, lastZ: 0, vx: 0, vz: 0, seeded: false },
-      p4: { lastX: 0, lastZ: 0, vx: 0, vz: 0, seeded: false },
-      p5: { lastX: 0, lastZ: 0, vx: 0, vz: 0, seeded: false },
-      p6: { lastX: 0, lastZ: 0, vx: 0, vz: 0, seeded: false },
-    };
-
     const triggerAudio = (
       phase: MatchPhase,
       cInt: number,
@@ -1575,7 +1568,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         syncHostLobbyMeta(m.phase);
       }
 
-      if (hostRef.current && now - lastBroadcastAt >= 32) {
+      if (hostRef.current && now - lastBroadcastAt >= 16) {
         lastBroadcastAt = now;
         hostRef.current.broadcastSpectatorFrame(buildHostSnapshot(m, hostRef.current.roomCode));
       }
@@ -1584,26 +1577,53 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         controller.syncState(m, rawDt);
         const cInt = m.phase === 'COUNTDOWN' ? Math.max(1, Math.min(3, Math.ceil(m.countdownTimer))) : 0;
         triggerAudio(m.phase, cInt, m.scoreHome, m.scoreAway, m.overtime);
-        if (now - lastHudAt >= 60) {
+        if (now - lastHudAt >= 100) {
           lastHudAt = now;
-          setHud({
-            phase: m.phase,
-            scoreHome: m.scoreHome,
-            scoreAway: m.scoreAway,
-            matchTimeRemaining: m.matchTimeRemaining,
-            overtime: m.overtime,
-            countdownInt: cInt,
-            startFlash: m.startFlashTimer > 0,
-            goalBanner: m.goalBannerTimer > 0,
-            lastScorer: m.lastScorer,
-            deadlockCount: m.deadlockCount,
-            idleCountdown: m.idleCountdown,
-            homeName: hostTeamNamesRef.current.home,
-            awayName: hostTeamNamesRef.current.away,
-            homeReady: Boolean(m.robots[0]?.isReady),
-            awayReady: Boolean(m.robots[1]?.isReady),
-            phoneLinked: p1PhoneConnected,
-          });
+          const nextClock = Math.max(0, Math.ceil(m.matchTimeRemaining));
+          const nextIdle = m.idleCountdown !== null ? Number(m.idleCountdown.toFixed(1)) : null;
+          const nextStartFlash = m.startFlashTimer > 0;
+          const nextGoalBanner = m.goalBannerTimer > 0;
+          const nextHomeName = hostTeamNamesRef.current.home;
+          const nextAwayName = hostTeamNamesRef.current.away;
+          const nextHomeReady = Boolean(m.robots[0]?.isReady);
+          const nextAwayReady = Boolean(m.robots[1]?.isReady);
+          setHud((prev) =>
+            prev.phase === m.phase &&
+            prev.scoreHome === m.scoreHome &&
+            prev.scoreAway === m.scoreAway &&
+            prev.matchTimeRemaining === nextClock &&
+            prev.overtime === m.overtime &&
+            prev.countdownInt === cInt &&
+            prev.startFlash === nextStartFlash &&
+            prev.goalBanner === nextGoalBanner &&
+            prev.lastScorer === m.lastScorer &&
+            prev.deadlockCount === m.deadlockCount &&
+            prev.idleCountdown === nextIdle &&
+            prev.homeName === nextHomeName &&
+            prev.awayName === nextAwayName &&
+            prev.homeReady === nextHomeReady &&
+            prev.awayReady === nextAwayReady &&
+            prev.phoneLinked === p1PhoneConnected
+              ? prev
+              : {
+                  phase: m.phase,
+                  scoreHome: m.scoreHome,
+                  scoreAway: m.scoreAway,
+                  matchTimeRemaining: nextClock,
+                  overtime: m.overtime,
+                  countdownInt: cInt,
+                  startFlash: nextStartFlash,
+                  goalBanner: nextGoalBanner,
+                  lastScorer: m.lastScorer,
+                  deadlockCount: m.deadlockCount,
+                  idleCountdown: nextIdle,
+                  homeName: nextHomeName,
+                  awayName: nextAwayName,
+                  homeReady: nextHomeReady,
+                  awayReady: nextAwayReady,
+                  phoneLinked: p1PhoneConnected,
+                },
+          );
         }
       }
     };
@@ -1616,96 +1636,10 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       } else {
         const dt = Math.min(Math.max((now - lastTime) / 1000, 0.001), 0.05);
         lastTime = now;
-        const frame = guestFrameRef.current;
+        const frame = guestInterpRef.current.applyToMatch(guestRenderState, now, {
+          hideMissingSlots: false,
+        });
         if (frame) {
-          guestRenderState.phase = frame.phase;
-          guestRenderState.scoreHome = frame.scoreHome;
-          guestRenderState.scoreAway = frame.scoreAway;
-          guestRenderState.matchTimeRemaining = frame.matchTimeRemaining;
-          guestRenderState.overtime = Boolean(frame.overtime);
-          guestRenderState.countdownTimer = frame.countdownTimer;
-          guestRenderState.startFlashTimer = frame.startFlashTimer;
-          guestRenderState.goalBannerTimer = frame.goalBannerTimer;
-          guestRenderState.lastScorer = frame.lastScorer;
-          guestRenderState.deadlockCount = frame.deadlockCount;
-          guestRenderState.idleCountdown = frame.idleCountdown;
-
-          // Update per-robot estimated velocity only when a new network snapshot arrives
-          if (frame !== lastNetFrame) {
-            const netDt = Math.max(0.012, Math.min(0.12, (now - lastNetFrameAt) / 1000));
-            lastNetFrame = frame;
-            lastNetFrameAt = now;
-            for (let i = 0; i < frame.robots.length; i++) {
-              const fr = frame.robots[i];
-              const kin = guestRobotKinematics[fr.slot];
-              if (!kin) continue;
-              const dxNet = fr.x - kin.lastX;
-              const dzNet = fr.z - kin.lastZ;
-              if (!kin.seeded || Math.hypot(dxNet, dzNet) > 1.0) {
-                kin.vx = 0;
-                kin.vz = 0;
-                kin.seeded = true;
-              } else {
-                const rawVx = Math.max(-4.5, Math.min(4.5, dxNet / netDt));
-                const rawVz = Math.max(-4.5, Math.min(4.5, dzNet / netDt));
-                kin.vx += (rawVx - kin.vx) * 0.55;
-                kin.vz += (rawVz - kin.vz) * 0.55;
-              }
-              kin.lastX = fr.x;
-              kin.lastZ = fr.z;
-            }
-          }
-
-          // Subtle velocity-lead dead-reckoning + smooth exponential convergence (zero rubber-banding)
-          const leadDt = Math.min(0.035, dt);
-          const lerpAlpha = 1 - Math.exp(-26 * dt);
-          const ballLeadX = frame.ball.x + frame.ball.vx * leadDt;
-          const ballLeadZ = frame.ball.z + frame.ball.vz * leadDt;
-          const bDist = Math.hypot(
-            frame.ball.x - guestRenderState.ball.x,
-            frame.ball.z - guestRenderState.ball.z,
-          );
-          if (bDist > 1.0) {
-            guestRenderState.ball.x = frame.ball.x;
-            guestRenderState.ball.z = frame.ball.z;
-          } else {
-            guestRenderState.ball.x += (ballLeadX - guestRenderState.ball.x) * lerpAlpha;
-            guestRenderState.ball.z += (ballLeadZ - guestRenderState.ball.z) * lerpAlpha;
-          }
-          guestRenderState.ball.vx = frame.ball.vx;
-          guestRenderState.ball.vz = frame.ball.vz;
-
-          for (let i = 0; i < frame.robots.length; i++) {
-            const fr = frame.robots[i];
-            const target = guestRenderState.robots.find((r) => r.slot === fr.slot);
-            if (!target) continue;
-            const kin = guestRobotKinematics[fr.slot];
-            const rDist = Math.hypot(fr.x - target.x, fr.z - target.z);
-            if (rDist > 1.0) {
-              target.x = fr.x;
-              target.z = fr.z;
-              target.heading = fr.heading;
-            } else {
-              const robLeadX = fr.x + (kin ? kin.vx * leadDt : 0);
-              const robLeadZ = fr.z + (kin ? kin.vz * leadDt : 0);
-              target.x += (robLeadX - target.x) * lerpAlpha;
-              target.z += (robLeadZ - target.z) * lerpAlpha;
-              let dh = fr.heading - target.heading;
-              while (dh > Math.PI) dh -= Math.PI * 2;
-              while (dh < -Math.PI) dh += Math.PI * 2;
-              target.heading += dh * lerpAlpha;
-            }
-            target.vx = kin ? kin.vx : 0;
-            target.vz = kin ? kin.vz : 0;
-            target.color = fr.color;
-            target.armColor = fr.armColor;
-            target.playerName = fr.playerName;
-            target.isReady = Boolean(fr.isReady);
-            target.wheelAngleLeft = fr.wheelAngleLeft;
-            target.wheelAngleRight = fr.wheelAngleRight;
-            target.hidden = false;
-          }
-
           controller.syncState(guestRenderState, dt);
           const cInt =
             frame.phase === 'COUNTDOWN'
@@ -1713,29 +1647,56 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               : 0;
           triggerAudio(frame.phase, cInt, frame.scoreHome, frame.scoreAway, Boolean(frame.overtime));
 
-          if (now - lastHudAt >= 60) {
+          if (now - lastHudAt >= 100) {
             lastHudAt = now;
             const p2PhoneLinked =
               inputModeRef.current === 'phone' &&
               Boolean(guestLobbyRef.current?.slots.p2?.connected);
-            setHud({
-              phase: frame.phase,
-              scoreHome: frame.scoreHome,
-              scoreAway: frame.scoreAway,
-              matchTimeRemaining: frame.matchTimeRemaining,
-              overtime: Boolean(frame.overtime),
-              countdownInt: cInt,
-              startFlash: frame.startFlashTimer > 0,
-              goalBanner: frame.goalBannerTimer > 0,
-              lastScorer: frame.lastScorer,
-              deadlockCount: frame.deadlockCount,
-              idleCountdown: frame.idleCountdown,
-              homeName: frame.teamNames.home || mInfo.homeName,
-              awayName: frame.teamNames.away || mInfo.awayName,
-              homeReady: Boolean(frame.robots.find((r) => r.slot === 'p1')?.isReady),
-              awayReady: Boolean(frame.robots.find((r) => r.slot === 'p2')?.isReady),
-              phoneLinked: p2PhoneLinked,
-            });
+            const nextClock = Math.max(0, Math.ceil(frame.matchTimeRemaining));
+            const nextIdle = frame.idleCountdown !== null ? Number(frame.idleCountdown.toFixed(1)) : null;
+            const nextStartFlash = frame.startFlashTimer > 0;
+            const nextGoalBanner = frame.goalBannerTimer > 0;
+            const nextHomeName = frame.teamNames.home || mInfo.homeName;
+            const nextAwayName = frame.teamNames.away || mInfo.awayName;
+            const nextHomeReady = Boolean(frame.robots.find((r) => r.slot === 'p1')?.isReady);
+            const nextAwayReady = Boolean(frame.robots.find((r) => r.slot === 'p2')?.isReady);
+            setHud((prev) =>
+              prev.phase === frame.phase &&
+              prev.scoreHome === frame.scoreHome &&
+              prev.scoreAway === frame.scoreAway &&
+              prev.matchTimeRemaining === nextClock &&
+              prev.overtime === Boolean(frame.overtime) &&
+              prev.countdownInt === cInt &&
+              prev.startFlash === nextStartFlash &&
+              prev.goalBanner === nextGoalBanner &&
+              prev.lastScorer === frame.lastScorer &&
+              prev.deadlockCount === frame.deadlockCount &&
+              prev.idleCountdown === nextIdle &&
+              prev.homeName === nextHomeName &&
+              prev.awayName === nextAwayName &&
+              prev.homeReady === nextHomeReady &&
+              prev.awayReady === nextAwayReady &&
+              prev.phoneLinked === p2PhoneLinked
+                ? prev
+                : {
+                    phase: frame.phase,
+                    scoreHome: frame.scoreHome,
+                    scoreAway: frame.scoreAway,
+                    matchTimeRemaining: nextClock,
+                    overtime: Boolean(frame.overtime),
+                    countdownInt: cInt,
+                    startFlash: nextStartFlash,
+                    goalBanner: nextGoalBanner,
+                    lastScorer: frame.lastScorer,
+                    deadlockCount: frame.deadlockCount,
+                    idleCountdown: nextIdle,
+                    homeName: nextHomeName,
+                    awayName: nextAwayName,
+                    homeReady: nextHomeReady,
+                    awayReady: nextAwayReady,
+                    phoneLinked: p2PhoneLinked,
+                  },
+            );
           }
         } else {
           controller.syncState(guestRenderState, dt);
@@ -1817,8 +1778,10 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   }, []);
 
   useEffect(() => {
-    sceneRef.current?.setFocusMode(isFullscreen);
-  }, [isFullscreen]);
+    sceneRef.current?.setFocusMode(
+      isFullscreen || hud.phase === 'PLAYING' || hud.phase === 'COUNTDOWN',
+    );
+  }, [isFullscreen, hud.phase]);
 
   const handleToggleFullscreen = () => {
     const el = arenaWrapRef.current;
@@ -1864,7 +1827,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
   const handleToggleCamera = useCallback(() => {
     const mInfo = matchInfoRef.current;
-    const next: CameraMode = cameraModeRef.current === 'overhead' ? 'chase' : 'overhead';
+    const next: CameraMode = nextCameraMode(cameraModeRef.current);
     cameraModeRef.current = next;
     setCameraMode(next);
     if (!mInfo) return;
@@ -2571,10 +2534,10 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             type="button"
             onClick={handleToggleCamera}
             className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800"
-            title="Switch Camera (Overhead / Chase)"
+            title="Switch Camera (Overhead / Top View / Chase)"
           >
             <Camera className="h-3.5 w-3.5 text-sky-400" />
-            <span className="hidden md:inline">{cameraMode === 'overhead' ? 'Overhead' : 'Chase'}</span>
+            <span className="hidden md:inline">{cameraModeLabel(cameraMode)}</span>
           </button>
           <button
             type="button"
