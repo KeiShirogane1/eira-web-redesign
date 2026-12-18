@@ -47,21 +47,22 @@ function createScaledArenaDim(scale: number): ArenaDimensions {
   };
 }
 
-const ARENA_DIM_2V2: ArenaDimensions = createScaledArenaDim(1.1);
-const ARENA_DIM_3V3: ArenaDimensions = createScaledArenaDim(1.2);
+const ARENA_DIM_1V1: ArenaDimensions = createScaledArenaDim(1.05);
+const ARENA_DIM_2V2: ArenaDimensions = createScaledArenaDim(1.21);
+const ARENA_DIM_3V3: ArenaDimensions = createScaledArenaDim(1.38);
 
-/** Returns horizontal field expansion multiplier: 1v1 = 1.0x, 2v2 = 1.1x (+10%), 3v3 = 1.2x (+20%) */
+/** Returns horizontal field expansion multiplier (goals stay fixed): 1v1 = 1.05x (+5%), 2v2 = 1.21x (+10% over 1.1x), 3v3 = 1.38x (+15% over 1.2x) */
 export function getArenaScaleForMode(mode?: GameMode): number {
-  if (mode === '3v3-cpu') return 1.2;
-  if (mode === '2v2-cpu') return 1.1;
-  return 1.0;
+  if (mode === '3v3-cpu') return 1.38;
+  if (mode === '2v2-cpu') return 1.21;
+  return 1.05;
 }
 
 /** Pre-allocated mode-specific arena dimensions (zero-GC hot-path lookup) */
 export function getArenaDimForMode(mode?: GameMode): ArenaDimensions {
   if (mode === '3v3-cpu') return ARENA_DIM_3V3;
   if (mode === '2v2-cpu') return ARENA_DIM_2V2;
-  return ARENA_DIM;
+  return ARENA_DIM_1V1;
 }
 
 /** Active synchronous physics arena dimensions (set per stepMatchPhysics call) */
