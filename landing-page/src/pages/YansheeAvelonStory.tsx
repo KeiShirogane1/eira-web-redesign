@@ -129,29 +129,34 @@ interface WheelSpinHandle {
   radius: number;
 }
 
-function getLineTrackPoint(u: number): { x: number; z: number } {
+const ARCHER_STAGE_X = 3.6;
+const ARCHER_STAGE_Z = -0.32;
+const ARCHER_BOW_WORLD_Y = -0.46;
+const TARGET_STAGE_X = -4.85;
+
+function getLongTrackPoint(u: number): { x: number; z: number } {
   const t = clamp(u, 0, 1);
-  return {
-    x: lerp(0.05, 1.85, t),
-    z: Math.sin(t * Math.PI * 2 - Math.PI * 0.5) * 0.68,
-  };
+  // Long continuous S-curve from left (-2.8) dipping cleanly and sweeping past Archer base (+3.6) all the way to +7.4
+  const x = lerp(-2.8, 7.4, t);
+  const dip = Math.exp(-Math.pow((x + 1.0) / 1.35, 2)) * 0.78;
+  const wave = Math.sin((x - 1.2) * 0.55) * 0.14;
+  return { x, z: 0.22 + dip + wave };
 }
 
-function createLineFollowerTrackMesh(): THREE.Mesh {
-  const segments = 64;
-  const halfWidth = 0.034;
+function createLongLineTrackMesh(): THREE.Mesh {
+  const segments = 120;
+  const halfWidth = 0.036;
   const positions: number[] = [];
   const indices: number[] = [];
 
   for (let i = 0; i <= segments; i++) {
     const u = i / segments;
-    const p = getLineTrackPoint(u);
-    const pPrev = getLineTrackPoint(Math.max(0, u - 0.005));
-    const pNext = getLineTrackPoint(Math.min(1, u + 0.005));
+    const p = getLongTrackPoint(u);
+    const pPrev = getLongTrackPoint(Math.max(0, u - 0.004));
+    const pNext = getLongTrackPoint(Math.min(1, u + 0.004));
     const tx = pNext.x - pPrev.x;
     const tz = pNext.z - pPrev.z;
     const len = Math.hypot(tx, tz) || 1;
-    // Perpendicular on XZ plane
     const nx = -tz / len;
     const nz = tx / len;
 
@@ -175,13 +180,152 @@ function createLineFollowerTrackMesh(): THREE.Mesh {
   const mat = new THREE.MeshBasicMaterial({
     color: 0x18181b,
     transparent: true,
-    opacity: 0.84,
+    opacity: 0.85,
     side: THREE.DoubleSide,
     depthWrite: true,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.visible = false;
   return mesh;
+}
+
+// Realistic sharpened wooden stick (warm natural wood shaft + tapered wood point at -X, ZERO feathers)
+function createWoodenStickGroup(): THREE.Group {
+  const group = new THREE.Group();
+  const shaftMat = new THREE.MeshStandardMaterial({
+    color: 0xcfa065,
+    roughness: 0.78,
+    metalness: 0.02,
+  });
+  const tipMat = new THREE.MeshStandardMaterial({
+    color: 0xdfba84,
+    roughness: 0.68,
+    metalness: 0.02,
+  });
+
+  // Shaft centered along X, total stick length ~1.06 units (tail at +0.46, sharp tip at -0.60)
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.015, 0.92, 12), shaftMat);
+  shaft.rotation.z = Math.PI * 0.5;
+  group.add(shaft);
+
+  // Tapered sharpened wood point pointing strictly -X
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.0145, 0.14, 12), tipMat);
+  tip.rotation.z = Math.PI * 0.5;
+  tip.position.x = -0.53;
+  group.add(tip);
+
+  group.visible = false;
+  return group;
+}
+
+function createBullseyeFaceTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const cx = size / 2;
+  const cy = size / 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const rings = [
+      { r: 252, fill: '#f8fafc', stroke: '#cbd5e1' },
+      { r: 204, fill: '#18181b', stroke: '#3f3f46' },
+      { r: 156, fill: '#0284c7', stroke: '#0369a1' },
+      { r: 108, fill: '#dc2626', stroke: '#991b1b' },
+      { r: 60, fill: '#facc15', stroke: '#ca8a04' },
+      { r: 22, fill: '#eab308', stroke: '#a16207' },
+    ];
+    rings.forEach((ring) => {
+      ctx.beginPath();
+      ctx.arc(cx, cy, ring.r, 0, Math.PI * 2);
+      ctx.fillStyle = ring.fill;
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = ring.stroke;
+      ctx.stroke();
+    });
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createArcheryTargetGroup(shadowTex: THREE.CanvasTexture): {
+  group: THREE.Group;
+  bullseyeTex: THREE.CanvasTexture;
+} {
+  const group = new THREE.Group();
+  const bullseyeTex = createBullseyeFaceTexture();
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x8c6239, roughness: 0.82, metalness: 0.04 });
+  const drumMat = new THREE.MeshStandardMaterial({ color: 0xd6c7a9, roughness: 0.88, metalness: 0.02 });
+  const faceMat = new THREE.MeshStandardMaterial({ map: bullseyeTex, roughness: 0.55, metalness: 0.02 });
+
+  // Target foam/straw drum centered at ARCHER_BOW_WORLD_Y (-0.52), facing +X
+  const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.54, 0.14, 36), drumMat);
+  drum.rotation.z = Math.PI * 0.5;
+  drum.position.set(0, ARCHER_BOW_WORLD_Y, 0);
+  group.add(drum);
+
+  const face = new THREE.Mesh(new THREE.CircleGeometry(0.535, 36), faceMat);
+  face.rotation.y = Math.PI * 0.5;
+  face.position.set(0.072, ARCHER_BOW_WORLD_Y, 0);
+  group.add(face);
+
+  // Clean matte-wood 3-leg easel tripod grounded squarely at y = -1.43
+  const legGeo = new THREE.CylinderGeometry(0.024, 0.028, 1.38, 10);
+  const legFL = new THREE.Mesh(legGeo, woodMat);
+  legFL.position.set(0.04, -0.78, 0.34);
+  legFL.rotation.x = -0.22;
+  group.add(legFL);
+
+  const legFR = new THREE.Mesh(legGeo, woodMat);
+  legFR.position.set(0.04, -0.78, -0.34);
+  legFR.rotation.x = 0.22;
+  group.add(legFR);
+
+  const legRear = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 1.44, 10), woodMat);
+  legRear.position.set(-0.34, -0.78, 0);
+  legRear.rotation.z = -0.36;
+  group.add(legRear);
+
+  const crossbar = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.045, 0.86), woodMat);
+  crossbar.position.set(0.02, -1.06, 0);
+  group.add(crossbar);
+
+  const targetShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.5, 1.5),
+    new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+    }),
+  );
+  targetShadow.rotation.x = -Math.PI * 0.5;
+  targetShadow.position.set(-0.08, -1.428, 0);
+  group.add(targetShadow);
+
+  group.position.set(TARGET_STAGE_X, 0, ARCHER_STAGE_Z);
+  group.visible = false;
+  return { group, bullseyeTex };
+}
+
+function orientBandSegment(
+  mesh: THREE.Mesh,
+  a: THREE.Vector3,
+  b: THREE.Vector3,
+  upAxis: THREE.Vector3,
+  tmpDir: THREE.Vector3,
+): void {
+  tmpDir.subVectors(b, a);
+  const len = tmpDir.length();
+  mesh.position.addVectors(a, b).multiplyScalar(0.5);
+  mesh.scale.set(1, Math.max(0.001, len), 1);
+  if (len > 0.0001) {
+    tmpDir.divideScalar(len);
+    mesh.quaternion.setFromUnitVectors(upAxis, tmpDir);
+  }
 }
 
 const MANIFESTO_WORDS =
@@ -545,7 +689,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         setSpecsOpen(false);
         return;
       }
-      if (specsOpen || scrollPRef.current < 0.86) return;
+      if (specsOpen || scrollPRef.current < 0.93) return;
       if (e.key === 'ArrowLeft') {
         setSelectedModelIdx((prev) => (prev - 1 + SHOWCASE_MODELS.length) % SHOWCASE_MODELS.length);
         dragOrbitRef.current.targetYawOffset = 0;
@@ -735,9 +879,36 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     const carWheels = new Map<string, WheelSpinHandle[]>();
     const carShadowMats: THREE.MeshBasicMaterial[] = [];
 
-    // Curved matte line-follower track ribbon flush on floor for Ch 6 real S-curve drive
-    const trackMesh = createLineFollowerTrackMesh();
+    // Long continuous matte line-follower track ribbon flush on floor for Ch 6
+    const trackMesh = createLongLineTrackMesh();
     scene.add(trackMesh);
+
+    // Sharpened wooden stick projectile (no feathers) & 3D bullseye target for Ch 7-8
+    const woodenStick = createWoodenStickGroup();
+    scene.add(woodenStick);
+
+    const { group: archeryTarget, bullseyeTex } = createArcheryTargetGroup(shadowTex);
+    scene.add(archeryTarget);
+
+    // Dynamic teal elastic band & release lever references inside E-Archery V1
+    let archerStaticBand: THREE.Object3D | null = null;
+    let archerReleaseLever: THREE.Object3D | null = null;
+    let archerLeverBaseRotX = 0;
+    let archerDynBandTop: THREE.Mesh | null = null;
+    let archerDynBandBot: THREE.Mesh | null = null;
+    const bandTopAnchor = new THREE.Vector3(0, 0.2655, 0.0402);
+    const bandBotAnchor = new THREE.Vector3(0, 0.111, 0.0889);
+    const bandRestNock = new THREE.Vector3(0, 0.188, 0.0636);
+    const bandDrawnNock = new THREE.Vector3(0, 0.149, -0.072);
+    const bandUpAxis = new THREE.Vector3(0, 1, 0);
+    const bandTmpDir = new THREE.Vector3();
+    const bandCurNock = new THREE.Vector3();
+    const dynBandGeo = new THREE.CylinderGeometry(0.0024, 0.0024, 1, 10);
+    const dynBandMat = new THREE.MeshStandardMaterial({
+      color: 0x14b8a6,
+      roughness: 0.42,
+      metalness: 0.05,
+    });
 
     const draco = new DRACOLoader();
     draco.setDecoderPath(`${import.meta.env.BASE_URL}draco/`);
@@ -988,6 +1159,20 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
               sb.getSize(finalSize);
               car.position.set(-sc.x, -sb.min.y - 1.43, -sc.z);
 
+              // Attach 2-segment dynamic teal elastic band AFTER Box3 normalization so unit cylinder doesn't skew bounds
+              if (carSpec.id === 'archery') {
+                archerStaticBand = car.getObjectByName('Teal_Elastic_Band') ?? null;
+                archerReleaseLever = car.getObjectByName('Red_Release_Lever') ?? null;
+                if (archerReleaseLever) {
+                  archerLeverBaseRotX = archerReleaseLever.rotation.x;
+                }
+                archerDynBandTop = new THREE.Mesh(dynBandGeo, dynBandMat);
+                archerDynBandBot = new THREE.Mesh(dynBandGeo, dynBandMat);
+                archerDynBandTop.visible = false;
+                archerDynBandBot.visible = false;
+                car.add(archerDynBandTop, archerDynBandBot);
+              }
+
               const wrapper = new THREE.Group();
               wrapper.visible = false;
               wrapper.add(car);
@@ -1072,13 +1257,20 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         pointerRef.current.ny = 0;
       }
 
-      // Reset all car visibilities & track ribbon each frame before computing chapter state
+      // Reset all robot visibilities & storyboard props each frame before computing chapter state
       carRoots.forEach((g) => {
         g.visible = false;
         g.rotation.set(0, 0, 0);
         g.scale.setScalar(1);
       });
       trackMesh.visible = false;
+      woodenStick.visible = false;
+      woodenStick.rotation.set(0, 0, 0);
+      archeryTarget.visible = false;
+      if (archerStaticBand) archerStaticBand.visible = true;
+      if (archerDynBandTop) archerDynBandTop.visible = false;
+      if (archerDynBandBot) archerDynBandBot.visible = false;
+      if (archerReleaseLever) archerReleaseLever.rotation.x = archerLeverBaseRotX;
 
       const setCarWheelTravel = (id: string, distTraveled: number) => {
         const wheels = carWheels.get(id);
@@ -1091,48 +1283,60 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         }
       };
 
+      const setArcherDynamicBand = (drawAmount: number, snapVibration = 0) => {
+        if (!archerDynBandTop || !archerDynBandBot) return;
+        if (archerStaticBand) archerStaticBand.visible = false;
+        archerDynBandTop.visible = true;
+        archerDynBandBot.visible = true;
+        bandCurNock.lerpVectors(bandRestNock, bandDrawnNock, clamp(drawAmount, 0, 1));
+        bandCurNock.z += snapVibration;
+        orientBandSegment(archerDynBandTop, bandTopAnchor, bandCurNock, bandUpAxis, bandTmpDir);
+        orientBandSegment(archerDynBandBot, bandBotAnchor, bandCurNock, bandUpAxis, bandTmpDir);
+      };
+
       let tYansheeVis = true;
       let tYansheeX = 0.0;
       let tYansheeYaw = 0.0;
       let tHeadYaw = 0.0;
       let tShadowX = 0.0;
       let tShadowScale = 1.0;
+      let tSumoShadowMult = 1.0;
 
       const isPortrait = camera.aspect < 0.85;
 
-      if (p < 0.14) {
-        // CH 1: Dramatic Head Zoom Hero on pure black (0.00 -> 0.14)
-        const t = smoothstep(0.0, 0.14, p);
+      if (p < 0.09) {
+        // CH 1: Dramatic Head Zoom Hero on pure black (0.00 -> 0.09)
+        const t = smoothstep(0.0, 0.09, p);
         targetCamPos.set(lerp(0.0, -0.35, t), lerp(1.25, 1.02, t), lerp(1.18, 2.05, t));
         targetLookAt.set(lerp(0.0, -0.18, t), lerp(1.25, 0.96, t), 0.0);
         tYansheeYaw = lerp(0.0, 0.22, t);
         tHeadYaw = lerp(0.0, -0.10, t);
-      } else if (p < 0.26) {
-        // CH 2: Sweep Out & Reveal Glowing Blue Chest Core (Yanshee on right, text on left)
-        const t = smoothstep(0.14, 0.26, p);
+      } else if (p < 0.18) {
+        // CH 2: Sweep Out & Reveal Glowing Blue Chest Core (0.09 -> 0.18)
+        const t = smoothstep(0.09, 0.18, p);
         targetCamPos.set(lerp(-0.35, -0.84, t), lerp(1.02, 0.42, t), lerp(2.05, 3.65, t));
         targetLookAt.set(lerp(-0.18, -0.74, t), lerp(0.96, 0.24, t), 0.0);
         tYansheeX = lerp(0.0, 0.24, t);
         tYansheeYaw = lerp(0.22, -0.24, t);
         tHeadYaw = lerp(-0.10, -0.06, t);
-      } else if (p < 0.38) {
-        // CH 3: Dark-to-White Card Morph + Crisp 90° Side Profile
-        const t = smoothstep(0.26, 0.38, p);
+      } else if (p < 0.26) {
+        // CH 3: Dark-to-White Card Morph + Crisp 90° Side Profile (0.18 -> 0.26)
+        const t = smoothstep(0.18, 0.26, p);
         targetCamPos.set(lerp(-0.84, 0.0, t), lerp(0.42, 0.08, t), lerp(3.65, 4.95, t));
         targetLookAt.set(lerp(-0.74, 0.0, t), lerp(0.24, 0.04, t), 0.0);
         tYansheeX = lerp(0.24, 0.0, t);
         tYansheeYaw = lerp(-0.24, Math.PI * 0.5, t);
         tHeadYaw = 0.0;
-      } else if (p < 0.49) {
-        // CH 4: Pure White Blur-to-Sharp Manifesto in Upper Space + Yanshee Gliding Strictly Below
-        const t = smoothstep(0.38, 0.49, p);
+      } else if (p < 0.34) {
+        // CH 4: Pure White Blur-to-Sharp Manifesto in Upper Space + Yanshee Gliding Strictly Below (0.26 -> 0.34)
+        const t = smoothstep(0.26, 0.34, p);
         targetCamPos.set(lerp(0.0, 0.58, t), lerp(0.18, 0.26, t), lerp(5.45, 5.75, t));
         targetLookAt.set(0.0, lerp(0.96, 1.38, t), 0.0);
         tYansheeYaw = lerp(Math.PI * 0.5, 0.28, t);
         tYansheeX = lerp(0.0, -0.35, t);
-      } else if (p < 0.63) {
-        // CH 5: 3D FLEET FORWARD DRIVE-BY PARADE (4 Wheeled Cars Driving Forward Left->Right + E-Archery V1)
-        const t = clamp((p - 0.49) / 0.14, 0, 1);
+      } else if (p < 0.44) {
+        // CH 5: 5-Platform Forward Drive-By Parade (0.34 -> 0.44)
+        const t = clamp((p - 0.34) / 0.10, 0, 1);
         const travel = t * 9.2;
         tYansheeVis = false;
         targetCamPos.set(0.0, 0.24, 5.85);
@@ -1142,66 +1346,215 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           const g = carRoots.get(item.id);
           if (!g) return;
           g.visible = true;
-          // Drive LEFT-TO-RIGHT (-X -> +X) so every wheeled car drives forward nose-first with spinning wheels
           const xPos = -1.7 + travel - idx * 1.55;
           const zPos = idx % 2 === 0 ? 0.14 : -0.14;
           if (item.id === 'archery') {
-            // Slightly scaled down & floor-compensated so tall yellow bow has crisp clearance below subcopy
             const archeryScale = 0.86;
             g.scale.setScalar(archeryScale);
             g.position.set(xPos, 1.43 * (archeryScale - 1), zPos);
             g.rotation.set(0.0, 0.42, 0.0);
           } else {
             g.position.set(xPos, 0.0, zPos);
-            // Local -Z faces +X at yaw = -PI/2; slight camera-facing 3/4 yaw shows nose + spinning side wheels
             g.rotation.set(0.0, -Math.PI * 0.45, 0.0);
             setCarWheelTravel(item.id, travel);
           }
         });
-      } else if (p < 0.75) {
-        // CH 6: Hero E-LineBot V1 REAL Sweeping S-Curve Line-Follower Track Drive (NO turntable rotation!)
-        const t = smoothstep(0.63, 0.75, p);
-        const u = reducedMotion ? 0.5 : t;
+      } else if (p < 0.56) {
+        // CH 6: Long Continuous Track Run -> Camera Locks on E-Archery V1 while LineBot Passes Off Right (0.44 -> 0.56)
+        const u = clamp((p - 0.44) / 0.12, 0, 1);
         tYansheeVis = false;
         trackMesh.visible = true;
 
-        const pt = getLineTrackPoint(u);
-        const ptPrev = getLineTrackPoint(Math.max(0, u - 0.008));
-        const ptNext = getLineTrackPoint(Math.min(1, u + 0.008));
+        const pt = getLongTrackPoint(u);
+        const ptPrev = getLongTrackPoint(Math.max(0, u - 0.005));
+        const ptNext = getLongTrackPoint(Math.min(1, u + 0.005));
         const dx = ptNext.x - ptPrev.x;
         const dz = ptNext.z - ptPrev.z;
         const headingYaw = Math.atan2(-dx, -dz);
 
-        // Curvature estimate for subtle cornering body lean (±0.03 rad)
-        const ptPrev2 = getLineTrackPoint(Math.max(0, u - 0.025));
-        const ptNext2 = getLineTrackPoint(Math.min(1, u + 0.025));
-        const yawA = Math.atan2(-(pt.x - ptPrev2.x), -(pt.z - ptPrev2.z));
-        const yawB = Math.atan2(-(ptNext2.x - pt.x), -(ptNext2.z - pt.z));
-        const cornerLean = reducedMotion ? 0 : clamp((yawB - yawA) * 0.14, -0.032, 0.032);
-
         const linebot = carRoots.get('linebot');
         if (linebot) {
-          const lineScale = 1.18;
+          const lineScale = 1.06;
           linebot.visible = true;
-          // Compensate Y for wrapper scale so tires sit flush ON TOP of y = -1.43 floor & track ribbon
           linebot.position.set(pt.x, 1.43 * (lineScale - 1), pt.z);
           linebot.scale.setScalar(lineScale);
-          linebot.rotation.set(0.0, headingYaw, cornerLean);
-          setCarWheelTravel('linebot', u * 3.85);
+          linebot.rotation.set(0.0, headingYaw, 0.0);
+          setCarWheelTravel('linebot', u * 10.6);
         }
 
-        // Camera smoothly tracks/chases the driving E-LineBot V1 while keeping left copy & track cleanly separated
-        if (isPortrait) {
-          targetCamPos.set(pt.x, 0.72, 4.65 + pt.z * 0.35);
-          targetLookAt.set(pt.x, -0.96, pt.z * 0.5);
-        } else {
-          targetCamPos.set(pt.x - 1.38, 0.64, 4.45 + pt.z * 0.35);
-          targetLookAt.set(pt.x - 0.82, -1.04, pt.z * 0.5);
+        // E-Archery V1 parked cleanly at ARCHER_STAGE_X (+3.6), bow aiming strictly LEFT (-X)
+        const archery = carRoots.get('archery');
+        if (archery) {
+          archery.visible = true;
+          archery.position.set(ARCHER_STAGE_X, 0.0, ARCHER_STAGE_Z);
+          archery.rotation.set(0.0, -Math.PI * 0.5, 0.0);
         }
+
+        // 0.44 -> 0.51: Camera pans right tracking LineBot; 0.51 -> 0.56: Camera LOCKS on E-Archery V1 while LineBot passes off right!
+        const camFollowX = Math.min(pt.x, ARCHER_STAGE_X);
+        const lockBlend = smoothstep(0.50, 0.54, p);
+        const camX = lerp(camFollowX - (isPortrait ? 0 : 0.35), ARCHER_STAGE_X, lockBlend);
+        targetCamPos.set(camX, lerp(0.45, -0.35, lockBlend), lerp(4.6, 3.85, lockBlend));
+        targetLookAt.set(
+          lerp(camFollowX, ARCHER_STAGE_X, lockBlend),
+          lerp(-1.05, -0.92, lockBlend),
+          lerp(pt.z * 0.4, ARCHER_STAGE_Z, lockBlend),
+        );
+      } else if (p < 0.68) {
+        // CH 7: Archer Bottom-to-Top Tilt -> Teal V-Band Recharge -> Fire Sharpened Wooden Stick (0.56 -> 0.68)
+        tYansheeVis = false;
+        trackMesh.visible = true;
+
+        const archery = carRoots.get('archery');
+        if (archery) {
+          archery.visible = true;
+          archery.position.set(ARCHER_STAGE_X, 0.0, ARCHER_STAGE_Z);
+          archery.rotation.set(0.0, -Math.PI * 0.5, 0.0);
+        }
+
+        const tiltT = smoothstep(0.56, 0.61, p);
+        const drawT = smoothstep(0.61, 0.66, p);
+        const fireT = clamp((p - 0.66) / 0.02, 0, 1);
+
+        // Camera tilts smoothly from Archer's lower base up to close-up of recurve bow & launcher rail aiming LEFT
+        const camZ = isPortrait ? lerp(3.9, 3.25, tiltT) : lerp(3.65, 2.68, tiltT);
+        targetCamPos.set(
+          ARCHER_STAGE_X - lerp(0.0, 0.08, tiltT),
+          lerp(-0.98, -0.22, tiltT),
+          camZ,
+        );
+        targetLookAt.set(
+          ARCHER_STAGE_X - lerp(0.0, 0.08, tiltT),
+          lerp(-1.08, -0.26, tiltT),
+          ARCHER_STAGE_Z,
+        );
+
+        // Dynamic teal elastic band: pulls back into taut V during 0.61->0.66, snaps forward at 0.66->0.68!
+        if (p < 0.66) {
+          const effDraw = reducedMotion ? 0.85 : drawT;
+          setArcherDynamicBand(effDraw, 0);
+          if (archerReleaseLever) {
+            archerReleaseLever.rotation.x = archerLeverBaseRotX - effDraw * 0.24;
+          }
+          // Sharpened wooden stick rests right on the bow rail & its tail locks to the drawn V-band nock
+          if (p >= 0.595) {
+            woodenStick.visible = true;
+            const nockX = ARCHER_STAGE_X + lerp(-0.33, 0.37, effDraw);
+            const nockY = lerp(-0.43, -0.62, effDraw);
+            // Stick tail is at local +0.46 along stick axis; rail is angled slightly upward toward -X (-0.24 rad)
+            const railPitch = -0.24;
+            woodenStick.rotation.set(0, 0, railPitch);
+            woodenStick.position.set(
+              nockX - Math.cos(railPitch) * 0.45,
+              nockY - Math.sin(railPitch) * 0.45,
+              ARCHER_STAGE_Z,
+            );
+          }
+        } else {
+          // FIRE! Elastic band snaps forward straight with damped oscillation, release lever flicks, wooden stick launches LEFT!
+          const snapAmt = Math.max(0, 1 - fireT * 4.5);
+          const vib = reducedMotion ? 0 : Math.sin(fireT * Math.PI * 6) * Math.exp(-fireT * 5) * 0.015;
+          setArcherDynamicBand(snapAmt, vib);
+          if (archerReleaseLever) {
+            archerReleaseLever.rotation.x = archerLeverBaseRotX + 0.22;
+          }
+          woodenStick.visible = true;
+          const launchX = lerp(ARCHER_STAGE_X - 0.12, ARCHER_STAGE_X - 1.35, fireT);
+          const launchY = lerp(-0.51, ARCHER_BOW_WORLD_Y, smoothstep(0.0, 0.5, fireT));
+          woodenStick.rotation.set(0, 0, lerp(-0.24, 0.0, smoothstep(0.0, 0.45, fireT)));
+          woodenStick.position.set(launchX, launchY, ARCHER_STAGE_Z);
+        }
+      } else if (p < 0.77) {
+        // CH 8: Follow Flying Sharpened Wooden Stick Straight LEFT -> Bullseye Target Impact (0.68 -> 0.77)
+        tYansheeVis = false;
+        archeryTarget.visible = true;
+
+        // Keep Archer visible on right edge as stick leaves it
+        const archery = carRoots.get('archery');
+        if (archery) {
+          archery.visible = true;
+          archery.position.set(ARCHER_STAGE_X, 0.0, ARCHER_STAGE_Z);
+          archery.rotation.set(0.0, -Math.PI * 0.5, 0.0);
+        }
+
+        const flightT = clamp((p - 0.68) / 0.07, 0, 1); // Hits bullseye at p = 0.75
+        const impactT = clamp((p - 0.75) / 0.02, 0, 1);
+        // Embedded stick center X so sharp tip (-0.60) penetrates dead-center into target face (TARGET_STAGE_X + 0.072)
+        const embedCenterX = TARGET_STAGE_X + 0.56;
+        const stickX = lerp(ARCHER_STAGE_X - 1.35, embedCenterX, flightT);
+
+        woodenStick.visible = true;
+        woodenStick.position.set(stickX, ARCHER_BOW_WORLD_Y, ARCHER_STAGE_Z);
+        if (impactT > 0 && !reducedMotion) {
+          // Subtle crisp impact quiver after striking the gold bullseye
+          const quiver = Math.sin(impactT * Math.PI * 8) * Math.exp(-impactT * 4.5) * 0.038;
+          woodenStick.rotation.z = quiver;
+        }
+
+        // Camera pans smoothly LEFT tracking the flying wooden stick, then settles in crisp 3/4 view of the bullseye hit!
+        const settleBlend = smoothstep(0.735, 0.765, p);
+        const camX = lerp(stickX + 0.35, TARGET_STAGE_X + 1.55, settleBlend);
+        const camZ = isPortrait ? lerp(3.4, 4.15, settleBlend) : lerp(2.65, 3.30, settleBlend);
+        targetCamPos.set(camX, lerp(ARCHER_BOW_WORLD_Y + 0.16, ARCHER_BOW_WORLD_Y + 0.22, settleBlend), camZ);
+        targetLookAt.set(
+          lerp(stickX - 0.18, TARGET_STAGE_X + 0.18, settleBlend),
+          lerp(ARCHER_BOW_WORLD_Y - 0.02, ARCHER_BOW_WORLD_Y + 0.14, settleBlend),
+          ARCHER_STAGE_Z,
+        );
       } else if (p < 0.87) {
-        // CH 7: Obsidian Contrast Chapter — Yanshee + E-MEGA SUMO V1 Driving Forward into Formation & Braking
-        const t = smoothstep(0.75, 0.87, p);
-        const driveT = reducedMotion ? 1.0 : smoothstep(0.0, 0.72, t);
+        // CH 9: E-MEGA SUMO V1 Drops From Top -> Slow Drive Right -> Full-Screen Front POV (0.77 -> 0.87)
+        tYansheeVis = false;
+        const sumo = carRoots.get('megasumo');
+
+        const dropT = clamp((p - 0.77) / 0.03, 0, 1); // 0.77 -> 0.80
+        const driveT = smoothstep(0.80, 0.87, p); // 0.80 -> 0.87
+
+        // Gravity drop (visible mid-air in frame) + landing suspension bounce
+        let sumoY = 0.0;
+        if (!reducedMotion && p < 0.80) {
+          if (dropT < 0.78) {
+            const g = dropT / 0.78;
+            sumoY = lerp(2.1, 0.0, g * g);
+            tSumoShadowMult = clamp(g * g, 0.12, 1.0);
+          } else {
+            const b = (dropT - 0.78) / 0.22;
+            sumoY = Math.sin(b * Math.PI) * 0.11;
+            tSumoShadowMult = 1.0;
+          }
+        }
+
+        // Slow drive right (+X) curving smoothly toward viewer into dramatic dead-center FRONT POV
+        const sumoX = lerp(-1.15, 0.35, driveT);
+        const sumoZ = lerp(0.0, 0.55, smoothstep(0.25, 1.0, driveT));
+        const turnT = smoothstep(0.32, 1.0, driveT);
+        // -PI/2 points local -Z nose to +X (right); -PI points local -Z nose straight to +Z (viewer!)
+        const sumoYaw = lerp(-Math.PI * 0.5, -Math.PI, turnT);
+
+        if (sumo) {
+          const sumoScale = 1.12;
+          sumo.visible = true;
+          sumo.scale.setScalar(sumoScale);
+          sumo.position.set(sumoX, sumoY + 1.43 * (sumoScale - 1), sumoZ);
+          sumo.rotation.set(0.0, sumoYaw, 0.0);
+          setCarWheelTravel('megasumo', driveT * 2.1);
+        }
+
+        // Camera frames the mid-air drop cleanly, then sweeps into dramatic dead-center Front POV facing the viewer!
+        const dropLookLift = (1 - smoothstep(0.77, 0.805, p)) * 0.45;
+        const povT = smoothstep(0.38, 1.0, driveT);
+        targetCamPos.set(
+          lerp(sumoX - 0.35, sumoX, povT),
+          lerp(-0.12 + dropLookLift * 0.4, isPortrait ? -0.68 : -0.78, povT),
+          lerp(5.1, isPortrait ? 3.25 : 2.55, povT),
+        );
+        targetLookAt.set(
+          sumoX,
+          lerp(-0.92 + dropLookLift, -1.04, povT),
+          sumoZ,
+        );
+      } else if (p < 0.935) {
+        // CH 10: Obsidian Contrast Impact Band — Yanshee + E-MEGA SUMO V1 Duo (0.87 -> 0.935)
+        const t = smoothstep(0.87, 0.935, p);
         targetCamPos.set(0.92, 0.22, 6.35);
         targetLookAt.set(0.88, 0.08, 0.0);
         tYansheeX = -0.35;
@@ -1211,26 +1564,14 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         const sumo = carRoots.get('megasumo');
         if (sumo) {
           sumo.visible = true;
-          const startX = 2.65;
-          const startZ = 1.45;
-          const endX = 0.76;
-          const endZ = 0.25;
-          const sx = lerp(startX, endX, driveT);
-          const sz = lerp(startZ, endZ, driveT);
-          const travelDist = Math.hypot(endX - startX, endZ - startZ);
-          const approachYaw = Math.atan2(-(endX - startX), -(endZ - startZ));
-          // Subtle braking nose-dip as SUMO settles into formation beside Yanshee
-          const brakePhase = clamp((t - 0.58) / 0.22, 0, 1);
-          const brakeDip = reducedMotion ? 0 : Math.sin(brakePhase * Math.PI) * 0.032;
-
-          sumo.position.set(sx, 0.0, sz);
+          sumo.position.set(0.76, 0.0, 0.25);
           sumo.scale.setScalar(0.90);
-          sumo.rotation.set(brakeDip, approachYaw, 0.0);
-          setCarWheelTravel('megasumo', driveT * travelDist);
+          sumo.rotation.set(0.0, 0.95, 0.0);
+          setCarWheelTravel('megasumo', 0);
         }
         tShadowX = -0.35;
       } else {
-        // CH 8: Avelon Interactive 6-Model 3D Studio Finale + Bottom Bento Bar
+        // CH 11: Avelon Interactive 6-Model 3D Studio Finale + Bottom Bento Bar (0.935 -> 1.00)
         const activeModel = SHOWCASE_MODELS[activeIdx] ?? SHOWCASE_MODELS[0];
         if (activeModel.glb === null) {
           tYansheeVis = true;
@@ -1239,7 +1580,6 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           targetCamPos.set(0.0, 0.18, 7.45);
           targetLookAt.set(0.0, isPortrait ? -0.22 : -0.12, 0.0);
         } else if (activeModel.id === 'archery') {
-          // Tall recurve bow launcher framed cleanly between navbar and bottom bento bar
           tYansheeVis = false;
           targetCamPos.set(0.0, 0.15, isPortrait ? 4.85 : 4.25);
           targetLookAt.set(0.0, isPortrait ? -0.95 : -0.82, 0.0);
@@ -1267,15 +1607,17 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         }
       }
 
-      // Portrait / mobile camera framing compensation — keep robots cleanly below upper text
+      // Portrait / mobile camera framing compensation
       if (isPortrait) {
         const pf = clamp((0.85 - camera.aspect) / 0.4, 0, 1);
-        if (p < 0.63 || p >= 0.75) {
+        if (p < 0.44 || p >= 0.87) {
           targetCamPos.x *= 0.22;
           targetLookAt.x *= 0.22;
         }
-        targetCamPos.z += pf * 1.65;
-        if (p >= 0.38 && p < 0.63) {
+        if (p < 0.56 || p >= 0.87) {
+          targetCamPos.z += pf * 1.55;
+        }
+        if (p >= 0.26 && p < 0.44) {
           targetLookAt.y += pf * 0.32;
         }
       }
@@ -1300,7 +1642,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       yansheeRoot.visible = tYansheeVis;
       yansheeRoot.position.set(curYansheeX, breathPhase * 0.005, 0.0);
       yansheeRoot.rotation.y =
-        curYansheeYaw + (p >= 0.87 && activeIdx === 0 ? dragOrbitRef.current.yawOffset : 0);
+        curYansheeYaw + (p >= 0.935 && activeIdx === 0 ? dragOrbitRef.current.yawOffset : 0);
 
       if (torsoNode) {
         torsoNode.position.y = baseTorsoY + breathPhase * 0.0025;
@@ -1330,8 +1672,8 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       }
 
       // Lighting adapts seamlessly across Dark Hero -> White Gallery -> Obsidian Band -> White Finale
-      const inWhite1 = smoothstep(0.28, 0.36, p) * (1 - smoothstep(0.73, 0.79, p));
-      const inWhite2 = smoothstep(0.85, 0.90, p);
+      const inWhite1 = smoothstep(0.18, 0.24, p) * (1 - smoothstep(0.855, 0.885, p));
+      const inWhite2 = smoothstep(0.92, 0.95, p);
       const lightFactor = clamp(inWhite1 + inWhite2, 0, 1);
 
       ambientLight.intensity = lerp(0.38, 0.74, lightFactor);
@@ -1340,12 +1682,12 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       orangeRim.intensity = lerp(1.18, 0.32, lightFactor);
       cyanRim.intensity = lerp(0.96, 0.28, lightFactor);
 
-      // Yanshee contact shadow only when Yanshee is visible; cars carry their own per-car shadows
+      // Yanshee contact shadow only when Yanshee is visible; robots carry their own per-robot shadows
       shadowPlane.position.x = lerp(shadowPlane.position.x, tShadowX, damp);
       shadowPlane.scale.setScalar(lerp(shadowPlane.scale.x, tShadowScale, damp));
       shadowMat.opacity = tYansheeVis ? lerp(0.0, 0.42, lightFactor) : 0.0;
 
-      const carShadowOp = lerp(0.0, 0.26, lightFactor);
+      const carShadowOp = lerp(0.0, 0.26, lightFactor) * tSumoShadowMult;
       for (let i = 0; i < carShadowMats.length; i++) {
         carShadowMats[i].opacity = carShadowOp;
       }
@@ -1373,38 +1715,41 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       carShadowMats.forEach((m) => m.dispose());
       trackMesh.geometry.dispose();
       (trackMesh.material as THREE.Material).dispose();
+      bullseyeTex.dispose();
+      dynBandGeo.dispose();
+      dynBandMat.dispose();
       chestEmblem3DMat.dispose();
       envTarget?.dispose();
       renderer.dispose();
     };
   }, []);
 
-  // Chapter transition curves across 1050vh
-  const heroOverlayOpacity = 1 - smoothstep(0.02, 0.11, scrollP);
-  const heroOverlayBlur = smoothstep(0.02, 0.11, scrollP) * 8;
+  // Chapter transition curves across 1650vh (11 continuous chapters)
+  const heroOverlayOpacity = 1 - smoothstep(0.015, 0.075, scrollP);
+  const heroOverlayBlur = smoothstep(0.015, 0.075, scrollP) * 8;
 
-  const ch2Opacity = smoothstep(0.14, 0.18, scrollP) * (1 - smoothstep(0.23, 0.27, scrollP));
+  const ch2Opacity = smoothstep(0.095, 0.12, scrollP) * (1 - smoothstep(0.16, 0.185, scrollP));
 
-  // White gallery ground active during Ch3..Ch6 (0.28..0.75) and Ch8 Finale (0.86..1.0)
-  const whitePhase1 = smoothstep(0.26, 0.34, scrollP) * (1 - smoothstep(0.73, 0.78, scrollP));
-  const whitePhase2 = smoothstep(0.85, 0.90, scrollP);
+  // White gallery ground active during Ch3..Ch9 (0.18..0.87) and Ch11 Finale (0.935..1.0)
+  const whitePhase1 = smoothstep(0.18, 0.24, scrollP) * (1 - smoothstep(0.855, 0.885, scrollP));
+  const whitePhase2 = smoothstep(0.92, 0.95, scrollP);
   const lightCanvasProgress = clamp(whitePhase1 + whitePhase2, 0, 1);
   const isLightTheme = lightCanvasProgress >= 0.45;
 
-  // Avelon dark-to-white rounded card morph during Ch3 (0.25..0.38)
-  const cardMorph = smoothstep(0.25, 0.31, scrollP) * (1 - smoothstep(0.34, 0.40, scrollP));
+  // Avelon dark-to-white rounded card morph during Ch3 (0.18..0.26)
+  const cardMorph = smoothstep(0.18, 0.215, scrollP) * (1 - smoothstep(0.24, 0.275, scrollP));
   const stageScale = 1 - cardMorph * (isMobile ? 0.08 : 0.16);
   const stageRadius = Math.round(cardMorph * 24);
   const darkStageOpacity = 1 - lightCanvasProgress;
 
-  // Ch4 Manifesto word-by-word blur reveal (0.38..0.49)
+  // Ch4 Manifesto word-by-word blur reveal (0.26..0.34)
   const manifestoOpacity =
-    smoothstep(0.38, 0.41, scrollP) * (1 - smoothstep(0.47, 0.50, scrollP));
-  const manifestoWordProgress = clamp((scrollP - 0.39) / 0.08, 0, 1);
+    smoothstep(0.26, 0.285, scrollP) * (1 - smoothstep(0.325, 0.345, scrollP));
+  const manifestoWordProgress = clamp((scrollP - 0.27) / 0.055, 0, 1);
 
-  // Ch5 3D Fleet Parade header & active center-stage indicator (0.49..0.63)
-  const paradeOpacity = smoothstep(0.49, 0.53, scrollP) * (1 - smoothstep(0.60, 0.63, scrollP));
-  const paradeT = clamp((scrollP - 0.49) / 0.14, 0, 1);
+  // Ch5 5-Platform Forward Parade (0.34..0.44)
+  const paradeOpacity = smoothstep(0.345, 0.37, scrollP) * (1 - smoothstep(0.42, 0.44, scrollP));
+  const paradeT = clamp((scrollP - 0.34) / 0.10, 0, 1);
   let activeParadeIdx = 0;
   let minParadeDist = Infinity;
   PARADE_ORDER.forEach((_, idx) => {
@@ -1415,41 +1760,56 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     }
   });
 
-  // Ch6 Hero 3D Car 180° Orbit — National Arenas (0.63..0.75)
-  const arenasOpacity = smoothstep(0.63, 0.67, scrollP) * (1 - smoothstep(0.72, 0.75, scrollP));
+  // Ch6 Long Track Run -> Lock on E-Archery V1 (0.44..0.56)
+  const trackRunOpacity = smoothstep(0.445, 0.47, scrollP) * (1 - smoothstep(0.54, 0.56, scrollP));
 
-  // Ch7 Obsidian Contrast Impact Band (0.75..0.87)
-  const impactOpacity = smoothstep(0.76, 0.80, scrollP) * (1 - smoothstep(0.84, 0.87, scrollP));
+  // Ch7 Archer Recharge & Fire Sharpened Wooden Stick (0.56..0.68)
+  const archerOpacity = smoothstep(0.565, 0.59, scrollP) * (1 - smoothstep(0.665, 0.68, scrollP));
 
-  // Ch8 Bottom Avelon 5-Model Bento Bar (0.88..1.0)
-  const bentoReveal = smoothstep(0.88, 0.94, scrollP);
+  // Ch8 Flying Wooden Stick -> Bullseye Target Impact (0.68..0.77)
+  const targetHitOpacity = smoothstep(0.685, 0.71, scrollP) * (1 - smoothstep(0.755, 0.77, scrollP));
+
+  // Ch9 E-MEGA SUMO V1 Drop -> Drive Right -> Front POV (0.77..0.87)
+  const sumoPovOpacity = smoothstep(0.775, 0.80, scrollP) * (1 - smoothstep(0.85, 0.87, scrollP));
+
+  // Ch10 Obsidian Contrast Impact Band (0.87..0.935)
+  const impactOpacity = smoothstep(0.875, 0.895, scrollP) * (1 - smoothstep(0.92, 0.935, scrollP));
+
+  // Ch11 Bottom Avelon 6-Model Bento Bar (0.935..1.0)
+  const bentoReveal = smoothstep(0.935, 0.965, scrollP);
   const activeShowcase = SHOWCASE_MODELS[selectedModelIdx] ?? SHOWCASE_MODELS[0];
 
   const activeChapterNum =
-    scrollP < 0.14
+    scrollP < 0.09
       ? '01'
-      : scrollP < 0.26
+      : scrollP < 0.18
         ? '02'
-        : scrollP < 0.38
+        : scrollP < 0.26
           ? '03'
-          : scrollP < 0.49
+          : scrollP < 0.34
             ? '04'
-            : scrollP < 0.63
+            : scrollP < 0.44
               ? '05'
-              : scrollP < 0.75
+              : scrollP < 0.56
                 ? '06'
-                : scrollP < 0.87
+                : scrollP < 0.68
                   ? '07'
-                  : '08';
+                  : scrollP < 0.77
+                    ? '08'
+                    : scrollP < 0.87
+                      ? '09'
+                      : scrollP < 0.935
+                        ? '10'
+                        : '11';
 
   const activeNav =
-    scrollP < 0.26
+    scrollP < 0.18
       ? 'overview'
-      : scrollP < 0.49
+      : scrollP < 0.34
         ? 'philosophy'
-        : scrollP < 0.75
+        : scrollP < 0.87
           ? 'fleet'
-          : scrollP < 0.88
+          : scrollP < 0.935
             ? 'impact'
             : 'showcase';
 
@@ -1491,7 +1851,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         backgroundColor: isLightTheme ? '#FFFFFF' : '#000000',
         transition: 'background-color 320ms cubic-bezier(0.22, 1, 0.36, 1)',
       }}
-      className="relative h-[1050vh] w-full overflow-x-clip font-sans antialiased"
+      className="relative h-[1650vh] w-full overflow-x-clip font-sans antialiased"
     >
       <style>{`
         @keyframes eiraScrollGlide {
@@ -1536,9 +1896,9 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             {(
               [
                 { id: 'overview', label: 'Overview', p: 0.0 },
-                { id: 'philosophy', label: 'Mission', p: 0.43 },
-                { id: 'fleet', label: '3D Fleet', p: 0.56 },
-                { id: 'impact', label: 'Impact', p: 0.81 },
+                { id: 'philosophy', label: 'Mission', p: 0.30 },
+                { id: 'fleet', label: '3D Fleet', p: 0.39 },
+                { id: 'impact', label: 'Impact', p: 0.90 },
                 { id: 'showcase', label: 'Showcase', p: 1.0 },
               ] as const
             ).map((item) => {
@@ -1664,7 +2024,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             style={{ color: isLightTheme ? 'rgba(10, 10, 10, 0.32)' : 'rgba(255, 255, 255, 0.32)' }}
             className="font-mono text-[10px] font-medium tracking-wider tabular-nums transition-colors duration-300"
           >
-            08
+            11
           </span>
         </div>
 
@@ -1730,7 +2090,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           >
             <div className="max-w-md rounded-2xl bg-black/60 p-5 backdrop-blur-md sm:max-w-[360px] sm:bg-transparent sm:p-0 sm:backdrop-blur-none lg:max-w-[390px]">
               <div className="flex items-center gap-2.5 text-xs font-medium">
-                <span className="font-mono text-white/45 tabular-nums">02 / 08</span>
+                <span className="font-mono text-white/45 tabular-nums">02 / 11</span>
                 <span className="text-[#F05A1A]">What Erovoutika does</span>
               </div>
               <h2 className="mt-2.5 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-white sm:text-4xl">
@@ -1796,7 +2156,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           >
             <div className="max-w-2xl">
               <div className="inline-flex items-center gap-2.5 text-xs font-medium">
-                <span className="font-mono text-[#0A0A0A]/40 tabular-nums">05 / 08</span>
+                <span className="font-mono text-[#0A0A0A]/40 tabular-nums">05 / 11</span>
                 <span className="text-[#F05A1A]">Erovoutika Hardware Fleet</span>
               </div>
               <h2 className="mt-2 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#0A0A0A] sm:text-4xl">
@@ -1826,40 +2186,83 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           </div>
         )}
 
-        {/* CHAPTER 6: Hero 3D Car 180° Orbit — National Arenas (Left White Space) */}
-        {arenasOpacity > 0.01 && (
+        {/* CHAPTER 6: Long Track Run -> Lock on E-Archery V1 (Upper Clean White Space) */}
+        {trackRunOpacity > 0.01 && (
           <div
-            style={{ opacity: arenasOpacity }}
-            className="pointer-events-none absolute inset-0 z-20 mx-auto flex max-w-[1360px] items-start px-5 pt-24 sm:items-center sm:px-8 sm:pt-0 lg:px-10"
+            style={{ opacity: trackRunOpacity }}
+            className="pointer-events-none absolute inset-x-0 top-[86px] z-20 mx-auto max-w-2xl px-6 text-center sm:top-[96px]"
           >
-            <div className="max-w-md">
-              <div className="flex items-center gap-2.5 text-xs font-medium">
-                <span className="font-mono text-[#0A0A0A]/40 tabular-nums">06 / 08</span>
-                <span className="text-[#F05A1A]">National arenas</span>
-              </div>
-              <h2 className="mt-2.5 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#0A0A0A] sm:text-4xl">
-                Robolutions, ERamps &amp; CRABS
-              </h2>
-              <p className="mt-3.5 text-sm leading-[1.55] text-[#52525B] sm:text-[15px]">
-                Every year, student teams bring their custom-tuned line followers, sumo bots, and
-                soccer robots onto live national competition mats across 20+ official categories.
-              </p>
-              <div className="mt-4 flex flex-wrap gap-2 text-xs font-medium text-[#0A0A0A]">
-                <span className="rounded-full border border-[#0A0A0A]/8 bg-[#F4F4F5] px-3 py-1">
-                  Line Tracing
-                </span>
-                <span className="rounded-full border border-[#0A0A0A]/8 bg-[#F4F4F5] px-3 py-1">
-                  Autonomous Sumo
-                </span>
-                <span className="rounded-full border border-[#0A0A0A]/8 bg-[#F4F4F5] px-3 py-1">
-                  Robot Soccer
-                </span>
-              </div>
+            <div className="inline-flex items-center gap-2.5 text-xs font-medium">
+              <span className="font-mono text-[#0A0A0A]/40 tabular-nums">06 / 11</span>
+              <span className="text-[#F05A1A]">Autonomous Line Tracing</span>
             </div>
+            <h2 className="mt-2 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#0A0A0A] sm:text-4xl">
+              15-channel IR precision at race pace
+            </h2>
+            <p className="mx-auto mt-2 max-w-lg text-sm leading-[1.55] text-[#52525B]">
+              E-LineBot V1 tracks the curved course straight past the E-Archery launcher station.
+            </p>
           </div>
         )}
 
-        {/* CHAPTER 7: Obsidian Contrast Band — Impact & Accreditations (Right Negative Space) */}
+        {/* CHAPTER 7: E-Archery V1 Bottom-to-Top Tilt -> Recharge & Launch (Upper Clean White Space) */}
+        {archerOpacity > 0.01 && (
+          <div
+            style={{ opacity: archerOpacity }}
+            className="pointer-events-none absolute inset-x-0 top-[86px] z-20 mx-auto max-w-2xl px-6 text-center sm:top-[96px]"
+          >
+            <div className="inline-flex items-center gap-2.5 text-xs font-medium">
+              <span className="font-mono text-[#0A0A0A]/40 tabular-nums">07 / 11</span>
+              <span className="text-[#F05A1A]">E-Archery V1 Launcher</span>
+            </div>
+            <h2 className="mt-2 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#0A0A0A] sm:text-4xl">
+              {scrollP < 0.655 ? 'Draw tension. Lock elevation.' : 'Release. Straight on target.'}
+            </h2>
+            <p className="mx-auto mt-2 max-w-lg text-sm leading-[1.55] text-[#52525B]">
+              MG996R elevation control and ultrasonic rangefinding prime the recurve elastic band before launch.
+            </p>
+          </div>
+        )}
+
+        {/* CHAPTER 8: Follow Flying Wooden Stick -> Bullseye Target Impact (Upper Clean White Space) */}
+        {targetHitOpacity > 0.01 && (
+          <div
+            style={{ opacity: targetHitOpacity }}
+            className="pointer-events-none absolute inset-x-0 top-[86px] z-20 mx-auto max-w-2xl px-6 text-center sm:top-[96px]"
+          >
+            <div className="inline-flex items-center gap-2.5 text-xs font-medium">
+              <span className="font-mono text-[#0A0A0A]/40 tabular-nums">08 / 11</span>
+              <span className="text-[#F05A1A]">National Arenas</span>
+            </div>
+            <h2 className="mt-2 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#0A0A0A] sm:text-4xl">
+              {scrollP < 0.745 ? 'Robolutions, ERamps & CRABS' : 'Dead-center bullseye accuracy'}
+            </h2>
+            <p className="mx-auto mt-2 max-w-lg text-sm leading-[1.55] text-[#52525B]">
+              Student teams calibrate sensors, actuators, and firmware across 20+ official competition categories.
+            </p>
+          </div>
+        )}
+
+        {/* CHAPTER 9: E-MEGA SUMO V1 Drop -> Slow Drive Right -> Full Front POV (Upper Clean White Space) */}
+        {sumoPovOpacity > 0.01 && (
+          <div
+            style={{ opacity: sumoPovOpacity }}
+            className="pointer-events-none absolute inset-x-0 top-[86px] z-20 mx-auto max-w-2xl px-6 text-center sm:top-[96px]"
+          >
+            <div className="inline-flex items-center gap-2.5 text-xs font-medium">
+              <span className="font-mono text-[#0A0A0A]/40 tabular-nums">09 / 11</span>
+              <span className="text-[#F05A1A]">E-MEGA SUMO V1</span>
+            </div>
+            <h2 className="mt-2 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#0A0A0A] sm:text-4xl">
+              Heavy-traction 4WD. Built for the dojo.
+            </h2>
+            <p className="mx-auto mt-2 max-w-lg text-sm leading-[1.55] text-[#52525B]">
+              Low-clearance angled steel plow and 3-facet Sharp IR opponent detection array.
+            </p>
+          </div>
+        )}
+
+        {/* CHAPTER 10: Obsidian Contrast Band — Impact & Accreditations (Right Negative Space) */}
         {impactOpacity > 0.01 && (
           <div
             style={{ opacity: impactOpacity }}
@@ -1867,7 +2270,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           >
             <div className="w-full max-w-md rounded-2xl border border-white/10 bg-black/70 p-5 backdrop-blur-md sm:border-transparent sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
               <div className="flex items-center gap-2.5 text-xs font-medium">
-                <span className="font-mono text-white/45 tabular-nums">07 / 08</span>
+                <span className="font-mono text-white/45 tabular-nums">10 / 11</span>
                 <span className="text-[#F05A1A]">Verified credentials &amp; reach</span>
               </div>
               <h2 className="mt-2.5 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-white sm:text-4xl">
