@@ -1743,19 +1743,19 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         tYansheeYaw = lerp(0.22, -0.24, t);
         tHeadYaw = lerp(-0.10, -0.06, t);
       } else if (p < 0.210) {
-        // CH 3: Dark-to-White Card Morph + Crisp 90° Side Profile (0.145 -> 0.210)
+        // CH 3: Dynamic Full-Body 3/4 Orbital Crane Sweep during Dark-to-White Card Morph (0.145 -> 0.210)
         const t = smoothstep(0.145, 0.210, p);
-        targetCamPos.set(lerp(-0.84, 0.0, t), lerp(0.42, 0.08, t), lerp(3.65, 4.95, t));
-        targetLookAt.set(lerp(-0.74, 0.0, t), lerp(0.24, 0.04, t), 0.0);
-        tYansheeX = lerp(0.24, 0.0, t);
-        tYansheeYaw = lerp(-0.24, Math.PI * 0.5, t);
-        tHeadYaw = 0.0;
+        targetCamPos.set(lerp(-0.55, 0.0, t), lerp(-0.38, 0.28, t), lerp(5.75, 6.15, t));
+        targetLookAt.set(lerp(-0.28, 0.0, t), lerp(-0.08, -0.02, t), 0.0);
+        tYansheeX = lerp(0.18, 0.0, t);
+        tYansheeYaw = lerp(-0.42, 0.46, t);
+        tHeadYaw = lerp(-0.06, 0.04, t);
       } else if (p < 0.275) {
         // CH 4: Pure White Blur-to-Sharp Manifesto in Upper Space + Yanshee Gliding Strictly Below (0.210 -> 0.275)
         const t = smoothstep(0.210, 0.275, p);
-        targetCamPos.set(lerp(0.0, 0.58, t), lerp(0.18, 0.26, t), lerp(5.45, 5.75, t));
+        targetCamPos.set(lerp(0.0, 0.58, t), lerp(0.24, 0.26, t), lerp(5.85, 5.75, t));
         targetLookAt.set(0.0, lerp(0.96, 1.38, t), 0.0);
-        tYansheeYaw = lerp(Math.PI * 0.5, 0.28, t);
+        tYansheeYaw = lerp(0.46, 0.24, t);
         tYansheeX = lerp(0.0, -0.35, t);
       } else if (p < 0.355) {
         // CH 5: 5-Platform Forward Drive-By Parade (0.275 -> 0.355)
@@ -1962,33 +1962,38 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           lerp(stickY, ARCHER_BOW_WORLD_Y + 0.14, settleBlend),
           ARCHER_STAGE_Z,
         );
-      } else if (p < 0.725) {
-        // CH 9: Target Slide -> Fast Sumo Drop -> Standby Face-Off -> PUSHING BATTLE Left & Right -> Middle-Gap Zoom -> FLASH TO BLACK (0.620 -> 0.725)
+      } else if (p < 0.730) {
+        // CH 9: 5-Beat Sumo Showdown (0.620 -> 0.730):
+        // 9A Target Exits Strictly LEFT + Sumo #1 Fast Drop -> 9B Drive Right & Slow Zoom IN to Face-Off POV
+        // -> 9C ZOOM OUT Wind-Up -> 9D SLAM & Pushing Battle -> 9E Middle-Gap Plunge -> White Flash to Pure Black
         tYansheeVis = false;
-        const dojoX = -3.45;
+        // Keep dojoX anchored right at Ch 8's settled camera X (-3.30) so target (-4.85) ALWAYS exits strictly off the LEFT edge!
+        const dojoX = TARGET_STAGE_X + 1.55;
         const sumo = carRoots.get('megasumo');
         const sumoRival = carRoots.get('megasumo_rival');
 
-        const slideT = smoothstep(0.620, 0.648, p);
-        if (slideT < 0.99) {
-          const targetSlideX = lerp(TARGET_STAGE_X, TARGET_STAGE_X - 3.6, slideT);
+        // Beat 9A Target Exit (0.620 -> 0.638): Swiftly slide target + embedded stick OFF the LEFT edge
+        const slideT = smoothstep(0.620, 0.638, p);
+        const targetSlideX = lerp(TARGET_STAGE_X, TARGET_STAGE_X - 6.5, slideT);
+        if (targetSlideX > -9.5) {
           archeryTarget.visible = true;
           archeryTarget.position.set(targetSlideX, 0, ARCHER_STAGE_Z);
           woodenStick.visible = true;
           woodenStick.position.set(targetSlideX + 0.56, ARCHER_BOW_WORLD_Y, ARCHER_STAGE_Z);
         }
 
-        const dropT = clamp((p - 0.622) / 0.018, 0, 1); // 0.622 -> 0.640
-        const driveT = smoothstep(0.640, 0.670, p); // 0.640 -> 0.670
-        const showdownBlend = smoothstep(0.652, 0.672, p);
-        const pushT = clamp((p - 0.670) / 0.038, 0, 1); // 0.670 -> 0.708
-        const gapZoomT = smoothstep(0.708, 0.725, p); // 0.708 -> 0.725
+        const dropT = clamp((p - 0.621) / 0.021, 0, 1); // 0.621 -> 0.642
+        const driveT = smoothstep(0.642, 0.674, p); // 0.642 -> 0.674
+        const zoomOutT = smoothstep(0.674, 0.692, p); // 0.674 -> 0.692 (Zoom out + wind-up)
+        const slamT = smoothstep(0.692, 0.699, p); // 0.692 -> 0.699 (Charge & SLAM!)
+        const pushT = clamp((p - 0.699) / 0.016, 0, 1); // 0.699 -> 0.715 (Pushing battle)
+        const gapZoomT = smoothstep(0.715, 0.730, p); // 0.715 -> 0.730 (Plunge into middle gap)
 
         let sumoY = 0.0;
-        if (!reducedMotion && p < 0.640) {
+        if (!reducedMotion && p < 0.642) {
           if (dropT < 0.74) {
             const g = dropT / 0.74;
-            sumoY = lerp(2.4, 0.0, g * g);
+            sumoY = lerp(2.3, 0.0, g * g);
             tSumoShadowMult = clamp(g * g, 0.1, 1.0);
           } else {
             const b = (dropT - 0.74) / 0.26;
@@ -1997,27 +2002,60 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           }
         }
 
-        // Pushing battle: plows lock close together & push back-and-forth LEFT -> RIGHT -> LEFT -> RIGHT
-        const clashLock = smoothstep(0.670, 0.676, p);
-        const pushOffset =
-          p >= 0.670 && !reducedMotion
-            ? Math.sin(pushT * Math.PI * 3.5) * 0.42 * (1 - gapZoomT * 0.85)
-            : 0;
-        const shudder =
-          p >= 0.670 && p < 0.708 && !reducedMotion ? Math.sin(pushT * Math.PI * 22) * 0.024 : 0;
-
         const sumoScale = 1.06;
-        // Plow-to-plow half-gap narrows from 0.88 down to 0.74 (locked plows ~0.04 apart!)
-        const halfGap = lerp(0.88, 0.74, clashLock);
-        const sumo1X = lerp(dojoX - 2.45, dojoX - halfGap, driveT) + pushOffset;
-        const sumo2X = dojoX + halfGap + pushOffset;
+        let sumo1X = dojoX - 1.35;
+        let sumo2X = dojoX + 0.88;
+        let shudder = 0;
+        let shakeX = 0;
+        let shakeY = 0;
+        let sumo1Wheels = 0;
+        let sumo2Wheels = 0;
+
+        if (p < 0.674) {
+          // Beat 9A-9B: Sumo #1 drops at dojoX - 1.35, then drives right to meet standby Sumo #2 at dojoX + 0.88
+          sumo1X = lerp(dojoX - 1.35, dojoX - 0.88, driveT);
+          sumo2X = dojoX + 0.88;
+          sumo1Wheels = driveT * 1.9;
+          sumo2Wheels = 0;
+        } else if (p < 0.692) {
+          // Beat 9C: Wind-up — both Sumos back up slightly (0.88 -> 1.18) as camera zooms OUT!
+          const halfGap = lerp(0.88, 1.18, zoomOutT);
+          sumo1X = dojoX - halfGap;
+          sumo2X = dojoX + halfGap;
+          sumo1Wheels = 1.9 - zoomOutT * 0.55;
+          sumo2Wheels = -zoomOutT * 0.55;
+        } else {
+          // Beat 9D-9E: Charge & SLAM (1.18 -> 0.73) with recoil + camera shake, then Left <-> Right pushing battle!
+          const slamRecoil =
+            !reducedMotion && p >= 0.698 && p < 0.704
+              ? Math.sin(((p - 0.698) / 0.006) * Math.PI) * 0.055
+              : 0;
+          const halfGap = lerp(1.18, 0.73, slamT) + slamRecoil;
+          const pushOffset =
+            p >= 0.699 && !reducedMotion
+              ? Math.sin(pushT * Math.PI * 3.0) * 0.42 * (1 - gapZoomT * 0.88)
+              : 0;
+          sumo1X = dojoX - halfGap + pushOffset;
+          sumo2X = dojoX + halfGap + pushOffset;
+          if (!reducedMotion && p < 0.715) {
+            shudder = Math.sin((slamT + pushT) * Math.PI * 18) * 0.026;
+            const impactShake =
+              p >= 0.697 && p < 0.706
+                ? Math.sin(((p - 0.697) / 0.009) * Math.PI * 5) * Math.exp(-(p - 0.697) * 260) * 0.075
+                : 0;
+            shakeX = impactShake;
+            shakeY = Math.abs(impactShake) * 0.6;
+          }
+          sumo1Wheels = 1.35 + slamT * 1.4 + pushT * 4.4;
+          sumo2Wheels = -0.55 + slamT * 1.4 + pushT * 4.4;
+        }
 
         if (sumo) {
           sumo.visible = true;
           sumo.scale.setScalar(sumoScale);
           sumo.position.set(sumo1X, sumoY + 1.43 * (sumoScale - 1), 0.15);
           sumo.rotation.set(shudder, -Math.PI * 0.5, 0.0);
-          setCarWheelTravel('megasumo', driveT * 3.15 + pushT * 4.8);
+          setCarWheelTravel('megasumo', sumo1Wheels);
         }
 
         if (sumoRival) {
@@ -2025,26 +2063,35 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           sumoRival.scale.setScalar(sumoScale);
           sumoRival.position.set(sumo2X, 1.43 * (sumoScale - 1), 0.15);
           sumoRival.rotation.set(-shudder, Math.PI * 0.5, 0.0);
-          setCarWheelTravel('megasumo_rival', pushT * 4.8);
+          setCarWheelTravel('megasumo_rival', sumo2Wheels);
         }
 
-        const dropLookLift = (1 - smoothstep(0.622, 0.644, p)) * 0.28;
-        const centerClashX = (sumo1X + sumo2X) * 0.5;
-        const trackCamX = lerp(sumo1X + 0.08, centerClashX, showdownBlend);
-        const baseCamZ = lerp(isPortrait ? 3.55 : 2.38, isPortrait ? 3.15 : 2.08, showdownBlend);
-        targetCamPos.set(
-          trackCamX,
-          lerp(-0.72 + dropLookLift * 0.4, isPortrait ? -0.68 : -0.78, showdownBlend) -
-            gapZoomT * 0.28,
-          lerp(baseCamZ, 0.45, gapZoomT),
-        );
-        targetLookAt.set(
-          trackCamX,
-          lerp(-0.96 + dropLookLift, isPortrait ? -0.92 : -0.94, showdownBlend) - gapZoomT * 0.14,
-          0.15,
-        );
+        // Camera: Medium drop (3.45) -> Slow Zoom IN to tight face-off (2.08) -> ZOOM OUT (3.55) -> Plunge into middle gap (0.45)
+        const dropLookLift = (1 - smoothstep(0.621, 0.644, p)) * 0.26;
+        const centerX = (sumo1X + sumo2X) * 0.5;
+        let camZ = isPortrait ? 4.4 : 3.45;
+        let camY = -0.64 + dropLookLift * 0.35;
+        let lookY = -0.94 + dropLookLift;
+
+        if (p < 0.674) {
+          camZ = lerp(isPortrait ? 4.4 : 3.45, isPortrait ? 3.15 : 2.08, driveT);
+          camY = lerp(-0.64 + dropLookLift * 0.35, isPortrait ? -0.68 : -0.78, driveT);
+          lookY = lerp(-0.94 + dropLookLift, isPortrait ? -0.92 : -0.94, driveT);
+        } else if (p < 0.715) {
+          camZ = lerp(isPortrait ? 3.15 : 2.08, isPortrait ? 4.85 : 3.55, zoomOutT);
+          camY = lerp(isPortrait ? -0.68 : -0.78, isPortrait ? -0.48 : -0.56, zoomOutT);
+          lookY = lerp(isPortrait ? -0.92 : -0.94, -0.90, zoomOutT);
+        } else {
+          camZ = lerp(isPortrait ? 4.85 : 3.55, 0.45, gapZoomT);
+          camY = lerp(isPortrait ? -0.48 : -0.56, -1.04, gapZoomT);
+          lookY = lerp(-0.90, -1.08, gapZoomT);
+        }
+
+        const trackCamX = p < 0.642 ? dojoX : lerp(dojoX, centerX, smoothstep(0.642, 0.674, p));
+        targetCamPos.set(trackCamX + shakeX, camY + shakeY, camZ);
+        targetLookAt.set(trackCamX, lookY, 0.15);
       } else if (p < 0.890) {
-        // CH 10: PURE BLACK DARK PITCH — E-SoccerBot V1 "La Croqueta" vs. 2 Opponents -> Chase -> GOAL! (0.725 -> 0.890)
+        // CH 10: PURE BLACK DARK PITCH — E-SoccerBot V1 "La Croqueta" vs. 2 Opponents -> Chase -> GOAL! (0.730 -> 0.890)
         tYansheeVis = false;
         soccerPitch.visible = true;
         soccerGoal.visible = true;
@@ -2368,7 +2415,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       }
 
       // Lighting adapts seamlessly across Dark Hero -> White Gallery (Ch3..Ch9) -> Pure Black Pitch & Impact (Ch10..Ch11) -> White Finale (Ch12)
-      const inWhite1 = smoothstep(0.145, 0.195, p) * (1 - smoothstep(0.718, 0.725, p));
+      const inWhite1 = smoothstep(0.145, 0.195, p) * (1 - smoothstep(0.723, 0.730, p));
       const inWhite2 = smoothstep(0.932, 0.958, p);
       const lightFactor = clamp(inWhite1 + inWhite2, 0, 1);
 
@@ -2430,16 +2477,16 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
 
   const ch2Opacity = smoothstep(0.076, 0.098, scrollP) * (1 - smoothstep(0.130, 0.148, scrollP));
 
-  // White gallery ground active during Ch3..Ch9 (0.145..0.725) and Ch12 Finale (0.945..1.0)
-  const whitePhase1 = smoothstep(0.145, 0.195, scrollP) * (1 - smoothstep(0.718, 0.725, scrollP));
+  // White gallery ground active during Ch3..Ch9 (0.145..0.730) and Ch12 Finale (0.945..1.0)
+  const whitePhase1 = smoothstep(0.145, 0.195, scrollP) * (1 - smoothstep(0.723, 0.730, scrollP));
   const whitePhase2 = smoothstep(0.932, 0.958, scrollP);
   const lightCanvasProgress = clamp(whitePhase1 + whitePhase2, 0, 1);
   const isLightTheme = lightCanvasProgress >= 0.45;
 
-  // Ch9 -> Ch10 White Impact Flash peaking at p = 0.720 before cutting cleanly to Pure Black at 0.725
+  // Ch9 -> Ch10 White Impact Flash peaking at p = 0.725 before cutting cleanly to Pure Black at 0.730
   const impactFlashOpacity = prefersReducedMotion
     ? 0
-    : smoothstep(0.712, 0.720, scrollP) * (1 - smoothstep(0.720, 0.728, scrollP));
+    : smoothstep(0.717, 0.725, scrollP) * (1 - smoothstep(0.725, 0.733, scrollP));
 
   // Avelon dark-to-white rounded card morph during Ch3 (0.145..0.210)
   const cardMorph = smoothstep(0.145, 0.175, scrollP) * (1 - smoothstep(0.195, 0.222, scrollP));
@@ -2474,11 +2521,11 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
   // Ch8 Flying Wooden Stick -> Bullseye Target Impact (0.548..0.620)
   const targetHitOpacity = smoothstep(0.552, 0.570, scrollP) * (1 - smoothstep(0.608, 0.620, scrollP));
 
-  // Ch9 E-MEGA SUMO V1 Drop -> Face-Off -> Pushing Battle -> Flash (0.620..0.725)
-  const sumoPovOpacity = smoothstep(0.624, 0.642, scrollP) * (1 - smoothstep(0.706, 0.716, scrollP));
+  // Ch9 E-MEGA SUMO V1 Drop -> Face-Off -> Zoom Out -> Slam & Pushing Battle -> Flash (0.620..0.730)
+  const sumoPovOpacity = smoothstep(0.624, 0.642, scrollP) * (1 - smoothstep(0.712, 0.722, scrollP));
 
-  // Ch10 Dark Pitch E-SoccerBot V1 "La Croqueta" -> Chase -> GOAL! (0.725..0.890)
-  const soccerOpacity = smoothstep(0.730, 0.745, scrollP) * (1 - smoothstep(0.878, 0.890, scrollP));
+  // Ch10 Dark Pitch E-SoccerBot V1 "La Croqueta" -> Chase -> GOAL! (0.730..0.890)
+  const soccerOpacity = smoothstep(0.735, 0.750, scrollP) * (1 - smoothstep(0.878, 0.890, scrollP));
 
   // Ch11 Obsidian Contrast Impact Band (0.890..0.945)
   const impactOpacity = smoothstep(0.894, 0.910, scrollP) * (1 - smoothstep(0.932, 0.945, scrollP));
@@ -2504,7 +2551,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                   ? '07'
                   : scrollP < 0.620
                     ? '08'
-                    : scrollP < 0.725
+                    : scrollP < 0.730
                       ? '09'
                       : scrollP < 0.890
                         ? '10'
@@ -2815,14 +2862,100 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           </div>
         )}
 
-        {/* CHAPTER 3: Side-Profile Morph Pill */}
-        {cardMorph > 0.15 && (
+        {/* CHAPTER 3: Full-Body 3/4 Orbital Crane Sweep — Clean Editorial Spec Callouts Flanking Yanshee */}
+        {cardMorph > 0.12 && (
           <div
             style={{ opacity: cardMorph }}
-            className="pointer-events-none absolute bottom-8 left-1/2 z-20 -translate-x-1/2 sm:bottom-10"
+            className="pointer-events-none absolute inset-0 z-20 mx-auto flex max-w-[1360px] flex-col justify-end px-5 pb-8 sm:flex-row sm:items-center sm:justify-between sm:px-10 sm:pb-0 lg:px-16"
           >
-            <div className="rounded-full bg-[#0A0A0A]/85 px-4 py-2 text-xs font-medium text-white backdrop-blur-md">
-              17-DOF Articulated Frame · 90° Profile
+            {/* Left Studio Callout (Desktop) */}
+            <div className="hidden max-w-[230px] flex-col gap-5 sm:flex">
+              <div
+                style={{
+                  borderColor: isLightTheme ? 'rgba(10,10,10,0.14)' : 'rgba(255,255,255,0.18)',
+                }}
+                className="border-t pt-3 transition-colors duration-300"
+              >
+                <div className="flex items-center gap-2 text-[11px] font-medium">
+                  <span
+                    style={{ color: isLightTheme ? 'rgba(10,10,10,0.4)' : 'rgba(255,255,255,0.45)' }}
+                    className="font-mono tabular-nums"
+                  >
+                    03 / 12
+                  </span>
+                  <span className="text-[#F05A1A]">Hardware Architecture</span>
+                </div>
+                <p
+                  style={{ color: isLightTheme ? '#0A0A0A' : '#FFFFFF' }}
+                  className="mt-1.5 font-display text-lg font-medium tracking-[-0.025em] transition-colors duration-300"
+                >
+                  17-DOF Servo Frame
+                </p>
+                <p
+                  style={{ color: isLightTheme ? '#52525B' : 'rgba(255,255,255,0.68)' }}
+                  className="mt-1 text-xs leading-relaxed transition-colors duration-300"
+                >
+                  Anodized aluminum shell with smart digital bus actuators.
+                </p>
+              </div>
+            </div>
+
+            {/* Right Studio Callouts (Desktop) */}
+            <div className="hidden max-w-[230px] flex-col gap-5 text-right sm:flex">
+              <div
+                style={{
+                  borderColor: isLightTheme ? 'rgba(10,10,10,0.14)' : 'rgba(255,255,255,0.18)',
+                }}
+                className="border-t pt-3 transition-colors duration-300"
+              >
+                <p
+                  style={{ color: isLightTheme ? '#0A0A0A' : '#FFFFFF' }}
+                  className="font-display text-base font-medium tracking-[-0.02em] transition-colors duration-300"
+                >
+                  Python · ROS · OpenCV
+                </p>
+                <p
+                  style={{ color: isLightTheme ? '#52525B' : 'rgba(255,255,255,0.68)' }}
+                  className="mt-1 text-xs leading-relaxed transition-colors duration-300"
+                >
+                  Open-source SDK for vision, kinematics, and classroom labs.
+                </p>
+              </div>
+              <div
+                style={{
+                  borderColor: isLightTheme ? 'rgba(10,10,10,0.14)' : 'rgba(255,255,255,0.18)',
+                }}
+                className="border-t pt-3 transition-colors duration-300"
+              >
+                <p
+                  style={{ color: isLightTheme ? '#0A0A0A' : '#FFFFFF' }}
+                  className="font-display text-base font-medium tracking-[-0.02em] transition-colors duration-300"
+                >
+                  Raspberry Pi 4 Core
+                </p>
+                <p
+                  style={{ color: isLightTheme ? '#52525B' : 'rgba(255,255,255,0.68)' }}
+                  className="mt-1 text-xs leading-relaxed transition-colors duration-300"
+                >
+                  Paired with STM32 co-processor, HD camera, and 9-axis IMU.
+                </p>
+              </div>
+            </div>
+
+            {/* Compact Mobile Callout Strip (Cleanly below Yanshee) */}
+            <div
+              style={{
+                backgroundColor: isLightTheme ? 'rgba(244,244,245,0.9)' : 'rgba(10,10,10,0.82)',
+                color: isLightTheme ? '#0A0A0A' : '#FFFFFF',
+                borderColor: isLightTheme ? 'rgba(10,10,10,0.08)' : 'rgba(255,255,255,0.12)',
+              }}
+              className="mx-auto flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-full border px-4 py-2 text-[11px] font-medium backdrop-blur-md sm:hidden"
+            >
+              <span>17-DOF Servo Frame</span>
+              <span className="opacity-35">·</span>
+              <span>Python · ROS · OpenCV</span>
+              <span className="opacity-35">·</span>
+              <span>Raspberry Pi 4</span>
             </div>
           </div>
         )}
@@ -2964,7 +3097,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
               <span className="text-[#F05A1A]">E-MEGA SUMO V1</span>
             </div>
             <h2 className="mt-2 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#0A0A0A] sm:text-4xl">
-              {scrollP < 0.670 ? 'Heavy-traction 4WD. Built for the dojo.' : 'Steel to steel. Full-torque clash.'}
+              {scrollP < 0.692 ? 'Heavy-traction 4WD. Built for the dojo.' : 'Steel to steel. Full-torque clash.'}
             </h2>
             <p className="mx-auto mt-2 max-w-lg text-sm leading-[1.55] text-[#52525B]">
               Low-clearance angled steel plow and 3-facet Sharp IR opponent detection array.
