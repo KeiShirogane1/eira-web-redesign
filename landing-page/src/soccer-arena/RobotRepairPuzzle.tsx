@@ -10,16 +10,30 @@ const BOARD_W = 580;
 const BOARD_H = 390;
 const CAR_CX = BOARD_W / 2;
 const CAR_CY = BOARD_H / 2;
-
-// Target snap coordinates in workbench space (aligned to the 3D car's wheels & 18650 bays)
-const TARGET_WHEEL_L = { x: CAR_CX - 42, y: CAR_CY - 64 };
-const TARGET_WHEEL_R = { x: CAR_CX - 42, y: CAR_CY + 64 };
-const TARGET_BAT_1 = { x: CAR_CX - 18, y: CAR_CY - 13 };
-const TARGET_BAT_2 = { x: CAR_CX - 18, y: CAR_CY + 13 };
+const CAR_BOX_W = 360;
+const CAR_BOX_H = 240;
+const CAR_BOX_LEFT = CAR_CX - CAR_BOX_W / 2;
+const CAR_BOX_TOP = CAR_CY - CAR_BOX_H / 2;
 
 const SNAP_RADIUS = 64;
 
 type PartId = 'wheelL' | 'wheelR' | 'bat1' | 'bat2';
+
+interface TargetRect {
+  x: number; // center X in workbench coords
+  y: number; // center Y in workbench coords
+  w: number;
+  h: number;
+}
+
+type TargetRectMap = Record<PartId, TargetRect>;
+
+const FALLBACK_TARGETS: TargetRectMap = {
+  wheelL: { x: CAR_CX - 64, y: CAR_CY - 68, w: 86, h: 34 },
+  wheelR: { x: CAR_CX - 64, y: CAR_CY + 68, w: 86, h: 34 },
+  bat1: { x: CAR_CX - 28, y: CAR_CY - 13, w: 82, h: 24 },
+  bat2: { x: CAR_CX - 28, y: CAR_CY + 13, w: 82, h: 24 },
+};
 
 interface ScatteredPart {
   id: PartId;
@@ -62,28 +76,78 @@ function randomInRange(min: number, max: number): number {
 function createInitialParts(): Record<PartId, ScatteredPart> {
   // Keep scattered parts comfortably close around the 3D car (never far off-screen)
   const spots = [
-    { x: randomInRange(74, 148), y: randomInRange(68, 128) },
-    { x: randomInRange(432, 506), y: randomInRange(68, 128) },
-    { x: randomInRange(74, 148), y: randomInRange(266, 324) },
-    { x: randomInRange(432, 506), y: randomInRange(266, 324) },
+    { x: randomInRange(74, 145), y: randomInRange(62, 118) },
+    { x: randomInRange(435, 506), y: randomInRange(62, 118) },
+    { x: randomInRange(74, 145), y: randomInRange(272, 328) },
+    { x: randomInRange(435, 506), y: randomInRange(272, 328) },
   ];
   for (let i = spots.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [spots[i], spots[j]] = [spots[j], spots[i]];
   }
   return {
-    wheelL: { id: 'wheelL', x: spots[0].x, y: spots[0].y, rot: randomInRange(-35, 35), attached: false },
-    wheelR: { id: 'wheelR', x: spots[1].x, y: spots[1].y, rot: randomInRange(-35, 35), attached: false },
-    bat1: { id: 'bat1', x: spots[2].x, y: spots[2].y, rot: randomInRange(-28, 28), attached: false },
-    bat2: { id: 'bat2', x: spots[3].x, y: spots[3].y, rot: randomInRange(-28, 28), attached: false },
+    wheelL: { id: 'wheelL', x: spots[0].x, y: spots[0].y, rot: randomInRange(-32, 32), attached: false },
+    wheelR: { id: 'wheelR', x: spots[1].x, y: spots[1].y, rot: randomInRange(-32, 32), attached: false },
+    bat1: { id: 'bat1', x: spots[2].x, y: spots[2].y, rot: randomInRange(-24, 24), attached: false },
+    bat2: { id: 'bat2', x: spots[3].x, y: spots[3].y, rot: randomInRange(-24, 24), attached: false },
+  };
+}
+
+/** Project a 3D Object3D's world bounding box to workbench coordinates using the active Three.js camera */
+function projectObjToWorkbench(
+  obj: THREE.Object3D,
+  camera: THREE.PerspectiveCamera,
+  boxW: number,
+  boxH: number,
+  boxLeft: number,
+  boxTop: number,
+): TargetRect | null {
+  const prevVis = obj.visible;
+  obj.visible = true;
+  obj.updateWorldMatrix(true, true);
+  const box = new THREE.Box3().setFromObject(obj);
+  obj.visible = prevVis;
+  if (box.isEmpty()) return null;
+
+  const corners = [
+    new THREE.Vector3(box.min.x, box.min.y, box.min.z),
+    new THREE.Vector3(box.min.x, box.min.y, box.max.z),
+    new THREE.Vector3(box.min.x, box.max.y, box.min.z),
+    new THREE.Vector3(box.min.x, box.max.y, box.max.z),
+    new THREE.Vector3(box.max.x, box.min.y, box.min.z),
+    new THREE.Vector3(box.max.x, box.min.y, box.max.z),
+    new THREE.Vector3(box.max.x, box.max.y, box.min.z),
+    new THREE.Vector3(box.max.x, box.max.y, box.max.z),
+  ];
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const c of corners) {
+    c.project(camera);
+    const sx = boxLeft + ((c.x + 1) * 0.5) * boxW;
+    const sy = boxTop + ((1 - c.y) * 0.5) * boxH;
+    if (sx < minX) minX = sx;
+    if (sx > maxX) maxX = sx;
+    if (sy < minY) minY = sy;
+    if (sy > maxY) maxY = sy;
+  }
+  return {
+    x: (minX + maxX) * 0.5,
+    y: (minY + maxY) * 0.5,
+    w: Math.max(40, maxX - minX),
+    h: Math.max(20, maxY - minY),
   };
 }
 
 /**
  * Real 3D E-SoccerBot viewer (Three.js + e-soccerbot-v1.glb) with:
+ * - Car facing RIGHT (+X) matching Blender Top & Bottom views
  * - Exact player bodyColor & armColor tinting
- * - Live visibility for Wheel_L, Wheel_R, and individual 3D 18650 cells
- * - Smooth real 3D 180° flip between Top View (wheels) and Bottom View (batteries)
+ * - Exact millimeter-accurate 3D 18650 cells nested inside the black dual-18650 holder bays
+ * - Live 3D -> 2D projection of exact wheel & battery snap guide boxes
+ * - Snappy real 3D 180° flip between Top View (wheels) and Bottom View (batteries)
  */
 function RepairRobot3DCanvas({
   stage,
@@ -94,6 +158,7 @@ function RepairRobot3DCanvas({
   bat1,
   bat2,
   compact = false,
+  onTargetsMeasured,
 }: {
   stage: 'wheels' | 'battery';
   bodyHex: string;
@@ -103,10 +168,13 @@ function RepairRobot3DCanvas({
   bat1: boolean;
   bat2: boolean;
   compact?: boolean;
+  onTargetsMeasured?: (targets: TargetRectMap) => void;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const stateRef = useRef({ stage, bodyHex, armHex, wheelL, wheelR, bat1, bat2 });
   stateRef.current = { stage, bodyHex, armHex, wheelL, wheelR, bat1, bat2 };
+  const onTargetsMeasuredRef = useRef(onTargetsMeasured);
+  onTargetsMeasuredRef.current = onTargetsMeasured;
 
   useEffect(() => {
     const container = hostRef.current;
@@ -116,9 +184,9 @@ function RepairRobot3DCanvas({
     let rafId = 0;
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(32, 1.5, 0.05, 10);
-    // Slight angled top-down studio camera so the 3D depth & 180° flip read clearly
-    camera.position.set(0.0, 0.44, 0.045);
+    const camera = new THREE.PerspectiveCamera(30, CAR_BOX_W / CAR_BOX_H, 0.05, 10);
+    // Clean slight-angle top-down camera so 3D depth & 180° flip read crisply while keeping guides exact
+    camera.position.set(0.0, 0.44, 0.02);
     camera.lookAt(0, 0, 0);
 
     const renderer = new THREE.WebGLRenderer({
@@ -150,7 +218,6 @@ function RepairRobot3DCanvas({
     const flipPivot = new THREE.Group();
     scene.add(flipPivot);
 
-    // Inner orientation group: aligns GLB (+Y up, -Z forward in glTF -> face +X right on screen)
     const modelWrap = new THREE.Group();
     flipPivot.add(modelWrap);
 
@@ -159,67 +226,73 @@ function RepairRobot3DCanvas({
     const bodyMats: THREE.MeshStandardMaterial[] = [];
     const armMats: THREE.MeshStandardMaterial[] = [];
 
-    // Two individual 3D glossy cobalt-blue 18650 cells placed in the exact underside holder bays
-    const cellGeo = new THREE.CylinderGeometry(0.0088, 0.0088, 0.062, 22);
-    cellGeo.rotateZ(Math.PI / 2); // align along X (car length axis after wrap rotation)
+    // Two individual 3D glossy cobalt-blue 18650 cells in exact Blender/glTF local coords!
+    // In glTF (Y-up) exported from Blender:
+    //   Blender (X, Y, Z) -> glTF (X, Z, -Y)
+    //   Cell 1 (Blender X=-9.7mm, Y=-19.0mm, Z=30.6mm) -> glTF (-0.0097, 0.0306, +0.0190)
+    //   Cell 2 (Blender X=+9.7mm, Y=-16.7mm, Z=30.6mm) -> glTF (+0.0097, 0.0306, +0.0167)
+    // Cylinder length runs along Blender Y = glTF Z!
+    const cellGeo = new THREE.CylinderGeometry(0.0087, 0.0087, 0.060, 22);
+    cellGeo.rotateX(Math.PI / 2); // align cylinder axis along glTF Z
     const cellMat = new THREE.MeshStandardMaterial({
       color: 0x1f6feb,
       metalness: 0.12,
       roughness: 0.22,
     });
-    const capGeo = new THREE.CylinderGeometry(0.0042, 0.0042, 0.0025, 14);
-    capGeo.rotateZ(Math.PI / 2);
+    const capGeo = new THREE.CylinderGeometry(0.004, 0.004, 0.0024, 14);
+    capGeo.rotateX(Math.PI / 2);
     const capMat = new THREE.MeshStandardMaterial({
-      color: 0xdbe4f0,
-      metalness: 0.85,
-      roughness: 0.22,
+      color: 0xe2e8f0,
+      metalness: 0.88,
+      roughness: 0.2,
     });
 
-    const makeCellGroup = (zOffset: number, capSign: number) => {
+    const makeLocalCellGroup = (xPos: number, yPos: number, zPos: number, capSignZ: number) => {
       const g = new THREE.Group();
       const body = new THREE.Mesh(cellGeo, cellMat);
       g.add(body);
       const cap = new THREE.Mesh(capGeo, capMat);
-      cap.position.x = capSign * 0.032;
+      cap.position.z = capSignZ * 0.031;
       g.add(cap);
-      g.position.set(-0.017, -0.0185, zOffset);
+      g.position.set(xPos, yPos, zPos);
       return g;
     };
 
-    const cell1Mesh = makeCellGroup(-0.0098, 1);
-    const cell2Mesh = makeCellGroup(0.0098, -1);
-    flipPivot.add(cell1Mesh);
-    flipPivot.add(cell2Mesh);
+    const cell1Mesh = makeLocalCellGroup(-0.0097, 0.0306, 0.019, 1);
+    const cell2Mesh = makeLocalCellGroup(0.0097, 0.0306, 0.0167, -1);
 
     const applyColors = (bHex: string, aHex: string) => {
       for (const m of bodyMats) m.color.set(bHex);
       for (const m of armMats) m.color.set(aHex);
     };
 
+    const syncResize = () => {
+      if (!container || disposed) return;
+      const w = Math.max(1, container.clientWidth);
+      const h = Math.max(1, container.clientHeight);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    };
+    syncResize();
+
     void loadCachedSoccerBotGlb().then((source) => {
       if (disposed || !source) return;
       const clone = source.clone(true);
 
-      // Rotate so robot faces +X (Right on screen, matching Blender Top & Bottom screenshots)
-      // In Blender e-soccerbot-v1.blend, front scoop is along +Y -> in glTF export (Y-up), +Y becomes -Z
-      clone.rotation.y = Math.PI / 2;
+      // Attach individual 18650 cells as children of clone BEFORE rotation & centering
+      // so they sit inside the black dual-18650 holder bays to exact millimeter precision!
+      clone.add(cell1Mesh);
+      clone.add(cell2Mesh);
+
+      // Rotate -90 deg around Y so front scoop (glTF -Z) faces RIGHT (+X on screen)!
+      clone.rotation.y = -Math.PI / 2;
       clone.updateMatrixWorld(true);
 
-      // Center bounding box cleanly at (0,0,0) inside flipPivot
+      // Center the robot cleanly at (0, 0, 0) inside flipPivot
       const box = new THREE.Box3().setFromObject(clone);
       const center = box.getCenter(new THREE.Vector3());
       clone.position.sub(center);
-
-      // Position individual 3D 18650 cells right inside the centered battery holder bays
-      const holderObj = clone.getObjectByName('Battery_Pack_18650');
-      if (holderObj) {
-        clone.updateMatrixWorld(true);
-        const hBox = new THREE.Box3().setFromObject(holderObj);
-        const hCenter = hBox.getCenter(new THREE.Vector3());
-        // Center of battery bays is slightly forward of rear cap (+X in screen space)
-        cell1Mesh.position.set(hCenter.x + 0.012, hBox.min.y + 0.0095, hCenter.z - 0.0097);
-        cell2Mesh.position.set(hCenter.x + 0.012, hBox.min.y + 0.0095, hCenter.z + 0.0097);
-      }
 
       clone.traverse((node) => {
         if (/^Wheel_L/i.test(node.name)) wheelLObjs.push(node);
@@ -227,17 +300,19 @@ function RepairRobot3DCanvas({
 
         if ((node as THREE.Mesh).isMesh) {
           const mesh = node as THREE.Mesh;
+          if (mesh === cell1Mesh.children[0] || mesh === cell1Mesh.children[1] || mesh === cell2Mesh.children[0] || mesh === cell2Mesh.children[1]) {
+            return;
+          }
           const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
           const clonedMats = mats.map((rawMat) => {
             const mat = (rawMat as THREE.MeshStandardMaterial).clone();
             const matName = (mat.name || '').toLowerCase();
 
-            // Hide built-in blue 18650 cells primitive so our 2 individual cells snap in 1 by 1!
+            // Hide built-in blue 18650 cells primitive so our 2 individual cells snap in 1 by 1
             if (matName.includes('18650_cell_blue')) {
               mesh.visible = false;
             }
 
-            // Detect arm/scoop vs chassis PLA materials for exact player color tinting
             let isScoop = false;
             let isChassis = false;
             let cur: THREE.Object3D | null = mesh;
@@ -259,17 +334,42 @@ function RepairRobot3DCanvas({
 
       modelWrap.add(clone);
       applyColors(stateRef.current.bodyHex, stateRef.current.armHex);
+
+      // Measure EXACT 3D -> 2D projected guide rectangles for Top View (wheels) and Bottom View (batteries)!
+      if (onTargetsMeasuredRef.current) {
+        const savedRotX = flipPivot.rotation.x;
+        const savedPosY = flipPivot.position.y;
+        flipPivot.position.y = 0;
+
+        // 1) Top View (rotation.x = 0) -> project Wheel_L & Wheel_R
+        flipPivot.rotation.x = 0;
+        scene.updateMatrixWorld(true);
+        const wLProj = wheelLObjs[0]
+          ? projectObjToWorkbench(wheelLObjs[0], camera, CAR_BOX_W, CAR_BOX_H, CAR_BOX_LEFT, CAR_BOX_TOP)
+          : null;
+        const wRProj = wheelRObjs[0]
+          ? projectObjToWorkbench(wheelRObjs[0], camera, CAR_BOX_W, CAR_BOX_H, CAR_BOX_LEFT, CAR_BOX_TOP)
+          : null;
+
+        // 2) Bottom View (rotation.x = Math.PI) -> project cell1Mesh & cell2Mesh
+        flipPivot.rotation.x = Math.PI;
+        scene.updateMatrixWorld(true);
+        const b1Proj = projectObjToWorkbench(cell1Mesh, camera, CAR_BOX_W, CAR_BOX_H, CAR_BOX_LEFT, CAR_BOX_TOP);
+        const b2Proj = projectObjToWorkbench(cell2Mesh, camera, CAR_BOX_W, CAR_BOX_H, CAR_BOX_LEFT, CAR_BOX_TOP);
+
+        flipPivot.rotation.x = savedRotX;
+        flipPivot.position.y = savedPosY;
+        scene.updateMatrixWorld(true);
+
+        onTargetsMeasuredRef.current({
+          wheelL: wLProj ?? FALLBACK_TARGETS.wheelL,
+          wheelR: wRProj ?? FALLBACK_TARGETS.wheelR,
+          bat1: b1Proj ?? FALLBACK_TARGETS.bat1,
+          bat2: b2Proj ?? FALLBACK_TARGETS.bat2,
+        });
+      }
     });
 
-    const syncResize = () => {
-      if (!container || disposed) return;
-      const w = Math.max(1, container.clientWidth);
-      const h = Math.max(1, container.clientHeight);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
-    };
-    syncResize();
     const ro = new ResizeObserver(syncResize);
     ro.observe(container);
 
@@ -290,20 +390,17 @@ function RepairRobot3DCanvas({
         applyColors(s.bodyHex, s.armHex);
       }
 
-      // Smooth real 3D 180° flip between Top View (0) and Bottom View (Math.PI)
+      // FAST, snappy real 3D 180° flip between Top View (0) and Bottom View (Math.PI) (~0.2s)
       const targetFlip = s.stage === 'battery' ? Math.PI : 0;
-      const alpha = 1 - Math.exp(-8.5 * dt);
+      const alpha = 1 - Math.exp(-18.5 * dt);
       currentFlip += (targetFlip - currentFlip) * alpha;
-      if (Math.abs(targetFlip - currentFlip) < 0.002) {
+      if (Math.abs(targetFlip - currentFlip) < 0.005) {
         currentFlip = targetFlip;
       }
       flipPivot.rotation.x = currentFlip;
+      flipPivot.position.y = Math.sin(currentFlip) * 0.028;
 
-      // Subtle alive float during the flip so it feels physical and 3D
-      const midFlipLift = Math.sin(currentFlip) * 0.035;
-      flipPivot.position.y = midFlipLift;
-
-      // Live visibility of wheels & individual 18650 batteries
+      // Live visibility of 3D wheels & individual 18650 batteries
       for (const obj of wheelLObjs) obj.visible = s.wheelL;
       for (const obj of wheelRObjs) obj.visible = s.wheelR;
       cell1Mesh.visible = s.bat1;
@@ -336,7 +433,7 @@ function RepairRobot3DCanvas({
 function LoosePartVisual({ id }: { id: PartId }) {
   if (id === 'wheelL' || id === 'wheelR') {
     return (
-      <svg viewBox="-50 -24 100 48" className="w-[92px] h-[44px] drop-shadow-[0_6px_14px_rgba(0,0,0,0.7)] pointer-events-none">
+      <svg viewBox="-50 -24 100 48" className="w-[86px] h-[40px] drop-shadow-[0_6px_14px_rgba(0,0,0,0.7)] pointer-events-none">
         <rect x="-44" y="-18" width="88" height="36" rx="7" fill="#181C24" stroke="#38BDF8" strokeWidth="2.2" />
         {[-32, -20, -8, 4, 16, 28].map((tx) => (
           <line key={tx} x1={tx} y1="-16" x2={tx + 5} y2="16" stroke="#475569" strokeWidth="3.5" />
@@ -346,7 +443,7 @@ function LoosePartVisual({ id }: { id: PartId }) {
     );
   }
   return (
-    <svg viewBox="-50 -18 100 36" className="w-[92px] h-[34px] drop-shadow-[0_6px_14px_rgba(0,0,0,0.7)] pointer-events-none">
+    <svg viewBox="-50 -18 100 36" className="w-[84px] h-[30px] drop-shadow-[0_6px_14px_rgba(0,0,0,0.7)] pointer-events-none">
       <rect x="-42" y="-13" width="84" height="26" rx="6" fill="#1D6FEB" stroke="#93C5FD" strokeWidth="2" />
       <rect x="42" y="-5" width="5" height="10" rx="1.5" fill="#E2E8F0" />
       <rect x="-36" y="-8" width="70" height="4" rx="2" fill="#BFDBFE" fillOpacity="0.5" />
@@ -376,11 +473,11 @@ export function RobotRepairPuzzle({
   const armHex = useMemo(() => resolveRobotHex(armColor), [armColor]);
 
   const [parts, setParts] = useState<Record<PartId, ScatteredPart>>(() => createInitialParts());
+  const [targets, setTargets] = useState<TargetRectMap>(FALLBACK_TARGETS);
   const [stage, setStage] = useState<'wheels' | 'battery'>('wheels');
   const repairedFiredRef = useRef(false);
 
-  // Zoom & Pan state (starts nicely framed so car & nearby parts are easy to reach)
-  const [zoom, setZoom] = useState(0.95);
+  const [zoom, setZoom] = useState(0.98);
   const [pan, setPan] = useState({ x: 0, y: 0 });
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -423,7 +520,7 @@ export function RobotRepairPuzzle({
     [pan.x, pan.y, zoom],
   );
 
-  // Emit progress updates whenever parts or stage change
+  // Emit live repair progress to host -> ally-only PiP camera
   useEffect(() => {
     onProgressRef.current?.({
       stage,
@@ -434,39 +531,31 @@ export function RobotRepairPuzzle({
     });
   }, [stage, parts.wheelL.attached, parts.wheelR.attached, parts.bat1.attached, parts.bat2.attached]);
 
-  // Cleanly flip to Stage 2 (real 3D 180° flip to Bottom View!) once both wheels are attached
+  // Fast flip to Stage 2 (Bottom View) immediately after both wheels snap in
   useEffect(() => {
     if (stage === 'wheels' && parts.wheelL.attached && parts.wheelR.attached) {
       const t = window.setTimeout(() => {
         setStage('battery');
         setPan({ x: 0, y: 0 });
-      }, 220);
+      }, 60);
       return () => window.clearTimeout(t);
     }
   }, [stage, parts.wheelL.attached, parts.wheelR.attached]);
-
-  // Immediately return to live driving controls once both batteries are attached (0ms delay, no popup banner!)
-  useEffect(() => {
-    if (stage === 'battery' && parts.bat1.attached && parts.bat2.attached && !repairedFiredRef.current) {
-      repairedFiredRef.current = true;
-      onRepairedRef.current();
-    }
-  }, [stage, parts.bat1.attached, parts.bat2.attached]);
 
   const getMatchingTargets = useCallback(
     (id: PartId): Array<{ targetId: PartId; x: number; y: number }> => {
       if (id === 'wheelL' || id === 'wheelR') {
         const list: Array<{ targetId: PartId; x: number; y: number }> = [];
-        if (!parts.wheelL.attached) list.push({ targetId: 'wheelL', ...TARGET_WHEEL_L });
-        if (!parts.wheelR.attached) list.push({ targetId: 'wheelR', ...TARGET_WHEEL_R });
+        if (!parts.wheelL.attached) list.push({ targetId: 'wheelL', x: targets.wheelL.x, y: targets.wheelL.y });
+        if (!parts.wheelR.attached) list.push({ targetId: 'wheelR', x: targets.wheelR.x, y: targets.wheelR.y });
         return list;
       }
       const list: Array<{ targetId: PartId; x: number; y: number }> = [];
-      if (!parts.bat1.attached) list.push({ targetId: 'bat1', ...TARGET_BAT_1 });
-      if (!parts.bat2.attached) list.push({ targetId: 'bat2', ...TARGET_BAT_2 });
+      if (!parts.bat1.attached) list.push({ targetId: 'bat1', x: targets.bat1.x, y: targets.bat1.y });
+      if (!parts.bat2.attached) list.push({ targetId: 'bat2', x: targets.bat2.x, y: targets.bat2.y });
       return list;
     },
-    [parts.bat1.attached, parts.bat2.attached, parts.wheelL.attached, parts.wheelR.attached],
+    [parts.bat1.attached, parts.bat2.attached, parts.wheelL.attached, parts.wheelR.attached, targets],
   );
 
   const handlePartPointerDown = (e: React.PointerEvent, id: PartId) => {
@@ -511,7 +600,7 @@ export function RobotRepairPuzzle({
     if (activeTouchesRef.current.size === 2 && pinchStartRef.current) {
       const pts = Array.from(activeTouchesRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      const nextZoom = Math.min(1.65, Math.max(0.45, pinchStartRef.current.zoom * (dist / pinchStartRef.current.dist)));
+      const nextZoom = Math.min(1.65, Math.max(0.5, pinchStartRef.current.zoom * (dist / pinchStartRef.current.dist)));
       setZoom(nextZoom);
       return;
     }
@@ -519,12 +608,12 @@ export function RobotRepairPuzzle({
     const drag = draggingPartRef.current;
     if (drag && drag.pointerId === e.pointerId) {
       const boardPt = clientToBoard(e.clientX, e.clientY);
-      const nx = Math.min(BOARD_W - 40, Math.max(40, boardPt.x + drag.offsetX));
-      const ny = Math.min(BOARD_H - 40, Math.max(40, boardPt.y + drag.offsetY));
-      const targets = getMatchingTargets(drag.id);
+      const nx = Math.min(BOARD_W - 36, Math.max(36, boardPt.x + drag.offsetX));
+      const ny = Math.min(BOARD_H - 36, Math.max(36, boardPt.y + drag.offsetY));
+      const matchList = getMatchingTargets(drag.id);
       let closest: PartId | null = null;
       let bestDist = SNAP_RADIUS;
-      for (const t of targets) {
+      for (const t of matchList) {
         const d = Math.hypot(nx - t.x, ny - t.y);
         if (d < bestDist) {
           bestDist = d;
@@ -549,8 +638,8 @@ export function RobotRepairPuzzle({
       const dx = e.clientX - panDrag.startX;
       const dy = e.clientY - panDrag.startY;
       setPan({
-        x: Math.min(340, Math.max(-340, panDrag.origPanX + dx)),
-        y: Math.min(240, Math.max(-240, panDrag.origPanY + dy)),
+        x: Math.min(240, Math.max(-240, panDrag.origPanX + dx)),
+        y: Math.min(180, Math.max(-180, panDrag.origPanY + dy)),
       });
     }
   };
@@ -564,10 +653,10 @@ export function RobotRepairPuzzle({
     const drag = draggingPartRef.current;
     if (drag && drag.pointerId === e.pointerId) {
       const p = parts[drag.id];
-      const targets = getMatchingTargets(drag.id);
+      const matchList = getMatchingTargets(drag.id);
       let snappedTarget: PartId | null = null;
       let bestDist = SNAP_RADIUS;
-      for (const t of targets) {
+      for (const t of matchList) {
         const d = Math.hypot(p.x - t.x, p.y - t.y);
         if (d < bestDist) {
           bestDist = d;
@@ -575,20 +664,29 @@ export function RobotRepairPuzzle({
         }
       }
       if (snappedTarget) {
-        setParts((prev) => {
-          const next = { ...prev };
-          if (snappedTarget === drag.id) {
-            next[drag.id] = { ...prev[drag.id], attached: true };
-          } else {
-            next[snappedTarget] = { ...prev[snappedTarget], attached: true };
-            next[drag.id] = {
-              ...prev[snappedTarget],
-              id: drag.id,
-              attached: false,
-            };
-          }
-          return next;
-        });
+        const next: Record<PartId, ScatteredPart> = { ...parts };
+        if (snappedTarget === drag.id) {
+          next[drag.id] = { ...parts[drag.id], attached: true };
+        } else {
+          next[snappedTarget] = { ...parts[snappedTarget], attached: true };
+          next[drag.id] = {
+            ...parts[snappedTarget],
+            id: drag.id,
+            attached: false,
+          };
+        }
+        setParts(next);
+
+        // Instant synchronous exit straight back to controls the moment 4/4 completes!
+        if (
+          stage === 'battery' &&
+          next.bat1.attached &&
+          next.bat2.attached &&
+          !repairedFiredRef.current
+        ) {
+          repairedFiredRef.current = true;
+          onRepairedRef.current();
+        }
       }
       draggingPartRef.current = null;
       setDraggingId(null);
@@ -603,7 +701,7 @@ export function RobotRepairPuzzle({
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
     const delta = e.deltaY > 0 ? -0.1 : 0.1;
-    setZoom((z) => Math.min(1.65, Math.max(0.45, Number((z + delta).toFixed(2)))));
+    setZoom((z) => Math.min(1.65, Math.max(0.5, Number((z + delta).toFixed(2)))));
   };
 
   const activeLooseParts: ScatteredPart[] =
@@ -651,9 +749,9 @@ export function RobotRepairPuzzle({
           </span>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.18).toFixed(2))))}
+            onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.16).toFixed(2))))}
             className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 flex items-center justify-center text-white"
-            title="Zoom Out (find scattered parts)"
+            title="Zoom Out"
           >
             <Minus className="w-4 h-4" />
           </button>
@@ -662,7 +760,7 @@ export function RobotRepairPuzzle({
           </span>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(1.65, Number((z + 0.18).toFixed(2))))}
+            onClick={() => setZoom((z) => Math.min(1.65, Number((z + 0.16).toFixed(2))))}
             className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 flex items-center justify-center text-white"
             title="Zoom In"
           >
@@ -671,11 +769,11 @@ export function RobotRepairPuzzle({
           <button
             type="button"
             onClick={() => {
-              setZoom(0.62);
+              setZoom(0.75);
               setPan({ x: 0, y: 0 });
             }}
             className="h-8 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 flex items-center gap-1 text-[11px] font-semibold text-sky-300"
-            title="Fit Whole Workbench"
+            title="Fit Workbench"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Fit All</span>
@@ -707,16 +805,16 @@ export function RobotRepairPuzzle({
           }}
         >
           {/* Workbench boundary frame */}
-          <div className="absolute inset-4 rounded-2xl border border-dashed border-slate-700/80 bg-slate-900/35 pointer-events-none" />
+          <div className="absolute inset-3 rounded-2xl border border-dashed border-slate-700/80 bg-slate-900/35 pointer-events-none" />
 
-          {/* Real 3D E-SoccerBot Model with live 180° flip */}
+          {/* Real 3D E-SoccerBot Model with exact 3D->2D projected snap guides */}
           <div
             className="absolute pointer-events-none"
             style={{
-              left: CAR_CX - 165,
-              top: CAR_CY - 110,
-              width: 330,
-              height: 220,
+              left: CAR_BOX_LEFT,
+              top: CAR_BOX_TOP,
+              width: CAR_BOX_W,
+              height: CAR_BOX_H,
             }}
           >
             <RepairRobot3DCanvas
@@ -727,76 +825,81 @@ export function RobotRepairPuzzle({
               wheelR={parts.wheelR.attached}
               bat1={parts.bat1.attached}
               bat2={parts.bat2.attached}
+              onTargetsMeasured={setTargets}
             />
           </div>
 
-          {/* Glowing Snap Guide Outlines over the 3D Car */}
+          {/* Pixel-Accurate Glowing Snap Guides Projected Directly From 3D Meshes */}
           {stage === 'wheels' && !parts.wheelL.attached && (
             <div
-              className={`pointer-events-none absolute flex items-center justify-center rounded-lg border-2 border-dashed font-mono text-[10px] font-extrabold transition-colors ${
+              data-guide="wheelL"
+              className={`pointer-events-none absolute flex items-center justify-center rounded-lg border-2 border-dashed font-mono text-[9px] font-extrabold transition-colors ${
                 nearTargetId === 'wheelL'
-                  ? 'border-sky-300 bg-sky-400/30 text-white'
-                  : 'border-sky-400/80 bg-sky-500/12 text-sky-200'
+                  ? 'border-sky-300 bg-sky-400/35 text-white'
+                  : 'border-sky-400/85 bg-sky-500/15 text-sky-200'
               }`}
               style={{
-                left: TARGET_WHEEL_L.x - 46,
-                top: TARGET_WHEEL_L.y - 18,
-                width: 92,
-                height: 36,
+                left: targets.wheelL.x - targets.wheelL.w / 2,
+                top: targets.wheelL.y - targets.wheelL.h / 2,
+                width: targets.wheelL.w,
+                height: targets.wheelL.h,
               }}
             >
-              LEFT WHEEL
+              WHEEL
             </div>
           )}
           {stage === 'wheels' && !parts.wheelR.attached && (
             <div
-              className={`pointer-events-none absolute flex items-center justify-center rounded-lg border-2 border-dashed font-mono text-[10px] font-extrabold transition-colors ${
+              data-guide="wheelR"
+              className={`pointer-events-none absolute flex items-center justify-center rounded-lg border-2 border-dashed font-mono text-[9px] font-extrabold transition-colors ${
                 nearTargetId === 'wheelR'
-                  ? 'border-sky-300 bg-sky-400/30 text-white'
-                  : 'border-sky-400/80 bg-sky-500/12 text-sky-200'
+                  ? 'border-sky-300 bg-sky-400/35 text-white'
+                  : 'border-sky-400/85 bg-sky-500/15 text-sky-200'
               }`}
               style={{
-                left: TARGET_WHEEL_R.x - 46,
-                top: TARGET_WHEEL_R.y - 18,
-                width: 92,
-                height: 36,
+                left: targets.wheelR.x - targets.wheelR.w / 2,
+                top: targets.wheelR.y - targets.wheelR.h / 2,
+                width: targets.wheelR.w,
+                height: targets.wheelR.h,
               }}
             >
-              RIGHT WHEEL
+              WHEEL
             </div>
           )}
           {stage === 'battery' && !parts.bat1.attached && (
             <div
-              className={`pointer-events-none absolute flex items-center justify-center rounded-md border-2 border-dashed font-mono text-[9px] font-extrabold transition-colors ${
+              data-guide="bat1"
+              className={`pointer-events-none absolute flex items-center justify-center rounded-md border-2 border-dashed font-mono text-[8.5px] font-extrabold transition-colors ${
                 nearTargetId === 'bat1'
-                  ? 'border-blue-300 bg-blue-400/35 text-white'
-                  : 'border-blue-400/85 bg-blue-500/15 text-blue-100'
+                  ? 'border-blue-300 bg-blue-400/40 text-white'
+                  : 'border-blue-400/90 bg-blue-500/20 text-blue-100'
               }`}
               style={{
-                left: TARGET_BAT_1.x - 44,
-                top: TARGET_BAT_1.y - 13,
-                width: 88,
-                height: 26,
+                left: targets.bat1.x - targets.bat1.w / 2,
+                top: targets.bat1.y - targets.bat1.h / 2,
+                width: targets.bat1.w,
+                height: targets.bat1.h,
               }}
             >
-              18650 CELL A
+              18650
             </div>
           )}
           {stage === 'battery' && !parts.bat2.attached && (
             <div
-              className={`pointer-events-none absolute flex items-center justify-center rounded-md border-2 border-dashed font-mono text-[9px] font-extrabold transition-colors ${
+              data-guide="bat2"
+              className={`pointer-events-none absolute flex items-center justify-center rounded-md border-2 border-dashed font-mono text-[8.5px] font-extrabold transition-colors ${
                 nearTargetId === 'bat2'
-                  ? 'border-blue-300 bg-blue-400/35 text-white'
-                  : 'border-blue-400/85 bg-blue-500/15 text-blue-100'
+                  ? 'border-blue-300 bg-blue-400/40 text-white'
+                  : 'border-blue-400/90 bg-blue-500/20 text-blue-100'
               }`}
               style={{
-                left: TARGET_BAT_2.x - 44,
-                top: TARGET_BAT_2.y - 13,
-                width: 88,
-                height: 26,
+                left: targets.bat2.x - targets.bat2.w / 2,
+                top: targets.bat2.y - targets.bat2.h / 2,
+                width: targets.bat2.w,
+                height: targets.bat2.h,
               }}
             >
-              18650 CELL B
+              18650
             </div>
           )}
 
@@ -806,20 +909,21 @@ export function RobotRepairPuzzle({
             return (
               <div
                 key={part.id}
+                data-part={part.id}
                 onPointerDown={(e) => handlePartPointerDown(e, part.id)}
                 className={`absolute flex flex-col items-center justify-center cursor-grab active:cursor-grabbing transition-shadow ${
                   isDragging ? 'z-30 scale-110' : 'z-20 hover:scale-105'
                 }`}
                 style={{
-                  left: part.x - 52,
-                  top: part.y - 32,
-                  width: 104,
-                  height: 64,
+                  left: part.x - 48,
+                  top: part.y - 28,
+                  width: 96,
+                  height: 56,
                   transform: `rotate(${part.rot}deg)`,
                 }}
               >
                 <LoosePartVisual id={part.id} />
-                <span className="mt-0.5 px-1.5 py-0.5 rounded bg-slate-950/90 border border-sky-400/40 text-[9px] font-mono font-bold text-sky-200 pointer-events-none">
+                <span className="mt-0.5 px-1.5 py-0.5 rounded bg-slate-950/90 border border-sky-400/40 text-[8.5px] font-mono font-bold text-sky-200 pointer-events-none">
                   {part.id === 'wheelL' || part.id === 'wheelR' ? 'DRAG WHEEL' : 'DRAG 18650'}
                 </span>
               </div>

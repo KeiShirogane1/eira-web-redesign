@@ -57,6 +57,7 @@ import {
   startCountdownInPlace,
   startKickoffCountdown,
   stepMatchPhysics,
+  triggerRobotBreakdown,
   updateRobotRepairProgress,
 } from './physics';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from './scene';
@@ -600,6 +601,22 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       };
     });
   }, []);
+
+  // Optional ?testRepair=1 query trigger for instant QA verification of the 3D Repair Puzzle
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!new URLSearchParams(window.location.search).has('testRepair')) return;
+    const s = matchRef.current;
+    s.phase = 'PLAYING';
+    const p1 = s.robots[0];
+    if (p1) {
+      p1.color = '#EC4899';
+      p1.armColor = '#EAB308';
+      triggerRobotBreakdown(p1);
+      syncBrokenSlots();
+      syncHudFromState();
+    }
+  }, [syncBrokenSlots, syncHudFromState]);
 
   // Lazy-mount WebGL when scrolled near & pause animation when offscreen
   useEffect(() => {
