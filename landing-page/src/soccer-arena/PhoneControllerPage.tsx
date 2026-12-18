@@ -43,6 +43,7 @@ import {
 } from 'lucide-react';
 import jsQR from 'jsqr';
 import { ColorWheelPicker } from './ColorWheelPicker';
+import { RobotRepairPuzzle } from './RobotRepairPuzzle';
 import { ChampionConfetti, FinalTenCountdown } from './tournament/ChampionConfetti';
 import { BOOST_SPEED_LEVEL, getArenaDimForMode, SPEED_PWM_TABLE } from './physics';
 import {
@@ -533,14 +534,14 @@ function ControllerLivePitch({
           ctx.stroke();
         }
 
-        ctx.fillStyle = resolveRobotHex(r.color);
+        ctx.fillStyle = r.broken ? '#6B7280' : resolveRobotHex(r.color);
         ctx.beginPath();
         ctx.arc(rx, rz, 6.8, 0, Math.PI * 2);
         ctx.fill();
 
         // Front arm heading notch (rotated 180° when Flipped Overhead POV is active!)
         const drawHeading = flippedRef.current ? sr.heading + Math.PI : sr.heading;
-        ctx.strokeStyle = resolveRobotHex(r.armColor);
+        ctx.strokeStyle = r.broken ? '#4B5563' : resolveRobotHex(r.armColor);
         ctx.lineWidth = 2.6;
         ctx.beginPath();
         ctx.moveTo(rx, rz);
@@ -5775,6 +5776,26 @@ export function PhoneControllerPage({
           </div>
         </div>
       )}
+
+      {/* PIT-STOP REPAIR PUZZLE OVERLAY (when this player's car broke from a boosted wall slam) */}
+      {connState === 'connected' &&
+        Boolean(lobby?.brokenSlots?.[selectedSlot]) &&
+        lobby?.matchPhase !== 'GAME_OVER' &&
+        lobby?.matchPhase !== 'READY' && (
+          <RobotRepairPuzzle
+            bodyColor={lobby?.slots?.[selectedSlot]?.bodyColor ?? bodyColor}
+            armColor={lobby?.slots?.[selectedSlot]?.armColor ?? armColor}
+            playerLabel={playerName || selectedSlot.toUpperCase()}
+            onProgressChange={(progress) => {
+              clientRef.current?.sendAction('repair_progress', JSON.stringify(progress));
+              fireHaptic('tap');
+            }}
+            onRepaired={() => {
+              clientRef.current?.sendAction('repair_complete');
+              fireHaptic('goal');
+            }}
+          />
+        )}
 
       {/* ROOM DELETED BY MANAGEMENT MODAL -> BACK TO CHOOSE YOUR ROLE */}
       {roomDeletedNotice && (

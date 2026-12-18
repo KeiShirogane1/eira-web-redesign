@@ -6,6 +6,7 @@ import type {
   GameMode,
   MatchState,
   PlayerSlot,
+  RepairProgress,
   RobotColor,
   RobotController,
   RobotRole,
@@ -301,6 +302,11 @@ export function startCountdownInPlace(state: MatchState): void {
     r.pwmLeft = 0;
     r.pwmRight = 0;
     r.boostEnergy = 100;
+    r.broken = false;
+    r.repairProgress = undefined;
+    r.breakdownCooldown = 0;
+    r.boostHitTimestamps = undefined;
+    r.cpuRepairTimer = 0;
   }
   respawnBallAfterGoal(state);
   state.countdownTimer = COUNTDOWN_SECONDS;
@@ -368,6 +374,13 @@ export function resetFullMatch(state: MatchState): void {
   state.lastScorer = null;
   state.goalBannerTimer = 0;
   state.overtime = false;
+  for (const r of state.robots) {
+    r.broken = false;
+    r.repairProgress = undefined;
+    r.breakdownCooldown = 0;
+    r.boostHitTimestamps = undefined;
+    r.cpuRepairTimer = 0;
+  }
   state.goalRespawnTimer = 0;
   state.matchTimeRemaining = MATCH_DURATION_SECONDS;
   resetPositionsForKickoff(state);
@@ -586,12 +599,89 @@ function computePlayerPwm(
   return computeDifferentialPwm(input.throttle, curvedTurn, input.speedLevel, true);
 }
 
+/** Mark a robot as broken (wheels & batteries popped out) and initialize its repair puzzle state */
+export function triggerRobotBreakdown(robot: RobotState): void {
+  robot.broken = true;
+  robot.repairProgress = {
+    stage: 'wheels',
+    wheelL: false,
+    wheelR: false,
+    bat1: false,
+    bat2: false,
+  };
+  robot.vx *= 0.22;
+  robot.vz *= 0.22;
+  robot.omega = 0;
+  robot.pwmLeft = 0;
+  robot.pwmRight = 0;
+  robot.boostHitTimestamps = undefined;
+  robot.cpuRepairTimer = 0;
+}
+
+/** Update live pit-stop repair progress for a broken robot (used for ally-only PiP camera) */
+export function updateRobotRepairProgress(
+  state: MatchState,
+  slot: PlayerSlot,
+  progress: RepairProgress,
+): void {
+  const robot = state.robots.find((r) => r.slot === slot);
+  if (!robot || !robot.broken) return;
+  robot.repairProgress = {
+    stage: progress.stage === 'battery' ? 'battery' : 'wheels',
+    wheelL: Boolean(progress.wheelL),
+    wheelR: Boolean(progress.wheelR),
+    bat1: Boolean(progress.bat1),
+    bat2: Boolean(progress.bat2),
+  };
+}
+
+/** Complete repair for a broken robot: restores driving and grants 3s post-repair immunity */
+export function repairRobot(state: MatchState, slot: PlayerSlot): boolean {
+  const robot = state.robots.find((r) => r.slot === slot);
+  if (!robot || !robot.broken) return false;
+  robot.broken = false;
+  robot.repairProgress = undefined;
+  robot.breakdownCooldown = 3.0;
+  robot.boostHitTimestamps = undefined;
+  robot.cpuRepairTimer = 0;
+  return true;
+}
+
+function isNearArenaWall(robot: RobotState, margin = 0.14): boolean {
+  const maxX = activeDim.pitchHalfX - ARENA_DIM.robotRadius - margin;
+  const maxZ = activeDim.pitchHalfZ - ARENA_DIM.robotRadius - margin;
+  if (Math.abs(robot.x) >= maxX || Math.abs(robot.z) >= maxZ) return true;
+  const cx = activeDim.pitchHalfX - activeDim.cornerRadius;
+  const cz = activeDim.pitchHalfZ - activeDim.cornerRadius;
+  if (Math.abs(robot.x) > cx && Math.abs(robot.z) > cz) {
+    const dx = Math.abs(robot.x) - cx;
+    const dz = Math.abs(robot.z) - cz;
+    const maxCornerR = Math.max(0.05, activeDim.cornerRadius - ARENA_DIM.robotRadius - margin);
+    if (Math.hypot(dx, dz) >= maxCornerR) return true;
+  }
+  return false;
+}
+
 function stepRobotKinematics(
   robot: RobotState,
   pwmLeft: number,
   pwmRight: number,
   dt: number,
-): void {
+): boolean {
+  if (robot.broken) {
+    robot.pwmLeft = 0;
+    robot.pwmRight = 0;
+    const brokenLinAlpha = 1 - Math.exp(-ROBOT_LINEAR_DAMPING * 1.45 * dt);
+    const brokenAngAlpha = 1 - Math.exp(-ROBOT_ANGULAR_DAMPING * 1.5 * dt);
+    robot.vx += (0 - robot.vx) * brokenLinAlpha;
+    robot.vz += (0 - robot.vz) * brokenLinAlpha;
+    robot.omega += (0 - robot.omega) * brokenAngAlpha;
+    robot.heading = normalizeAngle(robot.heading + robot.omega * dt);
+    robot.x += robot.vx * dt;
+    robot.z += robot.vz * dt;
+    return clampCircleToOvalArena(robot, ARENA_DIM.robotRadius, 0.05, false).hitWall;
+  }
+
   robot.pwmLeft = pwmLeft;
   robot.pwmRight = pwmRight;
 
@@ -622,7 +712,7 @@ function stepRobotKinematics(
   robot.wheelAngleLeft += (vL / WHEEL_RADIUS) * dt;
   robot.wheelAngleRight += (vR / WHEEL_RADIUS) * dt;
 
-  clampCircleToOvalArena(robot, ARENA_DIM.robotRadius, 0.05, false);
+  return clampCircleToOvalArena(robot, ARENA_DIM.robotRadius, 0.05, false).hitWall;
 }
 
 interface CpuTuning {
@@ -1054,7 +1144,12 @@ function clampBallSpeed(ball: BallState): void {
   }
 }
 
-function resolveRobotVsRobot(a: RobotState, b: RobotState): void {
+function resolveRobotVsRobot(
+  a: RobotState,
+  b: RobotState,
+  state?: MatchState,
+  wallHitIds?: Set<string>,
+): void {
   const dx = b.x - a.x;
   const dz = b.z - a.z;
   const dist = Math.hypot(dx, dz);
@@ -1068,24 +1163,35 @@ function resolveRobotVsRobot(a: RobotState, b: RobotState): void {
     // Estimate each robot's active motor drive along the collision normal
     const aFwdX = Math.cos(a.heading);
     const aFwdZ = -Math.sin(a.heading);
-    const aMotorLin = (((a.pwmLeft + a.pwmRight) * 0.5) / 255) * MAX_LINEAR_SPEED;
+    const aMotorLin = a.broken ? 0 : (((a.pwmLeft + a.pwmRight) * 0.5) / 255) * MAX_LINEAR_SPEED;
     const aMotorN = Math.max(0, aFwdX * aMotorLin * nx + aFwdZ * aMotorLin * nz);
     const aVelN = Math.max(0, a.vx * nx + a.vz * nz);
-    const aBoosting = Math.max(Math.abs(a.pwmLeft), Math.abs(a.pwmRight)) > 255;
+    const aBoosting = !a.broken && Math.max(Math.abs(a.pwmLeft), Math.abs(a.pwmRight)) > 255;
 
     const bFwdX = Math.cos(b.heading);
     const bFwdZ = -Math.sin(b.heading);
-    const bMotorLin = (((b.pwmLeft + b.pwmRight) * 0.5) / 255) * MAX_LINEAR_SPEED;
+    const bMotorLin = b.broken ? 0 : (((b.pwmLeft + b.pwmRight) * 0.5) / 255) * MAX_LINEAR_SPEED;
     const bMotorN = Math.max(0, -(bFwdX * bMotorLin * nx + bFwdZ * bMotorLin * nz));
     const bVelN = Math.max(0, -(b.vx * nx + b.vz * nz));
-    const bBoosting = Math.max(Math.abs(b.pwmLeft), Math.abs(b.pwmRight)) > 255;
+    const bBoosting = !b.broken && Math.max(Math.abs(b.pwmLeft), Math.abs(b.pwmRight)) > 255;
 
-    // Momentum- & thrust-weighted separation: a driving robot smoothly pushes a slower/parked robot,
-    // and a boosting robot clearly overpowers a non-boosting robot without jitter or teleporting.
-    const aPower = 0.35 + aMotorN * (aBoosting ? 1.55 : 1.0) + aVelN * 0.45;
-    const bPower = 0.35 + bMotorN * (bBoosting ? 1.55 : 1.0) + bVelN * 0.45;
-    const bShare = clamp(aPower / (aPower + bPower), 0.16, 0.86);
-    const aShare = 1 - bShare;
+    // Track boosting opponent impacts for wall-slam Breakdown Challenge
+    if (state && state.phase === 'PLAYING' && state.breakdownEnabled !== false && a.team !== b.team) {
+      if (aBoosting && aMotorN > 0.25 && !b.broken && (b.breakdownCooldown ?? 0) <= 0) {
+        if (!b.boostHitTimestamps) b.boostHitTimestamps = {};
+        b.boostHitTimestamps[a.id] = state.elapsedTime;
+      }
+      if (bBoosting && bMotorN > 0.25 && !a.broken && (a.breakdownCooldown ?? 0) <= 0) {
+        if (!a.boostHitTimestamps) a.boostHitTimestamps = {};
+        a.boostHitTimestamps[b.id] = state.elapsedTime;
+      }
+    }
+
+    // Momentum- & thrust-weighted separation: a broken robot acts as heavy dead-weight (can be pushed slowly)
+    const aPower = (a.broken ? 0.95 : 0.35) + aMotorN * (aBoosting ? 1.55 : 1.0) + aVelN * 0.45;
+    const bPower = (b.broken ? 0.95 : 0.35) + bMotorN * (bBoosting ? 1.55 : 1.0) + bVelN * 0.45;
+    const bShare = clamp(aPower / (aPower + bPower), 0.16, b.broken ? 0.52 : 0.86);
+    const aShare = a.broken ? Math.min(0.52, 1 - bShare) : 1 - bShare;
 
     a.x -= nx * totalOverlap * aShare;
     a.z -= nz * totalOverlap * aShare;
@@ -1098,10 +1204,10 @@ function resolveRobotVsRobot(a: RobotState, b: RobotState): void {
     const vn = rvx * nx + rvz * nz;
     if (vn < 0) {
       const j = clamp(-(1 + 0.08) * vn, 0, 3.6);
-      a.vx -= nx * j * aShare;
-      a.vz -= nz * j * aShare;
-      b.vx += nx * j * bShare;
-      b.vz += nz * j * bShare;
+      a.vx -= nx * j * aShare * (a.broken ? 0.42 : 1.0);
+      a.vz -= nz * j * aShare * (a.broken ? 0.42 : 1.0);
+      b.vx += nx * j * bShare * (b.broken ? 0.42 : 1.0);
+      b.vz += nz * j * bShare * (b.broken ? 0.42 : 1.0);
     }
 
     // Sustained push transfer: counteracts opposing robot's linear damping when actively shoved
@@ -1109,25 +1215,25 @@ function resolveRobotVsRobot(a: RobotState, b: RobotState): void {
     const bEffPush = bMotorN * (bBoosting ? 1.25 : 1.0);
     if (aEffPush > bEffPush + 0.12) {
       const shoveTarget = clamp(
-        (aEffPush - bEffPush) * (aBoosting ? 0.92 : 0.74),
+        (aEffPush - bEffPush) * (b.broken ? 0.36 : aBoosting ? 0.92 : 0.74),
         0,
-        aBoosting ? 3.1 : 2.2,
+        b.broken ? 0.85 : aBoosting ? 3.1 : 2.2,
       );
       const bCurN = b.vx * nx + b.vz * nz;
       if (bCurN < shoveTarget) {
-        const dv = (shoveTarget - bCurN) * 0.48;
+        const dv = (shoveTarget - bCurN) * (b.broken ? 0.32 : 0.48);
         b.vx += nx * dv;
         b.vz += nz * dv;
       }
     } else if (bEffPush > aEffPush + 0.12) {
       const shoveTarget = clamp(
-        (bEffPush - aEffPush) * (bBoosting ? 0.92 : 0.74),
+        (bEffPush - aEffPush) * (a.broken ? 0.36 : bBoosting ? 0.92 : 0.74),
         0,
-        bBoosting ? 3.1 : 2.2,
+        a.broken ? 0.85 : bBoosting ? 3.1 : 2.2,
       );
       const aCurNegN = -(a.vx * nx + a.vz * nz);
       if (aCurNegN < shoveTarget) {
-        const dv = (shoveTarget - aCurNegN) * 0.48;
+        const dv = (shoveTarget - aCurNegN) * (a.broken ? 0.32 : 0.48);
         a.vx -= nx * dv;
         a.vz -= nz * dv;
       }
@@ -1135,8 +1241,12 @@ function resolveRobotVsRobot(a: RobotState, b: RobotState): void {
 
     clampRobotSpeed(a);
     clampRobotSpeed(b);
-    clampCircleToOvalArena(a, ARENA_DIM.robotRadius, 0.05, false);
-    clampCircleToOvalArena(b, ARENA_DIM.robotRadius, 0.05, false);
+    if (clampCircleToOvalArena(a, ARENA_DIM.robotRadius, 0.05, false).hitWall && wallHitIds) {
+      wallHitIds.add(a.id);
+    }
+    if (clampCircleToOvalArena(b, ARENA_DIM.robotRadius, 0.05, false).hitWall && wallHitIds) {
+      wallHitIds.add(b.id);
+    }
   }
 }
 
@@ -1720,6 +1830,33 @@ export function stepMatchPhysics(
       return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
     }
     const remote = remoteInputs?.[robot.slot];
+    const isHumanSlot =
+      Boolean(remote) ||
+      (!options?.manualCpuOnly &&
+        !options?.allowUnconnectedCpuFallback &&
+        (robot.controller === 'player1' || (robot.controller === 'player2' && Boolean(player2Input))));
+
+    if (robot.broken) {
+      // Broken robots cannot drive or boost until repaired!
+      // If CPU-controlled, simulate a smooth 4.5s pit-stop repair so CPU bots aren't stuck permanently.
+      if (!isHumanSlot) {
+        robot.cpuRepairTimer = (robot.cpuRepairTimer ?? 0) + dt;
+        const t = robot.cpuRepairTimer;
+        if (t >= 4.5) {
+          repairRobot(state, robot.slot);
+        } else {
+          robot.repairProgress = {
+            stage: t >= 2.2 ? 'battery' : 'wheels',
+            wheelL: t >= 1.1,
+            wheelR: t >= 2.2,
+            bat1: t >= 3.3,
+            bat2: false,
+          };
+        }
+      }
+      return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
+    }
+
     const isChase = Boolean(options?.chaseSlots?.[robot.slot]);
     const isFlipped = Boolean(options?.flippedOverheadSlots?.[robot.slot]);
     if (remote) {
@@ -1751,6 +1888,7 @@ export function stepMatchPhysics(
   let scorer: TeamSide | null = null;
   let homeTouchedBall = false;
   let awayTouchedBall = false;
+  const wallHitIds = new Set<string>();
 
   for (let step = 0; step < PHYSICS_SUBSTEPS; step++) {
     const contacts: ContactNormal[] = [];
@@ -1766,7 +1904,9 @@ export function stepMatchPhysics(
         r.pwmRight = 0;
         continue;
       }
-      stepRobotKinematics(r, pwms[i].pwmLeft, pwms[i].pwmRight, subDt);
+      if (stepRobotKinematics(r, pwms[i].pwmLeft, pwms[i].pwmRight, subDt)) {
+        wallHitIds.add(r.id);
+      }
     }
 
     // 2. Pairwise robot-vs-robot collisions (skip hidden robots)
@@ -1774,7 +1914,7 @@ export function stepMatchPhysics(
       if (state.robots[i].hidden) continue;
       for (let j = i + 1; j < state.robots.length; j++) {
         if (state.robots[j].hidden) continue;
-        resolveRobotVsRobot(state.robots[i], state.robots[j]);
+        resolveRobotVsRobot(state.robots[i], state.robots[j], state, wallHitIds);
       }
     }
 
@@ -1859,6 +1999,38 @@ export function stepMatchPhysics(
     if (scorer) break;
 
     resolveWallPinch(state.ball, state.robots, contacts, subDt);
+  }
+
+  // Evaluate Wall-Slam Breakdown Challenge (TEST MODE: 100% chance; production values: 1v1 5%, 2v2 10%, 3v3 20%)
+  if (state.breakdownEnabled !== false) {
+    const requiredAttackers =
+      state.mode === '3v3-cpu' ? 3 : state.mode === '2v2-cpu' ? 2 : 1;
+    const breakChance = 1.0;
+    for (const r of state.robots) {
+      if (r.hidden) continue;
+      if ((r.breakdownCooldown ?? 0) > 0) {
+        r.breakdownCooldown = Math.max(0, (r.breakdownCooldown ?? 0) - dt);
+        continue;
+      }
+      if (r.broken || !r.boostHitTimestamps) continue;
+      if (!wallHitIds.has(r.id) && !isNearArenaWall(r, 0.14)) continue;
+
+      let activeBoostAttackers = 0;
+      for (const [attackerId, hitTime] of Object.entries(r.boostHitTimestamps)) {
+        if (state.elapsedTime - hitTime <= 0.75) {
+          activeBoostAttackers += 1;
+        } else {
+          delete r.boostHitTimestamps[attackerId];
+        }
+      }
+      if (activeBoostAttackers >= requiredAttackers) {
+        r.breakdownCooldown = 1.6;
+        r.boostHitTimestamps = undefined;
+        if (Math.random() < breakChance) {
+          triggerRobotBreakdown(r);
+        }
+      }
+    }
   }
 
   // Advance post-goal net-ripple delay and respawn ball cleanly on center line when finished

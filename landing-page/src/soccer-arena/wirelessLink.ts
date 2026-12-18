@@ -1,4 +1,4 @@
-import type { CameraMode, ControlMode, GameMode, MatchPhase, PlayerSlot, RobotColor, TeamSide } from './types';
+import type { CameraMode, ControlMode, GameMode, MatchPhase, PlayerSlot, RepairProgress, RobotColor, TeamSide } from './types';
 import { getManagementHubPeerId } from './tournament/tournamentTypes';
 
 /** Live Cloudflare Workers + Durable Objects WebSocket Relay (global edge, <20ms, 100+ players) */
@@ -53,7 +53,9 @@ export type ControllerAction =
   | 'restart'
   | 'queue_again'
   | 'queue_menu'
-  | 'queue_transfer_p2';
+  | 'queue_transfer_p2'
+  | 'repair_progress'
+  | 'repair_complete';
 
 export interface RestartVoteInfo {
   agreed: number;
@@ -104,6 +106,8 @@ export interface LobbySnapshot {
   flippedOverheadBySlot?: Partial<Record<PlayerSlot, boolean>>;
   /** Signal from Host to Guest PC when Guest's phone controller taps Queue Again or Main Menu */
   guestQueueSignal?: 'queue_again' | 'queue_menu' | null;
+  /** Currently broken robot slots & their live pit-stop repair progress */
+  brokenSlots?: Partial<Record<PlayerSlot, RepairProgress>>;
   slots: Record<PlayerSlot, LobbySlotInfo>;
 }
 
@@ -237,6 +241,8 @@ export interface SpectatorStateSnapshot {
     heading: number;
     wheelAngleLeft: number;
     wheelAngleRight: number;
+    broken?: boolean;
+    repairProgress?: RepairProgress;
   }>;
 }
 
@@ -370,6 +376,7 @@ export interface ArenaWirelessHost {
       flippedOverhead?: boolean;
       flippedOverheadBySlot?: Partial<Record<PlayerSlot, boolean>>;
       guestQueueSignal?: 'queue_again' | 'queue_menu' | null;
+      brokenSlots?: Partial<Record<PlayerSlot, RepairProgress>>;
     },
   ): void;
   updateHostProfile(profile: PlayerProfile): void;
@@ -798,6 +805,7 @@ export function createArenaWirelessHost(callbacks: {
   let flippedOverhead: boolean | undefined;
   let flippedOverheadBySlot: Partial<Record<PlayerSlot, boolean>> | undefined;
   let guestQueueSignal: 'queue_again' | 'queue_menu' | null = null;
+  let brokenSlots: Partial<Record<PlayerSlot, RepairProgress>> = {};
   let teamNames = { ...callbacks.initialTeamNames };
   let profiles: Record<PlayerSlot, PlayerProfile> = defaultProfilesForMode(currentMode);
 
@@ -907,6 +915,7 @@ export function createArenaWirelessHost(callbacks: {
       flippedOverhead,
       flippedOverheadBySlot,
       guestQueueSignal,
+      brokenSlots,
       slots,
     };
   };
@@ -1332,6 +1341,9 @@ export function createArenaWirelessHost(callbacks: {
       }
       if (opts?.guestQueueSignal !== undefined) {
         guestQueueSignal = opts.guestQueueSignal;
+      }
+      if (opts?.brokenSlots !== undefined) {
+        brokenSlots = { ...opts.brokenSlots };
       }
       if (modeChanged) {
         profiles = defaultProfilesForMode(mode);

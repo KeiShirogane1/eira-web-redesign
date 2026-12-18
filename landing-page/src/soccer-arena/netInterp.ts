@@ -251,6 +251,8 @@ export class SnapshotInterpolator {
       }
       bot.playerName = sr.playerName;
       bot.isReady = Boolean(sr.isReady);
+      bot.broken = Boolean(sr.broken);
+      bot.repairProgress = sr.repairProgress;
     }
 
     this.needsSnap = false;

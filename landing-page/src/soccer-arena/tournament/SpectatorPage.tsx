@@ -745,6 +745,8 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
             pwmRight: 0,
             wheelAngleLeft: r.wheelAngleLeft,
             wheelAngleRight: r.wheelAngleRight,
+            broken: r.broken,
+            repairProgress: r.repairProgress,
           }));
         } else {
           for (let i = 0; i < nextF.robots.length; i++) {
@@ -762,6 +764,8 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
             dst.armColor = rNext.armColor;
             dst.playerName = rNext.playerName;
             dst.isReady = rNext.isReady;
+            dst.broken = rNext.broken;
+            dst.repairProgress = rNext.repairProgress;
 
             const robotDist = rPrev
               ? Math.hypot(rNext.x - rPrev.x, rNext.z - rPrev.z)
@@ -2587,6 +2591,15 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                   {isOvertimePlaying ? 'OT' : formatClock(frameHud.matchTimeRemaining)}
                 </div>
 
+                {/* Live Viewers count beside the match timer */}
+                <div
+                  className="inline-flex items-center gap-1 rounded-xl border border-sky-400/40 bg-slate-950/88 px-2.5 py-1.5 font-mono text-[11px] font-extrabold text-sky-300 shadow-lg backdrop-blur-md"
+                  title="Live Spectators Watching"
+                >
+                  <Eye className="h-3.5 w-3.5 shrink-0" />
+                  <span>{frameHud.spectatorCount ?? 1}</span>
+                </div>
+
                 {isOvertimePlaying && (
                   <span className="inline-flex animate-pulse items-center gap-1 rounded-full border border-amber-400/80 bg-amber-500/25 px-3 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider text-amber-200 shadow-lg backdrop-blur-md sm:text-xs">
                     <Zap className="h-3.5 w-3.5 text-amber-300" />
@@ -2701,12 +2714,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
         )}
 
         {/* Countdown Banner (3 · 2 · 1 · START!) */}
-        {frameHud && bracketView === 'hidden' && (
-          <div className="pointer-events-none absolute right-3 top-3 z-25 inline-flex items-center gap-1 rounded-xl border border-sky-400/40 bg-slate-950/85 px-2.5 py-1 font-mono text-[11px] font-extrabold text-sky-300 shadow-lg backdrop-blur-sm">
-            <Eye className="h-3.5 w-3.5" />
-            <span>{frameHud.spectatorCount ?? 1} Viewers</span>
-          </div>
-        )}
         {countdownLabel && bracketView === 'hidden' && (
           <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
             <div

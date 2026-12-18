@@ -35,6 +35,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  Wrench,
   X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
@@ -42,6 +43,7 @@ import {
   createInitialMatchState,
   DEFAULT_SPEED_LEVEL,
   DEFAULT_TARGET_SCORE,
+  repairRobot,
   resetFullMatch,
   resetPositionsForKickoff,
   setCpuDifficulty,
@@ -50,6 +52,7 @@ import {
   setTargetScore,
   startCountdownInPlace,
   stepMatchPhysics,
+  updateRobotRepairProgress,
 } from '../physics';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from '../scene';
 import {
@@ -187,6 +190,8 @@ interface RoomRuntime {
   prePausePhase: MatchPhase | null;
   /** Manually added CPU bot slots by Management (replaces missing players on chosen team) */
   cpuFilledSlots: Partial<Record<PlayerSlot, boolean>>;
+  /** Serialized signature of broken slots to broadcast lobby_state only when breakdown/repair state changes */
+  lastBrokenSig?: string;
 }
 
 const AUTO_START_DELAY_MS = 1500;
@@ -405,6 +410,8 @@ function buildSnapshot(
         heading: Number(r.heading.toFixed(3)),
         wheelAngleLeft: Number(r.wheelAngleLeft.toFixed(2)),
         wheelAngleRight: Number(r.wheelAngleRight.toFixed(2)),
+        broken: r.broken,
+        repairProgress: r.repairProgress,
       })),
   };
 }
@@ -447,6 +454,9 @@ export function TournamentHubPage() {
   );
   const topPlacersCountRef = useRef<number>(topPlacersCount);
   topPlacersCountRef.current = topPlacersCount;
+  const [breakdownEnabled, setBreakdownEnabled] = useState<boolean>(true);
+  const breakdownEnabledRef = useRef<boolean>(true);
+  breakdownEnabledRef.current = breakdownEnabled;
   const [tournamentStatus, setTournamentStatus] = useState<TournamentStartStatus>(
     initialSaved.current.tournamentStatus ?? 'STANDBY',
   );
@@ -2877,6 +2887,49 @@ export function TournamentHubPage() {
           }
         },
         onAction: (pkt) => {
+          if (pkt.action === 'repair_progress' && pkt.payload) {
+            try {
+              const parsed = JSON.parse(pkt.payload) as {
+                stage: 'wheels' | 'battery';
+                wheelL: boolean;
+                wheelR: boolean;
+                bat1: boolean;
+                bat2: boolean;
+              };
+              updateRobotRepairProgress(rt.match, pkt.slot, parsed);
+            } catch {
+              // ignore malformed payload
+            }
+            return;
+          }
+          if (pkt.action === 'repair_complete') {
+            if (repairRobot(rt.match, pkt.slot)) {
+              const nextBroken: Partial<
+                Record<PlayerSlot, { stage: 'wheels' | 'battery'; wheelL: boolean; wheelR: boolean; bat1: boolean; bat2: boolean }>
+              > = {};
+              for (const r of rt.match.robots) {
+                if (r.broken && !r.hidden) {
+                  nextBroken[r.slot] = r.repairProgress ?? {
+                    stage: 'wheels',
+                    wheelL: false,
+                    wheelR: false,
+                    bat1: false,
+                    bat2: false,
+                  };
+                }
+              }
+              rt.lastBrokenSig = JSON.stringify(nextBroken);
+              rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+                waitingForOpponent: rt.waitingForOpponent,
+                roomLabel: rt.label,
+                allowPlayerPause: true,
+                tournamentStarted: tournamentStatusRef.current === 'STARTED',
+                tournamentCountdown: tournamentCountdownRef.current,
+                brokenSlots: nextBroken,
+              });
+            }
+            return;
+          }
           // Allow any connected player in this room to Pause (or Resume if not globally paused by Management)
           if (pkt.action !== 'pause') return;
           if (rt.match.phase === 'PLAYING') {
@@ -3645,12 +3698,43 @@ export function TournamentHubPage() {
               })
             : null;
 
+        rt.match.breakdownEnabled = breakdownEnabledRef.current;
         for (let k = 0; k < subStepCount; k++) {
           stepMatchPhysics(rt.match, p1Fallback, p2Fallback, stepDt, remoteInputs, {
             allowUnconnectedCpuFallback: rt.byeAiActive,
             manualCpuOnly: !rt.byeAiActive,
             cpuControlledSlots: rt.cpuFilledSlots,
           });
+        }
+
+        // Sync broken robot slots to connected phones whenever a breakdown/repair state changes
+        {
+          const nextBroken: Partial<
+            Record<PlayerSlot, { stage: 'wheels' | 'battery'; wheelL: boolean; wheelR: boolean; bat1: boolean; bat2: boolean }>
+          > = {};
+          for (const r of rt.match.robots) {
+            if (r.broken && !r.hidden) {
+              nextBroken[r.slot] = r.repairProgress ?? {
+                stage: 'wheels',
+                wheelL: false,
+                wheelR: false,
+                bat1: false,
+                bat2: false,
+              };
+            }
+          }
+          const bSig = JSON.stringify(nextBroken);
+          if (bSig !== (rt.lastBrokenSig ?? '{}')) {
+            rt.lastBrokenSig = bSig;
+            rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+              waitingForOpponent: rt.waitingForOpponent,
+              roomLabel: rt.label,
+              allowPlayerPause: true,
+              tournamentStarted: tournamentStatusRef.current === 'STARTED',
+              tournamentCountdown: tournamentCountdownRef.current,
+              brokenSlots: nextBroken,
+            });
+          }
         }
 
         // Push lobby metadata immediately on any phase transition (e.g. COUNTDOWN -> PLAYING, PLAYING -> GAME_OVER)
@@ -5258,6 +5342,28 @@ export function TournamentHubPage() {
                 className="h-6 w-9 rounded border border-amber-400/50 bg-[#0b1324] text-center font-mono text-[11px] font-extrabold text-white outline-none focus:border-amber-300"
               />
             </div>
+
+            {/* Wall-Slam Breakdown Challenge Toggle (ON by default in 1v1/2v2/3v3) */}
+            <button
+              type="button"
+              onClick={() => {
+                const next = !breakdownEnabled;
+                breakdownEnabledRef.current = next;
+                setBreakdownEnabled(next);
+                for (const rt of roomsRef.current.values()) {
+                  rt.match.breakdownEnabled = next;
+                }
+              }}
+              title="Toggle Wall-Slam Breakdown Challenge (1v1: 5%, 2v2: 10% w/ 2 boosters, 3v3: 20% w/ 3 boosters)"
+              className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[10.5px] font-bold transition-colors ${
+                breakdownEnabled
+                  ? 'border-amber-400/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                  : 'border-white/[0.1] bg-[#070d19] text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Wrench className="h-3.5 w-3.5" />
+              <span>Breakdown: {breakdownEnabled ? 'ON' : 'OFF'}</span>
+            </button>
 
             {/* Public Visibility Toggles (Bracket / Board / History) */}
             <div className="inline-flex h-8 items-center gap-0.5 rounded-lg border border-white/[0.1] bg-[#070d19] p-0.5 text-[10.5px]">

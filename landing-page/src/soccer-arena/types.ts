@@ -58,6 +58,14 @@ export interface DriveInput {
   controlMode?: ControlMode;
 }
 
+export interface RepairProgress {
+  stage: 'wheels' | 'battery';
+  wheelL: boolean;
+  wheelR: boolean;
+  bat1: boolean;
+  bat2: boolean;
+}
+
 export interface RobotState {
   id: string;
   slot: PlayerSlot;
@@ -92,6 +100,16 @@ export interface RobotState {
   wheelAngleRight: number;
   /** Boost energy gauge in [0, 100]: drains while boosting, slowly recharges when idle, usable even if partially charged */
   boostEnergy?: number;
+  /** True when the robot suffered a wall-slam breakdown and must be repaired before driving again */
+  broken?: boolean;
+  /** Live pit-stop repair progress (synced to ally-only PiP camera) */
+  repairProgress?: RepairProgress;
+  /** Internal cooldown (seconds) before next breakdown roll can trigger */
+  breakdownCooldown?: number;
+  /** Internal elapsedTime map of opposing robots actively boosting into this robot */
+  boostHitTimestamps?: Record<string, number>;
+  /** Internal timer for CPU auto-repair so CPU bots don't stay disabled forever */
+  cpuRepairTimer?: number;
 }
 
 export interface BallState {
@@ -141,6 +159,8 @@ export interface MatchState {
   targetScore: number | null;
   /** AI difficulty level when playing against CPU opponents ('easy' | 'medium' | 'hard') */
   cpuDifficulty?: CpuDifficulty;
+  /** Whether the wall-slam Breakdown Challenge is active (default true) */
+  breakdownEnabled?: boolean;
   elapsedTime: number;
   robots: RobotState[];
   ball: BallState;

@@ -42,6 +42,7 @@ import {
   stepMatchPhysics,
 } from '../physics';
 import { SnapshotInterpolator } from '../netInterp';
+import { AllyRepairPipCamera } from '../RobotRepairPuzzle';
 import {
   createSoccerArenaScene,
   getStoredGraphicsQuality,
@@ -466,6 +467,16 @@ export function TournamentTeamPortal({
     teamAway: string;
     spectatorCount: number;
   } | null>(null);
+  const [liveBrokenAllies, setLiveBrokenAllies] = useState<
+    Array<{
+      id: string;
+      label: string;
+      bodyColor: string;
+      armColor: string;
+      progress?: { stage: 'wheels' | 'battery'; wheelL: boolean; wheelR: boolean; bat1: boolean; bat2: boolean };
+    }>
+  >([]);
+  const brokenAlliesSigRef = useRef<string>('');
   const [verifiedMgmtRoomCode, setVerifiedMgmtRoomCode] = useState<string>('');
   const [pcOutcomeModal, setPcOutcomeModal] = useState<{
     matchId: string;
@@ -1825,6 +1836,27 @@ export function TournamentTeamPortal({
           const fHome = frame.teamNames?.home || 'HOME';
           const fAway = frame.teamNames?.away || 'AWAY';
           const specCount = frame.spectatorCount ?? 0;
+          // Ally-Only Repair PiP Camera: filter strictly to teammates on THIS laptop's own team side!
+          const myTeamUpper = (activeTeamNameRef.current || '').trim().toUpperCase();
+          const myTeamSideNow: 'home' | 'away' =
+            myTeamUpper && fAway.trim().toUpperCase() === myTeamUpper ? 'away' : 'home';
+          const nextBrokenAllies =
+            frame.phase === 'GAME_OVER' || frame.phase === 'READY'
+              ? []
+              : frame.robots
+                  .filter((r) => r.broken && r.team === myTeamSideNow)
+                  .map((r) => ({
+                    id: r.id,
+                    label: r.playerName || r.slot.toUpperCase(),
+                    bodyColor: r.color,
+                    armColor: r.armColor,
+                    progress: r.repairProgress,
+                  }));
+          const bSig = JSON.stringify(nextBrokenAllies);
+          if (bSig !== brokenAlliesSigRef.current) {
+            brokenAlliesSigRef.current = bSig;
+            setLiveBrokenAllies(nextBrokenAllies);
+          }
           setLiveDuelHud((prev) =>
             prev &&
             prev.scoreHome === frame.scoreHome &&
@@ -4165,6 +4197,9 @@ export function TournamentTeamPortal({
                 </div>
               );
             })()}
+
+            {/* Ally-Only Bottom-Right Repair PiP Camera (strictly own team only; never visible to enemies) */}
+            {liveBrokenAllies.length > 0 && <AllyRepairPipCamera allies={liveBrokenAllies} />}
 
             {/* Arena Settings & Re-Scan QR Modal */}
             {duelSettingsOpen && (

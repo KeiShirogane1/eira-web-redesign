@@ -4,6 +4,7 @@ import {
   Camera,
   Check,
   Copy,
+  Eye,
   FlipHorizontal2,
   Gamepad2,
   Keyboard,
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { ColorWheelPicker } from './ColorWheelPicker';
+import { AllyRepairPipCamera, RobotRepairPuzzle } from './RobotRepairPuzzle';
 import { FinalTenCountdown } from './tournament/ChampionConfetti';
 import { ErovoutikaSteerWing, ErovoutikaThrottleWing } from './ErovoutikaSideDock';
 import { MobileJoystick, type JoystickOutput } from './MobileJoystick';
@@ -45,6 +47,7 @@ import {
   DEFAULT_SPEED_LEVEL,
   DEFAULT_TARGET_SCORE,
   MATCH_DURATION_SECONDS,
+  repairRobot,
   resetFullMatch,
   setCpuDifficulty,
   setMatchMode,
@@ -54,6 +57,7 @@ import {
   startCountdownInPlace,
   startKickoffCountdown,
   stepMatchPhysics,
+  updateRobotRepairProgress,
 } from './physics';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from './scene';
 import {
@@ -503,6 +507,39 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const pwmRightRef = useRef<HTMLSpanElement | null>(null);
   const boostFillRef = useRef<HTMLDivElement | null>(null);
   const boostTextRef = useRef<HTMLSpanElement | null>(null);
+  const [brokenSlotsState, setBrokenSlotsState] = useState<
+    Partial<Record<PlayerSlot, { stage: 'wheels' | 'battery'; wheelL: boolean; wheelR: boolean; bat1: boolean; bat2: boolean }>>
+  >({});
+  const [liveViewerCount, setLiveViewerCount] = useState<number>(0);
+  const brokenSigRef = useRef<string>('');
+
+  const syncBrokenSlots = useCallback(() => {
+    const s = matchRef.current;
+    const next: Partial<
+      Record<PlayerSlot, { stage: 'wheels' | 'battery'; wheelL: boolean; wheelR: boolean; bat1: boolean; bat2: boolean }>
+    > = {};
+    for (const r of s.robots) {
+      if (r.broken && !r.hidden) {
+        next[r.slot] = r.repairProgress ?? {
+          stage: 'wheels',
+          wheelL: false,
+          wheelR: false,
+          bat1: false,
+          bat2: false,
+        };
+      }
+    }
+    const sig = JSON.stringify(next);
+    if (sig !== brokenSigRef.current) {
+      brokenSigRef.current = sig;
+      setBrokenSlotsState(next);
+      phoneHostRef.current?.updateLobbyMeta(s.mode, teamNamesRef.current, s.phase, {
+        brokenSlots: next,
+      });
+    }
+    const vCount = phoneHostRef.current?.getSpectatorCount() ?? 0;
+    setLiveViewerCount((prev) => (prev === vCount ? prev : vCount));
+  }, []);
 
   const syncHudFromState = useCallback(() => {
     const s = matchRef.current;
@@ -1433,6 +1470,24 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           }
         } else if (pkt.action === 'restart') {
           registerPhoneRestartVote(pkt.slot);
+        } else if (pkt.action === 'repair_progress' && pkt.payload) {
+          try {
+            const parsed = JSON.parse(pkt.payload) as {
+              stage: 'wheels' | 'battery';
+              wheelL: boolean;
+              wheelR: boolean;
+              bat1: boolean;
+              bat2: boolean;
+            };
+            updateRobotRepairProgress(matchRef.current, pkt.slot, parsed);
+            syncBrokenSlots();
+          } catch {
+            // ignore malformed payload
+          }
+        } else if (pkt.action === 'repair_complete') {
+          if (repairRobot(matchRef.current, pkt.slot)) {
+            syncBrokenSlots();
+          }
         }
       },
     });
@@ -2036,9 +2091,14 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             heading: Number(r.heading.toFixed(3)),
             wheelAngleLeft: Number(r.wheelAngleLeft.toFixed(2)),
             wheelAngleRight: Number(r.wheelAngleRight.toFixed(2)),
+            broken: r.broken,
+            repairProgress: r.repairProgress,
           })),
         });
       }
+
+      // Sync broken robot state immediately whenever a breakdown or repair step occurs
+      syncBrokenSlots();
 
       // Throttle React HUD state updates to ~8Hz for smooth 60fps WebGL
       hudTimer += dt;
@@ -2665,21 +2725,32 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               </span>
             </div>
 
-            {/* Center: 3:00 Match Clock / Overtime Golden Goal Indicator */}
-            <div
-              className={`inline-flex items-center justify-center rounded-xl border font-mono font-extrabold tracking-[0.14em] shadow-xl ${
-                isCompactHud ? 'px-3 py-0.5 text-sm' : 'rounded-2xl px-5 py-1.5 text-lg sm:text-2xl'
-              } ${
-                hud.overtime && hud.phase === 'PLAYING'
-                  ? 'animate-pulse border-amber-400/80 bg-amber-950/92 text-amber-200'
-                  : hud.matchTimeRemaining <= 10 && hud.phase === 'PLAYING'
-                    ? 'animate-pulse border-red-500/70 bg-red-950/92 text-red-200'
-                    : hud.matchTimeRemaining <= 30 && hud.phase === 'PLAYING'
-                      ? 'border-amber-400/70 bg-amber-950/92 text-amber-200'
-                      : 'border-slate-600/70 bg-slate-950/92 text-white'
-              }`}
-            >
-              {hud.overtime && hud.phase === 'PLAYING' ? 'OT' : formatMatchClock(hud.matchTimeRemaining)}
+            {/* Center: 3:00 Match Clock / Overtime Golden Goal Indicator + Side Viewers Badge */}
+            <div className="inline-flex items-center gap-1.5">
+              <div
+                className={`inline-flex items-center justify-center rounded-xl border font-mono font-extrabold tracking-[0.14em] shadow-xl ${
+                  isCompactHud ? 'px-3 py-0.5 text-sm' : 'rounded-2xl px-5 py-1.5 text-lg sm:text-2xl'
+                } ${
+                  hud.overtime && hud.phase === 'PLAYING'
+                    ? 'animate-pulse border-amber-400/80 bg-amber-950/92 text-amber-200'
+                    : hud.matchTimeRemaining <= 10 && hud.phase === 'PLAYING'
+                      ? 'animate-pulse border-red-500/70 bg-red-950/92 text-red-200'
+                      : hud.matchTimeRemaining <= 30 && hud.phase === 'PLAYING'
+                        ? 'border-amber-400/70 bg-amber-950/92 text-amber-200'
+                        : 'border-slate-600/70 bg-slate-950/92 text-white'
+                }`}
+              >
+                {hud.overtime && hud.phase === 'PLAYING' ? 'OT' : formatMatchClock(hud.matchTimeRemaining)}
+              </div>
+              {liveViewerCount > 0 && (
+                <div
+                  className="inline-flex items-center gap-1 rounded-xl border border-sky-400/35 bg-slate-950/90 px-2 py-1 font-mono text-[10px] font-bold text-sky-300 shadow-lg"
+                  title="Live Spectators Watching"
+                >
+                  <Eye className="h-3 w-3 shrink-0" />
+                  <span>{liveViewerCount}</span>
+                </div>
+              )}
             </div>
 
             {/* Right: Away Score */}
@@ -4643,6 +4714,55 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             </div>
           </div>
         )}
+        {/* Desktop Player Repair Puzzle Overlay (when local keyboard/touch player's car broke and no phone controls that slot) */}
+        {(() => {
+          if (hud.phase === 'GAME_OVER' || hud.phase === 'READY') return null;
+          const localBrokenSlot: PlayerSlot | null =
+            brokenSlotsState.p1 && !remoteSlotsRef.current.p1.connected
+              ? 'p1'
+              : hud.mode === '2p-1v1' && brokenSlotsState.p2 && !remoteSlotsRef.current.p2.connected
+                ? 'p2'
+                : null;
+          if (!localBrokenSlot) return null;
+          const bot = matchRef.current.robots.find((r) => r.slot === localBrokenSlot);
+          if (!bot) return null;
+          return (
+            <RobotRepairPuzzle
+              bodyColor={bot.color}
+              armColor={bot.armColor}
+              playerLabel={bot.playerName || localBrokenSlot.toUpperCase()}
+              onProgressChange={(progress) => {
+                updateRobotRepairProgress(matchRef.current, localBrokenSlot, progress);
+                syncBrokenSlots();
+              }}
+              onRepaired={() => {
+                if (repairRobot(matchRef.current, localBrokenSlot)) {
+                  syncBrokenSlots();
+                }
+              }}
+            />
+          );
+        })()}
+
+        {/* Ally-Only Bottom-Right Repair PiP Camera (shows teammates fixing their broken car; never shows enemy repairs) */}
+        {(() => {
+          if (hud.phase === 'GAME_OVER' || hud.phase === 'READY') return null;
+          const brokenAllies = matchRef.current.robots
+            .filter(
+              (r) =>
+                r.team === 'home' &&
+                Boolean(brokenSlotsState[r.slot]) &&
+                !(r.slot === 'p1' && !remoteSlotsRef.current.p1.connected),
+            )
+            .map((r) => ({
+              id: r.id,
+              label: r.playerName || r.slot.toUpperCase(),
+              bodyColor: r.color,
+              armColor: r.armColor,
+              progress: brokenSlotsState[r.slot],
+            }));
+          return <AllyRepairPipCamera allies={brokenAllies} />;
+        })()}
       </div>
     </div>
   );

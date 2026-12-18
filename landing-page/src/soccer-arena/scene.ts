@@ -1492,16 +1492,19 @@ export function createSoccerArenaScene(
   const getOrCreateRobotVisual = (robot: RobotState, mode: GameMode): RobotVisual => {
     const labelText = getRobotLabel(robot, mode);
     const existing = robotVisuals.get(robot.id);
+    const effColor = robot.broken ? '#6B7280' : robot.color;
+    const effArmColor = robot.broken ? '#4B5563' : robot.armColor;
+
     if (existing) {
-      const colorChanged = existing.color !== robot.color;
-      const armColorChanged = existing.armColor !== robot.armColor;
+      const colorChanged = existing.color !== effColor;
+      const armColorChanged = existing.armColor !== effArmColor;
       const labelChanged = existing.labelText !== labelText;
 
       if (colorChanged || armColorChanged) {
-        existing.color = robot.color;
-        existing.armColor = robot.armColor;
-        const bodyHex = resolveRobotHex(robot.color);
-        const armHex = resolveRobotHex(robot.armColor);
+        existing.color = effColor;
+        existing.armColor = effArmColor;
+        const bodyHex = resolveRobotHex(effColor);
+        const armHex = resolveRobotHex(effArmColor);
 
         existing.ringMat.color.set(bodyHex);
         existing.boostRingMat.color.set(armHex);
@@ -1524,15 +1527,15 @@ export function createSoccerArenaScene(
           existing.labelCanvas,
           existing.labelCtx,
           labelText,
-          robot.color,
-          robot.armColor,
+          effColor,
+          effArmColor,
         );
         existing.labelTexture.needsUpdate = true;
       }
       return existing;
     }
 
-    const created = buildProceduralRobot(robot.color, robot.armColor, labelText);
+    const created = buildProceduralRobot(effColor, effArmColor, labelText);
     created.prevWheelL = robot.wheelAngleLeft;
     created.prevWheelR = robot.wheelAngleRight;
     if (loadedGlbSource) {
