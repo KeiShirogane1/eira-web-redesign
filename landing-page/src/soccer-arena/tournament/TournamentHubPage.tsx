@@ -4164,6 +4164,156 @@ export function TournamentHubPage() {
     saveAndBroadcastTournamentState(st, tournamentId);
   };
 
+  const requestToggleTournamentLock = useCallback(() => {
+    const next = !tournamentLockedRef.current;
+    setConfirmDialog({
+      eyebrow: next ? 'Lock Tournament' : 'Unlock Tournament',
+      title: next ? 'Lock Tournament Joining?' : 'Re-Open Tournament Joining?',
+      message: next
+        ? 'New teams will no longer be able to join open slots until you unlock. Currently joined teams stay connected.'
+        : 'Open slots will immediately reopen so new teams can join live.',
+      confirmLabel: next ? 'Proceed · Lock' : 'Proceed · Unlock',
+      tone: next ? 'danger' : 'emerald',
+      onConfirm: () => toggleTournamentLock(),
+    });
+  }, [toggleTournamentLock]);
+
+  const requestToggleGlobalVisibility = useCallback(
+    (key: keyof TournamentVisibilitySettings, fullLabel: string) => {
+      const currentlyOn = visibilityRef.current[key];
+      setConfirmDialog({
+        eyebrow: 'Public Visibility',
+        title: currentlyOn ? `Hide ${fullLabel} from Public?` : `Show ${fullLabel} to Public?`,
+        message: currentlyOn
+          ? `Players and spectators will immediately stop seeing ${fullLabel} on their screens.`
+          : `Players and spectators will immediately see ${fullLabel} live on their screens.`,
+        confirmLabel: 'Proceed',
+        tone: currentlyOn ? 'amber' : 'emerald',
+        onConfirm: () => toggleGlobalVisibility(key),
+      });
+    },
+    [toggleGlobalVisibility],
+  );
+
+  const requestStartTournament = useCallback(() => {
+    setConfirmDialog({
+      eyebrow: 'Start Tournament',
+      title: 'Start Tournament Now?',
+      message:
+        'Begins a live 3 · 2 · 1 countdown across all rooms, locks new joining, and unlocks READY on every player phone.',
+      confirmLabel: 'Proceed · Start',
+      tone: 'emerald',
+      onConfirm: () => handleStartTournament(),
+    });
+  }, [handleStartTournament]);
+
+  const requestPauseTournament = useCallback(() => {
+    setConfirmDialog({
+      eyebrow: 'Pause Tournament',
+      title: 'Pause All Live Matches?',
+      message:
+        'Immediately pauses every active room and freezes all connected robot controllers until you resume.',
+      confirmLabel: 'Proceed · Pause',
+      tone: 'amber',
+      onConfirm: () => handlePauseTournament(),
+    });
+  }, [handlePauseTournament]);
+
+  const requestResumeTournament = useCallback(() => {
+    setConfirmDialog({
+      eyebrow: 'Resume Tournament',
+      title: 'Resume All Paused Matches?',
+      message:
+        'Immediately starts a 3 · 2 · 1 countdown across all paused rooms so players resume live.',
+      confirmLabel: 'Proceed · Resume',
+      tone: 'emerald',
+      onConfirm: () => handleResumeTournament(),
+    });
+  }, [handleResumeTournament]);
+
+  const requestToggleBreakdown = useCallback(() => {
+    const next = !breakdownEnabledRef.current;
+    setConfirmDialog({
+      eyebrow: 'Breakdown Challenge',
+      title: next ? 'Enable Sidewall Breakdown Challenge?' : 'Disable Sidewall Breakdown Challenge?',
+      message: next
+        ? `Sidewall boost pins (>=15% boost) will immediately trigger car repairs at ${breakdownChancePctRef.current}% across all live rooms.`
+        : 'Sidewall breakdowns will immediately turn OFF across all live rooms, and any currently broken cars will be repaired right away.',
+      confirmLabel: next ? 'Proceed · Turn ON' : 'Proceed · Turn OFF',
+      tone: next ? 'amber' : 'emerald',
+      onConfirm: () => {
+        breakdownEnabledRef.current = next;
+        setBreakdownEnabled(next);
+        for (const rt of roomsRef.current.values()) {
+          rt.match.breakdownEnabled = next;
+          if (!next) {
+            let repairedAny = false;
+            for (const r of rt.match.robots) {
+              if (r.broken && repairRobot(rt.match, r.slot)) {
+                repairedAny = true;
+              }
+            }
+            if (repairedAny) {
+              rt.lastBrokenSig = '{}';
+              rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+                waitingForOpponent: rt.waitingForOpponent,
+                roomLabel: rt.label,
+                allowPlayerPause: true,
+                tournamentStarted: tournamentStatusRef.current === 'STARTED',
+                tournamentCountdown: tournamentCountdownRef.current,
+                brokenSlots: {},
+              });
+              const matchNode = bracketRef.current.find((bm) => bm.id === rt.matchId);
+              rt.host.broadcastSpectatorFrame(buildSnapshot(rt, matchNode));
+            }
+          }
+        }
+      },
+    });
+  }, []);
+
+  const requestBreakdownChanceChange = useCallback((nextPct: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(nextPct)));
+    if (clamped === breakdownChancePctRef.current) {
+      setBreakdownChanceInput(String(clamped));
+      return;
+    }
+    setConfirmDialog({
+      eyebrow: 'Breakdown Probability',
+      title: `Set Breakdown Chance to ${clamped}%?`,
+      message: `All active and upcoming tournament rooms will immediately use a ${clamped}% sidewall breakdown probability.`,
+      confirmLabel: `Proceed · Set ${clamped}%`,
+      tone: 'amber',
+      onConfirm: () => {
+        breakdownChancePctRef.current = clamped;
+        setBreakdownChancePct(clamped);
+        setBreakdownChanceInput(String(clamped));
+        for (const rt of roomsRef.current.values()) {
+          rt.match.breakdownChancePct = clamped;
+        }
+      },
+    });
+  }, []);
+
+  const requestTopPlacersChange = useCallback(
+    (nextCount: number) => {
+      const clamped = Math.max(2, Math.min(16, Math.round(nextCount)));
+      if (clamped === topPlacersCountRef.current) {
+        setTopPlacersInput(String(clamped));
+        return;
+      }
+      setConfirmDialog({
+        eyebrow: 'Official Placers',
+        title: `Update Placers to Top ${clamped}?`,
+        message: `Live bracket placement playoffs (3rd, 5th, 7th, etc.) and official standings will immediately update to Top ${clamped}.`,
+        confirmLabel: `Proceed · Top ${clamped}`,
+        tone: 'amber',
+        onConfirm: () => applyTopPlacersCount(clamped),
+      });
+    },
+    [applyTopPlacersCount],
+  );
+
   const applyGlobalWinRule = (nextTarget: number | null) => {
     targetScoreRef.current = nextTarget;
     setTargetScoreState(nextTarget);
@@ -4176,6 +4326,9 @@ export function TournamentHubPage() {
     setBracket(nextBracket);
     for (const rt of roomsRef.current.values()) {
       setTargetScore(rt.match, nextTarget);
+      const matchNode = nextBracket.find((bm) => bm.id === rt.matchId);
+      rt.lastBroadcastAt = performance.now();
+      rt.host.broadcastSpectatorFrame(buildSnapshot(rt, matchNode));
     }
     const st = buildCurrentSavedState();
     st.targetScore = nextTarget;
@@ -5050,7 +5203,7 @@ export function TournamentHubPage() {
 
             <button
               type="button"
-              onClick={toggleTournamentLock}
+              onClick={requestToggleTournamentLock}
               title={
                 tournamentLocked
                   ? 'Tournament Locked (Joining Closed) — Click to Unlock'
@@ -5138,7 +5291,7 @@ export function TournamentHubPage() {
             ) : tournamentStatus === 'STANDBY' ? (
               <button
                 type="button"
-                onClick={handleStartTournament}
+                onClick={requestStartTournament}
                 title="Start the tournament with a 3 · 2 · 1 countdown and unlock READY on all phones"
                 className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#10B981] px-3 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-emerald-400 active:scale-[0.98] sm:h-8 sm:px-3.5"
               >
@@ -5154,7 +5307,7 @@ export function TournamentHubPage() {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={handleResumeTournament}
+                  onClick={requestResumeTournament}
                   title="Resume all paused tournament rooms with a 3 · 2 · 1 countdown"
                   className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#10B981] px-3 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-emerald-400 active:scale-[0.98] sm:h-8 sm:px-3.5"
                 >
@@ -5176,7 +5329,7 @@ export function TournamentHubPage() {
             ) : (
               <button
                 type="button"
-                onClick={handlePauseTournament}
+                onClick={requestPauseTournament}
                 title="Pause all active tournament rooms and freeze connected robots"
                 className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#F59E0B] px-3 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-amber-400 active:scale-[0.98] sm:h-8 sm:px-3.5"
               >
@@ -5328,7 +5481,7 @@ export function TournamentHubPage() {
                 value={[2, 3, 4, 5, 6, 8, 10, 12, 16].includes(topPlacersCount) ? topPlacersCount : 'custom'}
                 onChange={(e) => {
                   const v = Number(e.target.value);
-                  if (!Number.isNaN(v)) applyTopPlacersCount(v);
+                  if (!Number.isNaN(v)) requestTopPlacersChange(v);
                 }}
                 aria-label="Preset tournament placers"
                 className="cursor-pointer rounded bg-[#0b1324] px-1 py-0.5 font-mono text-[10.5px] font-extrabold text-amber-300 outline-none focus:ring-1 focus:ring-amber-400"
@@ -5353,14 +5506,24 @@ export function TournamentHubPage() {
                 onChange={(e) => {
                   const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
                   setTopPlacersInput(raw);
-                  const n = parseInt(raw, 10);
-                  if (!Number.isNaN(n) && n >= 2 && n <= 16) {
-                    applyTopPlacersCount(n);
+                }}
+                onBlur={() => {
+                  const n = parseInt(topPlacersInput, 10);
+                  if (!Number.isNaN(n) && n >= 2 && n <= 16 && n !== topPlacersCount) {
+                    requestTopPlacersChange(n);
+                  }
+                  setTopPlacersInput(String(topPlacersCount));
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    const n = parseInt(topPlacersInput, 10);
+                    if (!Number.isNaN(n) && n >= 2 && n <= 16) {
+                      requestTopPlacersChange(n);
+                    }
                   }
                 }}
-                onBlur={() => setTopPlacersInput(String(topPlacersCount))}
                 aria-label="Custom number of placers (2 to 16)"
-                title="Type custom number of placers (2–16)"
+                title="Type custom number of placers (2–16) and press Enter to confirm"
                 className="h-6 w-9 rounded border border-amber-400/50 bg-[#0b1324] text-center font-mono text-[11px] font-extrabold text-white outline-none focus:border-amber-300"
               />
             </div>
@@ -5376,14 +5539,7 @@ export function TournamentHubPage() {
             >
               <button
                 type="button"
-                onClick={() => {
-                  const next = !breakdownEnabled;
-                  breakdownEnabledRef.current = next;
-                  setBreakdownEnabled(next);
-                  for (const rt of roomsRef.current.values()) {
-                    rt.match.breakdownEnabled = next;
-                  }
-                }}
+                onClick={requestToggleBreakdown}
                 className="inline-flex cursor-pointer items-center gap-1.5 hover:opacity-90"
               >
                 <Wrench className="h-3.5 w-3.5" />
@@ -5399,18 +5555,24 @@ export function TournamentHubPage() {
                   onChange={(e) => {
                     const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 3);
                     setBreakdownChanceInput(raw);
-                    const n = parseInt(raw, 10);
-                    if (!Number.isNaN(n) && n >= 0 && n <= 100) {
-                      breakdownChancePctRef.current = n;
-                      setBreakdownChancePct(n);
-                      for (const rt of roomsRef.current.values()) {
-                        rt.match.breakdownChancePct = n;
+                  }}
+                  onBlur={() => {
+                    const n = parseInt(breakdownChanceInput, 10);
+                    if (!Number.isNaN(n) && n >= 0 && n <= 100 && n !== breakdownChancePct) {
+                      requestBreakdownChanceChange(n);
+                    }
+                    setBreakdownChanceInput(String(breakdownChancePct));
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const n = parseInt(breakdownChanceInput, 10);
+                      if (!Number.isNaN(n) && n >= 0 && n <= 100) {
+                        requestBreakdownChanceChange(n);
                       }
                     }
                   }}
-                  onBlur={() => setBreakdownChanceInput(String(breakdownChancePct))}
                   aria-label="Breakdown chance percentage (0 to 100)"
-                  title="Edit repair trigger probability (0–100%)"
+                  title="Edit repair trigger probability (0–100%) and press Enter to confirm"
                   className="h-6 w-10 rounded border border-amber-400/50 bg-[#0b1324] text-center font-mono text-[11px] font-extrabold text-white outline-none focus:border-amber-300 disabled:opacity-45"
                 />
                 <span className="font-mono text-[10.5px] font-extrabold text-amber-300">%</span>
@@ -5434,7 +5596,7 @@ export function TournamentHubPage() {
                   <button
                     key={item.key}
                     type="button"
-                    onClick={() => toggleGlobalVisibility(item.key)}
+                    onClick={() => requestToggleGlobalVisibility(item.key, item.full)}
                     title={`${item.full}: ${on ? 'Visible (click to hide from Players & Spectators)' : 'Hidden (click to show to Players & Spectators)'}`}
                     className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-md px-2 font-bold transition-colors ${
                       on
@@ -6413,7 +6575,16 @@ export function TournamentHubPage() {
                       {isPlaying ? (
                         <button
                           type="button"
-                          onClick={() => togglePauseRoom(summary.roomId)}
+                          onClick={() =>
+                            setConfirmDialog({
+                              eyebrow: `Pause · ${summary.label}`,
+                              title: `Pause ${summary.label}?`,
+                              message: `Freezes all robots in ${summary.label} immediately until resumed.`,
+                              confirmLabel: 'Proceed · Pause',
+                              tone: 'amber',
+                              onConfirm: () => togglePauseRoom(summary.roomId),
+                            })
+                          }
                           title={`Pause ${summary.label} and freeze robots`}
                           className="inline-flex cursor-pointer items-center justify-center gap-0.5 rounded-lg bg-amber-500 py-1.5 font-extrabold text-slate-950 hover:bg-amber-400"
                         >
@@ -6423,7 +6594,16 @@ export function TournamentHubPage() {
                       ) : isPaused ? (
                         <button
                           type="button"
-                          onClick={() => togglePauseRoom(summary.roomId)}
+                          onClick={() =>
+                            setConfirmDialog({
+                              eyebrow: `Resume · ${summary.label}`,
+                              title: `Resume ${summary.label}?`,
+                              message: `Starts a 3 · 2 · 1 countdown and resumes live play in ${summary.label}.`,
+                              confirmLabel: 'Proceed · Resume',
+                              tone: 'emerald',
+                              onConfirm: () => togglePauseRoom(summary.roomId),
+                            })
+                          }
                           title={`Resume ${summary.label} with a 3 · 2 · 1 countdown`}
                           className="inline-flex cursor-pointer items-center justify-center gap-0.5 rounded-lg bg-emerald-500 py-1.5 font-extrabold text-slate-950 hover:bg-emerald-400"
                         >
@@ -6434,7 +6614,16 @@ export function TournamentHubPage() {
                         <button
                           type="button"
                           disabled={summary.waitingForOpponent || isMatchFinished}
-                          onClick={() => startRoomMatch(summary.roomId)}
+                          onClick={() =>
+                            setConfirmDialog({
+                              eyebrow: `Start · ${summary.label}`,
+                              title: `Start Match in ${summary.label}?`,
+                              message: `Starts the 3 · 2 · 1 kickoff countdown immediately in ${summary.label}.`,
+                              confirmLabel: 'Proceed · Start',
+                              tone: 'emerald',
+                              onConfirm: () => startRoomMatch(summary.roomId),
+                            })
+                          }
                           title={
                             isMatchFinished
                               ? 'Reset room to replay'
@@ -6450,7 +6639,16 @@ export function TournamentHubPage() {
                       )}
                       <button
                         type="button"
-                        onClick={() => resetRoomMatch(summary.roomId)}
+                        onClick={() =>
+                          setConfirmDialog({
+                            eyebrow: `Reset · ${summary.label}`,
+                            title: `Reset ${summary.label} to 0 – 0?`,
+                            message: `Resets score, timer, and robot positions in ${summary.label} back to 0 – 0.`,
+                            confirmLabel: 'Proceed · Reset',
+                            tone: 'danger',
+                            onConfirm: () => resetRoomMatch(summary.roomId),
+                          })
+                        }
                         className="inline-flex cursor-pointer items-center justify-center rounded-lg border border-slate-700 bg-slate-950 py-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
                         title="Reset Room"
                       >
