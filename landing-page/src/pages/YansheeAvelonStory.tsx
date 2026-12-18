@@ -2468,6 +2468,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     let curYansheeX = 0.0;
     let curHeadYaw = 0.0;
     let smoothP = scrollPRef.current;
+    let lastMazeShot = -1;
 
     const targetCamPos = new THREE.Vector3();
     const targetLookAt = new THREE.Vector3();
@@ -2601,6 +2602,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       let tShadowX = 0.0;
       let tShadowScale = 1.0;
       let tSumoShadowMult = 1.0;
+      let hardCutCamera = false;
 
       const isPortrait = camera.aspect < 0.85;
 
@@ -2759,11 +2761,26 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           lerp(0.20, 0.13, handoffT),
         );
 
-        const b12 = smoothstep(0.292, 0.304, p);
-        const b23 = smoothstep(0.318, 0.330, p);
-        const b34 = smoothstep(0.341, 0.352, p);
-        targetCamPos.copy(mazeCam1).lerp(mazeCam2, b12).lerp(mazeCam3, b23).lerp(mazeCam4, b34);
-        targetLookAt.copy(mazeLook1).lerp(mazeLook2, b12).lerp(mazeLook3, b23).lerp(mazeLook4, b34);
+        // Crisp director's hard cuts (switch-switch!) between Shots 1 -> 2 -> 3; smooth transition ONLY on Shot 4 (exit to LineBot)
+        const mazeShot = p < 0.298 ? 1 : p < 0.324 ? 2 : p < 0.346 ? 3 : 4;
+        if (mazeShot === 1) {
+          targetCamPos.copy(mazeCam1);
+          targetLookAt.copy(mazeLook1);
+        } else if (mazeShot === 2) {
+          targetCamPos.copy(mazeCam2);
+          targetLookAt.copy(mazeLook2);
+        } else if (mazeShot === 3) {
+          targetCamPos.copy(mazeCam3);
+          targetLookAt.copy(mazeLook3);
+        } else {
+          const b34 = smoothstep(0.346, 0.358, p);
+          targetCamPos.copy(mazeCam3).lerp(mazeCam4, b34);
+          targetLookAt.copy(mazeLook3).lerp(mazeLook4, b34);
+        }
+        if (lastMazeShot !== -1 && lastMazeShot !== mazeShot && mazeShot !== 4) {
+          hardCutCamera = true;
+        }
+        lastMazeShot = mazeShot;
       } else if (p < 0.495) {
         // CH 7: Authentic 5-Sector Philippine Robolutions Line-Follower Course -> Camera Locks & Zooms IN on E-Archery V1 Base (0.365 -> 0.495, 858vh!)
         const u = lerp(0.036, 1.0, clamp((p - 0.365) / 0.130, 0, 1));
@@ -2890,16 +2907,16 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         const drawT = smoothstep(0.526, 0.553, p);
         const fireT = clamp((p - 0.553) / 0.012, 0, 1);
 
-        const baseZ = isPortrait ? 3.1 : 2.45;
-        const bowZ = isPortrait ? 2.45 : 1.98;
+        const baseZ = isPortrait ? 4.45 : 2.45;
+        const bowZ = isPortrait ? 4.85 : 1.98;
         targetCamPos.set(
-          ARCHER_STAGE_X - lerp(0.0, 0.06, tiltT),
-          lerp(-1.04, -0.32, tiltT),
+          ARCHER_STAGE_X + (isPortrait ? lerp(0.0, 0.04, tiltT) : -lerp(0.0, 0.06, tiltT)),
+          lerp(-1.04, isPortrait ? -0.22 : -0.32, tiltT),
           lerp(baseZ, bowZ, tiltT),
         );
         targetLookAt.set(
-          ARCHER_STAGE_X - lerp(0.0, 0.08, tiltT),
-          lerp(-1.18, -0.26, tiltT),
+          ARCHER_STAGE_X + (isPortrait ? lerp(0.0, 0.02, tiltT) : -lerp(0.0, 0.08, tiltT)),
+          lerp(-1.18, isPortrait ? -0.18 : -0.26, tiltT),
           ARCHER_STAGE_Z,
         );
 
@@ -2984,15 +3001,15 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         }
 
         const settleBlend = smoothstep(0.598, 0.616, p);
-        const camX = lerp(stickX + 0.25, TARGET_STAGE_X + 1.55, settleBlend);
-        const camZ = isPortrait ? lerp(2.75, 4.15, settleBlend) : lerp(2.12, 3.25, settleBlend);
+        const camX = lerp(stickX + (isPortrait ? 0.02 : 0.25), TARGET_STAGE_X + 1.55, settleBlend);
+        const camZ = isPortrait ? lerp(4.50, 4.95, settleBlend) : lerp(2.12, 3.25, settleBlend);
         targetCamPos.set(
           camX,
           lerp(stickY + 0.08, ARCHER_BOW_WORLD_Y + 0.22, settleBlend),
           camZ,
         );
         targetLookAt.set(
-          lerp(stickX - 0.14, TARGET_STAGE_X + 0.18, settleBlend),
+          lerp(stickX + (isPortrait ? 0.0 : -0.14), TARGET_STAGE_X + 0.18, settleBlend),
           lerp(stickY, ARCHER_BOW_WORLD_Y + 0.14, settleBlend),
           ARCHER_STAGE_Z,
         );
@@ -3509,8 +3526,17 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       targetCamPos.x += pointerRef.current.nx * 0.08;
       targetCamPos.y -= pointerRef.current.ny * 0.04;
 
-      curCamPos.lerp(targetCamPos, damp);
-      curLookAt.lerp(targetLookAt, damp);
+      if (p < 0.275 || p >= 0.365) {
+        lastMazeShot = -1;
+      }
+
+      if (hardCutCamera) {
+        curCamPos.copy(targetCamPos);
+        curLookAt.copy(targetLookAt);
+      } else {
+        curCamPos.lerp(targetCamPos, damp);
+        curLookAt.lerp(targetLookAt, damp);
+      }
       curYansheeYaw = lerp(curYansheeYaw, tYansheeYaw, damp);
       curYansheeX = lerp(curYansheeX, tYansheeX, damp);
       curHeadYaw = lerp(curHeadYaw, tHeadYaw, damp);
