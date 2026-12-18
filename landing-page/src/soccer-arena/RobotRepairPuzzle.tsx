@@ -510,14 +510,31 @@ export function RobotRepairPuzzle({
   const [stage, setStage] = useState<'wheels' | 'battery'>('wheels');
   const repairedFiredRef = useRef(false);
 
-  // Auto-fit initial zoom so the whole 580x390 workbench + guides + wheels are visible immediately on phones & desktops
-  const [zoom, setZoom] = useState(() => {
+  // Auto-fit initial zoom & keep it fitted on mobile orientation / visualViewport changes
+  const computeFitZoom = useCallback(() => {
     if (typeof window === 'undefined') return 0.98;
-    const fitW = (window.innerWidth - 16) / BOARD_W;
-    const fitH = (window.innerHeight - 72) / BOARD_H;
-    return Number(Math.min(1.0, Math.max(0.56, Math.min(fitW, fitH))).toFixed(2));
-  });
+    const vv = window.visualViewport;
+    const vw = vv ? vv.width : window.innerWidth;
+    const vh = vv ? vv.height : window.innerHeight;
+    const fitW = (vw - 16) / BOARD_W;
+    const fitH = (vh - 68) / BOARD_H;
+    return Number(Math.min(1.0, Math.max(0.54, Math.min(fitW, fitH))).toFixed(2));
+  }, []);
+  const [zoom, setZoom] = useState(computeFitZoom);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+
+  useEffect(() => {
+    const onResize = () => {
+      setZoom(computeFitZoom());
+      setPan({ x: 0, y: 0 });
+    };
+    window.addEventListener('orientationchange', onResize);
+    window.visualViewport?.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('orientationchange', onResize);
+      window.visualViewport?.removeEventListener('resize', onResize);
+    };
+  }, [computeFitZoom]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const draggingPartRef = useRef<{
@@ -762,7 +779,15 @@ export function RobotRepairPuzzle({
     (parts.bat2.attached ? 1 : 0);
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-slate-950/95 backdrop-blur-md text-white select-none touch-none">
+    <div
+      className="fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden overscroll-none bg-slate-950/95 backdrop-blur-md text-white select-none touch-none"
+      style={{
+        paddingTop: 'env(safe-area-inset-top)',
+        paddingBottom: 'env(safe-area-inset-bottom)',
+        paddingLeft: 'env(safe-area-inset-left)',
+        paddingRight: 'env(safe-area-inset-right)',
+      }}
+    >
       {/* Top Status Bar */}
       <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 bg-slate-900/90 border-b border-amber-500/30">
         <div className="flex items-center gap-2 min-w-0">

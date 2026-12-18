@@ -810,6 +810,15 @@ export function PhoneControllerPage({
   const [boostHeld, setBoostHeld] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [iosFullscreenHint, setIosFullscreenHint] = useState<string | null>(null);
+  const userExitedFsRef = useRef(false);
+  const [liveViewport, setLiveViewport] = useState<{ w: number; h: number } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const vv = window.visualViewport;
+    return {
+      w: Math.round(vv ? vv.width : window.innerWidth),
+      h: Math.round(vv ? vv.height : window.innerHeight),
+    };
+  });
   const iosHintTimerRef = useRef<number | null>(null);
   const [isPortrait, setIsPortrait] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
@@ -1083,18 +1092,38 @@ export function PhoneControllerPage({
       const portrait = window.innerHeight > window.innerWidth;
       setIsPortrait(portrait);
       setIsCompactViewport((!portrait && window.innerHeight <= 440) || window.innerHeight <= 680);
+      const vv = window.visualViewport;
+      setLiveViewport({
+        w: Math.round(vv ? vv.width : window.innerWidth),
+        h: Math.round(vv ? vv.height : window.innerHeight),
+      });
     };
     const onFsChange = () => {
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        msFullscreenElement?: Element | null;
+      };
       // Never re-open a blocking fullscreen modal when fullscreen exits!
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const activeFs = Boolean(
+        doc.fullscreenElement || doc.webkitFullscreenElement || doc.msFullscreenElement,
+      );
+      setIsFullscreen(activeFs);
     };
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
+    window.visualViewport?.addEventListener('resize', onResize);
+    window.visualViewport?.addEventListener('scroll', onResize);
     document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange as EventListener);
+    document.addEventListener('msfullscreenchange', onFsChange as EventListener);
     return () => {
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
+      window.visualViewport?.removeEventListener('resize', onResize);
+      window.visualViewport?.removeEventListener('scroll', onResize);
       document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange as EventListener);
+      document.removeEventListener('msfullscreenchange', onFsChange as EventListener);
     };
   }, []);
 
@@ -1115,15 +1144,26 @@ export function PhoneControllerPage({
     void acquireWakeLock();
     const docEl = document.documentElement as HTMLElement & {
       webkitRequestFullscreen?: () => Promise<void> | void;
+      msRequestFullscreen?: () => Promise<void> | void;
+    };
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      msFullscreenElement?: Element | null;
     };
     let enteredNativeFs = false;
     try {
-      if (!document.fullscreenElement) {
+      const alreadyFs = Boolean(
+        doc.fullscreenElement || doc.webkitFullscreenElement || doc.msFullscreenElement,
+      );
+      if (!alreadyFs) {
         if (typeof docEl.requestFullscreen === 'function') {
           await docEl.requestFullscreen({ navigationUI: 'hide' });
           enteredNativeFs = true;
         } else if (typeof docEl.webkitRequestFullscreen === 'function') {
           await docEl.webkitRequestFullscreen();
+          enteredNativeFs = true;
+        } else if (typeof docEl.msRequestFullscreen === 'function') {
+          await docEl.msRequestFullscreen();
           enteredNativeFs = true;
         }
       } else {
@@ -1153,6 +1193,77 @@ export function PhoneControllerPage({
     return enteredNativeFs;
   }, [acquireWakeLock]);
 
+  // Lock body scroll/bounce while actively driving (stops iOS Safari rubber-band & pull-to-refresh)
+  // AND auto-enter native fullscreen on first touch gesture when QR auto-join bypassed an initial tap!
+  useEffect(() => {
+    if (connState !== 'connected') return;
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflow = html.style.overflow;
+    const prevHtmlOverscroll = html.style.overscrollBehavior;
+    const prevBodyOverflow = body.style.overflow;
+    const prevBodyOverscroll = body.style.overscrollBehavior;
+    const prevBodyPosition = body.style.position;
+    const prevBodyInset = body.style.inset;
+    const prevBodyTouch = body.style.touchAction;
+
+    html.style.overflow = 'hidden';
+    html.style.overscrollBehavior = 'none';
+    body.style.overflow = 'hidden';
+    body.style.overscrollBehavior = 'none';
+    body.style.position = 'fixed';
+    body.style.inset = '0';
+    body.style.touchAction = 'none';
+
+    const docEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+      msRequestFullscreen?: () => Promise<void> | void;
+    };
+    const hasNativeFs =
+      typeof docEl.requestFullscreen === 'function' ||
+      typeof docEl.webkitRequestFullscreen === 'function' ||
+      typeof docEl.msRequestFullscreen === 'function';
+
+    // On iOS/iPadOS where native Fullscreen API is absent, immediately maximize immersive space
+    if (!hasNativeFs && !userExitedFsRef.current) {
+      setIsFullscreen(true);
+      try {
+        window.scrollTo(0, 1);
+      } catch {
+        // ignore
+      }
+    }
+
+    const onFirstGesture = () => {
+      if (!hasNativeFs || userExitedFsRef.current) return;
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        msFullscreenElement?: Element | null;
+      };
+      if (!doc.fullscreenElement && !doc.webkitFullscreenElement && !doc.msFullscreenElement) {
+        void requestLandscapeFullscreen();
+      }
+    };
+    if (hasNativeFs) {
+      window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+      window.addEventListener('touchend', onFirstGesture, { passive: true });
+    }
+
+    return () => {
+      if (hasNativeFs) {
+        window.removeEventListener('pointerdown', onFirstGesture);
+        window.removeEventListener('touchend', onFirstGesture);
+      }
+      html.style.overflow = prevHtmlOverflow;
+      html.style.overscrollBehavior = prevHtmlOverscroll;
+      body.style.overflow = prevBodyOverflow;
+      body.style.overscrollBehavior = prevBodyOverscroll;
+      body.style.position = prevBodyPosition;
+      body.style.inset = prevBodyInset;
+      body.style.touchAction = prevBodyTouch;
+    };
+  }, [connState, requestLandscapeFullscreen]);
+
   const toggleFullscreen = useCallback(async () => {
     unlockAudioOnce();
     const doc = document as Document & {
@@ -1170,15 +1281,18 @@ export function PhoneControllerPage({
       } catch {
         // ignore
       }
+      userExitedFsRef.current = true;
       setIsFullscreen(false);
       return;
     }
 
+    userExitedFsRef.current = false;
     const enteredNative = await requestLandscapeFullscreen();
     if (!enteredNative) {
       // iPhone Safari fallback: toggle compact immersive mode + show quick Safari toolbar tip
       setIsFullscreen((prev) => {
         const next = !prev;
+        userExitedFsRef.current = !next;
         if (next) {
           setIosFullscreenHint(
             'iOS Immersive Mode ON · For 100% edge-to-edge in Safari, tap "aA" → Hide Toolbar or Share → Add to Home Screen.',
@@ -4167,8 +4281,11 @@ export function PhoneControllerPage({
   // ============================================================================
   return (
     <div
-      className="fixed inset-0 flex h-[100dvh] w-[100dvw] select-none flex-col overflow-hidden bg-[#060d19] text-slate-100 touch-none"
+      className="fixed inset-0 flex h-[100dvh] w-[100dvw] select-none flex-col overflow-hidden overscroll-none bg-[#060d19] text-slate-100 touch-none"
       style={{
+        width: liveViewport ? `${liveViewport.w}px` : '100dvw',
+        height: liveViewport ? `${liveViewport.h}px` : '100dvh',
+        overscrollBehavior: 'none',
         paddingTop: 'env(safe-area-inset-top)',
         paddingBottom: 'env(safe-area-inset-bottom)',
         paddingLeft: 'env(safe-area-inset-left)',

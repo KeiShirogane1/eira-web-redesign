@@ -1,0 +1,16 @@
+{
+  "name": "Erovoutika E-Robot Soccer Controller",
+  "short_name": "E-Soccer",
+  "start_url": "./soccer.html",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#060d19",
+  "theme_color": "#060d19",
+  "icons": [
+    {
+      "src": "./erovoutika-official-logo.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
