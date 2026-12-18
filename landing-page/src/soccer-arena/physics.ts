@@ -1175,16 +1175,28 @@ function resolveRobotVsRobot(
     const bVelN = Math.max(0, -(b.vx * nx + b.vz * nz));
     const bBoosting = !b.broken && Math.max(Math.abs(b.pwmLeft), Math.abs(b.pwmRight)) > 255;
 
-    // Track boosting opponent impacts for wall-slam Breakdown Challenge
-    // (Human boost > 255 PWM; CPU boost bursts reach >= 230 PWM on Medium/Hard)
+    // Track boosting opponent impacts ONLY when the victim is physically pinned against the wall right now
+    // (Mid-field slams never carry over to later wall touches!)
     const aCpuBoosting = a.controller === 'cpu' && Math.max(Math.abs(a.pwmLeft), Math.abs(a.pwmRight)) >= 230;
     const bCpuBoosting = b.controller === 'cpu' && Math.max(Math.abs(b.pwmLeft), Math.abs(b.pwmRight)) >= 230;
     if (state && state.phase === 'PLAYING' && state.breakdownEnabled !== false && a.team !== b.team) {
-      if ((aBoosting || aCpuBoosting) && (aMotorN > 0.15 || aVelN > 0.35) && !b.broken && (b.breakdownCooldown ?? 0) <= 0) {
+      if (
+        (aBoosting || aCpuBoosting) &&
+        (aMotorN > 0.15 || aVelN > 0.35) &&
+        !b.broken &&
+        (b.breakdownCooldown ?? 0) <= 0 &&
+        isNearArenaWall(b, 0.16)
+      ) {
         if (!b.boostHitTimestamps) b.boostHitTimestamps = {};
         b.boostHitTimestamps[a.id] = state.elapsedTime;
       }
-      if ((bBoosting || bCpuBoosting) && (bMotorN > 0.15 || bVelN > 0.35) && !a.broken && (a.breakdownCooldown ?? 0) <= 0) {
+      if (
+        (bBoosting || bCpuBoosting) &&
+        (bMotorN > 0.15 || bVelN > 0.35) &&
+        !a.broken &&
+        (a.breakdownCooldown ?? 0) <= 0 &&
+        isNearArenaWall(a, 0.16)
+      ) {
         if (!a.boostHitTimestamps) a.boostHitTimestamps = {};
         a.boostHitTimestamps[b.id] = state.elapsedTime;
       }
@@ -2016,11 +2028,16 @@ export function stepMatchPhysics(
         continue;
       }
       if (r.broken || !r.boostHitTimestamps) continue;
-      if (!wallHitIds.has(r.id) && !isNearArenaWall(r, 0.28)) continue;
+      // Clear immediately if the car is NOT touching/pinned against the wall right now
+      if (!wallHitIds.has(r.id) && !isNearArenaWall(r, 0.16)) {
+        r.boostHitTimestamps = undefined;
+        continue;
+      }
 
+      // Tight 0.18s simultaneous-pin window so the booster(s) and wall are connected right now (zero delayed breaks)
       let activeBoostAttackers = 0;
       for (const [attackerId, hitTime] of Object.entries(r.boostHitTimestamps)) {
-        if (state.elapsedTime - hitTime <= 1.0) {
+        if (state.elapsedTime - hitTime <= 0.18) {
           activeBoostAttackers += 1;
         } else {
           delete r.boostHitTimestamps[attackerId];
