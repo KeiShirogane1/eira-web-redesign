@@ -163,6 +163,8 @@ export interface MatchState {
   cpuDifficulty?: CpuDifficulty;
   /** Whether the wall-slam Breakdown Challenge is active (default true) */
   breakdownEnabled?: boolean;
+  /** Optional Management override for breakdown probability percentage (0–100); defaults to 30% 1v1 / 40% 2v2 / 50% 3v3 */
+  breakdownChancePct?: number;
   elapsedTime: number;
   robots: RobotState[];
   ball: BallState;

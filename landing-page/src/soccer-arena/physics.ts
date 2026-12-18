@@ -2041,8 +2041,13 @@ export function stepMatchPhysics(
     if (frameContactPairs.size > 0) {
       const requiredAttackers =
         state.mode === '3v3-cpu' ? 3 : state.mode === '2v2-cpu' ? 2 : 1;
-      const breakChance =
-        state.mode === '3v3-cpu' ? 0.5 : state.mode === '2v2-cpu' ? 0.4 : 0.3;
+      const defaultChancePct =
+        state.mode === '3v3-cpu' ? 50 : state.mode === '2v2-cpu' ? 40 : 30;
+      const effChancePct =
+        typeof state.breakdownChancePct === 'number' && Number.isFinite(state.breakdownChancePct)
+          ? clamp(state.breakdownChancePct, 0, 100)
+          : defaultChancePct;
+      const breakChance = effChancePct / 100;
 
       // Build live adjacency map of robots physically touching in this frame
       const adj = new Map<string, string[]>();

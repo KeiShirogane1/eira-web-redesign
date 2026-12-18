@@ -457,6 +457,27 @@ export function TournamentHubPage() {
   const [breakdownEnabled, setBreakdownEnabled] = useState<boolean>(true);
   const breakdownEnabledRef = useRef<boolean>(true);
   breakdownEnabledRef.current = breakdownEnabled;
+  const defaultBreakdownPctForMode = (m: GameMode): number =>
+    m === '3v3-cpu' ? 50 : m === '2v2-cpu' ? 40 : 30;
+  const primarySeedMode: GameMode = seedRooms[0]?.mode ?? '2v2-cpu';
+  const [breakdownChancePct, setBreakdownChancePct] = useState<number>(() =>
+    defaultBreakdownPctForMode(initialSaved.current.seedRooms[0]?.mode ?? '2v2-cpu'),
+  );
+  const [breakdownChanceInput, setBreakdownChanceInput] = useState<string>(() =>
+    String(defaultBreakdownPctForMode(initialSaved.current.seedRooms[0]?.mode ?? '2v2-cpu')),
+  );
+  const breakdownChancePctRef = useRef<number>(breakdownChancePct);
+  breakdownChancePctRef.current = breakdownChancePct;
+  const lastModeForBreakdownRef = useRef<GameMode>(primarySeedMode);
+  useEffect(() => {
+    if (lastModeForBreakdownRef.current !== primarySeedMode) {
+      lastModeForBreakdownRef.current = primarySeedMode;
+      const defPct = defaultBreakdownPctForMode(primarySeedMode);
+      breakdownChancePctRef.current = defPct;
+      setBreakdownChancePct(defPct);
+      setBreakdownChanceInput(String(defPct));
+    }
+  }, [primarySeedMode]);
   const [tournamentStatus, setTournamentStatus] = useState<TournamentStartStatus>(
     initialSaved.current.tournamentStatus ?? 'STANDBY',
   );
@@ -3699,6 +3720,7 @@ export function TournamentHubPage() {
             : null;
 
         rt.match.breakdownEnabled = breakdownEnabledRef.current;
+        rt.match.breakdownChancePct = breakdownChancePctRef.current;
         for (let k = 0; k < subStepCount; k++) {
           stepMatchPhysics(rt.match, p1Fallback, p2Fallback, stepDt, remoteInputs, {
             allowUnconnectedCpuFallback: rt.byeAiActive,
@@ -5343,27 +5365,57 @@ export function TournamentHubPage() {
               />
             </div>
 
-            {/* Wall-Slam Breakdown Challenge Toggle (ON by default in 1v1/2v2/3v3) */}
-            <button
-              type="button"
-              onClick={() => {
-                const next = !breakdownEnabled;
-                breakdownEnabledRef.current = next;
-                setBreakdownEnabled(next);
-                for (const rt of roomsRef.current.values()) {
-                  rt.match.breakdownEnabled = next;
-                }
-              }}
-              title="Toggle Sidewall Breakdown Challenge (>=15% boost: 1v1 30%, 2v2 40% w/ 2 boosters, 3v3 50% w/ 3 boosters)"
-              className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[10.5px] font-bold transition-colors ${
+            {/* Wall-Slam Breakdown Challenge Toggle + Live Editable % Chance */}
+            <div
+              title="Toggle Sidewall Breakdown Challenge & customize break probability % (defaults: 30% 1v1, 40% 2v2, 50% 3v3; requires >=15% boost)"
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2 text-[10.5px] font-bold transition-colors ${
                 breakdownEnabled
-                  ? 'border-amber-400/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                  : 'border-white/[0.1] bg-[#070d19] text-slate-400 hover:text-slate-200'
+                  ? 'border-amber-400/45 bg-amber-500/15 text-amber-200'
+                  : 'border-white/[0.1] bg-[#070d19] text-slate-400'
               }`}
             >
-              <Wrench className="h-3.5 w-3.5" />
-              <span>Breakdown: {breakdownEnabled ? 'ON' : 'OFF'}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !breakdownEnabled;
+                  breakdownEnabledRef.current = next;
+                  setBreakdownEnabled(next);
+                  for (const rt of roomsRef.current.values()) {
+                    rt.match.breakdownEnabled = next;
+                  }
+                }}
+                className="inline-flex cursor-pointer items-center gap-1.5 hover:opacity-90"
+              >
+                <Wrench className="h-3.5 w-3.5" />
+                <span>Breakdown: {breakdownEnabled ? 'ON' : 'OFF'}</span>
+              </button>
+              <span className="h-3.5 w-px bg-white/15" aria-hidden="true" />
+              <div className="inline-flex items-center gap-0.5">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  disabled={!breakdownEnabled}
+                  value={breakdownChanceInput}
+                  onChange={(e) => {
+                    const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 3);
+                    setBreakdownChanceInput(raw);
+                    const n = parseInt(raw, 10);
+                    if (!Number.isNaN(n) && n >= 0 && n <= 100) {
+                      breakdownChancePctRef.current = n;
+                      setBreakdownChancePct(n);
+                      for (const rt of roomsRef.current.values()) {
+                        rt.match.breakdownChancePct = n;
+                      }
+                    }
+                  }}
+                  onBlur={() => setBreakdownChanceInput(String(breakdownChancePct))}
+                  aria-label="Breakdown chance percentage (0 to 100)"
+                  title="Edit repair trigger probability (0–100%)"
+                  className="h-6 w-10 rounded border border-amber-400/50 bg-[#0b1324] text-center font-mono text-[11px] font-extrabold text-white outline-none focus:border-amber-300 disabled:opacity-45"
+                />
+                <span className="font-mono text-[10.5px] font-extrabold text-amber-300">%</span>
+              </div>
+            </div>
 
             {/* Public Visibility Toggles (Bracket / Board / History) */}
             <div className="inline-flex h-8 items-center gap-0.5 rounded-lg border border-white/[0.1] bg-[#070d19] p-0.5 text-[10.5px]">
