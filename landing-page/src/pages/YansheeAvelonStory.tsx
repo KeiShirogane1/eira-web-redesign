@@ -890,9 +890,12 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     const { group: archeryTarget, bullseyeTex } = createArcheryTargetGroup(shadowTex);
     scene.add(archeryTarget);
 
-    // Dynamic teal elastic band & release lever references inside E-Archery V1
+    // Dynamic teal elastic band, sliding sight block & release lever references inside E-Archery V1
+    let archerCarNode: THREE.Object3D | null = null;
     let archerStaticBand: THREE.Object3D | null = null;
     let archerReleaseLever: THREE.Object3D | null = null;
+    let archerSliderBlock: THREE.Object3D | null = null;
+    const archerSliderBasePos = new THREE.Vector3();
     let archerLeverBaseRotX = 0;
     let archerDynBandTop: THREE.Mesh | null = null;
     let archerDynBandBot: THREE.Mesh | null = null;
@@ -903,6 +906,13 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     const bandUpAxis = new THREE.Vector3(0, 1, 0);
     const bandTmpDir = new THREE.Vector3();
     const bandCurNock = new THREE.Vector3();
+    const bandDeltaLocal = new THREE.Vector3();
+    const worldRestNock = new THREE.Vector3();
+    const worldDrawnNock = new THREE.Vector3();
+    const worldCurNock = new THREE.Vector3();
+    const railForwardDir = new THREE.Vector3();
+    const railNormalDir = new THREE.Vector3();
+    const muzzleStickCenter = new THREE.Vector3();
     const dynBandGeo = new THREE.CylinderGeometry(0.0024, 0.0024, 1, 10);
     const dynBandMat = new THREE.MeshStandardMaterial({
       color: 0x14b8a6,
@@ -1161,10 +1171,15 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
 
               // Attach 2-segment dynamic teal elastic band AFTER Box3 normalization so unit cylinder doesn't skew bounds
               if (carSpec.id === 'archery') {
+                archerCarNode = car;
                 archerStaticBand = car.getObjectByName('Teal_Elastic_Band') ?? null;
                 archerReleaseLever = car.getObjectByName('Red_Release_Lever') ?? null;
+                archerSliderBlock = car.getObjectByName('Crossbow_Sight_Block') ?? null;
                 if (archerReleaseLever) {
                   archerLeverBaseRotX = archerReleaseLever.rotation.x;
+                }
+                if (archerSliderBlock) {
+                  archerSliderBasePos.copy(archerSliderBlock.position);
                 }
                 archerDynBandTop = new THREE.Mesh(dynBandGeo, dynBandMat);
                 archerDynBandBot = new THREE.Mesh(dynBandGeo, dynBandMat);
@@ -1197,6 +1212,63 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
 
               fleetGroup.add(wrapper);
               carRoots.set(carSpec.id, wrapper);
+
+              // Clone a second E-MEGA SUMO V1 (sumoRival) for the Ch 9 face-to-face dojo showdown
+              if (carSpec.id === 'megasumo') {
+                const rivalCar = car.clone(true);
+                const rivalWheels: WheelSpinHandle[] = [];
+                rivalCar.traverse((obj) => {
+                  if (!/wheel/i.test(obj.name) || /controller|shield|pcb/i.test(obj.name)) return;
+                  if (obj instanceof THREE.Mesh && obj.geometry) {
+                    obj.geometry.computeBoundingBox();
+                    const wb = obj.geometry.boundingBox;
+                    if (wb) {
+                      const wSize = new THREE.Vector3();
+                      wb.getSize(wSize);
+                      const axis: 'x' | 'y' | 'z' =
+                        wSize.x <= wSize.y && wSize.x <= wSize.z
+                          ? 'x'
+                          : wSize.y <= wSize.z
+                            ? 'y'
+                            : 'z';
+                      const wheelDiam =
+                        axis === 'x'
+                          ? Math.max(wSize.y, wSize.z)
+                          : axis === 'y'
+                            ? Math.max(wSize.x, wSize.z)
+                            : Math.max(wSize.x, wSize.y);
+                      rivalWheels.push({
+                        obj,
+                        axis,
+                        radius: Math.max(0.05, (wheelDiam * 0.5) * normScale),
+                      });
+                    }
+                  }
+                });
+                carWheels.set('megasumo_rival', rivalWheels);
+
+                const rivalWrapper = new THREE.Group();
+                rivalWrapper.visible = false;
+                rivalWrapper.add(rivalCar);
+
+                const rivalShadowMat = new THREE.MeshBasicMaterial({
+                  map: shadowTex,
+                  transparent: true,
+                  opacity: 0,
+                  depthWrite: false,
+                });
+                carShadowMats.push(rivalShadowMat);
+                const rivalShadow = new THREE.Mesh(
+                  new THREE.PlaneGeometry(footX, footZ),
+                  rivalShadowMat,
+                );
+                rivalShadow.rotation.x = -Math.PI * 0.5;
+                rivalShadow.position.set(0, -1.428, 0);
+                rivalWrapper.add(rivalShadow);
+
+                fleetGroup.add(rivalWrapper);
+                carRoots.set('megasumo_rival', rivalWrapper);
+              }
             },
             undefined,
             () => {
@@ -1267,10 +1339,12 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       woodenStick.visible = false;
       woodenStick.rotation.set(0, 0, 0);
       archeryTarget.visible = false;
+      archeryTarget.position.set(TARGET_STAGE_X, 0, ARCHER_STAGE_Z);
       if (archerStaticBand) archerStaticBand.visible = true;
       if (archerDynBandTop) archerDynBandTop.visible = false;
       if (archerDynBandBot) archerDynBandBot.visible = false;
       if (archerReleaseLever) archerReleaseLever.rotation.x = archerLeverBaseRotX;
+      if (archerSliderBlock) archerSliderBlock.position.copy(archerSliderBasePos);
 
       const setCarWheelTravel = (id: string, distTraveled: number) => {
         const wheels = carWheels.get(id);
@@ -1292,6 +1366,11 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         bandCurNock.z += snapVibration;
         orientBandSegment(archerDynBandTop, bandTopAnchor, bandCurNock, bandUpAxis, bandTmpDir);
         orientBandSegment(archerDynBandBot, bandBotAnchor, bandCurNock, bandUpAxis, bandTmpDir);
+        // Move Crossbow_Sight_Block backward/forward in exact 1:1 lockstep with the teal rubber band nock
+        if (archerSliderBlock) {
+          bandDeltaLocal.subVectors(bandCurNock, bandRestNock);
+          archerSliderBlock.position.copy(archerSliderBasePos).add(bandDeltaLocal);
+        }
       };
 
       let tYansheeVis = true;
@@ -1390,18 +1469,20 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           archery.rotation.set(0.0, -Math.PI * 0.5, 0.0);
         }
 
-        // 0.44 -> 0.51: Camera pans right tracking LineBot; 0.51 -> 0.56: Camera LOCKS on E-Archery V1 while LineBot passes off right!
+        // 0.44 -> 0.51: Camera pans right tracking LineBot; 0.51 -> 0.56: Camera LOCKS & zooms IN on bottom base of E-Archery V1!
         const camFollowX = Math.min(pt.x, ARCHER_STAGE_X);
-        const lockBlend = smoothstep(0.50, 0.54, p);
+        const lockBlend = smoothstep(0.495, 0.545, p);
+        const baseZoomBlend = smoothstep(0.525, 0.56, p);
         const camX = lerp(camFollowX - (isPortrait ? 0 : 0.35), ARCHER_STAGE_X, lockBlend);
-        targetCamPos.set(camX, lerp(0.45, -0.35, lockBlend), lerp(4.6, 3.85, lockBlend));
+        const targetZ = lerp(4.65, isPortrait ? 3.1 : 2.45, baseZoomBlend);
+        targetCamPos.set(camX, lerp(0.42, -1.04, baseZoomBlend), targetZ);
         targetLookAt.set(
           lerp(camFollowX, ARCHER_STAGE_X, lockBlend),
-          lerp(-1.05, -0.92, lockBlend),
+          lerp(-1.05, -1.18, baseZoomBlend),
           lerp(pt.z * 0.4, ARCHER_STAGE_Z, lockBlend),
         );
       } else if (p < 0.68) {
-        // CH 7: Archer Bottom-to-Top Tilt -> Teal V-Band Recharge -> Fire Sharpened Wooden Stick (0.56 -> 0.68)
+        // CH 7: Bottom Base Close-Up -> Slow Tilt UP to Top Bow Close-Up -> Slider + Teal V-Band Recharge -> Fire Straight Along Rail (0.56 -> 0.68)
         tYansheeVis = false;
         trackMesh.visible = true;
 
@@ -1410,48 +1491,63 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           archery.visible = true;
           archery.position.set(ARCHER_STAGE_X, 0.0, ARCHER_STAGE_Z);
           archery.rotation.set(0.0, -Math.PI * 0.5, 0.0);
+          archery.updateMatrixWorld(true);
         }
 
-        const tiltT = smoothstep(0.56, 0.61, p);
-        const drawT = smoothstep(0.61, 0.66, p);
+        // Exact world-space rail axis & muzzle position from E-Archery V1's tilted bow rail
+        let railPitch = -0.27;
+        if (archerCarNode) {
+          worldRestNock.copy(bandRestNock);
+          worldDrawnNock.copy(bandDrawnNock);
+          archerCarNode.localToWorld(worldRestNock);
+          archerCarNode.localToWorld(worldDrawnNock);
+          railForwardDir.subVectors(worldRestNock, worldDrawnNock).normalize();
+          // Normal perpendicular to rail pointing slightly upward (+Y) so stick sits flush on top of rail groove
+          railNormalDir.set(railForwardDir.y, -railForwardDir.x, 0).normalize();
+          if (railNormalDir.y < 0) railNormalDir.negate();
+          railPitch = Math.atan2(-railForwardDir.y, -railForwardDir.x);
+          muzzleStickCenter
+            .copy(worldRestNock)
+            .addScaledVector(railForwardDir, 0.46)
+            .addScaledVector(railNormalDir, 0.018);
+        }
+
+        const tiltT = smoothstep(0.565, 0.615, p);
+        const drawT = smoothstep(0.615, 0.66, p);
         const fireT = clamp((p - 0.66) / 0.02, 0, 1);
 
-        // Camera tilts smoothly from Archer's lower base up to close-up of recurve bow & launcher rail aiming LEFT
-        const camZ = isPortrait ? lerp(3.9, 3.25, tiltT) : lerp(3.65, 2.68, tiltT);
+        // Slow tilt UP from yellow base (-1.18) to closer top-bow framing so black slider + teal V-band + stick fill the frame cleanly
+        const baseZ = isPortrait ? 3.1 : 2.45;
+        const bowZ = isPortrait ? 2.45 : 1.98;
         targetCamPos.set(
-          ARCHER_STAGE_X - lerp(0.0, 0.08, tiltT),
-          lerp(-0.98, -0.22, tiltT),
-          camZ,
+          ARCHER_STAGE_X - lerp(0.0, 0.06, tiltT),
+          lerp(-1.04, -0.32, tiltT),
+          lerp(baseZ, bowZ, tiltT),
         );
         targetLookAt.set(
           ARCHER_STAGE_X - lerp(0.0, 0.08, tiltT),
-          lerp(-1.08, -0.26, tiltT),
+          lerp(-1.18, -0.26, tiltT),
           ARCHER_STAGE_Z,
         );
 
-        // Dynamic teal elastic band: pulls back into taut V during 0.61->0.66, snaps forward at 0.66->0.68!
+        // Dynamic teal elastic band + Crossbow_Sight_Block pull back into V during 0.615->0.66, snap forward at 0.66->0.68
         if (p < 0.66) {
           const effDraw = reducedMotion ? 0.85 : drawT;
           setArcherDynamicBand(effDraw, 0);
           if (archerReleaseLever) {
             archerReleaseLever.rotation.x = archerLeverBaseRotX - effDraw * 0.24;
           }
-          // Sharpened wooden stick rests right on the bow rail & its tail locks to the drawn V-band nock
-          if (p >= 0.595) {
+          if (p >= 0.595 && archerCarNode) {
             woodenStick.visible = true;
-            const nockX = ARCHER_STAGE_X + lerp(-0.33, 0.37, effDraw);
-            const nockY = lerp(-0.43, -0.62, effDraw);
-            // Stick tail is at local +0.46 along stick axis; rail is angled slightly upward toward -X (-0.24 rad)
-            const railPitch = -0.24;
+            worldCurNock.lerpVectors(worldRestNock, worldDrawnNock, effDraw);
             woodenStick.rotation.set(0, 0, railPitch);
-            woodenStick.position.set(
-              nockX - Math.cos(railPitch) * 0.45,
-              nockY - Math.sin(railPitch) * 0.45,
-              ARCHER_STAGE_Z,
-            );
+            woodenStick.position
+              .copy(worldCurNock)
+              .addScaledVector(railForwardDir, 0.46)
+              .addScaledVector(railNormalDir, 0.018);
           }
         } else {
-          // FIRE! Elastic band snaps forward straight with damped oscillation, release lever flicks, wooden stick launches LEFT!
+          // FIRE! Slider + teal elastic band snap forward straight; stick launches strictly along the EXACT tilted rail axis (ZERO slicing!)
           const snapAmt = Math.max(0, 1 - fireT * 4.5);
           const vib = reducedMotion ? 0 : Math.sin(fireT * Math.PI * 6) * Math.exp(-fireT * 5) * 0.015;
           setArcherDynamicBand(snapAmt, vib);
@@ -1459,98 +1555,147 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             archerReleaseLever.rotation.x = archerLeverBaseRotX + 0.22;
           }
           woodenStick.visible = true;
-          const launchX = lerp(ARCHER_STAGE_X - 0.12, ARCHER_STAGE_X - 1.35, fireT);
-          const launchY = lerp(-0.51, ARCHER_BOW_WORLD_Y, smoothstep(0.0, 0.5, fireT));
-          woodenStick.rotation.set(0, 0, lerp(-0.24, 0.0, smoothstep(0.0, 0.45, fireT)));
-          woodenStick.position.set(launchX, launchY, ARCHER_STAGE_Z);
+          woodenStick.rotation.set(0, 0, railPitch);
+          woodenStick.position
+            .copy(muzzleStickCenter)
+            .addScaledVector(railForwardDir, fireT * 1.35);
         }
       } else if (p < 0.77) {
-        // CH 8: Follow Flying Sharpened Wooden Stick Straight LEFT -> Bullseye Target Impact (0.68 -> 0.77)
+        // CH 8: Closer Follow Zoom on Flying Wooden Stick -> Smooth Leveling -> Dead-Center Bullseye Target Impact (0.68 -> 0.77)
         tYansheeVis = false;
         archeryTarget.visible = true;
 
-        // Keep Archer visible on right edge as stick leaves it
         const archery = carRoots.get('archery');
         if (archery) {
           archery.visible = true;
           archery.position.set(ARCHER_STAGE_X, 0.0, ARCHER_STAGE_Z);
           archery.rotation.set(0.0, -Math.PI * 0.5, 0.0);
+          archery.updateMatrixWorld(true);
+        }
+
+        let railPitch = -0.27;
+        let launchStartX = ARCHER_STAGE_X - 1.35;
+        let launchStartY = ARCHER_BOW_WORLD_Y + 0.32;
+        if (archerCarNode) {
+          worldRestNock.copy(bandRestNock);
+          worldDrawnNock.copy(bandDrawnNock);
+          archerCarNode.localToWorld(worldRestNock);
+          archerCarNode.localToWorld(worldDrawnNock);
+          railForwardDir.subVectors(worldRestNock, worldDrawnNock).normalize();
+          railNormalDir.set(railForwardDir.y, -railForwardDir.x, 0).normalize();
+          if (railNormalDir.y < 0) railNormalDir.negate();
+          railPitch = Math.atan2(-railForwardDir.y, -railForwardDir.x);
+          muzzleStickCenter
+            .copy(worldRestNock)
+            .addScaledVector(railForwardDir, 0.46)
+            .addScaledVector(railNormalDir, 0.018)
+            .addScaledVector(railForwardDir, 1.35);
+          launchStartX = muzzleStickCenter.x;
+          launchStartY = muzzleStickCenter.y;
         }
 
         const flightT = clamp((p - 0.68) / 0.07, 0, 1); // Hits bullseye at p = 0.75
         const impactT = clamp((p - 0.75) / 0.02, 0, 1);
-        // Embedded stick center X so sharp tip (-0.60) penetrates dead-center into target face (TARGET_STAGE_X + 0.072)
         const embedCenterX = TARGET_STAGE_X + 0.56;
-        const stickX = lerp(ARCHER_STAGE_X - 1.35, embedCenterX, flightT);
+        const stickX = lerp(launchStartX, embedCenterX, flightT);
+        // Smooth arc & pitch leveling ONLY after clearing the bow
+        const stickY =
+          lerp(launchStartY, ARCHER_BOW_WORLD_Y, smoothstep(0.0, 0.78, flightT)) +
+          Math.sin(flightT * Math.PI) * 0.06;
+        const stickPitch = lerp(railPitch, 0.0, smoothstep(0.06, 0.72, flightT));
 
         woodenStick.visible = true;
-        woodenStick.position.set(stickX, ARCHER_BOW_WORLD_Y, ARCHER_STAGE_Z);
+        woodenStick.position.set(stickX, stickY, ARCHER_STAGE_Z);
         if (impactT > 0 && !reducedMotion) {
-          // Subtle crisp impact quiver after striking the gold bullseye
           const quiver = Math.sin(impactT * Math.PI * 8) * Math.exp(-impactT * 4.5) * 0.038;
           woodenStick.rotation.z = quiver;
+        } else {
+          woodenStick.rotation.z = stickPitch;
         }
 
-        // Camera pans smoothly LEFT tracking the flying wooden stick, then settles in crisp 3/4 view of the bullseye hit!
+        // Closer follow zoom on the flying wooden stick (~2.1 desktop), then crisp 3/4 view of the bullseye hit
         const settleBlend = smoothstep(0.735, 0.765, p);
-        const camX = lerp(stickX + 0.35, TARGET_STAGE_X + 1.55, settleBlend);
-        const camZ = isPortrait ? lerp(3.4, 4.15, settleBlend) : lerp(2.65, 3.30, settleBlend);
-        targetCamPos.set(camX, lerp(ARCHER_BOW_WORLD_Y + 0.16, ARCHER_BOW_WORLD_Y + 0.22, settleBlend), camZ);
+        const camX = lerp(stickX + 0.25, TARGET_STAGE_X + 1.55, settleBlend);
+        const camZ = isPortrait ? lerp(2.75, 4.15, settleBlend) : lerp(2.12, 3.25, settleBlend);
+        targetCamPos.set(
+          camX,
+          lerp(stickY + 0.08, ARCHER_BOW_WORLD_Y + 0.22, settleBlend),
+          camZ,
+        );
         targetLookAt.set(
-          lerp(stickX - 0.18, TARGET_STAGE_X + 0.18, settleBlend),
-          lerp(ARCHER_BOW_WORLD_Y - 0.02, ARCHER_BOW_WORLD_Y + 0.14, settleBlend),
+          lerp(stickX - 0.14, TARGET_STAGE_X + 0.18, settleBlend),
+          lerp(stickY, ARCHER_BOW_WORLD_Y + 0.14, settleBlend),
           ARCHER_STAGE_Z,
         );
       } else if (p < 0.87) {
-        // CH 9: E-MEGA SUMO V1 Drops From Top -> Slow Drive Right -> Full-Screen Front POV (0.77 -> 0.87)
+        // CH 9: Target Slides LEFT -> Sumo #1 Drops FAST in Front -> Drives Right -> TWO E-MEGA SUMO V1 FACE-TO-FACE Showdown (0.77 -> 0.87)
         tYansheeVis = false;
+        const dojoX = -3.45;
         const sumo = carRoots.get('megasumo');
+        const sumoRival = carRoots.get('megasumo_rival');
 
-        const dropT = clamp((p - 0.77) / 0.03, 0, 1); // 0.77 -> 0.80
-        const driveT = smoothstep(0.80, 0.87, p); // 0.80 -> 0.87
+        // 0.77 -> 0.81: Bullseye target + embedded wooden stick slide smoothly LEFT out of center-front
+        const slideT = smoothstep(0.77, 0.815, p);
+        if (slideT < 0.99) {
+          const targetSlideX = lerp(TARGET_STAGE_X, TARGET_STAGE_X - 3.6, slideT);
+          archeryTarget.visible = true;
+          archeryTarget.position.set(targetSlideX, 0, ARCHER_STAGE_Z);
+          woodenStick.visible = true;
+          woodenStick.position.set(targetSlideX + 0.56, ARCHER_BOW_WORLD_Y, ARCHER_STAGE_Z);
+        }
 
-        // Gravity drop (visible mid-air in frame) + landing suspension bounce
+        // 0.774 -> 0.802: Sumo #1 drops FAST from top (+2.6 -> 0.0) with snappy gravity + heavy bounce
+        const dropT = clamp((p - 0.774) / 0.028, 0, 1);
+        const driveT = smoothstep(0.802, 0.855, p);
+        const rivalT = smoothstep(0.812, 0.855, p);
+        const zoomT = smoothstep(0.84, 0.87, p);
+
         let sumoY = 0.0;
-        if (!reducedMotion && p < 0.80) {
-          if (dropT < 0.78) {
-            const g = dropT / 0.78;
-            sumoY = lerp(2.1, 0.0, g * g);
-            tSumoShadowMult = clamp(g * g, 0.12, 1.0);
+        if (!reducedMotion && p < 0.802) {
+          if (dropT < 0.74) {
+            const g = dropT / 0.74;
+            sumoY = lerp(2.6, 0.0, g * g);
+            tSumoShadowMult = clamp(g * g, 0.1, 1.0);
           } else {
-            const b = (dropT - 0.78) / 0.22;
-            sumoY = Math.sin(b * Math.PI) * 0.11;
+            const b = (dropT - 0.74) / 0.26;
+            sumoY = Math.sin(b * Math.PI) * 0.12;
             tSumoShadowMult = 1.0;
           }
         }
 
-        // Slow drive right (+X) curving smoothly toward viewer into dramatic dead-center FRONT POV
-        const sumoX = lerp(-1.15, 0.35, driveT);
-        const sumoZ = lerp(0.0, 0.55, smoothstep(0.25, 1.0, driveT));
-        const turnT = smoothstep(0.32, 1.0, driveT);
-        // -PI/2 points local -Z nose to +X (right); -PI points local -Z nose straight to +Z (viewer!)
-        const sumoYaw = lerp(-Math.PI * 0.5, -Math.PI, turnT);
-
+        // Sumo #1 lands left of center & drives slowly RIGHT facing +X (-PI/2)
+        const sumo1X = lerp(dojoX - 1.25, dojoX - 0.76, driveT);
         if (sumo) {
-          const sumoScale = 1.12;
+          const sumoScale = 1.06;
           sumo.visible = true;
           sumo.scale.setScalar(sumoScale);
-          sumo.position.set(sumoX, sumoY + 1.43 * (sumoScale - 1), sumoZ);
-          sumo.rotation.set(0.0, sumoYaw, 0.0);
-          setCarWheelTravel('megasumo', driveT * 2.1);
+          sumo.position.set(sumo1X, sumoY + 1.43 * (sumoScale - 1), 0.15);
+          sumo.rotation.set(0.0, -Math.PI * 0.5, 0.0);
+          setCarWheelTravel('megasumo', driveT * 1.45);
         }
 
-        // Camera frames the mid-air drop cleanly, then sweeps into dramatic dead-center Front POV facing the viewer!
-        const dropLookLift = (1 - smoothstep(0.77, 0.805, p)) * 0.45;
-        const povT = smoothstep(0.38, 1.0, driveT);
+        // Sumo #2 (cloned rival) drives in from right facing LEFT (+PI/2) to meet Sumo #1 plow-to-plow!
+        if (sumoRival && p >= 0.808) {
+          const sumoScale = 1.06;
+          const sumo2X = lerp(dojoX + 2.75, dojoX + 0.76, rivalT);
+          sumoRival.visible = true;
+          sumoRival.scale.setScalar(sumoScale);
+          sumoRival.position.set(sumo2X, 1.43 * (sumoScale - 1), 0.15);
+          sumoRival.rotation.set(0.0, Math.PI * 0.5, 0.0);
+          setCarWheelTravel('megasumo_rival', rivalT * 2.15);
+        }
+
+        // Camera frames target-slide & fast drop, then zooms in onto the dramatic TWO Sumos FACE-TO-FACE showdown!
+        const dropLookLift = (1 - smoothstep(0.774, 0.806, p)) * 0.35;
         targetCamPos.set(
-          lerp(sumoX - 0.35, sumoX, povT),
-          lerp(-0.12 + dropLookLift * 0.4, isPortrait ? -0.68 : -0.78, povT),
-          lerp(5.1, isPortrait ? 3.25 : 2.55, povT),
+          dojoX,
+          lerp(-0.18 + dropLookLift * 0.35, isPortrait ? -0.45 : -0.58, zoomT),
+          lerp(isPortrait ? 5.65 : 4.55, isPortrait ? 4.85 : 3.45, zoomT),
         );
         targetLookAt.set(
-          sumoX,
-          lerp(-0.92 + dropLookLift, -1.04, povT),
-          sumoZ,
+          dojoX,
+          lerp(-0.92 + dropLookLift, isPortrait ? -0.82 : -0.88, zoomT),
+          0.15,
         );
       } else if (p < 0.935) {
         // CH 10: Obsidian Contrast Impact Band — Yanshee + E-MEGA SUMO V1 Duo (0.87 -> 0.935)
