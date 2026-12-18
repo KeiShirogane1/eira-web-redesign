@@ -663,6 +663,7 @@ function createYansheePinpointEyeTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+
 function createYansheeChestCoreTexture(): THREE.CanvasTexture {
   const size = 512;
   const cx = size / 2;
@@ -788,6 +789,7 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+
 function createSmokePuffTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
@@ -806,6 +808,228 @@ function createSmokePuffTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+function createSpotlightBeamTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, w, h);
+    const img = ctx.createImageData(w, h);
+    const data = img.data;
+    for (let y = 0; y < h; y++) {
+      const v = y / (h - 1); // 0 = top, 1 = bottom
+      // Smooth vertical fade: 0 at top, strongest through upper-mid, gentle fade to 0 at bottom
+      const vFade =
+        Math.pow(Math.sin(Math.min(1, v / 0.22) * Math.PI * 0.5), 1.6) *
+        Math.pow(1 - Math.max(0, (v - 0.18) / 0.82), 1.35);
+      // Cone widens gently from top (0.14) to bottom (0.46) with silky Gaussian horizontal falloff to 0 at left/right edges
+      const halfSpread = 0.14 + v * 0.32;
+      for (let x = 0; x < w; x++) {
+        const u = x / (w - 1) - 0.5;
+        const hGauss = Math.exp(-Math.pow(u / halfSpread, 2) * 2.6);
+        const edgeMask = Math.max(0, 1 - Math.pow(Math.abs(u) / 0.49, 4));
+        const alpha = Math.max(0, Math.min(1, vFade * hGauss * edgeMask * 0.22));
+        const idx = (y * w + x) * 4;
+        data[idx] = 198;
+        data[idx + 1] = 232;
+        data[idx + 2] = 254;
+        data[idx + 3] = Math.round(alpha * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createMoteTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    const grad = ctx.createRadialGradient(32, 32, 1, 32, 32, 30);
+    grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+    grad.addColorStop(0.35, 'rgba(224, 242, 254, 0.65)');
+    grad.addColorStop(1.0, 'rgba(125, 211, 252, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createObsidianStageGroup(): {
+  group: THREE.Group;
+  moteGeo: THREE.BufferGeometry;
+  moteBasePos: Float32Array;
+  beamMat: THREE.MeshBasicMaterial;
+  moteMat: THREE.PointsMaterial;
+  dispose: () => void;
+} {
+  const group = new THREE.Group();
+  const geos: THREE.BufferGeometry[] = [];
+  const mats: THREE.Material[] = [];
+
+  // Stepped dark anodized aluminum robotics pedestal (top surface flush at y = -1.43)
+  const pedestalMat = new THREE.MeshStandardMaterial({
+    color: 0x0c0e13,
+    roughness: 0.36,
+    metalness: 0.72,
+  });
+  mats.push(pedestalMat);
+
+  const upperDeckGeo = new THREE.CylinderGeometry(1.18, 1.24, 0.14, 64);
+  geos.push(upperDeckGeo);
+  const upperDeck = new THREE.Mesh(upperDeckGeo, pedestalMat);
+  upperDeck.position.set(0, -1.50, 0);
+  group.add(upperDeck);
+
+  const lowerStepGeo = new THREE.CylinderGeometry(1.40, 1.48, 0.08, 64);
+  geos.push(lowerStepGeo);
+  const lowerStep = new THREE.Mesh(lowerStepGeo, pedestalMat);
+  lowerStep.position.set(0, -1.61, 0);
+  group.add(lowerStep);
+
+  // Recessed glowing cool ice-blue inner rim ring
+  const blueRingGeo = new THREE.RingGeometry(1.06, 1.12, 64);
+  geos.push(blueRingGeo);
+  const blueRingMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.92,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+    depthWrite: false,
+  });
+  mats.push(blueRingMat);
+  const blueRing = new THREE.Mesh(blueRingGeo, blueRingMat);
+  blueRing.rotation.x = -Math.PI * 0.5;
+  blueRing.position.set(0, -1.428, 0);
+  group.add(blueRing);
+
+  // Warm Erovoutika orange outer accent hairline
+  const orangeRingGeo = new THREE.RingGeometry(1.19, 1.216, 64);
+  geos.push(orangeRingGeo);
+  const orangeRingMat = new THREE.MeshBasicMaterial({
+    color: 0xf05a1a,
+    transparent: true,
+    opacity: 0.80,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+    depthWrite: false,
+  });
+  mats.push(orangeRingMat);
+  const orangeRing = new THREE.Mesh(orangeRingGeo, orangeRingMat);
+  orangeRing.rotation.x = -Math.PI * 0.5;
+  orangeRing.position.set(0, -1.429, 0);
+  group.add(orangeRing);
+
+  // Subtle concentric architectural floor grid rings fading into the obsidian void
+  const gridConfigs = [
+    { inner: 1.66, outer: 1.678, op: 0.20 },
+    { inner: 2.24, outer: 2.256, op: 0.09 },
+  ];
+  gridConfigs.forEach((cfg) => {
+    const gGeo = new THREE.RingGeometry(cfg.inner, cfg.outer, 64);
+    geos.push(gGeo);
+    const gMat = new THREE.MeshBasicMaterial({
+      color: 0x94a3b8,
+      transparent: true,
+      opacity: cfg.op,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    mats.push(gMat);
+    const gMesh = new THREE.Mesh(gGeo, gMat);
+    gMesh.rotation.x = -Math.PI * 0.5;
+    gMesh.position.set(0, -1.431, 0);
+    group.add(gMesh);
+  });
+
+  // Silky 4-edge-faded volumetric spotlight shaft positioned slightly behind Yanshee (z = -0.28)
+  // so there are ZERO hard triangle edges and Yanshee's jet-black visor stays razor-crisp!
+  const beamTex = createSpotlightBeamTexture();
+  const beamGeo = new THREE.PlaneGeometry(3.8, 4.9);
+  geos.push(beamGeo);
+  const beamMat = new THREE.MeshBasicMaterial({
+    map: beamTex,
+    transparent: true,
+    opacity: 0.92,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  mats.push(beamMat);
+  const beamMesh = new THREE.Mesh(beamGeo, beamMat);
+  beamMesh.position.set(0, 0.92, -0.28);
+  beamMesh.renderOrder = 1;
+  group.add(beamMesh);
+
+  // 36 slow-drifting atmospheric light motes inside the spotlight volume
+  const moteCount = 36;
+  const motePositions = new Float32Array(moteCount * 3);
+  const moteColors = new Float32Array(moteCount * 3);
+  const cWarm = new THREE.Color(0xf8fafc);
+  const cIce = new THREE.Color(0x7dd3fc);
+  for (let i = 0; i < moteCount; i++) {
+    const angle = i * 2.39996; // Golden angle distribution
+    const radius = 0.28 + ((i * 37) % 100) / 100 * 1.12;
+    const y = -1.28 + ((i * 53) % 100) / 100 * 2.95;
+    motePositions[i * 3] = Math.cos(angle) * radius;
+    motePositions[i * 3 + 1] = y;
+    motePositions[i * 3 + 2] = Math.sin(angle) * radius;
+    const col = i % 3 === 0 ? cIce : cWarm;
+    moteColors[i * 3] = col.r;
+    moteColors[i * 3 + 1] = col.g;
+    moteColors[i * 3 + 2] = col.b;
+  }
+  const moteBasePos = new Float32Array(motePositions);
+  const moteGeo = new THREE.BufferGeometry();
+  moteGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
+  moteGeo.setAttribute('color', new THREE.BufferAttribute(moteColors, 3));
+  geos.push(moteGeo);
+
+  const moteTex = createMoteTexture();
+  const moteMat = new THREE.PointsMaterial({
+    size: 0.042,
+    map: moteTex,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.45,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  mats.push(moteMat);
+  const motes = new THREE.Points(moteGeo, moteMat);
+  motes.renderOrder = 3;
+  group.add(motes);
+
+  group.visible = false;
+  return {
+    group,
+    moteGeo,
+    moteBasePos,
+    beamMat,
+    moteMat,
+    dispose: () => {
+      geos.forEach((g) => g.dispose());
+      mats.forEach((m) => m.dispose());
+      beamTex.dispose();
+      moteTex.dispose();
+    },
+  };
 }
 
 function splitChestMedallionTriangles(
@@ -1171,6 +1395,10 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     const soccerBall = new THREE.Mesh(new THREE.SphereGeometry(0.16, 24, 24), soccerBallMat);
     soccerBall.visible = false;
     scene.add(soccerBall);
+
+    // Ch 11 Monumental Obsidian Robotics Pedestal + Volumetric Spotlight + 36 Atmospheric Motes
+    const obsidianStage = createObsidianStageGroup();
+    scene.add(obsidianStage.group);
 
     // Reusable 12-puff 3D impact smoke/dust billboard pool for Ch 9 Sumo landing & plow SLAM
     const smokePuffTex = createSmokePuffTexture();
@@ -1804,6 +2032,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       soccerPitch.visible = false;
       soccerGoal.visible = false;
       soccerBall.visible = false;
+      obsidianStage.group.visible = false;
       for (let i = 0; i < smokePuffs.length; i++) {
         smokePuffs[i].mesh.visible = false;
         smokePuffs[i].mat.opacity = 0;
@@ -2517,14 +2746,37 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           .lerp(scLook4, b34)
           .lerp(scLook5, b45);
       } else if (p < 0.955) {
-        // CH 11: Obsidian Contrast Impact Band — Solo Rim-Lit Yanshee on Left, Verified Credentials on Right (0.905 -> 0.955)
+        // CH 11: Monumental Obsidian Impact Stage — Pedestal + Volumetric Spotlight + Motes + Low-Angle Hero Push-In (0.905 -> 0.955)
         const t = smoothstep(0.905, 0.955, p);
-        targetCamPos.set(0.88, 0.24, 5.75);
-        targetLookAt.set(0.76, 0.08, 0.0);
-        tYansheeX = -0.25;
-        tYansheeYaw = lerp(0.16, 0.38, t);
-        tHeadYaw = 0.08;
-        tShadowX = -0.25;
+        const stageX = isPortrait ? 0.0 : -0.35;
+        obsidianStage.group.visible = true;
+        obsidianStage.group.position.set(stageX, 0.0, 0.0);
+
+        // Gently drift the 36 atmospheric light motes upward inside the spotlight volume (static under reduced motion)
+        const motePosAttr = obsidianStage.moteGeo.attributes.position as THREE.BufferAttribute;
+        const drift = reducedMotion ? 0 : (now * 0.00018) % 2.95;
+        for (let i = 0; i < motePosAttr.count; i++) {
+          const bx = obsidianStage.moteBasePos[i * 3];
+          const by = obsidianStage.moteBasePos[i * 3 + 1];
+          const bz = obsidianStage.moteBasePos[i * 3 + 2];
+          let ny = by + drift;
+          if (ny > 1.67) ny -= 2.95;
+          const sway = reducedMotion ? 0 : Math.sin(now * 0.0007 + i) * 0.03;
+          motePosAttr.setXYZ(i, bx + sway, ny, bz);
+        }
+        motePosAttr.needsUpdate = true;
+
+        if (isPortrait) {
+          targetCamPos.set(0.0, lerp(-0.18, 0.02, t), lerp(7.8, 7.1, t));
+          targetLookAt.set(0.0, lerp(-0.24, -0.20, t), 0.0);
+        } else {
+          targetCamPos.set(lerp(0.62, 0.72, t), lerp(-0.14, 0.04, t), lerp(7.05, 6.35, t));
+          targetLookAt.set(lerp(0.48, 0.56, t), lerp(0.06, 0.02, t), 0.0);
+        }
+        tYansheeX = stageX;
+        tYansheeYaw = lerp(-0.22, 0.28, t);
+        tHeadYaw = lerp(0.10, -0.06, t);
+        tShadowX = stageX;
       } else {
         // CH 12: Avelon Interactive 6-Model 3D Studio Finale + Bottom Bento Bar (0.955 -> 1.000)
         const activeModel = SHOWCASE_MODELS[activeIdx] ?? SHOWCASE_MODELS[0];
@@ -2565,11 +2817,11 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       // Portrait / mobile camera framing compensation
       if (isPortrait) {
         const pf = clamp((0.85 - camera.aspect) / 0.4, 0, 1);
-        if (p < 0.322 || p >= 0.905) {
+        if (p < 0.322 || p >= 0.955) {
           targetCamPos.x *= 0.22;
           targetLookAt.x *= 0.22;
         }
-        if (p < 0.408 || p >= 0.905) {
+        if (p < 0.408 || p >= 0.955) {
           targetCamPos.z += pf * 1.55;
         }
         if (p >= 0.190 && p < 0.322) {
@@ -2626,16 +2878,19 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         rightEyeMat.opacity = eyeOp;
       }
 
-      // Lighting adapts seamlessly across Dark Hero -> White Gallery (Ch3..Ch9) -> Pure Black Pitch & Impact (Ch10..Ch11) -> White Finale (Ch12)
+      // Lighting adapts seamlessly across Dark Hero -> White Gallery -> Pure Black Pitch -> Dramatic Chiaroscuro Ch 11 -> White Finale
       const inWhite1 = smoothstep(0.130, 0.175, p) * (1 - smoothstep(0.698, 0.705, p));
       const inWhite2 = smoothstep(0.942, 0.968, p);
       const lightFactor = clamp(inWhite1 + inWhite2, 0, 1);
+      const ch11Drama = smoothstep(0.898, 0.915, p) * (1 - smoothstep(0.948, 0.960, p));
 
-      ambientLight.intensity = lerp(0.38, 0.74, lightFactor);
-      keyLight.intensity = lerp(1.38, 1.72, lightFactor);
-      fillLight.intensity = lerp(0.74, 1.04, lightFactor);
-      orangeRim.intensity = lerp(1.18, 0.32, lightFactor);
-      cyanRim.intensity = lerp(0.96, 0.28, lightFactor);
+      ambientLight.intensity = lerp(lerp(0.38, 0.74, lightFactor), 0.22, ch11Drama);
+      keyLight.intensity = lerp(lerp(1.38, 1.72, lightFactor), 1.22, ch11Drama);
+      fillLight.intensity = lerp(lerp(0.74, 1.04, lightFactor), 0.56, ch11Drama);
+      orangeRim.intensity = lerp(lerp(1.18, 0.32, lightFactor), 2.45, ch11Drama);
+      cyanRim.intensity = lerp(lerp(0.96, 0.28, lightFactor), 2.15, ch11Drama);
+      obsidianStage.beamMat.opacity = 0.85 * ch11Drama;
+      obsidianStage.moteMat.opacity = 0.45 * ch11Drama;
 
       // Yanshee contact shadow only when Yanshee is visible; robots carry their own per-robot shadows
       shadowPlane.position.x = lerp(shadowPlane.position.x, tShadowX, damp);
@@ -2682,6 +2937,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       clashRingMat.dispose();
       clashSparkGeo.dispose();
       clashSparks.forEach((sp) => sp.mat.dispose());
+      obsidianStage.dispose();
       dynBandGeo.dispose();
       dynBandMat.dispose();
       chestEmblem3DMat.dispose();
@@ -3360,32 +3616,39 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           </div>
         )}
 
-        {/* CHAPTER 11: Obsidian Contrast Band — Impact & Accreditations (Right Negative Space) */}
+        {/* CHAPTER 11: Monumental Obsidian Impact Band — Architectural Credentials (Right Negative Space) */}
         {impactOpacity > 0.01 && (
           <div
             style={{ opacity: impactOpacity }}
-            className="pointer-events-none absolute inset-0 z-20 mx-auto flex max-w-[1360px] items-end justify-end px-5 pb-10 sm:items-center sm:px-8 sm:pb-0 lg:px-10"
+            className="pointer-events-none absolute inset-0 z-20"
           >
-            <div className="w-full max-w-md rounded-2xl border border-white/10 bg-black/70 p-5 backdrop-blur-md sm:border-transparent sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
-              <div className="flex items-center gap-2.5 text-xs font-medium">
-                <span className="font-mono text-white/45 tabular-nums">11 / 12</span>
-                <span className="text-[#F05A1A]">Verified credentials &amp; reach</span>
+            {/* Subtle dark architectural vignette behind right-side credentials so Yanshee stays the visual hero */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 right-0 hidden w-[46%] bg-gradient-to-l from-black/75 via-black/35 to-transparent sm:block"
+            />
+            <div className="relative mx-auto flex h-full max-w-[1360px] items-end justify-end px-5 pb-8 sm:items-center sm:px-8 sm:pb-0 lg:px-12">
+              <div className="w-full max-w-md rounded-2xl border border-white/12 bg-black/75 p-5 backdrop-blur-md sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
+                <div className="flex items-center gap-2.5 text-xs font-medium">
+                  <span className="font-mono text-white/45 tabular-nums">11 / 12</span>
+                  <span className="text-[#F05A1A]">Verified credentials &amp; reach</span>
+                </div>
+                <h2 className="mt-2.5 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-white sm:text-4xl">
+                  Trusted by schools and employers nationwide
+                </h2>
+                <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-5 border-t border-white/12 pt-5">
+                  {IMPACT_STATS.map((s) => (
+                    <div key={s.value} className="border-l border-white/12 pl-3.5">
+                      <dt className="font-display text-lg font-medium tracking-tight text-white tabular-nums sm:text-2xl">
+                        {s.value}
+                      </dt>
+                      <dd className="mt-1 text-xs leading-snug text-white/65">
+                        {s.label}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
               </div>
-              <h2 className="mt-2.5 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-white sm:text-4xl">
-                Trusted by schools and employers nationwide
-              </h2>
-              <dl className="mt-5 grid grid-cols-2 gap-x-5 gap-y-4 border-t border-white/15 pt-5">
-                {IMPACT_STATS.map((s) => (
-                  <div key={s.value}>
-                    <dt className="font-display text-lg font-medium tracking-tight text-white tabular-nums sm:text-2xl">
-                      {s.value}
-                    </dt>
-                    <dd className="mt-1 text-xs leading-snug text-white/70">
-                      {s.label}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
             </div>
           </div>
         )}
