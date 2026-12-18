@@ -2,22 +2,22 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
-import { Check, Minus, Plus, RotateCcw, Wrench } from 'lucide-react';
+import { Minus, Plus, RotateCcw, Wrench } from 'lucide-react';
 import { resolveRobotHex, type RepairProgress, type RobotColor } from './types';
 
-// Workbench virtual coordinate space (bigger than a phone viewport so zoom/pan matters)
-const BOARD_W = 920;
-const BOARD_H = 600;
+// Compact workbench coordinate space so scattered parts stay close & easy to grab
+const BOARD_W = 580;
+const BOARD_H = 390;
 const CAR_CX = BOARD_W / 2;
 const CAR_CY = BOARD_H / 2;
 
 // Target snap coordinates in workbench space (aligned to the 3D car's wheels & 18650 bays)
-const TARGET_WHEEL_L = { x: CAR_CX - 54, y: CAR_CY - 82 };
-const TARGET_WHEEL_R = { x: CAR_CX - 54, y: CAR_CY + 82 };
-const TARGET_BAT_1 = { x: CAR_CX - 22, y: CAR_CY - 16 };
-const TARGET_BAT_2 = { x: CAR_CX - 22, y: CAR_CY + 16 };
+const TARGET_WHEEL_L = { x: CAR_CX - 42, y: CAR_CY - 64 };
+const TARGET_WHEEL_R = { x: CAR_CX - 42, y: CAR_CY + 64 };
+const TARGET_BAT_1 = { x: CAR_CX - 18, y: CAR_CY - 13 };
+const TARGET_BAT_2 = { x: CAR_CX - 18, y: CAR_CY + 13 };
 
-const SNAP_RADIUS = 66;
+const SNAP_RADIUS = 64;
 
 type PartId = 'wheelL' | 'wheelR' | 'bat1' | 'bat2';
 
@@ -60,21 +60,22 @@ function randomInRange(min: number, max: number): number {
 }
 
 function createInitialParts(): Record<PartId, ScatteredPart> {
-  const corners = [
-    { x: randomInRange(85, 215), y: randomInRange(85, 190) },
-    { x: randomInRange(705, 835), y: randomInRange(85, 190) },
-    { x: randomInRange(85, 215), y: randomInRange(415, 515) },
-    { x: randomInRange(705, 835), y: randomInRange(415, 515) },
+  // Keep scattered parts comfortably close around the 3D car (never far off-screen)
+  const spots = [
+    { x: randomInRange(74, 148), y: randomInRange(68, 128) },
+    { x: randomInRange(432, 506), y: randomInRange(68, 128) },
+    { x: randomInRange(74, 148), y: randomInRange(266, 324) },
+    { x: randomInRange(432, 506), y: randomInRange(266, 324) },
   ];
-  for (let i = corners.length - 1; i > 0; i--) {
+  for (let i = spots.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [corners[i], corners[j]] = [corners[j], corners[i]];
+    [spots[i], spots[j]] = [spots[j], spots[i]];
   }
   return {
-    wheelL: { id: 'wheelL', x: corners[0].x, y: corners[0].y, rot: randomInRange(-45, 45), attached: false },
-    wheelR: { id: 'wheelR', x: corners[1].x, y: corners[1].y, rot: randomInRange(-45, 45), attached: false },
-    bat1: { id: 'bat1', x: corners[2].x, y: corners[2].y, rot: randomInRange(-35, 35), attached: false },
-    bat2: { id: 'bat2', x: corners[3].x, y: corners[3].y, rot: randomInRange(-35, 35), attached: false },
+    wheelL: { id: 'wheelL', x: spots[0].x, y: spots[0].y, rot: randomInRange(-35, 35), attached: false },
+    wheelR: { id: 'wheelR', x: spots[1].x, y: spots[1].y, rot: randomInRange(-35, 35), attached: false },
+    bat1: { id: 'bat1', x: spots[2].x, y: spots[2].y, rot: randomInRange(-28, 28), attached: false },
+    bat2: { id: 'bat2', x: spots[3].x, y: spots[3].y, rot: randomInRange(-28, 28), attached: false },
   };
 }
 
@@ -376,10 +377,10 @@ export function RobotRepairPuzzle({
 
   const [parts, setParts] = useState<Record<PartId, ScatteredPart>>(() => createInitialParts());
   const [stage, setStage] = useState<'wheels' | 'battery'>('wheels');
-  const [completed, setCompleted] = useState(false);
+  const repairedFiredRef = useRef(false);
 
-  // Zoom & Pan state (starts slightly zoomed in so players zoom out or pan to find scattered parts)
-  const [zoom, setZoom] = useState(1.0);
+  // Zoom & Pan state (starts nicely framed so car & nearby parts are easy to reach)
+  const [zoom, setZoom] = useState(0.95);
   const [pan, setPan] = useState({ x: 0, y: 0 });
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -444,16 +445,13 @@ export function RobotRepairPuzzle({
     }
   }, [stage, parts.wheelL.attached, parts.wheelR.attached]);
 
-  // Complete repair automatically when both batteries are attached
+  // Immediately return to live driving controls once both batteries are attached (0ms delay, no popup banner!)
   useEffect(() => {
-    if (stage === 'battery' && parts.bat1.attached && parts.bat2.attached && !completed) {
-      setCompleted(true);
-      const t = window.setTimeout(() => {
-        onRepairedRef.current();
-      }, 420);
-      return () => window.clearTimeout(t);
+    if (stage === 'battery' && parts.bat1.attached && parts.bat2.attached && !repairedFiredRef.current) {
+      repairedFiredRef.current = true;
+      onRepairedRef.current();
     }
-  }, [stage, parts.bat1.attached, parts.bat2.attached, completed]);
+  }, [stage, parts.bat1.attached, parts.bat2.attached]);
 
   const getMatchingTargets = useCallback(
     (id: PartId): Array<{ targetId: PartId; x: number; y: number }> => {
@@ -472,7 +470,7 @@ export function RobotRepairPuzzle({
   );
 
   const handlePartPointerDown = (e: React.PointerEvent, id: PartId) => {
-    if (completed) return;
+    if (repairedFiredRef.current) return;
     e.stopPropagation();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const boardPt = clientToBoard(e.clientX, e.clientY);
@@ -630,10 +628,8 @@ export function RobotRepairPuzzle({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="text-xs sm:text-sm font-black tracking-wide uppercase text-amber-300 truncate">
-                {completed
-                  ? 'ROBOT REPAIRED!'
-                  : stage === 'wheels'
-                  ? 'STEP 1/2 · REATTACH BOTH WHEELS (3D TOP VIEW)'
+                {stage === 'wheels'
+                  ? 'STEP 1/2 · ATTACH BOTH WHEELS (3D TOP VIEW)'
                   : 'STEP 2/2 · INSERT BOTH 18650 BATTERIES (3D BOTTOM VIEW)'}
               </span>
               {playerLabel && (
@@ -643,9 +639,7 @@ export function RobotRepairPuzzle({
               )}
             </div>
             <p className="text-[10px] sm:text-xs text-slate-300/90 truncate">
-              {completed
-                ? 'Returning to live driving controls...'
-                : 'Zoom out or drag the workbench to find scattered parts, then drag them onto the glowing guides.'}
+              Drag each part onto its glowing guide (pinch or use − / + to zoom).
             </p>
           </div>
         </div>
@@ -719,10 +713,10 @@ export function RobotRepairPuzzle({
           <div
             className="absolute pointer-events-none"
             style={{
-              left: CAR_CX - 210,
-              top: CAR_CY - 140,
-              width: 420,
-              height: 280,
+              left: CAR_CX - 165,
+              top: CAR_CY - 110,
+              width: 330,
+              height: 220,
             }}
           >
             <RepairRobot3DCanvas
@@ -832,16 +826,6 @@ export function RobotRepairPuzzle({
             );
           })}
         </div>
-
-        {/* Completion Flash */}
-        {completed && (
-          <div className="absolute inset-0 flex items-center justify-center bg-emerald-950/55 backdrop-blur-xs pointer-events-none">
-            <div className="flex items-center gap-2.5 px-5 py-3 rounded-2xl bg-emerald-600/95 border border-emerald-300/60 shadow-2xl">
-              <Check className="w-6 h-6 text-white" />
-              <span className="text-base font-black tracking-wide uppercase">Repaired! Back to Driving</span>
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );

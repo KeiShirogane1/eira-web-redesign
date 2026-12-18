@@ -658,6 +658,7 @@ export function PhoneControllerPage({
   );
   const [slotError, setSlotError] = useState<string | null>(null);
   const [roomDeletedNotice, setRoomDeletedNotice] = useState<string | null>(null);
+  const [repairDismissedLocally, setRepairDismissedLocally] = useState<boolean>(false);
   const [modeSwitchedNotice, setModeSwitchedNotice] = useState<{
     newMode: GameMode;
     message: string;
@@ -744,6 +745,12 @@ export function PhoneControllerPage({
       ? savedPrefs.current.playerName.slice(0, 12)
       : '',
   );
+  const isSlotBrokenRemote = Boolean(lobby?.brokenSlots?.[selectedSlot]);
+  useEffect(() => {
+    if (!isSlotBrokenRemote && repairDismissedLocally) {
+      setRepairDismissedLocally(false);
+    }
+  }, [isSlotBrokenRemote, repairDismissedLocally]);
   const [lockedTeam, setLockedTeam] = useState<TeamSide | null>(initial.current.lockedTeam);
   const lockedTeamRef = useRef<TeamSide | null>(lockedTeam);
   lockedTeamRef.current = lockedTeam;
@@ -5780,6 +5787,7 @@ export function PhoneControllerPage({
       {/* PIT-STOP REPAIR PUZZLE OVERLAY (when this player's car broke from a boosted wall slam) */}
       {connState === 'connected' &&
         Boolean(lobby?.brokenSlots?.[selectedSlot]) &&
+        !repairDismissedLocally &&
         lobby?.matchPhase !== 'GAME_OVER' &&
         lobby?.matchPhase !== 'READY' && (
           <RobotRepairPuzzle
@@ -5791,6 +5799,7 @@ export function PhoneControllerPage({
               fireHaptic('tap');
             }}
             onRepaired={() => {
+              setRepairDismissedLocally(true);
               clientRef.current?.sendAction('repair_complete');
               fireHaptic('goal');
             }}
