@@ -68,6 +68,8 @@ export interface PlayerProfile {
   teamName?: string;
   bodyColor: RobotColor;
   armColor: RobotColor;
+  /** Persistent device/session reconnect ID so reloads & sleep/wake reclaim their own slot without SLOT_TAKEN */
+  clientReconnectId?: string;
 }
 
 export interface LobbySlotInfo {
@@ -112,6 +114,7 @@ export interface ControllerJoinPacket {
   teamName?: string;
   bodyColor: RobotColor;
   armColor: RobotColor;
+  clientReconnectId?: string;
 }
 
 export interface ControllerProfilePacket {
@@ -411,7 +414,60 @@ export interface PhoneControllerClient {
     controlMode?: ControlMode,
   ): void;
   sendAction(action: ControllerAction, payload?: string): void;
+  /** Immediately verify WebSocket liveness (e.g. after phone sleep/wake or network switch) and reconnect if dead */
+  checkHealthAndReconnect(): void;
   disconnect(): void;
+}
+
+const CLIENT_RECONNECT_ID_KEY = 'eira_phone_reconnect_id_v1';
+let memoryClientReconnectId: string | null = null;
+
+/**
+ * Returns a stable per-device/session reconnect ID persisted in sessionStorage + localStorage
+ * so a reloading or waking phone can immediately reclaim its own slot instead of hitting ghost SLOT_TAKEN.
+ */
+export function getOrCreateClientReconnectId(): string {
+  if (memoryClientReconnectId) return memoryClientReconnectId;
+  if (typeof window !== 'undefined') {
+    try {
+      const fromSession = window.sessionStorage.getItem(CLIENT_RECONNECT_ID_KEY)?.trim();
+      if (fromSession && fromSession.length >= 6) {
+        memoryClientReconnectId = fromSession;
+        return fromSession;
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      const fromLocal = window.localStorage.getItem(CLIENT_RECONNECT_ID_KEY)?.trim();
+      if (fromLocal && fromLocal.length >= 6) {
+        memoryClientReconnectId = fromLocal;
+        try {
+          window.sessionStorage.setItem(CLIENT_RECONNECT_ID_KEY, fromLocal);
+        } catch {
+          // ignore
+        }
+        return fromLocal;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const fresh = `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  memoryClientReconnectId = fresh;
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.setItem(CLIENT_RECONNECT_ID_KEY, fresh);
+    } catch {
+      // ignore
+    }
+    try {
+      window.localStorage.setItem(CLIENT_RECONNECT_ID_KEY, fresh);
+    } catch {
+      // ignore
+    }
+  }
+  return fresh;
 }
 
 const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
@@ -543,9 +599,9 @@ function isHostPacket(data: unknown): data is HostPacket {
   );
 }
 
-const BACKPRESSURE_LIMIT_BYTES = 65536;
-const PLAYER_FRAME_MIN_INTERVAL_MS = 45; // ~22Hz lean mini-pitch updates on phones
-const SPECTATOR_FRAME_MIN_INTERVAL_MS = 14; // Full 60Hz live 3D updates for Team PCs & Spectators (zero beat-frequency frame drops!)
+const BACKPRESSURE_LIMIT_BYTES = 8192; // Tight 8KB drop guard prevents TCP bufferbloat ("stop then burst") across 20+ players
+const PLAYER_FRAME_MIN_INTERVAL_MS = 65; // ~15Hz lean mini-pitch updates on phones (smooth radar, ~30% less Wi-Fi downlink!)
+const SPECTATOR_FRAME_MIN_INTERVAL_MS = 15; // Full 60Hz cap for live 3D Team PCs & Spectators
 
 function isWsBackpressured(ws: WebSocket | null): boolean {
   return !ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > BACKPRESSURE_LIMIT_BYTES;
@@ -775,6 +831,14 @@ export function createArenaWirelessHost(callbacks: {
     p5: 0,
     p6: 0,
   };
+  const slotReconnectIds: Record<PlayerSlot, string | null> = {
+    p1: null,
+    p2: null,
+    p3: null,
+    p4: null,
+    p5: null,
+    p6: null,
+  };
 
   let hostReady = false;
   let errorMsg: string | null = null;
@@ -877,6 +941,7 @@ export function createArenaWirelessHost(callbacks: {
     slotClients[slot] = null;
     slotReady[slot] = false;
     slotLastSeen[slot] = 0;
+    slotReconnectIds[slot] = null;
     callbacks.onDrive({
       kind: 'drive',
       slot,
@@ -904,9 +969,16 @@ export function createArenaWirelessHost(callbacks: {
     }
   };
 
+  const STALE_SLOT_TIMEOUT_MS = 8000;
+  const STALE_SAME_NAME_TIMEOUT_MS = 4000;
+
   const claimSlot = (clientId: string, pkt: ControllerJoinPacket): boolean => {
     const requested = pkt.slot;
     const lockedSlot = clientLockedSlot.get(clientId) ?? null;
+    const incomingReconnectId =
+      typeof pkt.clientReconnectId === 'string' && pkt.clientReconnectId.trim().length >= 6
+        ? pkt.clientReconnectId.trim().slice(0, 64)
+        : null;
 
     if (lockedSlot === requested) {
       applyTeamNameIfPresent(requested, pkt.teamName);
@@ -918,20 +990,49 @@ export function createArenaWirelessHost(callbacks: {
         armColor: pkt.armColor,
       };
       slotLastSeen[requested] = Date.now();
+      if (incomingReconnectId) {
+        slotReconnectIds[requested] = incomingReconnectId;
+      }
       callbacks.onProfileChange(profiles[requested]);
+      sendToClient(clientId, { kind: 'accepted', slot: requested });
       emitStatus();
       return true;
     }
 
-    // STRICT 1-DEVICE-PER-SLOT RULE: Never allow a 2nd live device if slot is already occupied!
+    // STRICT 1-DEVICE-PER-SLOT RULE with smart ghost-slot reclamation:
+    // Reap immediately if:
+    //  1) previous client socket is already gone from allClients
+    //  2) same device/session clientReconnectId is reconnecting after reload or sleep/wake
+    //  3) same playerName is reconnecting to a stale (>4s idle) slot
+    //  4) any slot is silent for >8s (dead phone / dropped Wi-Fi without TCP FIN)
     const existing = slotClients[requested];
-    const existingIsStale =
-      existing && slotLastSeen[requested] > 0 && Date.now() - slotLastSeen[requested] > 6000;
-    if (existing && existingIsStale) {
-      closeClient(existing);
-      allClients.delete(existing);
-      spectatorClients.delete(existing);
-      clearSlot(requested);
+    if (existing && existing !== clientId) {
+      const idleMs =
+        slotLastSeen[requested] > 0 ? Date.now() - slotLastSeen[requested] : Number.POSITIVE_INFINITY;
+      const existingDisconnected = !allClients.has(existing);
+      const sameReconnectId = Boolean(
+        incomingReconnectId &&
+          slotReconnectIds[requested] &&
+          incomingReconnectId === slotReconnectIds[requested],
+      );
+      const incomingName = pkt.playerName.trim().toUpperCase();
+      const existingName = profiles[requested].playerName.trim().toUpperCase();
+      const sameNameStale = Boolean(
+        incomingName &&
+          existingName &&
+          incomingName === existingName &&
+          idleMs > STALE_SAME_NAME_TIMEOUT_MS,
+      );
+      const existingIsStale = idleMs > STALE_SLOT_TIMEOUT_MS;
+
+      if (existingDisconnected || sameReconnectId || sameNameStale || existingIsStale) {
+        if (!existingDisconnected) {
+          closeClient(existing);
+        }
+        allClients.delete(existing);
+        spectatorClients.delete(existing);
+        clearSlot(requested);
+      }
     }
 
     const liveExisting = slotClients[requested];
@@ -955,6 +1056,7 @@ export function createArenaWirelessHost(callbacks: {
     slotClients[requested] = clientId;
     slotReady[requested] = false;
     slotLastSeen[requested] = Date.now();
+    slotReconnectIds[requested] = incomingReconnectId;
     applyTeamNameIfPresent(requested, pkt.teamName);
     profiles[requested] = {
       slot: requested,
@@ -1082,17 +1184,17 @@ export function createArenaWirelessHost(callbacks: {
     }
   };
 
-  // Reap ghost/dead connections if a phone died without closing (>14s silent)
+  // Reap ghost/dead connections quickly if a phone died without closing (>8s silent)
   const staleCheckTimer = window.setInterval(() => {
     const now = Date.now();
     for (const s of ALL_SLOTS) {
       const cid = slotClients[s];
-      if (cid && slotLastSeen[s] > 0 && now - slotLastSeen[s] > 14000) {
+      if (cid && (!allClients.has(cid) || (slotLastSeen[s] > 0 && now - slotLastSeen[s] > STALE_SLOT_TIMEOUT_MS))) {
         closeClient(cid);
         handleClientDrop(cid);
       }
     }
-  }, 3000);
+  }, 2000);
 
   const openSocket = () => {
     if (destroyed) return;
@@ -1413,6 +1515,7 @@ export function createArenaWirelessHost(callbacks: {
 
 export function connectPhoneController(options: {
   roomCode: string;
+  clientReconnectId?: string;
   onLobbyUpdate: (lobby: LobbySnapshot) => void;
   onFrame?: (frame: SpectatorStateSnapshot) => void;
   onTournamentMeta?: (meta: {
@@ -1434,13 +1537,42 @@ export function connectPhoneController(options: {
   ) => void;
 }): PhoneControllerClient {
   const cleanCode = sanitizeRoomCode(options.roomCode);
+  const reconnectId = options.clientReconnectId || getOrCreateClientReconnectId();
   let ws: WebSocket | null = null;
   let closed = false;
   let hostOnline = false;
   let joinedSlot: PlayerSlot | null = null;
   let lastPongAt = 0;
+  let lastFrameTemplate: SpectatorStateSnapshot | null = null;
+  let pendingJoinProfile: PlayerProfile | null = null;
+  let lastJoinedProfile: PlayerProfile | null = null;
+  let retryAttempt = 0;
+  let reconnectTimer: number | null = null;
+  let connectTimeout: number | null = null;
+  let hostOfflineGraceTimer: number | null = null;
+  let wakeProbeTimer: number | null = null;
 
-  options.onStateChange('connecting', `Connecting to room ${cleanCode}…`);
+  const RETRY_DELAYS_MS = [500, 900, 1500, 2200, 3000, 4000];
+  const MAX_RETRIES = RETRY_DELAYS_MS.length;
+
+  const clearAuxTimers = () => {
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (connectTimeout !== null) {
+      window.clearTimeout(connectTimeout);
+      connectTimeout = null;
+    }
+    if (hostOfflineGraceTimer !== null) {
+      window.clearTimeout(hostOfflineGraceTimer);
+      hostOfflineGraceTimer = null;
+    }
+    if (wakeProbeTimer !== null) {
+      window.clearTimeout(wakeProbeTimer);
+      wakeProbeTimer = null;
+    }
+  };
 
   const sendPkt = (pkt: PhonePacket) => {
     if (closed || !ws || ws.readyState !== WebSocket.OPEN) return;
@@ -1451,183 +1583,325 @@ export function connectPhoneController(options: {
     }
   };
 
-  const heartbeatTimer = window.setInterval(() => {
+  const sendJoinPacket = (profile: PlayerProfile) => {
+    sendPkt({
+      kind: 'join',
+      slot: profile.slot,
+      playerName: profile.playerName,
+      teamName: profile.teamName,
+      bodyColor: profile.bodyColor,
+      armColor: profile.armColor,
+      clientReconnectId: profile.clientReconnectId || reconnectId,
+    });
+  };
+
+  const scheduleSocketRetry = (reasonMsg: string) => {
     if (closed) return;
-    if (ws && ws.readyState === WebSocket.OPEN && hostOnline) {
-      if (lastPongAt > 0 && Date.now() - lastPongAt > 12000) {
+    if (reconnectTimer !== null) return;
+    if (retryAttempt >= MAX_RETRIES) {
+      options.onStateChange('disconnected', 'Could not reach room host — tap Reconnect.');
+      return;
+    }
+    const delayMs = RETRY_DELAYS_MS[Math.min(retryAttempt, RETRY_DELAYS_MS.length - 1)];
+    retryAttempt += 1;
+    options.onStateChange(
+      'connecting',
+      `${reasonMsg} (retry ${retryAttempt}/${MAX_RETRIES})`,
+    );
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      openSocket();
+    }, delayMs);
+  };
+
+  const openSocket = () => {
+    if (closed) return;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+
+    if (connectTimeout !== null) {
+      window.clearTimeout(connectTimeout);
+      connectTimeout = null;
+    }
+    if (hostOfflineGraceTimer !== null) {
+      window.clearTimeout(hostOfflineGraceTimer);
+      hostOfflineGraceTimer = null;
+    }
+    if (wakeProbeTimer !== null) {
+      window.clearTimeout(wakeProbeTimer);
+      wakeProbeTimer = null;
+    }
+
+    hostOnline = false;
+    joinedSlot = null;
+    lastFrameTemplate = null;
+
+    if (retryAttempt === 0) {
+      options.onStateChange('connecting', `Connecting to Room ${cleanCode}…`);
+    }
+
+    let sock: WebSocket;
+    try {
+      sock = new WebSocket(`${getActiveRelayWsBase()}/ws/room/${cleanCode}?role=client`);
+    } catch {
+      scheduleSocketRetry(`Connecting to Room ${cleanCode}…`);
+      return;
+    }
+    sock.binaryType = 'arraybuffer';
+    ws = sock;
+    let handledDrop = false;
+
+    connectTimeout = window.setTimeout(() => {
+      connectTimeout = null;
+      if (closed || ws !== sock || hostOnline) return;
+      handledDrop = true;
+      ws = null;
+      try {
+        sock.close(1000, 'connect_timeout');
+      } catch {
+        // ignore
+      }
+      scheduleSocketRetry(`Waiting for Room ${cleanCode} host…`);
+    }, 6500);
+
+    const handleHostReady = () => {
+      if (connectTimeout !== null) {
+        window.clearTimeout(connectTimeout);
+        connectTimeout = null;
+      }
+      if (hostOfflineGraceTimer !== null) {
+        window.clearTimeout(hostOfflineGraceTimer);
+        hostOfflineGraceTimer = null;
+      }
+      hostOnline = true;
+      retryAttempt = 0;
+      lastPongAt = Date.now();
+
+      const autoJoinProfile = pendingJoinProfile ?? lastJoinedProfile;
+      if (autoJoinProfile) {
+        sendJoinPacket(autoJoinProfile);
+      } else if (!joinedSlot) {
+        options.onStateChange('lobby', `Connected to Room ${cleanCode} — choose your player!`);
+      }
+    };
+
+    sock.onopen = () => {
+      if (closed || ws !== sock) return;
+      lastPongAt = Date.now();
+    };
+
+    sock.onmessage = (ev) => {
+      if (closed || ws !== sock) return;
+      if (ev.data instanceof ArrayBuffer) {
+        lastPongAt = Date.now();
+        const decoded = decodeBinarySpectatorFrame(ev.data, lastFrameTemplate);
+        if (decoded) {
+          options.onFrame?.(decoded);
+        }
+        return;
+      }
+      if (typeof ev.data !== 'string') return;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+
+      const evt = raw as { _event?: string };
+      if (evt._event === 'host_online') {
+        handleHostReady();
+        return;
+      }
+      if (evt._event === 'host_offline') {
+        if (!hostOnline) {
+          // Host is still spinning up — stay in 'connecting' smoothly instead of failing immediately
+          options.onStateChange('connecting', `Waiting for Room ${cleanCode} host…`);
+          return;
+        }
+        // Brief host reconnect grace window before escalating to retry
+        hostOnline = false;
         joinedSlot = null;
-        options.onStateChange('disconnected', 'Connection timed out — tap Connect Again.');
+        options.onStateChange('connecting', 'Waiting for Host to reconnect…');
+        if (hostOfflineGraceTimer !== null) {
+          window.clearTimeout(hostOfflineGraceTimer);
+        }
+        hostOfflineGraceTimer = window.setTimeout(() => {
+          hostOfflineGraceTimer = null;
+          if (closed || ws !== sock || hostOnline) return;
+          handledDrop = true;
+          ws = null;
+          try {
+            sock.close(1000, 'host_offline_grace_expired');
+          } catch {
+            // ignore
+          }
+          scheduleSocketRetry(`Waiting for Room ${cleanCode} host…`);
+        }, 4000);
+        return;
+      }
+
+      if (!isHostPacket(raw)) return;
+      lastPongAt = Date.now();
+
+      if (raw.kind === 'pong') {
+        return;
+      }
+      if (raw.kind === 'lobby_state') {
+        if (!hostOnline) {
+          handleHostReady();
+        }
+        options.onLobbyUpdate(raw.lobby);
+        return;
+      }
+      if (raw.kind === 'spectator_frame') {
+        lastFrameTemplate = raw.frame;
+        options.onFrame?.(raw.frame);
+        return;
+      }
+      if (raw.kind === 'tournament_meta') {
+        options.onTournamentMeta?.({
+          availableRooms: raw.availableRooms,
+          bracket: raw.bracket,
+        });
+        return;
+      }
+      if (raw.kind === 'transfer') {
+        options.onTransfer?.(raw);
+        return;
+      }
+      if (raw.kind === 'eliminated') {
+        options.onEliminated?.(raw.message, raw.spectatorRoomCode, raw);
+        return;
+      }
+      if (raw.kind === 'champion') {
+        options.onChampion?.(raw);
+        return;
+      }
+      if (raw.kind === 'room_deleted') {
+        joinedSlot = null;
+        pendingJoinProfile = null;
+        lastJoinedProfile = null;
+        closed = true;
+        clearAuxTimers();
+        window.clearInterval(heartbeatTimer);
+        options.onRoomDeleted?.(raw.reason);
         try {
-          ws.close();
+          sock.close(1000, 'room_deleted');
         } catch {
           // ignore
         }
         return;
       }
-      sendPkt({ kind: 'ping', slot: joinedSlot });
-    }
-  }, 4500);
-
-  const connectTimeout = window.setTimeout(() => {
-    if (!closed && !hostOnline) {
-      options.onStateChange('disconnected', 'Could not reach game — tap Connect Again.');
-    }
-  }, 9000);
-
-  const sock = new WebSocket(`${getActiveRelayWsBase()}/ws/room/${cleanCode}?role=client`);
-  sock.binaryType = 'arraybuffer';
-  ws = sock;
-  let lastFrameTemplate: SpectatorStateSnapshot | null = null;
-
-  sock.onopen = () => {
-    if (closed || ws !== sock) return;
-    lastPongAt = Date.now();
-  };
-
-  sock.onmessage = (ev) => {
-    if (closed) return;
-    if (ev.data instanceof ArrayBuffer) {
-      lastPongAt = Date.now();
-      const decoded = decodeBinarySpectatorFrame(ev.data, lastFrameTemplate);
-      if (decoded) {
-        options.onFrame?.(decoded);
+      if (raw.kind === 'accepted' && raw.slot) {
+        joinedSlot = raw.slot;
+        retryAttempt = 0;
+        pendingJoinProfile = null;
+        if (lastJoinedProfile) {
+          lastJoinedProfile = { ...lastJoinedProfile, slot: raw.slot };
+        }
+        options.onStateChange('connected', `Playing as ${raw.slot.toUpperCase()}`, raw.slot);
+        return;
       }
-      return;
-    }
-    if (typeof ev.data !== 'string') return;
-    let raw: unknown;
-    try {
-      raw = JSON.parse(ev.data);
-    } catch {
-      return;
-    }
-
-    const evt = raw as { _event?: string };
-    if (evt._event === 'host_online') {
-      hostOnline = true;
-      lastPongAt = Date.now();
-      window.clearTimeout(connectTimeout);
-      if (!joinedSlot) {
-        options.onStateChange('lobby', `Connected to Room ${cleanCode} — choose your player!`);
-      }
-      return;
-    }
-    if (evt._event === 'host_offline') {
-      if (hostOnline) {
-        hostOnline = false;
-        joinedSlot = null;
-        options.onStateChange('disconnected', 'Host disconnected — tap Connect Again.');
-      }
-      return;
-    }
-
-    if (!isHostPacket(raw)) return;
-    if (raw.kind === 'pong') {
-      lastPongAt = Date.now();
-      return;
-    }
-    if (raw.kind === 'lobby_state') {
-      lastPongAt = Date.now();
-      if (!hostOnline) {
-        hostOnline = true;
-        window.clearTimeout(connectTimeout);
-        if (!joinedSlot) {
-          options.onStateChange('lobby', `Connected to Room ${cleanCode} — choose your player!`);
+      if (raw.kind === 'rejected') {
+        if (raw.reason === 'SLOT_TAKEN') {
+          pendingJoinProfile = null;
+          lastJoinedProfile = null;
+          options.onStateChange(
+            'slot_taken',
+            `${raw.slot?.toUpperCase() ?? 'Slot'} is already taken! Only 1 device allowed — pick another player.`,
+            raw.slot,
+          );
+        } else {
+          // Explicitly kicked by arena host: stop auto-retrying
+          closed = true;
+          joinedSlot = null;
+          pendingJoinProfile = null;
+          lastJoinedProfile = null;
+          clearAuxTimers();
+          window.clearInterval(heartbeatTimer);
+          options.onStateChange('disconnected', 'Disconnected by arena host.');
+          try {
+            sock.close(1000, 'host_disconnected');
+          } catch {
+            // ignore
+          }
         }
       }
-      options.onLobbyUpdate(raw.lobby);
-      return;
-    }
-    if (raw.kind === 'spectator_frame') {
-      lastPongAt = Date.now();
-      lastFrameTemplate = raw.frame;
-      options.onFrame?.(raw.frame);
-      return;
-    }
-    if (raw.kind === 'tournament_meta') {
-      lastPongAt = Date.now();
-      options.onTournamentMeta?.({
-        availableRooms: raw.availableRooms,
-        bracket: raw.bracket,
-      });
-      return;
-    }
-    if (raw.kind === 'transfer') {
-      lastPongAt = Date.now();
-      options.onTransfer?.(raw);
-      return;
-    }
-    if (raw.kind === 'eliminated') {
-      lastPongAt = Date.now();
-      options.onEliminated?.(raw.message, raw.spectatorRoomCode, raw);
-      return;
-    }
-    if (raw.kind === 'champion') {
-      lastPongAt = Date.now();
-      options.onChampion?.(raw);
-      return;
-    }
-    if (raw.kind === 'room_deleted') {
-      lastPongAt = Date.now();
+    };
+
+    const handleSocketDrop = () => {
+      if (handledDrop || closed || ws !== sock) return;
+      handledDrop = true;
+      ws = null;
       joinedSlot = null;
-      closed = true;
-      options.onRoomDeleted?.(raw.reason);
+      hostOnline = false;
+      if (connectTimeout !== null) {
+        window.clearTimeout(connectTimeout);
+        connectTimeout = null;
+      }
+      if (hostOfflineGraceTimer !== null) {
+        window.clearTimeout(hostOfflineGraceTimer);
+        hostOfflineGraceTimer = null;
+      }
+      scheduleSocketRetry(`Reconnecting to Room ${cleanCode}…`);
+    };
+
+    sock.onclose = handleSocketDrop;
+    sock.onerror = () => {
+      handleSocketDrop();
       try {
-        sock.close(1000, 'room_deleted');
+        sock.close();
       } catch {
         // ignore
       }
-      return;
-    }
-    if (raw.kind === 'accepted' && raw.slot) {
-      joinedSlot = raw.slot;
-      lastPongAt = Date.now();
-      options.onStateChange('connected', `Playing as ${raw.slot.toUpperCase()}`, raw.slot);
-      return;
-    }
-    if (raw.kind === 'rejected') {
-      if (raw.reason === 'SLOT_TAKEN') {
-        options.onStateChange(
-          'slot_taken',
-          `${raw.slot?.toUpperCase() ?? 'Slot'} is already taken! Only 1 device allowed — pick another player.`,
-          raw.slot,
-        );
-      } else {
+    };
+  };
+
+  // Brisk 3s heartbeat keeps host slotLastSeen < 3.5s (well under 8s stale reap) & detects silent drops fast
+  const heartbeatTimer = window.setInterval(() => {
+    if (closed) return;
+    if (ws && ws.readyState === WebSocket.OPEN && hostOnline) {
+      if (lastPongAt > 0 && Date.now() - lastPongAt > 9000) {
+        const staleSock = ws;
+        ws = null;
         joinedSlot = null;
-        options.onStateChange('disconnected', 'Disconnected by arena host.');
+        hostOnline = false;
+        try {
+          staleSock.close();
+        } catch {
+          // ignore
+        }
+        scheduleSocketRetry(`Reconnecting to Room ${cleanCode}…`);
+        return;
       }
+      sendPkt({ kind: 'ping', slot: joinedSlot });
     }
-  };
+  }, 3000);
 
-  sock.onclose = () => {
-    joinedSlot = null;
-    hostOnline = false;
-    if (!closed) {
-      options.onStateChange('disconnected', 'You are no longer connected to the game.');
-    }
-  };
-
-  sock.onerror = () => {
-    joinedSlot = null;
-    hostOnline = false;
-    if (!closed) {
-      options.onStateChange('disconnected', 'Connection error — tap Connect Again.');
-    }
-  };
+  openSocket();
 
   return {
     joinSlot(profile) {
-      sendPkt({
-        kind: 'join',
-        slot: profile.slot,
-        playerName: profile.playerName,
-        teamName: profile.teamName,
-        bodyColor: profile.bodyColor,
-        armColor: profile.armColor,
-      });
+      const enriched: PlayerProfile = {
+        ...profile,
+        clientReconnectId: profile.clientReconnectId || reconnectId,
+      };
+      lastJoinedProfile = enriched;
+      pendingJoinProfile = enriched;
+      if (ws && ws.readyState === WebSocket.OPEN && hostOnline) {
+        sendJoinPacket(enriched);
+      }
     },
     updateProfile(profile) {
       const targetSlot = joinedSlot;
+      if (lastJoinedProfile) {
+        lastJoinedProfile = {
+          ...lastJoinedProfile,
+          ...profile,
+          slot: targetSlot ?? profile.slot,
+          clientReconnectId: profile.clientReconnectId || reconnectId,
+        };
+      }
       if (targetSlot) {
         sendPkt({
           kind: 'profile',
@@ -1671,10 +1945,65 @@ export function connectPhoneController(options: {
         });
       }
     },
+    checkHealthAndReconnect() {
+      if (closed) return;
+      if (wakeProbeTimer !== null) {
+        window.clearTimeout(wakeProbeTimer);
+        wakeProbeTimer = null;
+      }
+      const now = Date.now();
+      const socketLooksDead =
+        !ws ||
+        ws.readyState !== WebSocket.OPEN ||
+        !hostOnline ||
+        (lastPongAt > 0 && now - lastPongAt > 6000);
+
+      if (socketLooksDead) {
+        clearAuxTimers();
+        retryAttempt = 0;
+        const oldWs = ws;
+        ws = null;
+        joinedSlot = null;
+        hostOnline = false;
+        try {
+          oldWs?.close(1000, 'wake_reconnect');
+        } catch {
+          // ignore
+        }
+        options.onStateChange('connecting', `Reconnecting to Room ${cleanCode}…`);
+        openSocket();
+        return;
+      }
+
+      // Socket claims OPEN — send an immediate ping probe and force-reconnect if no reply within 2.5s
+      const probeAt = now;
+      sendPkt({ kind: 'ping', slot: joinedSlot });
+      wakeProbeTimer = window.setTimeout(() => {
+        wakeProbeTimer = null;
+        if (closed) return;
+        if (lastPongAt < probeAt) {
+          clearAuxTimers();
+          retryAttempt = 0;
+          const deadWs = ws;
+          ws = null;
+          joinedSlot = null;
+          hostOnline = false;
+          try {
+            deadWs?.close(1000, 'wake_probe_timeout');
+          } catch {
+            // ignore
+          }
+          options.onStateChange('connecting', `Reconnecting to Room ${cleanCode}…`);
+          openSocket();
+        }
+      }, 2500);
+    },
     disconnect() {
       closed = true;
+      clearAuxTimers();
       window.clearInterval(heartbeatTimer);
-      window.clearTimeout(connectTimeout);
+      pendingJoinProfile = null;
+      lastJoinedProfile = null;
       try {
         if (joinedSlot) {
           sendPkt({
@@ -1949,6 +2278,13 @@ export type ManagementHubCommand =
       clientId?: string;
     }
   | {
+      kind: 'reclaim_team';
+      teamName: string;
+      mode: GameMode;
+      clientId: string;
+      matchId?: string;
+    }
+  | {
       kind: 'toggle_bye_ai';
       teamName: string;
       enabled: boolean;
@@ -2021,7 +2357,9 @@ export function createManagementHubServer(callbacks: {
         pkt.kind === 'update_robot_profile' ||
         pkt.kind === 'relay_player_connect' ||
         pkt.kind === 'relay_player_input' ||
-        pkt.kind === 'relay_player_ready'
+        pkt.kind === 'relay_player_ready' ||
+        pkt.kind === 'reclaim_team' ||
+        pkt.kind === 'toggle_bye_ai'
       ) {
         callbacks.onCommand(pkt);
       }

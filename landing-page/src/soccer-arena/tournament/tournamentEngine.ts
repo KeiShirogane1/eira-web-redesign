@@ -243,6 +243,9 @@ export function computeTournamentLeaderboard(
     const bChamp = b.status === 'CHAMPION' ? 1 : 0;
     if (aChamp !== bChamp) return bChamp - aChamp;
     if (a.wins !== b.wins) return b.wins - a.wins;
+    const aPlayed = a.wins + a.losses > 0 ? 1 : 0;
+    const bPlayed = b.wins + b.losses > 0 ? 1 : 0;
+    if (aPlayed !== bPlayed) return bPlayed - aPlayed;
     const aFinal = a.status === 'FINALIST' ? 1 : 0;
     const bFinal = b.status === 'FINALIST' ? 1 : 0;
     if (aFinal !== bFinal) return bFinal - aFinal;
@@ -254,12 +257,15 @@ export function computeTournamentLeaderboard(
 
   return list.map((entry, idx) => {
     const rank = idx + 1;
+    const hasPlayed = entry.wins + entry.losses > 0;
     return {
       ...entry,
       rank,
       placementLabel:
         entry.placementLabel ??
-        (rank <= Math.max(2, topPlacersCount) ? `${formatOrdinalPlacement(rank)} PLACE` : undefined),
+        (hasPlayed && rank <= Math.max(2, topPlacersCount)
+          ? `${formatOrdinalPlacement(rank)} PLACE`
+          : undefined),
     };
   });
 }
@@ -402,7 +408,10 @@ export function loadAllTournaments(fallbackState?: SavedTournamentState): Stored
     const raw = localStorage.getItem(TOURNAMENTS_LIST_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<StoredTournamentsBundle>;
-      if (Array.isArray(parsed.slots) && parsed.slots.length > 0) {
+      if (Array.isArray(parsed.slots)) {
+        if (parsed.slots.length === 0) {
+          return { activeTournamentId: '', slots: [] };
+        }
         const activeId =
           parsed.activeTournamentId &&
           parsed.slots.some((s) => s.id === parsed.activeTournamentId)
@@ -415,6 +424,10 @@ export function loadAllTournaments(fallbackState?: SavedTournamentState): Stored
     // ignore storage errors
   }
   const seed = fallbackState ?? loadSavedTournamentState();
+  // Do NOT invent a default tournament until Management explicitly creates one (unless legacy rooms exist)
+  if (!seed.tournamentCreated && seed.seedRooms.length === 0) {
+    return { activeTournamentId: '', slots: [] };
+  }
   const initialId = 'slot-1';
   const bundle: StoredTournamentsBundle = {
     activeTournamentId: initialId,
@@ -429,6 +442,7 @@ export function upsertTournamentSlot(
   state: SavedTournamentState,
 ): StoredTournamentsBundle {
   const bundle = loadAllTournaments(state);
+  if (!slotId) return bundle;
   const updatedSlot = buildSlotFromState(slotId, state);
   const exists = bundle.slots.some((s) => s.id === slotId);
   const nextSlots = exists
@@ -449,6 +463,8 @@ export function buildPublicTournamentSummaries(
   return slots.map((slot) => ({
     id: slot.id,
     eventMeta: slot.eventMeta,
+    format: slot.eventMeta.format ?? slot.seedRooms[0]?.mode ?? '2v2-cpu',
+    targetScore: slot.targetScore,
     tournamentLocked: Boolean(slot.tournamentLocked),
     tournamentStatus: slot.tournamentStatus,
     roomCount: slot.seedRooms.length,
@@ -478,6 +494,11 @@ export function createNewTournamentSlot(
   currentSlotId: string,
   currentState: SavedTournamentState,
   tournamentId?: string | null,
+  options?: {
+    targetScore?: number | null;
+    topPlacersCount?: number;
+    initialRoomCount?: number;
+  },
 ): {
   activeTournamentId: string;
   slots: SavedTournamentSlot[];
@@ -485,7 +506,25 @@ export function createNewTournamentSlot(
 } {
   // Archive completed current tournament first if it has a champion
   const archivedCurrent = archiveCurrentTournament(currentState);
-  const savedBundle = upsertTournamentSlot(currentSlotId, archivedCurrent);
+  const savedBundle = currentSlotId
+    ? upsertTournamentSlot(currentSlotId, archivedCurrent)
+    : loadAllTournaments(archivedCurrent);
+
+  const chosenFormat: GameMode = eventMeta.format ?? '2v2-cpu';
+  const chosenTarget: number | null =
+    options?.targetScore !== undefined
+      ? options.targetScore
+      : defaultRaceTargetForMode(chosenFormat);
+  const chosenPlacers = options?.topPlacersCount ?? currentState.topPlacersCount ?? DEFAULT_TOP_PLACERS;
+  const roomCount = Math.max(0, Math.min(16, Math.floor(options?.initialRoomCount ?? 4)));
+
+  const initialSeeds = Array.from({ length: roomCount }, (_, idx) => ({
+    roomId: idx + 1,
+    mode: chosenFormat,
+    targetScore: chosenTarget,
+    homeTeam: 'TBD',
+    awayTeam: 'TBD',
+  }));
 
   const newId = `slot-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
   const cleanedMeta: TournamentEventSchedule = {
@@ -493,20 +532,22 @@ export function createNewTournamentSlot(
     eventDate: eventMeta.eventDate || getTodayIsoDate(),
     startTime: eventMeta.startTime || '09:00',
     endTime: eventMeta.endTime || '11:00',
+    format: chosenFormat,
   };
 
   const nextState: SavedTournamentState = {
     tournamentId: currentState.tournamentId,
     tournamentStatus: 'STANDBY',
     tournamentCountdown: null,
-    seedRooms: [],
-    bracket: buildDynamicBracket([]),
-    targetScore: currentState.targetScore ?? 7,
-    topPlacersCount: currentState.topPlacersCount ?? DEFAULT_TOP_PLACERS,
+    seedRooms: initialSeeds,
+    bracket: buildDynamicBracket(initialSeeds, chosenPlacers),
+    targetScore: chosenTarget,
+    topPlacersCount: chosenPlacers,
     roomCodesByMatchId: {},
     archivedTournaments: archivedCurrent.archivedTournaments ?? [],
     visibility: currentState.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
     eventMeta: cleanedMeta,
+    tournamentCreated: true,
     tournamentLocked: false,
     updatedAt: Date.now(),
   };
@@ -549,10 +590,15 @@ export function switchActiveTournament(
       awayPlayers: m.awayPlayers ? [...m.awayPlayers] : undefined,
     })),
     targetScore: target.targetScore,
+    topPlacersCount: target.topPlacersCount ?? currentState.topPlacersCount ?? DEFAULT_TOP_PLACERS,
     roomCodesByMatchId: {},
     archivedTournaments: currentState.archivedTournaments ?? [],
     visibility: target.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
-    eventMeta: target.eventMeta,
+    eventMeta: {
+      ...target.eventMeta,
+      format: target.eventMeta.format ?? target.seedRooms[0]?.mode ?? '2v2-cpu',
+    },
+    tournamentCreated: true,
     tournamentLocked: target.tournamentLocked,
     updatedAt: Date.now(),
   };
@@ -602,9 +648,8 @@ export function deleteTournamentSlot(
     return !sameEvent;
   });
 
-  // If the user deleted the last remaining tournament, initialize a fresh empty Tournament 1
+  // If the user deleted the last remaining tournament, return to an empty uncreated state so Management creates a fresh tournament with chosen format
   if (remaining.length === 0) {
-    const freshId = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const freshMeta: TournamentEventSchedule = getDefaultTournamentEventMeta();
     const freshState: SavedTournamentState = {
       tournamentId: currentState.tournamentId,
@@ -612,23 +657,22 @@ export function deleteTournamentSlot(
       tournamentCountdown: null,
       seedRooms: [],
       bracket: buildDynamicBracket([]),
-      targetScore: currentState.targetScore ?? 7,
+      targetScore: defaultRaceTargetForMode(freshMeta.format ?? '2v2-cpu'),
       roomCodesByMatchId: {},
       archivedTournaments: prunedArchives,
       visibility: currentState.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
       eventMeta: freshMeta,
+      tournamentCreated: false,
       tournamentLocked: false,
-      activeSlotId: freshId,
+      activeSlotId: '',
+      availableTournaments: [],
       disconnectAllEpoch: Date.now(),
-      disconnectAllReason: `Tournament "${deletedSlot.eventMeta.eventName}" was deleted by Management. All players have been disconnected — rejoin when ready.`,
+      disconnectAllReason: `Tournament "${deletedSlot.eventMeta.eventName}" was deleted by Management. All players have been disconnected — waiting for Management to create the next tournament.`,
       updatedAt: Date.now(),
     };
-    const freshSlot = buildSlotFromState(freshId, freshState);
-    const freshSlots = [freshSlot];
-    freshState.availableTournaments = buildPublicTournamentSummaries(freshSlots, freshId);
     const freshBundle: StoredTournamentsBundle = {
-      activeTournamentId: freshId,
-      slots: freshSlots,
+      activeTournamentId: '',
+      slots: [],
     };
     persistTournamentsBundle(freshBundle);
     saveAndBroadcastTournamentState(freshState, tournamentId);

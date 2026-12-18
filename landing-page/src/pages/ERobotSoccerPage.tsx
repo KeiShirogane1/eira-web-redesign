@@ -11,6 +11,7 @@ import {
   Gamepad2,
   Lock,
   QrCode,
+  RotateCcw,
   Swords,
   Trophy,
   Unlock,
@@ -31,7 +32,10 @@ import {
   type PublicTournamentSummary,
   type SavedTournamentState,
 } from '../soccer-arena/tournament/tournamentEngine';
-import { getTournamentSyncChannel } from '../soccer-arena/tournament/tournamentTypes';
+import {
+  getTournamentSyncChannel,
+  listActiveRejoinableTeams,
+} from '../soccer-arena/tournament/tournamentTypes';
 
 const PhoneControllerPage = lazy(() =>
   import('../soccer-arena/PhoneControllerPage').then((m) => ({ default: m.PhoneControllerPage })),
@@ -130,6 +134,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   const [copiedMgmt, setCopiedMgmt] = useState(false);
   const [practiceLeaveConfirmOpen, setPracticeLeaveConfirmOpen] = useState(false);
   const [tournamentEntryOpen, setTournamentEntryOpen] = useState(false);
+  const [openTournamentRejoin, setOpenTournamentRejoin] = useState(false);
   const [selectedEntryTournamentId, setSelectedEntryTournamentId] = useState<string | null>(null);
   const [tournamentPreviewState, setTournamentPreviewState] = useState<SavedTournamentState>(() =>
     loadSavedTournamentState(),
@@ -262,8 +267,14 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
       return (
         <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
           <TournamentTeamPortal
-            onBack={() => setPublicChoice('choose')}
+            initialRejoinOpen={openTournamentRejoin}
+            onConsumeInitialRejoin={() => setOpenTournamentRejoin(false)}
+            onBack={() => {
+              setOpenTournamentRejoin(false);
+              setPublicChoice('choose');
+            }}
             onJoinRoomCode={(code) => {
+              setOpenTournamentRejoin(false);
               setJoinRoomCode(code);
               setPublicChoice('player');
             }}
@@ -384,22 +395,23 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
           </svg>
         </div>
 
-        <header className="relative z-20 flex h-14 shrink-0 items-center justify-between border-b border-white/[0.08] bg-[#070d19]/90 px-4 backdrop-blur-md sm:px-6">
+        <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#070d19]/90 px-3 backdrop-blur-md sm:px-6">
           <a
             href={`${import.meta.env.BASE_URL}?view=landing`}
-            className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-lg border border-white/[0.12] bg-white/[0.03] px-3 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
+            className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:gap-2 sm:px-3"
           >
-            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Back to EIRA</span>
+            <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden min-[380px]:inline">Back to EIRA</span>
+            <span className="min-[380px]:hidden">Back</span>
           </a>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
             <span className="h-2 w-2 shrink-0 rounded-full bg-[#F05A1A]" aria-hidden="true" />
-            <span className="font-display text-sm font-semibold tracking-[-0.01em] text-[#f1f5fb]">
+            <span className="shrink-0 font-display text-sm font-semibold tracking-[-0.01em] text-[#f1f5fb]">
               Erovoutika
             </span>
-            <span className="h-3.5 w-px bg-white/[0.16]" aria-hidden="true" />
-            <span className="text-[13px] font-medium text-[#9eb0c9]">E-Robot Soccer</span>
+            <span className="h-3.5 w-px shrink-0 bg-white/[0.16]" aria-hidden="true" />
+            <span className="truncate text-[13px] font-medium text-[#9eb0c9]">E-Robot Soccer</span>
           </div>
 
           <div className="hidden sm:block sm:w-[116px]" aria-hidden="true" />
@@ -654,23 +666,91 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
 
         {/* Tournament Entry Schedule, Choices & Lock Status Popup */}
         {tournamentEntryOpen && (() => {
+          const hasLiveChoices =
+            Array.isArray(tournamentPreviewState.availableTournaments) &&
+            tournamentPreviewState.availableTournaments.length > 0;
+          const hasLocalChoices = localTournamentSummaries.length > 0;
+          const hasCreatedTournament = Boolean(
+            hasLiveChoices ||
+              hasLocalChoices ||
+              tournamentPreviewState.tournamentCreated ||
+              (tournamentPreviewState.seedRooms && tournamentPreviewState.seedRooms.length > 0),
+          );
+
           const fallbackMeta = tournamentPreviewState.eventMeta ?? getDefaultTournamentEventMeta();
           const fallbackChoice: PublicTournamentSummary = {
             id: tournamentPreviewState.activeSlotId || 'active-current',
             eventMeta: fallbackMeta,
+            format: fallbackMeta.format ?? tournamentPreviewState.seedRooms?.[0]?.mode ?? '2v2-cpu',
+            targetScore: tournamentPreviewState.targetScore,
             tournamentLocked: Boolean(tournamentPreviewState.tournamentLocked),
             tournamentStatus: tournamentPreviewState.tournamentStatus ?? 'STANDBY',
             roomCount: tournamentPreviewState.seedRooms?.length ?? 0,
             championName: null,
             isActive: true,
           };
-          const tournamentChoices: PublicTournamentSummary[] =
-            tournamentPreviewState.availableTournaments &&
-            tournamentPreviewState.availableTournaments.length > 0
-              ? tournamentPreviewState.availableTournaments
-              : localTournamentSummaries.length > 0
-                ? localTournamentSummaries
-                : [fallbackChoice];
+          const tournamentChoices: PublicTournamentSummary[] = hasLiveChoices
+            ? tournamentPreviewState.availableTournaments!
+            : hasLocalChoices
+              ? localTournamentSummaries
+              : hasCreatedTournament
+                ? [fallbackChoice]
+                : [];
+
+          if (!hasCreatedTournament || tournamentChoices.length === 0) {
+            return (
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="tournament-entry-title"
+                onClick={() => setTournamentEntryOpen(false)}
+                className="fixed inset-0 z-50 flex items-center justify-center bg-[#040812]/80 p-4 backdrop-blur-md"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="relative flex max-h-[92dvh] w-full max-w-[500px] flex-col gap-4 overflow-y-auto rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-5 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)] sm:p-6"
+                >
+                  <span
+                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
+                    aria-hidden="true"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setTournamentEntryOpen(false)}
+                    aria-label="Close tournament info"
+                    className="absolute right-4 top-4 inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.04] text-[#9eb0c9] transition-colors hover:border-white/[0.24] hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+
+                  <div className="flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-wider text-[#F59E0B]">
+                    <Trophy className="h-4 w-4" aria-hidden="true" />
+                    <span>Waiting for Management</span>
+                  </div>
+                  <h2
+                    id="tournament-entry-title"
+                    className="font-display text-2xl font-bold text-[#f1f5fb]"
+                  >
+                    No Active Tournament Yet
+                  </h2>
+                  <p className="text-[13.5px] leading-relaxed text-[#9eb0c9]">
+                    Management needs to create a tournament first (choosing the schedule, format{' '}
+                    <strong className="text-white">1v1 / 2v2 / 3v3</strong>, and match rooms). As
+                    soon as Management creates it, it will appear right here automatically.
+                  </p>
+                  <div className="flex flex-col gap-2.5 pt-1 sm:flex-row">
+                    <button
+                      type="button"
+                      onClick={() => setTournamentEntryOpen(false)}
+                      className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-lg border border-white/[0.14] bg-white/[0.04] px-5 text-[14px] font-semibold text-white transition-colors hover:bg-white/[0.09]"
+                    >
+                      Back to Roles
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          }
 
           const selectedTournament =
             tournamentChoices.find((t) => t.id === selectedEntryTournamentId) ??
@@ -678,8 +758,40 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
             tournamentChoices[0];
 
           const meta = selectedTournament.eventMeta ?? fallbackMeta;
+          const selectedFormat =
+            selectedTournament.format ??
+            meta.format ??
+            tournamentPreviewState.seedRooms?.[0]?.mode ??
+            '2v2-cpu';
+          const selectedFormatLabel =
+            selectedFormat === '2p-1v1' ? '1v1' : selectedFormat === '2v2-cpu' ? '2v2' : '3v3';
+          const selectedTargetScore =
+            selectedTournament.targetScore !== undefined
+              ? selectedTournament.targetScore
+              : tournamentPreviewState.targetScore;
+          const selectedRuleLabel =
+            selectedTargetScore === null
+              ? 'Deathmatch 3:00'
+              : `Race to ${selectedTargetScore}`;
+          const formatBadgeClass =
+            selectedFormat === '2p-1v1'
+              ? 'border-sky-400/50 bg-sky-500/15 text-sky-300'
+              : selectedFormat === '2v2-cpu'
+                ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                : 'border-[#F05A1A]/50 bg-[#F05A1A]/15 text-[#fb923c]';
           const isLocked = Boolean(selectedTournament.tournamentLocked);
           const isActiveChoice = Boolean(selectedTournament.isActive);
+          const activeRejoinCount = listActiveRejoinableTeams(
+            tournamentPreviewState.bracket ?? [],
+          ).length;
+          const canRejoinExisting =
+            isActiveChoice &&
+            selectedTournament.tournamentStatus !== 'FINISHED' &&
+            (isLocked ||
+              selectedTournament.tournamentStatus === 'STARTED' ||
+              selectedTournament.tournamentStatus === 'PAUSED' ||
+              selectedTournament.tournamentStatus === 'COUNTDOWN' ||
+              activeRejoinCount > 0);
           const dateLabel = formatEventDate(meta.eventDate);
           const timeLabel = formatScheduleWindow(meta.startTime, meta.endTime);
           const roomCount = selectedTournament.roomCount;
@@ -706,7 +818,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
             >
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="relative flex w-full max-w-[540px] flex-col gap-4 overflow-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-6 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)]"
+                className="relative flex max-h-[92dvh] w-full max-w-[540px] flex-col gap-4 overflow-y-auto overflow-x-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-4 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)] sm:p-6"
               >
                 <span
                   className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
@@ -737,6 +849,11 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                       <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
                     <span>{isLocked ? 'LOCKED BY MANAGEMENT' : 'OPEN FOR JOINING'}</span>
+                  </span>
+                  <span
+                    className={`inline-flex items-center rounded-lg border px-2.5 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider ${formatBadgeClass}`}
+                  >
+                    {selectedFormatLabel} · {selectedRuleLabel}
                   </span>
                   {tournamentChoices.length > 1 && (
                     <span className="rounded-lg border border-white/[0.10] bg-white/[0.04] px-2.5 py-1 font-mono text-[10.5px] font-semibold text-[#9eb0c9]">
@@ -771,6 +888,21 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                                 <span className="truncate font-display text-[14px] font-semibold text-[#f1f5fb]">
                                   {choice.eventMeta.eventName}
                                 </span>
+                                {(() => {
+                                  const cf = choice.format ?? choice.eventMeta.format ?? '2v2-cpu';
+                                  const cl = cf === '2p-1v1' ? '1v1' : cf === '2v2-cpu' ? '2v2' : '3v3';
+                                  const cls =
+                                    cf === '2p-1v1'
+                                      ? 'bg-sky-500/20 text-sky-300'
+                                      : cf === '2v2-cpu'
+                                        ? 'bg-emerald-500/20 text-emerald-300'
+                                        : 'bg-[#F05A1A]/20 text-[#fb923c]';
+                                  return (
+                                    <span className={`rounded px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold uppercase ${cls}`}>
+                                      {cl}
+                                    </span>
+                                  );
+                                })()}
                                 {choice.isActive && (
                                   <span className="rounded bg-[#F59E0B]/20 px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase text-[#fcd34d]">
                                     Active
@@ -845,13 +977,39 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                 {isLocked ? (
                   <>
                     <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-[13px] leading-relaxed text-rose-200">
-                      This tournament is locked by Management — players can no longer join. You can
-                      still view the live bracket or spectate matches.
+                      New team registration is locked by Management.{' '}
+                      {canRejoinExisting ? (
+                        <span className="font-semibold text-white">
+                          Already-registered teams can still rejoin their live match or switch to a
+                          replacement PC.
+                        </span>
+                      ) : (
+                        'You can still view the live bracket or spectate matches.'
+                      )}
                     </div>
+                    {canRejoinExisting && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenTournamentRejoin(true);
+                          setTournamentEntryOpen(false);
+                          setPublicChoice('tournament');
+                        }}
+                        title="Rejoin your already-registered team or live match on this PC"
+                        className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#10B981] px-4 text-[14px] font-semibold text-slate-950 transition-colors hover:bg-[#34D399] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981]"
+                      >
+                        <RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>
+                          Rejoin Existing Team / Match
+                          {activeRejoinCount > 0 ? ` (${activeRejoinCount})` : ''}
+                        </span>
+                      </button>
+                    )}
                     <div className="flex flex-col gap-2.5 sm:flex-row">
                       <button
                         type="button"
                         onClick={() => {
+                          setOpenTournamentRejoin(false);
                           setTournamentEntryOpen(false);
                           setPublicChoice('spectator');
                         }}
@@ -890,6 +1048,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                       <button
                         type="button"
                         onClick={() => {
+                          setOpenTournamentRejoin(false);
                           setTournamentEntryOpen(false);
                           setPublicChoice('spectator');
                         }}
@@ -902,31 +1061,53 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                     </div>
                   </>
                 ) : (
-                  <div className="flex flex-col gap-2.5 sm:flex-row">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTournamentEntryOpen(false);
-                        setPublicChoice('tournament');
-                      }}
-                      title="Proceed to Tournament format and team setup"
-                      className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#F05A1A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A]"
-                    >
-                      <span>Continue to Tournament</span>
-                      <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTournamentEntryOpen(false);
-                        setPublicChoice('spectator');
-                      }}
-                      title="Open Spectator Hub to view the live bracket and watch matches"
-                      className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#0EA5E9]/40 bg-[#0EA5E9]/12 px-4 text-[14px] font-semibold text-[#bae6fd] transition-colors hover:border-[#0EA5E9]/75 hover:bg-[#0EA5E9]/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
-                    >
-                      <Eye className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
-                      <span>View Bracket / Spectate</span>
-                    </button>
+                  <div className="flex flex-col gap-2.5">
+                    <div className="flex flex-col gap-2.5 sm:flex-row">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenTournamentRejoin(false);
+                          setTournamentEntryOpen(false);
+                          setPublicChoice('tournament');
+                        }}
+                        title={`Enter ${selectedFormatLabel} Tournament (${selectedRuleLabel})`}
+                        className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#F05A1A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A]"
+                      >
+                        <span>Join {selectedFormatLabel} Tournament</span>
+                        <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenTournamentRejoin(false);
+                          setTournamentEntryOpen(false);
+                          setPublicChoice('spectator');
+                        }}
+                        title="Open Spectator Hub to view the live bracket and watch matches"
+                        className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#0EA5E9]/40 bg-[#0EA5E9]/12 px-4 text-[14px] font-semibold text-[#bae6fd] transition-colors hover:border-[#0EA5E9]/75 hover:bg-[#0EA5E9]/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+                      >
+                        <Eye className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+                        <span>View Bracket / Spectate</span>
+                      </button>
+                    </div>
+                    {canRejoinExisting && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenTournamentRejoin(true);
+                          setTournamentEntryOpen(false);
+                          setPublicChoice('tournament');
+                        }}
+                        title="Rejoin an already-registered team or match on this PC"
+                        className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#10B981]/45 bg-[#10B981]/14 px-4 text-[14px] font-semibold text-[#a7f3d0] transition-colors hover:border-[#10B981]/80 hover:bg-[#10B981]/24 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981]"
+                      >
+                        <RotateCcw className="h-4 w-4 shrink-0 text-[#34d399]" aria-hidden="true" />
+                        <span>
+                          Rejoin Existing Team / Match
+                          {activeRejoinCount > 0 ? ` (${activeRejoinCount})` : ''}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

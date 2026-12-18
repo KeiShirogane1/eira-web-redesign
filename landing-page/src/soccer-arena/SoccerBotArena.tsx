@@ -2204,7 +2204,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               }`
         }
       >
-        {/* Top HUD Bar — zero-overflow single row on landscape/fullscreen (matches iOS rotated & Android native 1:1!) */}
+        {/* Top HUD Bar — zero-overflow responsive row & zero backdrop-blur for locked 60fps */}
         <div
           className={`z-20 flex gap-1.5 border-b px-2 py-1 sm:px-3 sm:py-1.5 ${
             fullscreen || isShortLandscape
@@ -2212,21 +2212,68 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               : 'flex-col sm:flex-row sm:items-center sm:justify-between'
           } ${
             darkMode || fullscreen
-              ? fullscreen
-                ? 'border-white/10 bg-slate-950/95 text-slate-100'
-                : 'border-white/10 bg-slate-950/85 text-slate-100 backdrop-blur-md'
-              : 'border-slate-900/10 bg-white/90 text-slate-900 backdrop-blur-md'
+              ? 'border-white/10 bg-slate-950/95 text-slate-100'
+              : 'border-slate-900/10 bg-white/95 text-slate-900'
           }`}
         >
-          {/* Arena Title + (non-fullscreen portrait mobile) top-right Fullscreen button */}
-          <div className="flex shrink-0 items-center justify-between gap-2">
-            <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-[10px] font-bold tracking-wider sm:text-[11px]">
-              <span className="h-2 w-2 rounded-full bg-[#F05A1A]" />
-              <span className={fullscreen ? 'hidden lg:inline opacity-85' : 'opacity-85'}>
+          {/* Arena Title + Live Controller Status Pill + (non-fullscreen portrait mobile) Fullscreen button */}
+          <div className="flex min-w-0 shrink-0 items-center justify-between gap-2">
+            <div className="flex min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-[10px] font-bold tracking-wider sm:text-[11px]">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-[#F05A1A]" />
+              <span className={fullscreen ? 'hidden xl:inline opacity-85' : 'opacity-85'}>
                 EROVOUTIKA ARENA
               </span>
-              {fullscreen && <span className="opacity-85 lg:hidden">ARENA</span>}
+              {fullscreen && <span className="opacity-85 xl:hidden">ARENA</span>}
             </div>
+
+            {/* Clear On-Screen Controller Status Pill (Zero backdrop-blur, zero per-frame re-renders!) */}
+            {!isMobileDevice &&
+              (() => {
+                const modeSlots = getSlotsForMode(hud.mode);
+                const connectedPhoneCount = phoneHostStatus
+                  ? modeSlots.filter((d) => phoneHostStatus.connectedSlots[d.slot]).length
+                  : 0;
+                const hasPhone = connectedPhoneCount > 0;
+                return (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenPhoneHub();
+                    }}
+                    title={
+                      hasPhone
+                        ? `Phone Controller Connected (${connectedPhoneCount}/${modeSlots.length}) — Click to manage Phone QR Hub`
+                        : 'Controller Not Connected · Playing on Keyboard — Click to connect Phone via QR'
+                    }
+                    className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold transition-colors ${
+                      hasPhone
+                        ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                        : darkMode || fullscreen
+                          ? 'border-amber-400/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                          : 'border-amber-600/40 bg-amber-500/15 text-amber-800 hover:bg-amber-500/25'
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        hasPhone ? 'animate-pulse bg-emerald-400' : 'bg-amber-400'
+                      }`}
+                    />
+                    {hasPhone ? (
+                      <span>
+                        Phone Connected ({connectedPhoneCount}/{modeSlots.length})
+                      </span>
+                    ) : (
+                      <>
+                        <span className="hidden lg:inline">
+                          Controller Not Connected · Keyboard
+                        </span>
+                        <span className="lg:hidden">Not Connected · KB</span>
+                      </>
+                    )}
+                  </button>
+                );
+              })()}
 
             {!fullscreen && (
               <button
@@ -2243,8 +2290,12 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             )}
           </div>
 
-          {/* Action Controls — compact, zero duplicate buttons, fits cleanly on 844px mobile landscape with no scrollbar */}
-          <div className="flex min-w-0 flex-nowrap items-center gap-1 whitespace-nowrap sm:gap-1.5">
+          {/* Action Controls — compact, zero duplicate buttons, zero horizontal overflow across all phone & desktop sizes */}
+          <div
+            className={`flex min-w-0 items-center gap-1 whitespace-nowrap sm:gap-1.5 ${
+              fullscreen || isShortLandscape ? 'flex-nowrap overflow-x-auto' : 'flex-wrap sm:flex-nowrap'
+            }`}
+          >
             <button
               type="button"
               title={isPlaying ? 'Pause match (Space)' : 'Start or resume match (Space)'}
@@ -3159,9 +3210,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       e.stopPropagation();
                       handleSelectMode('2v2-cpu');
                     }}
-                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-violet-400/35 bg-violet-500/10 p-3.5 text-center transition-all hover:border-violet-400 hover:bg-violet-500/20 active:scale-[0.98]"
+                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-amber-400/35 bg-amber-500/10 p-3.5 text-center transition-all hover:border-amber-400 hover:bg-amber-500/20 active:scale-[0.98]"
                   >
-                    <Swords className="h-6 w-6 text-violet-400" />
+                    <Swords className="h-6 w-6 text-amber-400" />
                     <span className="mt-2 font-display text-sm font-semibold">
                       {practiceSolo ? '2v2 Solo' : '2v2 Arena'}
                     </span>

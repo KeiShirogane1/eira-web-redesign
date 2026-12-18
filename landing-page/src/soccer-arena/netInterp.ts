@@ -63,10 +63,10 @@ export class SnapshotInterpolator {
         const diff = Math.abs(gap - this.meanIntervalMs);
         this.meanIntervalMs += (gap - this.meanIntervalMs) * 0.1;
         this.jitterEmaMs += (diff - this.jitterEmaMs) * 0.14;
-        // Target delay = ~1.5x mean interval + 2.2x jitter, clamped to [36ms, 96ms]
+        // Target delay = ~1.5x mean interval + 2.2x jitter, clamped to [36ms, 125ms]
         const targetDelay = Math.max(
           36,
-          Math.min(96, this.meanIntervalMs * 1.45 + this.jitterEmaMs * 2.2),
+          Math.min(125, this.meanIntervalMs * 1.45 + this.jitterEmaMs * 2.2),
         );
         // Widen quickly on Wi-Fi spikes, tighten gently once stable
         const adaptRate = targetDelay > this.adaptiveDelayMs ? 0.18 : 0.04;
@@ -127,15 +127,15 @@ export class SnapshotInterpolator {
         const spanMs = Math.max(12, nextSnap.receivedAt - prevSnap.receivedAt);
         const phase = nextSnap.frame.phase;
         if (
-          spanMs <= 220 &&
+          spanMs <= 260 &&
           phase !== 'PAUSED' &&
           phase !== 'GAME_OVER' &&
           !this.needsSnap
         ) {
-          // Smooth exponentially damped coasting up to 120ms so Wi-Fi hiccups never freeze robots dead
-          const rawOverSec = Math.min(0.12, Math.max(0, (renderTime - nextSnap.receivedAt) / 1000));
-          // Integral of exp(-k*u) from 0..rawOverSec gives smooth deceleration with zero snap
-          const k = 9.0;
+          // Smooth exponentially damped coasting up to 200ms so Wi-Fi micro-stalls glide instead of freezing dead
+          const rawOverSec = Math.min(0.2, Math.max(0, (renderTime - nextSnap.receivedAt) / 1000));
+          // Integral of exp(-k*u) from 0..rawOverSec gives gentle glide with zero snap
+          const k = 5.5;
           coastSec = (1 - Math.exp(-k * rawOverSec)) / k;
         }
       } else {

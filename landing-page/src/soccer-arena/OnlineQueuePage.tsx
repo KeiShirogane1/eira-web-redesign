@@ -1986,23 +1986,23 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
     return (
       <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#060d19] text-slate-100">
-        <header className="flex shrink-0 items-center justify-between border-b border-white/10 bg-slate-950/90 px-4 py-2.5 backdrop-blur-md">
+        <header className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-slate-950/95 px-3 py-2.5 sm:px-4">
           <button
             type="button"
             title="Return to E-Robot Soccer main menu"
             onClick={handleBackToMenu}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800 hover:text-white"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-800 hover:text-white"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             Back
           </button>
-          <div className="flex items-center gap-2">
-            <Zap className="h-4 w-4 text-[#F05A1A]" />
-            <span className="font-display text-sm font-extrabold tracking-tight text-white">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Zap className="h-4 w-4 shrink-0 text-[#F05A1A]" />
+            <span className="truncate font-display text-xs font-extrabold tracking-tight text-white sm:text-sm">
               EROVOUTIKA · PVP ONLINE 1v1
             </span>
           </div>
-          <div className="w-16" />
+          <div className="hidden w-16 sm:block" />
         </header>
 
         <main className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-4 py-3">
@@ -2447,13 +2447,9 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       ref={arenaWrapRef}
       className="flex h-[100dvh] w-[100dvw] flex-col overflow-hidden bg-[#060d19] text-slate-100 select-none"
     >
-      {/* Top Arena HUD Bar (disables heavy backdrop-blur in Fullscreen Focus Mode for locked 60fps) */}
-      <header
-        className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2 ${
-          isFullscreen ? 'bg-slate-950' : 'bg-slate-950/95 backdrop-blur-md'
-        }`}
-      >
-        <div className="flex items-center gap-2">
+      {/* Top Arena HUD Bar — zero backdrop-blur for locked 60fps 3D gameplay */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/95 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             title="Leave current 1v1 online match"
@@ -2469,9 +2465,37 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             <ArrowLeft className="h-3.5 w-3.5" />
             Leave
           </button>
-          <span className="hidden rounded-full border border-[#F05A1A]/40 bg-[#F05A1A]/15 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-orange-300 sm:inline-flex">
+          <span className="hidden rounded-full border border-[#F05A1A]/40 bg-[#F05A1A]/15 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-orange-300 lg:inline-flex">
             PVP Online · FT {QUEUE_TARGET_SCORE}
           </span>
+
+          {/* Clear On-Screen Controller Status Pill (Zero backdrop-blur!) */}
+          {hud.phoneLinked ? (
+            <button
+              type="button"
+              onClick={() => setQrModalOpen(true)}
+              title="Phone Controller Connected — Click to view Phone QR"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-400/60 bg-emerald-500/20 px-2.5 py-1 font-mono text-[10px] font-extrabold text-emerald-300 transition-colors hover:bg-emerald-500/30"
+            >
+              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-emerald-400" />
+              <span>Phone Connected</span>
+            </button>
+          ) : inputMode === 'phone' ? (
+            <button
+              type="button"
+              onClick={() => setQrModalOpen(true)}
+              title="Phone Controller Disconnected — Click to open Phone QR and reconnect"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-rose-500/60 bg-rose-500/20 px-2.5 py-1 font-mono text-[10px] font-extrabold text-rose-200 transition-colors hover:bg-rose-500/30"
+            >
+              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-rose-400" />
+              <span>Controller Not Connected</span>
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/45 bg-sky-500/15 px-2.5 py-1 font-mono text-[10px] font-bold text-sky-200">
+              <Keyboard className="h-3 w-3 shrink-0 text-sky-300" />
+              <span>Keyboard Active</span>
+            </span>
+          )}
         </div>
 
         {/* Center Scoreboard & Match Timer (Mirrors Left/Right automatically when Flipped POV is active!) */}
@@ -2569,9 +2593,11 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               setQrModalOpen(true);
             }}
             className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] font-bold ${
-              hud.phoneLinked || inputMode === 'phone'
+              hud.phoneLinked
                 ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
-                : 'border-[#F05A1A]/50 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
+                : inputMode === 'phone'
+                  ? 'border-rose-500/60 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                  : 'border-[#F05A1A]/50 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
             }`}
             title="Connect Phone Controller via QR (even mid-game!)"
           >
@@ -2607,11 +2633,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         {/* Pre-Match Barrier & Ready Top Pill */}
         {hud.phase === 'READY' && !opponentDisconnected && (
           <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-3">
-            <div
-              className={`flex flex-col items-center gap-0.5 rounded-2xl border border-amber-400/65 px-5 py-2 text-center shadow-2xl ${
-                isFullscreen ? 'bg-slate-950/95' : 'bg-slate-950/90 backdrop-blur-md'
-              }`}
-            >
+            <div className="flex flex-col items-center gap-0.5 rounded-2xl border border-amber-400/65 bg-slate-950/95 px-5 py-2 text-center shadow-2xl">
               <span className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
                 Center Barrier Active · Position on Your Side &amp; Tap READY ({readyTotal}/2)
               </span>
@@ -2659,11 +2681,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         {/* Floating Deadlock / Idle Ball Reset Pill */}
         {hud.phase === 'PLAYING' && (hud.deadlockCount !== null || hud.idleCountdown !== null) && (
           <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center">
-            <span
-              className={`rounded-full border border-amber-400/80 px-4 py-1 font-mono text-xs font-extrabold text-amber-200 shadow-lg ${
-                isFullscreen ? 'bg-slate-950/95' : 'bg-slate-950/85 backdrop-blur-sm'
-              }`}
-            >
+            <span className="rounded-full border border-amber-400/80 bg-slate-950/95 px-4 py-1 font-mono text-xs font-extrabold text-amber-200 shadow-lg">
               {hud.deadlockCount !== null
                 ? `BALL LOCKED · ${hud.deadlockCount} / 3`
                 : `IDLE RESET · ${hud.idleCountdown?.toFixed(1)}s`}

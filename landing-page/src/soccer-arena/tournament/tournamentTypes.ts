@@ -650,6 +650,8 @@ export interface TournamentEventSchedule {
   eventDate: string; // YYYY-MM-DD
   startTime: string; // HH:mm (24h)
   endTime: string; // HH:mm (24h)
+  /** Locked tournament match format chosen by Management (1v1 / 2v2 / 3v3) */
+  format?: GameMode;
 }
 
 export function getTodayIsoDate(): string {
@@ -666,6 +668,7 @@ export function getDefaultTournamentEventMeta(): TournamentEventSchedule {
     eventDate: getTodayIsoDate(),
     startTime: '09:00',
     endTime: '11:00',
+    format: '2v2-cpu',
   };
 }
 
@@ -674,6 +677,7 @@ export const DEFAULT_TOURNAMENT_EVENT_META: TournamentEventSchedule = {
   eventDate: getTodayIsoDate(),
   startTime: '09:00',
   endTime: '11:00',
+  format: '2v2-cpu',
 };
 
 export interface ArchivedTournamentRecord {
@@ -702,6 +706,8 @@ export interface TournamentVisibilitySettings {
 export interface PublicTournamentSummary {
   id: string;
   eventMeta: TournamentEventSchedule;
+  format?: GameMode;
+  targetScore?: number | null;
   tournamentLocked: boolean;
   tournamentStatus: TournamentStartStatus;
   roomCount: number;
@@ -755,8 +761,10 @@ export interface SavedTournamentState {
   archivedTournaments?: ArchivedTournamentRecord[];
   /** Management-controlled public visibility settings */
   visibility?: TournamentVisibilitySettings;
-  /** Event name, date, and start-end time window */
+  /** Event name, date, format, and start-end time window */
   eventMeta?: TournamentEventSchedule;
+  /** True once Management has explicitly created a tournament with a chosen format */
+  tournamentCreated?: boolean;
   /** When true, Management has locked joining (blocks new team / 1v1 registration) */
   tournamentLocked?: boolean;
   /** Currently active multi-tournament slot ID on Management */
@@ -775,7 +783,7 @@ export interface SavedTournamentState {
 
 export function isPlaceholderTeamName(name: string): boolean {
   const n = name.trim().toUpperCase();
-  return !n || n === 'TBD' || n === 'WAITING' || /^TEAM\s+\d+$/.test(n);
+  return !n || n === 'TBD' || n === 'WAITING' || n === 'HOME' || n === 'AWAY' || /^TEAM\s+\d+$/.test(n);
 }
 
 export function loadSavedTournamentState(
@@ -789,21 +797,26 @@ export function loadSavedTournamentState(
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SavedTournamentState>;
       if (Array.isArray(parsed.seedRooms)) {
-        // Auto-clear legacy default placeholder rooms (TEAM 1..6) when no real teams have been created
-        const allPlaceholders =
+        // Auto-clear legacy default placeholder rooms (TEAM 1..6) ONLY when tournament was NOT explicitly created by Management
+        const allLegacyTeamPlaceholders =
+          !parsed.tournamentCreated &&
           parsed.seedRooms.length > 0 &&
           parsed.seedRooms.every(
-            (r) => isPlaceholderTeamName(r.homeTeam) && isPlaceholderTeamName(r.awayTeam),
+            (r) =>
+              (/^TEAM\s+\d+$/i.test(r.homeTeam.trim()) || isPlaceholderTeamName(r.homeTeam)) &&
+              (/^TEAM\s+\d+$/i.test(r.awayTeam.trim()) || isPlaceholderTeamName(r.awayTeam)),
           );
-        const cleanSeeds = allPlaceholders ? [] : parsed.seedRooms;
+        const cleanSeeds = allLegacyTeamPlaceholders ? [] : parsed.seedRooms;
         const topPlacers = parsed.topPlacersCount;
         const freshCount = buildDynamicBracket(cleanSeeds, topPlacers).length;
         const bracket =
-          !allPlaceholders &&
+          !allLegacyTeamPlaceholders &&
           Array.isArray(parsed.bracket) &&
           parsed.bracket.length === freshCount
             ? parsed.bracket
             : buildDynamicBracket(cleanSeeds, topPlacers);
+        const inferredFormat: GameMode =
+          parsed.eventMeta?.format ?? cleanSeeds[0]?.mode ?? '2v2-cpu';
         return {
           tournamentId: parsed.tournamentId ?? tid ?? undefined,
           tournamentStatus: cleanSeeds.length === 0 ? 'STANDBY' : (parsed.tournamentStatus ?? 'STANDBY'),
@@ -812,7 +825,7 @@ export function loadSavedTournamentState(
           bracket,
           targetScore: parsed.targetScore !== undefined ? parsed.targetScore : defaultTargetScore,
           topPlacersCount: topPlacers,
-          roomCodesByMatchId: allPlaceholders ? {} : parsed.roomCodesByMatchId,
+          roomCodesByMatchId: allLegacyTeamPlaceholders ? {} : parsed.roomCodesByMatchId,
           archivedTournaments: Array.isArray(parsed.archivedTournaments)
             ? parsed.archivedTournaments
             : [],
@@ -829,8 +842,13 @@ export function loadSavedTournamentState(
                 eventDate: parsed.eventMeta.eventDate || getTodayIsoDate(),
                 startTime: parsed.eventMeta.startTime || '09:00',
                 endTime: parsed.eventMeta.endTime || '11:00',
+                format: inferredFormat,
               }
             : getDefaultTournamentEventMeta(),
+          tournamentCreated:
+            parsed.tournamentCreated !== undefined
+              ? Boolean(parsed.tournamentCreated)
+              : cleanSeeds.length > 0,
           tournamentLocked: Boolean(parsed.tournamentLocked),
           activeSlotId: parsed.activeSlotId,
           availableTournaments: Array.isArray(parsed.availableTournaments)
@@ -854,6 +872,7 @@ export function loadSavedTournamentState(
     archivedTournaments: [],
     visibility: { ...DEFAULT_TOURNAMENT_VISIBILITY },
     eventMeta: getDefaultTournamentEventMeta(),
+    tournamentCreated: false,
     tournamentLocked: false,
   };
 }
@@ -905,96 +924,137 @@ export function registerTournamentTeamToManagement(opts: {
   targetScore: number | null;
   clientId?: string;
   currentState?: SavedTournamentState;
+  /** When false (default for Management-created tournaments), NEVER auto-create a new room on join — fill existing Management rooms only! */
+  allowAutoCreateRoom?: boolean;
 }): {
   assignedRoomId: number;
   assignedSide: 'home' | 'away';
   opponentName: string;
+  fullOrNoRooms?: boolean;
   state: SavedTournamentState;
 } {
   const cleanName = opts.teamName.trim().toUpperCase().slice(0, 14) || 'NEW TEAM';
   const current = opts.currentState ?? loadSavedTournamentState(opts.targetScore);
+  const effectiveMode: GameMode = current.eventMeta?.format ?? opts.mode;
+  const effectiveTarget: number | null =
+    current.targetScore !== undefined ? current.targetScore : opts.targetScore;
+  const allowAutoCreate = opts.allowAutoCreateRoom ?? false;
 
-  const allAreDefaultPlaceholders = current.seedRooms.every(
-    (r) => isPlaceholderTeamName(r.homeTeam) && isPlaceholderTeamName(r.awayTeam),
-  );
+  // 1. Check if this clientId OR exact team name is ALREADY seated in ANY room (prevents duplicates!)
+  const existingIdx = current.seedRooms.findIndex((r) => {
+    const cidHome = Boolean(opts.clientId && r.homeClientId === opts.clientId);
+    const cidAway = Boolean(opts.clientId && r.awayClientId === opts.clientId);
+    const nameHome = !isPlaceholderTeamName(r.homeTeam) && r.homeTeam.trim().toUpperCase() === cleanName;
+    const nameAway = !isPlaceholderTeamName(r.awayTeam) && r.awayTeam.trim().toUpperCase() === cleanName;
+    return cidHome || cidAway || nameHome || nameAway;
+  });
+
+  if (existingIdx >= 0) {
+    const existing = current.seedRooms[existingIdx];
+    const isHome =
+      (opts.clientId && existing.homeClientId === opts.clientId) ||
+      (!isPlaceholderTeamName(existing.homeTeam) &&
+        existing.homeTeam.trim().toUpperCase() === cleanName);
+    const nextSeeds = current.seedRooms.map((r, i) =>
+      i === existingIdx
+        ? isHome
+          ? { ...r, mode: effectiveMode, targetScore: effectiveTarget, homeTeam: cleanName, homeClientId: opts.clientId ?? r.homeClientId }
+          : { ...r, mode: effectiveMode, targetScore: effectiveTarget, awayTeam: cleanName, awayClientId: opts.clientId ?? r.awayClientId }
+        : r,
+    );
+    const freshBracket = buildDynamicBracket(nextSeeds, current.topPlacersCount);
+    const nextState: SavedTournamentState = {
+      ...current,
+      seedRooms: nextSeeds,
+      bracket: freshBracket,
+      targetScore: effectiveTarget,
+      lastRegisteredTeam: cleanName,
+    };
+    saveAndBroadcastTournamentState(nextState);
+    return {
+      assignedRoomId: existing.roomId,
+      assignedSide: isHome ? 'home' : 'away',
+      opponentName: isHome ? existing.awayTeam : existing.homeTeam,
+      state: nextState,
+    };
+  }
+
+  // 2. First look for rooms that ALREADY have a real homeTeam and an open awayTeam (pairs teams cleanly first!)
+  const openAwayIndices: number[] = [];
+  const openEmptyHomeIndices: number[] = [];
+  current.seedRooms.forEach((r, idx) => {
+    const homeReal = !isPlaceholderTeamName(r.homeTeam);
+    const awayReal = !isPlaceholderTeamName(r.awayTeam);
+    if (homeReal && !awayReal) {
+      openAwayIndices.push(idx);
+    } else if (!homeReal && !awayReal) {
+      openEmptyHomeIndices.push(idx);
+    } else if (!homeReal && awayReal) {
+      openEmptyHomeIndices.push(idx);
+    }
+  });
 
   let nextSeeds: SeedRoomConfig[];
-  let assignedRoomId = 1;
+  let assignedRoomId = 0;
   let assignedSide: 'home' | 'away' = 'home';
   let opponentName = 'TBD';
 
-  // Look for ALL open away slots (TBD / placeholder) in rooms with matching mode & win rule
-  // and randomly pick one so teams never know in advance who their enemy will be!
-  if (allAreDefaultPlaceholders) {
+  if (openAwayIndices.length > 0) {
+    const openIdx = openAwayIndices[Math.floor(Math.random() * openAwayIndices.length)];
+    nextSeeds = current.seedRooms.map((r, i) =>
+      i === openIdx
+        ? { ...r, mode: effectiveMode, targetScore: effectiveTarget, awayTeam: cleanName, awayClientId: opts.clientId }
+        : r,
+    );
+    assignedRoomId = nextSeeds[openIdx].roomId;
+    assignedSide = 'away';
+    opponentName = nextSeeds[openIdx].homeTeam;
+  } else if (openEmptyHomeIndices.length > 0) {
+    const openIdx = openEmptyHomeIndices[0];
+    nextSeeds = current.seedRooms.map((r, i) =>
+      i === openIdx
+        ? { ...r, mode: effectiveMode, targetScore: effectiveTarget, homeTeam: cleanName, homeClientId: opts.clientId }
+        : r,
+    );
+    assignedRoomId = nextSeeds[openIdx].roomId;
+    assignedSide = 'home';
+    opponentName = nextSeeds[openIdx].awayTeam;
+  } else if (allowAutoCreate) {
+    const nextRoomId =
+      current.seedRooms.length > 0
+        ? Math.max(...current.seedRooms.map((r) => r.roomId)) + 1
+        : 1;
     nextSeeds = [
+      ...current.seedRooms,
       {
-        roomId: 1,
-        mode: opts.mode,
-        targetScore: opts.targetScore,
+        roomId: nextRoomId,
+        mode: effectiveMode,
+        targetScore: effectiveTarget,
         homeTeam: cleanName,
         awayTeam: 'TBD',
         homeClientId: opts.clientId,
       },
     ];
-    assignedRoomId = 1;
+    assignedRoomId = nextRoomId;
     assignedSide = 'home';
     opponentName = 'TBD';
   } else {
-    const openIndices: number[] = [];
-    current.seedRooms.forEach((r, idx) => {
-      if (
-        r.mode === opts.mode &&
-        (r.targetScore ?? defaultRaceTargetForMode(r.mode)) ===
-          (opts.targetScore === null ? null : opts.targetScore) &&
-        isPlaceholderTeamName(r.awayTeam)
-      ) {
-        openIndices.push(idx);
-      }
-    });
-    if (openIndices.length > 0) {
-      const openIdx = openIndices[Math.floor(Math.random() * openIndices.length)];
-      nextSeeds = current.seedRooms.map((r, i) =>
-        i === openIdx ? { ...r, awayTeam: cleanName, awayClientId: opts.clientId } : r,
-      );
-      assignedRoomId = nextSeeds[openIdx].roomId;
-      assignedSide = 'away';
-      opponentName = nextSeeds[openIdx].homeTeam;
-    } else {
-      const nextRoomId =
-        current.seedRooms.length > 0
-          ? Math.max(...current.seedRooms.map((r) => r.roomId)) + 1
-          : 1;
-      nextSeeds = [
-        ...current.seedRooms,
-        {
-          roomId: nextRoomId,
-          mode: opts.mode,
-          targetScore: opts.targetScore,
-          homeTeam: cleanName,
-          awayTeam: 'TBD',
-          homeClientId: opts.clientId,
-        },
-      ];
-      assignedRoomId = nextRoomId;
-      assignedSide = 'home';
-      opponentName = 'TBD';
-    }
+    // Management controls room count — NEVER auto-create a new room when joining!
+    return {
+      assignedRoomId: 0,
+      assignedSide: 'home',
+      opponentName: 'TBD',
+      fullOrNoRooms: true,
+      state: current,
+    };
   }
 
   const freshBracket = buildDynamicBracket(nextSeeds, current.topPlacersCount);
   const nextState: SavedTournamentState = {
-    tournamentId: current.tournamentId,
-    tournamentStatus: current.tournamentStatus,
-    tournamentCountdown: current.tournamentCountdown,
+    ...current,
     seedRooms: nextSeeds,
     bracket: freshBracket,
-    targetScore: opts.targetScore,
-    topPlacersCount: current.topPlacersCount,
-    roomCodesByMatchId: current.roomCodesByMatchId,
-    archivedTournaments: current.archivedTournaments,
-    visibility: current.visibility,
-    eventMeta: current.eventMeta,
-    tournamentLocked: current.tournamentLocked,
+    targetScore: effectiveTarget,
     lastRegisteredTeam: cleanName,
   };
   saveAndBroadcastTournamentState(nextState);
@@ -1046,8 +1106,8 @@ export function unregisterTournamentTeamFromManagement(
       nextAwayCid = undefined;
     }
 
-    // Only keep the room if at least one real team remains (drop completely empty rooms!)
-    if (!isPlaceholderTeamName(nextHome) || !isPlaceholderTeamName(nextAway)) {
+    // Preserve Management-created room slots cleanly as TBD vs TBD instead of deleting Management's room!
+    if (current.tournamentCreated || !isPlaceholderTeamName(nextHome) || !isPlaceholderTeamName(nextAway)) {
       nextSeeds.push({
         ...r,
         homeTeam: nextHome,
@@ -1100,20 +1160,22 @@ export function register1v1InstantMatch(opts: {
   pickRandomOpponent?: boolean;
   clientId?: string;
   currentState?: SavedTournamentState;
+  allowAutoCreateRoom?: boolean;
 }): {
   roomId: number;
   homeTeam: string;
   awayTeam: string;
+  fullOrNoRooms?: boolean;
   state: SavedTournamentState;
 } {
   const cleanHome = opts.homeName.trim().toUpperCase().slice(0, 14) || 'PLAYER 1';
   const cid = opts.clientId;
   const current = opts.currentState ?? loadSavedTournamentState(opts.targetScore);
+  const effectiveTarget =
+    current.targetScore !== undefined ? current.targetScore : opts.targetScore;
+  const allowAutoCreate = opts.allowAutoCreateRoom ?? false;
 
-  const allDefault = current.seedRooms.every(
-    (r) => isPlaceholderTeamName(r.homeTeam) && isPlaceholderTeamName(r.awayTeam),
-  );
-  let nextSeeds: SeedRoomConfig[] = allDefault ? [] : [...current.seedRooms];
+  let nextSeeds: SeedRoomConfig[] = [...current.seedRooms];
 
   // Identify if THIS exact PC (by clientId) or team name is already registered in a 1v1 room!
   // Using clientId guarantees 2 separate PCs NEVER collide even if both leave the default name "PLAYER 1".
@@ -1277,35 +1339,51 @@ export function register1v1InstantMatch(opts: {
       homeTeam: cleanHome,
       homeClientId: cid ?? nextSeeds[existingIdx].homeClientId,
       awayTeam: resolvedAway,
-      targetScore: opts.targetScore,
+      targetScore: effectiveTarget,
     };
   } else {
-    assignedRoomId =
-      nextSeeds.length > 0 ? Math.max(...nextSeeds.map((r) => r.roomId)) + 1 : 1;
-    nextSeeds.push({
-      roomId: assignedRoomId,
-      mode: '2p-1v1',
-      targetScore: opts.targetScore,
-      homeTeam: cleanHome,
-      homeClientId: cid,
-      awayTeam: resolvedAway,
-    });
+    // Fill an empty Management-created 1v1 room first before ever considering auto-creating!
+    const emptyIdx = nextSeeds.findIndex(
+      (r) => r.mode === '2p-1v1' && isPlaceholderTeamName(r.homeTeam) && isPlaceholderTeamName(r.awayTeam),
+    );
+    if (emptyIdx >= 0) {
+      assignedRoomId = nextSeeds[emptyIdx].roomId;
+      nextSeeds[emptyIdx] = {
+        ...nextSeeds[emptyIdx],
+        mode: '2p-1v1',
+        targetScore: effectiveTarget,
+        homeTeam: cleanHome,
+        homeClientId: cid,
+        awayTeam: resolvedAway,
+      };
+    } else if (allowAutoCreate) {
+      assignedRoomId =
+        nextSeeds.length > 0 ? Math.max(...nextSeeds.map((r) => r.roomId)) + 1 : 1;
+      nextSeeds.push({
+        roomId: assignedRoomId,
+        mode: '2p-1v1',
+        targetScore: effectiveTarget,
+        homeTeam: cleanHome,
+        homeClientId: cid,
+        awayTeam: resolvedAway,
+      });
+    } else {
+      return {
+        roomId: 0,
+        homeTeam: cleanHome,
+        awayTeam: 'TBD',
+        fullOrNoRooms: true,
+        state: current,
+      };
+    }
   }
 
   const freshBracket = buildDynamicBracket(nextSeeds, current.topPlacersCount);
   const nextState: SavedTournamentState = {
-    tournamentId: current.tournamentId,
-    tournamentStatus: current.tournamentStatus,
-    tournamentCountdown: current.tournamentCountdown,
+    ...current,
     seedRooms: nextSeeds,
     bracket: freshBracket,
-    targetScore: opts.targetScore,
-    topPlacersCount: current.topPlacersCount,
-    roomCodesByMatchId: current.roomCodesByMatchId,
-    archivedTournaments: current.archivedTournaments,
-    visibility: current.visibility,
-    eventMeta: current.eventMeta,
-    tournamentLocked: current.tournamentLocked,
+    targetScore: effectiveTarget,
     lastRegisteredTeam: cleanHome,
   };
   saveAndBroadcastTournamentState(nextState);
@@ -1415,4 +1493,333 @@ export function syncTeamPlayersAndRandomEnemy(opts: {
   };
   saveAndBroadcastTournamentState(nextState);
   return nextState;
+}
+
+export interface RejoinableTeamEntry {
+  teamName: string;
+  mode: GameMode;
+  targetScore: number | null;
+  matchId: string;
+  roomId: number | null;
+  roomLabel: string;
+  roundTitle: string;
+  side: 'home' | 'away';
+  opponentName: string;
+  waitingForOpponent: boolean;
+  status: 'LIVE' | 'POSITIONING' | 'WAITING';
+  players: string[];
+  scoreHome: number;
+  scoreAway: number;
+}
+
+/**
+ * Returns true once a tournament has started, paused, finished, or has any live/finished match.
+ * Used to guarantee bracket structure is NEVER rebuilt or wiped mid-tournament.
+ */
+export function hasTournamentStartedOrProgressed(
+  state: Pick<SavedTournamentState, 'tournamentStatus' | 'bracket'>,
+): boolean {
+  return (
+    state.tournamentStatus === 'COUNTDOWN' ||
+    state.tournamentStatus === 'STARTED' ||
+    state.tournamentStatus === 'PAUSED' ||
+    state.tournamentStatus === 'FINISHED' ||
+    state.bracket.some((m) => !m.isBye && (m.status === 'LIVE' || m.status === 'FINISHED'))
+  );
+}
+
+/**
+ * Lists every active, non-eliminated team across 1v1, 2v2, and 3v3 in the live Management bracket
+ * so players can immediately rejoin after accidental Back clicks, tab closes, PC reboots, or PC swaps.
+ */
+export function listActiveRejoinableTeams(bracket: BracketMatch[]): RejoinableTeamEntry[] {
+  const byTeamKey = new Map<
+    string,
+    { teamName: string; mode: GameMode; matches: Array<{ match: BracketMatch; side: 'home' | 'away' }> }
+  >();
+
+  for (const m of bracket) {
+    if (m.isBye) continue;
+    const sides: Array<{ side: 'home' | 'away'; name: string }> = [
+      { side: 'home', name: m.homeTeam },
+      { side: 'away', name: m.awayTeam },
+    ];
+    for (const { side, name } of sides) {
+      const clean = name.trim().toUpperCase();
+      if (!clean || clean === 'BYE' || isPlaceholderTeamName(clean)) continue;
+      const key = `${m.mode}::${clean}`;
+      let bucket = byTeamKey.get(key);
+      if (!bucket) {
+        bucket = { teamName: name.trim(), mode: m.mode, matches: [] };
+        byTeamKey.set(key, bucket);
+      }
+      bucket.matches.push({ match: m, side });
+    }
+  }
+
+  const results: RejoinableTeamEntry[] = [];
+  for (const { teamName, mode, matches } of byTeamKey.values()) {
+    const sorted = [...matches].sort((a, b) => b.match.roundIndex - a.match.roundIndex);
+    const active = sorted.find((x) => x.match.status !== 'FINISHED') ?? sorted[0];
+    if (!active) continue;
+
+    const { match, side } = active;
+    const wonCurrent = match.status === 'FINISHED' && match.winner === side;
+    const lostCurrent =
+      match.status === 'FINISHED' && match.winner !== null && match.winner !== side;
+    const hasMoreFights =
+      match.status !== 'FINISHED' ||
+      (wonCurrent && Boolean(match.nextMatchId)) ||
+      (lostCurrent && Boolean(match.loserNextMatchId));
+
+    if (!hasMoreFights) continue;
+
+    const opponentName = side === 'home' ? match.awayTeam : match.homeTeam;
+    const waitingForOpponent = isPlaceholderTeamName(opponentName);
+    const players = (side === 'home' ? match.homePlayers : match.awayPlayers) ?? [];
+
+    results.push({
+      teamName,
+      mode,
+      targetScore: match.targetScore,
+      matchId: match.id,
+      roomId: match.roomId,
+      roomLabel: match.label,
+      roundTitle: match.roundTitle,
+      side,
+      opponentName,
+      waitingForOpponent,
+      status:
+        match.status === 'LIVE'
+          ? 'LIVE'
+          : match.status === 'POSITIONING'
+            ? 'POSITIONING'
+            : 'WAITING',
+      players,
+      scoreHome: match.scoreHome,
+      scoreAway: match.scoreAway,
+    });
+  }
+
+  const modeOrder: Record<GameMode, number> = {
+    '3v3-cpu': 0,
+    '2v2-cpu': 1,
+    '2p-1v1': 2,
+    '1v1-cpu': 3,
+  };
+  const statusOrder: Record<RejoinableTeamEntry['status'], number> = {
+    LIVE: 0,
+    POSITIONING: 1,
+    WAITING: 2,
+  };
+
+  return results.sort((a, b) => {
+    const sDiff = statusOrder[a.status] - statusOrder[b.status];
+    if (sDiff !== 0) return sDiff;
+    const mDiff = (modeOrder[a.mode] ?? 9) - (modeOrder[b.mode] ?? 9);
+    if (mDiff !== 0) return mDiff;
+    return a.teamName.localeCompare(b.teamName);
+  });
+}
+
+/**
+ * Reclaims an already-registered team's seat on a new or restarted PC by updating
+ * `homeClientId` / `awayClientId` IN-PLACE across the active bracket and seed rooms.
+ * NEVER rebuilds the bracket (`buildDynamicBracket`) so live scores, match statuses,
+ * and round advancements are 100% preserved even when the tournament is LOCKED or STARTED.
+ */
+export function reclaimTournamentTeamInManagement(opts: {
+  teamName: string;
+  mode?: GameMode;
+  clientId: string;
+  matchId?: string;
+  currentState?: SavedTournamentState;
+}): {
+  matched: boolean;
+  match: BracketMatch | null;
+  side: 'home' | 'away' | null;
+  state: SavedTournamentState;
+} {
+  const cleanName = opts.teamName.trim().toUpperCase();
+  const cid = opts.clientId.trim();
+  const current = opts.currentState ?? loadSavedTournamentState(7);
+
+  if (!cleanName || cleanName === 'BYE' || isPlaceholderTeamName(cleanName) || !cid) {
+    return { matched: false, match: null, side: null, state: current };
+  }
+
+  const matchesForTeam = current.bracket
+    .filter(
+      (m) =>
+        !m.isBye &&
+        (!opts.mode || m.mode === opts.mode) &&
+        (m.homeTeam.trim().toUpperCase() === cleanName ||
+          m.awayTeam.trim().toUpperCase() === cleanName),
+    )
+    .sort((a, b) => b.roundIndex - a.roundIndex);
+
+  const targetMatch =
+    (opts.matchId ? matchesForTeam.find((m) => m.id === opts.matchId) : undefined) ??
+    matchesForTeam.find((m) => m.status !== 'FINISHED') ??
+    matchesForTeam[0] ??
+    null;
+
+  const hasSeedMatch = current.seedRooms.some(
+    (sr) =>
+      (!opts.mode || sr.mode === opts.mode) &&
+      (sr.homeTeam.trim().toUpperCase() === cleanName ||
+        sr.awayTeam.trim().toUpperCase() === cleanName),
+  );
+
+  if (!targetMatch && !hasSeedMatch) {
+    return { matched: false, match: null, side: null, state: current };
+  }
+
+  const nextBracket = current.bracket.map((bm) => {
+    if (opts.mode && bm.mode !== opts.mode) return bm;
+    const isHome = bm.homeTeam.trim().toUpperCase() === cleanName;
+    const isAway = bm.awayTeam.trim().toUpperCase() === cleanName;
+    if (!isHome && !isAway) return bm;
+    return {
+      ...bm,
+      homeClientId: isHome ? cid : bm.homeClientId,
+      awayClientId: isAway ? cid : bm.awayClientId,
+    };
+  });
+
+  const nextSeeds = current.seedRooms.map((sr) => {
+    if (opts.mode && sr.mode !== opts.mode) return sr;
+    const isHome = sr.homeTeam.trim().toUpperCase() === cleanName;
+    const isAway = sr.awayTeam.trim().toUpperCase() === cleanName;
+    if (!isHome && !isAway) return sr;
+    return {
+      ...sr,
+      homeClientId: isHome ? cid : sr.homeClientId,
+      awayClientId: isAway ? cid : sr.awayClientId,
+    };
+  });
+
+  const updatedMatch = targetMatch
+    ? nextBracket.find((m) => m.id === targetMatch.id) ?? targetMatch
+    : null;
+  const side: 'home' | 'away' | null = updatedMatch
+    ? updatedMatch.homeTeam.trim().toUpperCase() === cleanName
+      ? 'home'
+      : 'away'
+    : null;
+
+  const nextState: SavedTournamentState = {
+    ...current,
+    seedRooms: nextSeeds,
+    bracket: nextBracket,
+  };
+  saveAndBroadcastTournamentState(nextState);
+  return {
+    matched: true,
+    match: updatedMatch,
+    side,
+    state: nextState,
+  };
+}
+
+/**
+ * Management Drag-and-Drop Bracket Team Switcher:
+ * Swaps two teams (or transfers a team into an empty TBD slot) between any two non-BYE bracket matches,
+ * updating BOTH `bracket` and `seedRooms` (when Round 0) in-place so live PC screens & phones follow smoothly!
+ */
+export function swapOrTransferBracketTeams(opts: {
+  fromMatchId: string;
+  fromSide: 'home' | 'away';
+  toMatchId: string;
+  toSide: 'home' | 'away';
+  currentState: SavedTournamentState;
+}): {
+  changed: boolean;
+  fromTeam: string;
+  toTeam: string;
+  affectedRoomIds: number[];
+  state: SavedTournamentState;
+} {
+  const { fromMatchId, fromSide, toMatchId, toSide, currentState } = opts;
+  if (fromMatchId === toMatchId && fromSide === toSide) {
+    return { changed: false, fromTeam: '', toTeam: '', affectedRoomIds: [], state: currentState };
+  }
+
+  const srcMatch = currentState.bracket.find((m) => m.id === fromMatchId && !m.isBye);
+  const dstMatch = currentState.bracket.find((m) => m.id === toMatchId && !m.isBye);
+  if (!srcMatch || !dstMatch) {
+    return { changed: false, fromTeam: '', toTeam: '', affectedRoomIds: [], state: currentState };
+  }
+
+  const readSlot = (m: BracketMatch, side: 'home' | 'away') => ({
+    team: side === 'home' ? m.homeTeam : m.awayTeam,
+    clientId: side === 'home' ? m.homeClientId : m.awayClientId,
+    players: side === 'home' ? (m.homePlayers ? [...m.homePlayers] : undefined) : (m.awayPlayers ? [...m.awayPlayers] : undefined),
+  });
+
+  const srcSlot = readSlot(srcMatch, fromSide);
+  const dstSlot = readSlot(dstMatch, toSide);
+
+  if (isPlaceholderTeamName(srcSlot.team)) {
+    return { changed: false, fromTeam: srcSlot.team, toTeam: dstSlot.team, affectedRoomIds: [], state: currentState };
+  }
+
+  const writeSlot = (
+    m: BracketMatch,
+    side: 'home' | 'away',
+    slot: { team: string; clientId?: string; players?: string[] },
+  ): BracketMatch =>
+    side === 'home'
+      ? { ...m, homeTeam: slot.team, homeClientId: slot.clientId, homePlayers: slot.players }
+      : { ...m, awayTeam: slot.team, awayClientId: slot.clientId, awayPlayers: slot.players };
+
+  const nextBracket = currentState.bracket.map((m) => {
+    let updated = m;
+    if (m.id === fromMatchId) {
+      updated = writeSlot(updated, fromSide, dstSlot);
+    }
+    if (m.id === toMatchId) {
+      updated = writeSlot(updated, toSide, srcSlot);
+    }
+    return updated;
+  });
+
+  // Keep seedRooms in sync for any Round-1 matches affected
+  const nextSeeds = currentState.seedRooms.map((sr) => {
+    let updated = sr;
+    if (srcMatch.roundIndex === 0 && srcMatch.roomId === sr.roomId) {
+      updated =
+        fromSide === 'home'
+          ? { ...updated, homeTeam: dstSlot.team, homeClientId: dstSlot.clientId, homePlayers: dstSlot.players }
+          : { ...updated, awayTeam: dstSlot.team, awayClientId: dstSlot.clientId, awayPlayers: dstSlot.players };
+    }
+    if (dstMatch.roundIndex === 0 && dstMatch.roomId === sr.roomId) {
+      updated =
+        toSide === 'home'
+          ? { ...updated, homeTeam: srcSlot.team, homeClientId: srcSlot.clientId, homePlayers: srcSlot.players }
+          : { ...updated, awayTeam: srcSlot.team, awayClientId: srcSlot.clientId, awayPlayers: srcSlot.players };
+    }
+    return updated;
+  });
+
+  const affectedRoomIds = Array.from(
+    new Set(
+      [srcMatch.roomId, dstMatch.roomId].filter((id): id is number => typeof id === 'number'),
+    ),
+  );
+
+  const nextState: SavedTournamentState = {
+    ...currentState,
+    seedRooms: nextSeeds,
+    bracket: nextBracket,
+    updatedAt: Date.now(),
+  };
+
+  return {
+    changed: true,
+    fromTeam: srcSlot.team,
+    toTeam: dstSlot.team,
+    affectedRoomIds,
+    state: nextState,
+  };
 }

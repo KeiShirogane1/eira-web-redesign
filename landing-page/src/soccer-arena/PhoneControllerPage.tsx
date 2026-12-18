@@ -37,7 +37,6 @@ import {
   User,
   Volume2,
   VolumeX,
-  Wifi,
   WifiOff,
   X,
   Zap,
@@ -83,6 +82,7 @@ import {
 } from './types';
 import {
   connectPhoneController,
+  getOrCreateClientReconnectId,
   sanitizeRoomCode,
   type ControllerAction,
   type HostChampionPacket,
@@ -99,6 +99,48 @@ type ControlStyle = 'erovoutika' | 'joystick' | 'keyboard';
 type SpeedPreset = 'low' | 'med' | 'high';
 
 const CONTROLLER_PREFS_KEY = 'erovoutika-controller-prefs-v1';
+const LAST_CONTROLLER_SESSION_KEY = 'eira_last_controller_session_v1';
+
+interface StoredActiveSession {
+  roomCode: string;
+  slot: PlayerSlot;
+  mode: GameMode;
+  ts: number;
+}
+
+function loadActiveSession(): StoredActiveSession | null {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(LAST_CONTROLLER_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredActiveSession>;
+    if (
+      typeof parsed.roomCode === 'string' &&
+      parsed.roomCode.length >= 4 &&
+      typeof parsed.slot === 'string' &&
+      typeof parsed.ts === 'number' &&
+      Date.now() - parsed.ts < 15 * 60 * 1000
+    ) {
+      return parsed as StoredActiveSession;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveActiveSession(session: StoredActiveSession | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    if (!session) {
+      window.sessionStorage.removeItem(LAST_CONTROLLER_SESSION_KEY);
+    } else {
+      window.sessionStorage.setItem(LAST_CONTROLLER_SESSION_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // ignore
+  }
+}
 
 const SPEED_PRESET_LEVEL: Record<SpeedPreset, number> = {
   low: 3, // 120 PWM
@@ -573,11 +615,11 @@ function ControllerLivePitch({
         {(deadlockCount !== null || idleCountdown !== null) && (
           <div className="pointer-events-none absolute inset-x-0 bottom-1.5 z-10 flex justify-center">
             {deadlockCount !== null ? (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[#F05A1A]/85 bg-slate-950/85 px-2.5 py-0.5 font-mono text-[9px] font-extrabold tracking-wider text-amber-200 shadow-lg backdrop-blur-sm">
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#F05A1A]/85 bg-slate-950/92 px-2.5 py-0.5 font-mono text-[9px] font-extrabold tracking-wider text-amber-200 shadow-lg">
                 BALL LOCKED · {deadlockCount} / 3
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/75 bg-slate-950/85 px-2.5 py-0.5 font-mono text-[9px] font-extrabold tracking-wider text-amber-200 shadow-lg backdrop-blur-sm">
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/75 bg-slate-950/92 px-2.5 py-0.5 font-mono text-[9px] font-extrabold tracking-wider text-amber-200 shadow-lg">
                 IDLE RESET · {idleCountdown?.toFixed(1)}s
               </span>
             )}
@@ -598,8 +640,10 @@ export function PhoneControllerPage({
   initialRoomCode?: string;
 } = {}) {
   const initial = useRef(getInitialQueryParams());
+  const savedSession = useRef<StoredActiveSession | null>(loadActiveSession());
   const startRoom = (initialRoomCode || initial.current.room || '').trim().toUpperCase();
   const savedPrefs = useRef<StoredControllerPrefs>(loadStoredPrefs());
+  const clientReconnectIdRef = useRef<string>(getOrCreateClientReconnectId());
 
   const [roomInput, setRoomInput] = useState<string>(startRoom);
   const [qrScanOpen, setQrScanOpen] = useState<boolean>(false);
@@ -680,6 +724,9 @@ export function PhoneControllerPage({
 
   // Player selection & customization persisted via localStorage
   const [selectedSlot, setSelectedSlot] = useState<PlayerSlot>(() => {
+    if (savedSession.current && startRoom && savedSession.current.roomCode === startRoom) {
+      return savedSession.current.slot;
+    }
     if (initial.current.lockedTeam === 'away') {
       if (initial.current.mode === '3v3-cpu') return 'p4';
       if (initial.current.mode === '2v2-cpu') return 'p3';
@@ -812,6 +859,8 @@ export function PhoneControllerPage({
   const slotTakenRetryTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef<number>(0);
   const reconnectTimerRef = useRef<number | null>(null);
+  const silentSwitchTimerRef = useRef<number | null>(null);
+  const silentSwitchFallbackTimerRef = useRef<number | null>(null);
   const opponentToastTimerRef = useRef<number | null>(null);
   const transferBannerTimerRef = useRef<number | null>(null);
   const connectSessionIdRef = useRef<number>(0);
@@ -976,6 +1025,14 @@ export function PhoneControllerPage({
     if (reconnectTimerRef.current !== null) {
       window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
+    }
+    if (silentSwitchTimerRef.current !== null) {
+      window.clearTimeout(silentSwitchTimerRef.current);
+      silentSwitchTimerRef.current = null;
+    }
+    if (silentSwitchFallbackTimerRef.current !== null) {
+      window.clearTimeout(silentSwitchFallbackTimerRef.current);
+      silentSwitchFallbackTimerRef.current = null;
     }
   }, []);
 
@@ -1301,6 +1358,7 @@ export function PhoneControllerPage({
       clientRef.current?.disconnect();
       clientRef.current = connectPhoneController({
         roomCode: code,
+        clientReconnectId: clientReconnectIdRef.current,
         onTournamentMeta: (meta) => {
           if (sessionId !== connectSessionIdRef.current) return;
           setBracketItems(meta.bracket);
@@ -1425,15 +1483,25 @@ export function PhoneControllerPage({
           if (sessionId !== connectSessionIdRef.current) return;
           // Silent 1-hop handoff from local PC QR host directly onto Management's authoritative Cloudflare room!
           if (pkt.silentDirectSwitch) {
-            const fallbackCode = roomInputRef.current;
+            const targetCode = sanitizeRoomCode(pkt.targetRoomCode);
+            if (targetCode.length < 4) return;
+            const fallbackCode = sanitizeRoomCode(roomInputRef.current);
             const fallbackSlot = profileRef.current.slot;
             const fallbackLockedTeam = lockedTeamRef.current;
             const nextLockedSide: TeamSide = isHomeSlot(pkt.targetSlot, pkt.targetMode) ? 'home' : 'away';
+            clearPendingTimers();
             connectSessionIdRef.current += 1;
             clientRef.current?.disconnect();
             clientRef.current = null;
-            setRoomInput(pkt.targetRoomCode);
-            roomInputRef.current = pkt.targetRoomCode;
+            connStateRef.current = 'connecting';
+            setConnState('connecting');
+            setConnectedRoomCode('');
+            setLobby(null);
+            setIsReconnecting(true);
+            setReconnectExhausted(false);
+            setReconnectStatus(`Linking to Room ${targetCode}…`);
+            setRoomInput(targetCode);
+            roomInputRef.current = targetCode;
             setSelectedSlot(pkt.targetSlot);
             setLockedTeam(nextLockedSide);
             lockedTeamRef.current = nextLockedSide;
@@ -1444,39 +1512,43 @@ export function PhoneControllerPage({
             };
             joinedOnceRef.current = true;
             reconnectAttemptRef.current = 0;
-            window.setTimeout(() => {
-              handleConnectRoom(pkt.targetRoomCode, true, {
+            silentSwitchTimerRef.current = window.setTimeout(() => {
+              silentSwitchTimerRef.current = null;
+              if (manualDisconnectRef.current) return;
+              handleConnectRoom(targetCode, true, {
                 isTransfer: true,
                 targetMode: pkt.targetMode,
-                preserveOverlay: false,
+                preserveOverlay: true,
                 silentBracketBg: false,
               });
-              // Safety fallback: if the direct room fails to connect within 4.5s, fall back cleanly to the PC room!
-              window.setTimeout(() => {
-                if (
-                  connStateRef.current !== 'connected' &&
-                  roomInputRef.current === pkt.targetRoomCode &&
-                  fallbackCode &&
-                  fallbackCode !== pkt.targetRoomCode
-                ) {
-                  setRoomInput(fallbackCode);
-                  roomInputRef.current = fallbackCode;
-                  setSelectedSlot(fallbackSlot);
-                  setLockedTeam(fallbackLockedTeam);
-                  lockedTeamRef.current = fallbackLockedTeam;
-                  profileRef.current = {
-                    ...profileRef.current,
-                    slot: fallbackSlot,
-                  };
-                  handleConnectRoom(fallbackCode, true, {
-                    isTransfer: true,
-                    targetMode: pkt.targetMode,
-                    preserveOverlay: false,
-                    silentBracketBg: false,
-                  });
-                }
-              }, 4500);
-            }, 60);
+              // Safety fallback: if the direct room still hasn't connected within 6s, fall back cleanly to the PC room!
+              if (fallbackCode.length >= 4 && fallbackCode !== targetCode) {
+                silentSwitchFallbackTimerRef.current = window.setTimeout(() => {
+                  silentSwitchFallbackTimerRef.current = null;
+                  if (
+                    !manualDisconnectRef.current &&
+                    connStateRef.current !== 'connected' &&
+                    roomInputRef.current === targetCode
+                  ) {
+                    setRoomInput(fallbackCode);
+                    roomInputRef.current = fallbackCode;
+                    setSelectedSlot(fallbackSlot);
+                    setLockedTeam(fallbackLockedTeam);
+                    lockedTeamRef.current = fallbackLockedTeam;
+                    profileRef.current = {
+                      ...profileRef.current,
+                      slot: fallbackSlot,
+                    };
+                    handleConnectRoom(fallbackCode, true, {
+                      isTransfer: true,
+                      targetMode: pkt.targetMode,
+                      preserveOverlay: true,
+                      silentBracketBg: false,
+                    });
+                  }
+                }, 6000);
+              }
+            }, 50);
             return;
           }
 
@@ -1596,6 +1668,7 @@ export function PhoneControllerPage({
           if (sessionId !== connectSessionIdRef.current) return;
           clearPendingTimers();
           clearBracketTimers();
+          saveActiveSession(null);
           joinedOnceRef.current = false;
           manualDisconnectRef.current = true;
           isAutoRejoinRef.current = false;
@@ -1658,6 +1731,7 @@ export function PhoneControllerPage({
           if (sessionId !== connectSessionIdRef.current) return;
           clearPendingTimers();
           clearBracketTimers();
+          saveActiveSession(null);
           joinedOnceRef.current = false;
           manualDisconnectRef.current = true;
           isAutoRejoinRef.current = false;
@@ -1856,6 +1930,7 @@ export function PhoneControllerPage({
         onRoomDeleted: (reason) => {
           if (sessionId !== connectSessionIdRef.current) return;
           clearPendingTimers();
+          saveActiveSession(null);
           manualDisconnectRef.current = true;
           joinedOnceRef.current = false;
           isAutoRejoinRef.current = false;
@@ -1883,18 +1958,22 @@ export function PhoneControllerPage({
         onStateChange: (state, msg, acceptedSlot) => {
           if (sessionId !== connectSessionIdRef.current) return;
           if (state === 'slot_taken') {
-            // During auto-rejoin/transfer, retry joinSlot once after 1.5s in case host hasn't reaped ghost connection yet
+            // During auto-rejoin/transfer, retry joinSlot up to 2 times in case host hasn't reaped ghost connection yet
             if (
               (isAutoRejoinRef.current || isReconnectingRef.current || transferringRef.current) &&
-              slotTakenRetryCountRef.current < 1
+              slotTakenRetryCountRef.current < 2
             ) {
               slotTakenRetryCountRef.current += 1;
+              const retryDelay = slotTakenRetryCountRef.current === 1 ? 900 : 1600;
               setReconnectStatus('Reclaiming your slot…');
               setStatusMsg('Reclaiming your slot…');
               slotTakenRetryTimerRef.current = window.setTimeout(() => {
                 slotTakenRetryTimerRef.current = null;
-                clientRef.current?.joinSlot(profileRef.current);
-              }, 1500);
+                clientRef.current?.joinSlot({
+                  ...profileRef.current,
+                  clientReconnectId: clientReconnectIdRef.current,
+                });
+              }, retryDelay);
               return;
             }
 
@@ -1914,10 +1993,28 @@ export function PhoneControllerPage({
           setConnState(state);
           if (msg) setStatusMsg(msg);
 
+          if (state === 'connecting') {
+            if (joinedOnceRef.current && !manualDisconnectRef.current) {
+              setReconnectStatus(msg || `Connecting / Waiting for Room ${code} Host…`);
+              setReconnectExhausted(false);
+              if (
+                !silentBracketBgRef.current &&
+                !showBracketHubRef.current &&
+                !transferringRef.current
+              ) {
+                setIsReconnecting(true);
+              }
+            }
+            return;
+          }
+
           if (state === 'lobby') {
             setConnectedRoomCode(code);
             if (isAutoRejoinRef.current && joinedOnceRef.current) {
-              clientRef.current?.joinSlot(profileRef.current);
+              clientRef.current?.joinSlot({
+                ...profileRef.current,
+                clientReconnectId: clientReconnectIdRef.current,
+              });
             }
             return;
           }
@@ -1925,6 +2022,7 @@ export function PhoneControllerPage({
           if (state === 'connected') {
             clearPendingTimers();
             setConnectedRoomCode(code);
+            const finalSlot = acceptedSlot || profileRef.current.slot;
             if (acceptedSlot) {
               setSelectedSlot(acceptedSlot);
               profileRef.current = {
@@ -1937,6 +2035,12 @@ export function PhoneControllerPage({
             transferInFlightRef.current = false;
             reconnectAttemptRef.current = 0;
             slotTakenRetryCountRef.current = 0;
+            saveActiveSession({
+              roomCode: code,
+              slot: finalSlot,
+              mode: activeModeRef.current,
+              ts: Date.now(),
+            });
             const wasSilentBg = silentBracketBgRef.current;
             silentBracketBgRef.current = false;
             setTransferringInfo(null);
@@ -2021,10 +2125,18 @@ export function PhoneControllerPage({
     [clearBracketTimers, clearPendingTimers, fireHaptic, resetAllPads, resetEventTrackers],
   );
 
-  // Auto-connect to room lobby on load + automatic wake-from-sleep recovery
+  // Auto-connect to room lobby on load + automatic wake-from-sleep / network-switch recovery
   useEffect(() => {
     if (startRoom.length >= 4) {
-      handleConnectRoom(startRoom, false);
+      const canAutoRejoinSameRoom = Boolean(
+        savedSession.current && savedSession.current.roomCode === startRoom,
+      );
+      if (canAutoRejoinSameRoom) {
+        joinedOnceRef.current = true;
+        handleConnectRoom(startRoom, true);
+      } else {
+        handleConnectRoom(startRoom, false);
+      }
     }
 
     const handleWakeOrOnline = () => {
@@ -2032,11 +2144,25 @@ export function PhoneControllerPage({
       if (document.visibilityState === 'hidden') return;
       void acquireWakeLock();
       const targetCode = sanitizeRoomCode(roomInputRef.current);
+      if (targetCode.length < 4 || manualDisconnectRef.current) return;
+
       if (
-        (connStateRef.current === 'disconnected' || connStateRef.current === 'idle') &&
-        targetCode.length >= 4 &&
-        !manualDisconnectRef.current
+        connStateRef.current === 'connected' ||
+        connStateRef.current === 'lobby' ||
+        connStateRef.current === 'connecting'
       ) {
+        // Mobile Safari/Chrome often leaves WebSockets silently dead after screen sleep or Wi-Fi switch — probe & auto-reconnect!
+        if (clientRef.current) {
+          clientRef.current.checkHealthAndReconnect();
+        } else {
+          handleConnectRoom(targetCode, joinedOnceRef.current, {
+            preserveOverlay: joinedOnceRef.current,
+          });
+        }
+        return;
+      }
+
+      if (connStateRef.current === 'disconnected' || connStateRef.current === 'idle') {
         if (joinedOnceRef.current) {
           reconnectAttemptRef.current = 0;
           setIsReconnecting(true);
@@ -2059,12 +2185,14 @@ export function PhoneControllerPage({
     document.addEventListener('visibilitychange', handleWakeOrOnline);
     window.addEventListener('pageshow', handleWakeOrOnline);
     window.addEventListener('online', handleWakeOrOnline);
+    window.addEventListener('focus', handleWakeOrOnline);
     window.addEventListener('blur', handleBlurOrHide);
 
     return () => {
       document.removeEventListener('visibilitychange', handleWakeOrOnline);
       window.removeEventListener('pageshow', handleWakeOrOnline);
       window.removeEventListener('online', handleWakeOrOnline);
+      window.removeEventListener('focus', handleWakeOrOnline);
       window.removeEventListener('blur', handleBlurOrHide);
       clearPendingTimers();
       clearBracketTimers();
@@ -2081,8 +2209,8 @@ export function PhoneControllerPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Stream continuous 30Hz drive packets while ANY pad, joystick, boost, or keyboard key is held
-  // (keeps movement silky-smooth & wakes backgrounded Management tabs over unthrottled WebSocket I/O!)
+  // Send immediate drive state on changes + lightweight 5Hz (200ms) steady-hold keepalive
+  // (Eliminates 30Hz redundant JSON flooding across 20+ phones on shared venue Wi-Fi — steering changes remain 0ms instant!)
   const isDrivingHeld =
     boostHeld || leftActive || rightActive || joyActive || Object.values(pressedKeys).some(Boolean);
   useEffect(() => {
@@ -2091,7 +2219,7 @@ export function PhoneControllerPage({
     if (!isDrivingHeld) return;
     const id = window.setInterval(() => {
       emitDrive(true);
-    }, 33);
+    }, 200);
     return () => window.clearInterval(id);
   }, [connState, isDrivingHeld, effectiveSpeedLevel, emitDrive]);
 
@@ -2221,6 +2349,7 @@ export function PhoneControllerPage({
       teamName: groupName.trim().toUpperCase().slice(0, 14) || undefined,
       bodyColor: bodyHex,
       armColor: armHex,
+      clientReconnectId: clientReconnectIdRef.current,
     });
   };
 
@@ -2367,6 +2496,7 @@ export function PhoneControllerPage({
   const handleLeaveToSetup = useCallback(() => {
     clearPendingTimers();
     clearBracketTimers();
+    saveActiveSession(null);
     manualDisconnectRef.current = true;
     joinedOnceRef.current = false;
     isAutoRejoinRef.current = false;
@@ -2843,8 +2973,9 @@ export function PhoneControllerPage({
 
     const rect = pad.getBoundingClientRect();
     joyPadRectRef.current = rect;
-    // Keep outer circle permanently fixed at the center of the pad; tapping immediately moves only the inner knob!
-    joyOriginRef.current = { x: rect.width * 0.5, y: rect.height * 0.5 };
+    // Wherever the user touches in the joystick box becomes the neutral center (origin);
+    // the outer circle stays permanently fixed at 50%/50% and ONLY the inner knob moves as they drag.
+    joyOriginRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
     setJoyActive(true);
     updateJoystick(e.clientX, e.clientY, true);
   };
@@ -2978,76 +3109,106 @@ export function PhoneControllerPage({
     };
 
     return (
-      <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] flex-col overflow-y-auto bg-[#060d19] p-3 text-slate-100 sm:p-4">
-        <div className="mx-auto my-auto flex w-full max-w-md flex-col gap-3 rounded-3xl border border-slate-700/80 bg-slate-900/95 p-4 shadow-2xl sm:p-5">
-          {/* Header with optional Back button */}
-          <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
-            <div className="flex min-w-0 items-center gap-2">
-              {onBack && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleLeaveToSetup();
-                    onBack();
-                  }}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-[10px] font-bold text-slate-200 hover:border-slate-500 hover:bg-slate-800"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  Back
-                </button>
-              )}
-              <div className="min-w-0">
-                <p className="truncate font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-[#F05A1A]">
-                  EROVOUTIKA ARENA{lobby?.roomLabel ? ` · ${lobby.roomLabel}` : ''}
-                </p>
-                <h1 className="truncate font-display text-base font-extrabold text-white sm:text-lg">
-                  Join &amp; Drive
-                </h1>
+      <div
+        className="fixed inset-0 flex h-[100dvh] w-[100dvw] flex-col overflow-x-hidden overflow-y-auto bg-[#060d19] text-slate-100"
+        style={{
+          paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
+          paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+          paddingLeft: 'max(0.75rem, env(safe-area-inset-left))',
+          paddingRight: 'max(0.75rem, env(safe-area-inset-right))',
+        }}
+      >
+        <div className="mx-auto my-auto flex w-full max-w-md flex-col gap-3 rounded-3xl border border-slate-700/80 bg-slate-900/95 p-3.5 shadow-2xl sm:p-5">
+          {/* Header with optional Back button + Unmistakable Connection Status Pill */}
+          <div className="flex flex-col gap-2 border-b border-slate-800 pb-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                {onBack && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleLeaveToSetup();
+                      onBack();
+                    }}
+                    className="inline-flex min-h-[38px] shrink-0 cursor-pointer items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-[10px] font-bold text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    Back
+                  </button>
+                )}
+                <div className="min-w-0">
+                  <p className="truncate font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-[#F05A1A]">
+                    EROVOUTIKA ARENA{lobby?.roomLabel ? ` · ${lobby.roomLabel}` : ''}
+                  </p>
+                  <h1 className="truncate font-display text-base font-extrabold text-white sm:text-lg">
+                    Join &amp; Drive
+                  </h1>
+                </div>
               </div>
             </div>
-            <span
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 font-mono text-[10px] font-bold ${
+
+            {/* Always-Visible Connection Status Pill (Setup Header) */}
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 font-mono text-[10px] font-extrabold tracking-wide ${
                 connState === 'lobby'
-                  ? 'bg-emerald-500/20 text-emerald-300'
+                  ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
                   : connState === 'connecting'
-                    ? 'bg-amber-500/20 text-amber-300'
-                    : 'bg-red-500/20 text-red-300'
+                    ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                    : 'border-rose-500/55 bg-rose-500/15 text-rose-200'
               }`}
             >
-              {connState === 'lobby' ? (
-                <Wifi className="h-3 w-3" />
-              ) : connState === 'connecting' ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <WifiOff className="h-3 w-3" />
-              )}
-              {connState === 'lobby'
-                ? 'CONNECTED'
-                : connState === 'connecting'
-                  ? 'CONNECTING'
-                  : 'OFFLINE'}
-            </span>
+              <span className="inline-flex min-w-0 items-center gap-2">
+                {connState === 'lobby' ? (
+                  <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-emerald-400" />
+                ) : connState === 'connecting' ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-amber-300" />
+                ) : (
+                  <WifiOff className="h-3.5 w-3.5 shrink-0 text-rose-300" />
+                )}
+                <span className="truncate">
+                  {connState === 'lobby'
+                    ? `CONTROLLER CONNECTED · ${connectedRoomCode || sanitizeRoomCode(roomInput)} · ${selectedSlot.toUpperCase()}`
+                    : connState === 'connecting'
+                      ? 'CONNECTING…'
+                      : 'NOT CONNECTED'}
+                </span>
+              </span>
+              {(connState === 'disconnected' || connState === 'idle') &&
+                sanitizeRoomCode(roomInput).length >= 4 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockAudioOnce();
+                      handleConnectRoom(roomInput, false);
+                    }}
+                    className="inline-flex min-h-[32px] shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-rose-500 px-2.5 py-1 font-mono text-[10px] font-extrabold text-white transition-colors hover:bg-rose-400 active:scale-95"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Reconnect
+                  </button>
+                )}
+            </div>
           </div>
 
           {/* Room Code Form (Enter submits immediately; Switch stays usable when editing code in lobby) */}
           <form onSubmit={handleRoomFormSubmit} className="flex flex-col gap-1.5">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <input
                 type="text"
                 value={roomInput}
                 onChange={(e) => setRoomInput(sanitizeRoomCode(e.target.value))}
-                placeholder="ROOM CODE (E.G. ABCD)"
+                placeholder="ROOM CODE (ABCD)"
                 maxLength={6}
                 autoCapitalize="characters"
                 autoComplete="off"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-center font-mono text-sm font-bold uppercase tracking-widest text-white outline-none focus:border-sky-400"
+                className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-center font-mono text-sm font-bold uppercase tracking-widest text-white outline-none focus:border-sky-400"
               />
               <button
                 type="button"
                 onClick={() => setQrScanOpen(true)}
                 title="Scan Room QR Code with Camera"
                 aria-label="Scan Room QR Code with Camera"
-                className="inline-flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-xl border border-sky-400/50 bg-sky-500/15 text-sky-300 transition-colors hover:bg-sky-500/25 hover:text-white"
+                className="inline-flex h-[44px] w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-xl border border-sky-400/50 bg-sky-500/15 text-sky-300 transition-colors hover:bg-sky-500/25 hover:text-white"
               >
                 <ScanLine className="h-4 w-4" />
               </button>
@@ -3055,7 +3216,7 @@ export function PhoneControllerPage({
                 <button
                   type="submit"
                   disabled={connState === 'connecting' || sanitizeRoomCode(roomInput).length < 4}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#F05A1A] px-4 py-2 font-mono text-xs font-bold text-white transition-opacity hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#F05A1A] px-3.5 py-2 font-mono text-xs font-bold text-white transition-opacity hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-50 sm:px-4"
                 >
                   {connState === 'connecting' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   {roomEditedWhileConnected ? 'Switch' : 'Connect'}
@@ -3147,8 +3308,8 @@ export function PhoneControllerPage({
           )}
 
           {/* 1. Player Name & Group / Team Name */}
-          <div className="grid grid-cols-2 gap-2">
-            <div className="flex flex-col gap-1">
+          <div className="grid grid-cols-1 gap-2 min-[340px]:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-1">
               <label className="flex items-center gap-1 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
                 <User className="h-3 w-3 text-sky-400" />
                 Player Name
@@ -3159,10 +3320,10 @@ export function PhoneControllerPage({
                 onChange={(e) => setPlayerName(e.target.value.slice(0, 12))}
                 placeholder={`PLAYER ${selectedSlot.slice(1)}`}
                 maxLength={12}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs font-bold text-white outline-none focus:border-[#F05A1A]"
+                className="min-h-[42px] w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs font-bold text-white outline-none focus:border-[#F05A1A]"
               />
             </div>
-            <div className="flex flex-col gap-1">
+            <div className="flex min-w-0 flex-col gap-1">
               <div className="flex items-center justify-between">
                 <label className="flex items-center gap-1 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
                   <User className="h-3 w-3 text-emerald-400" />
@@ -3179,7 +3340,7 @@ export function PhoneControllerPage({
                 )}
               </div>
               {lockedTeam && !editingLockedTeamName ? (
-                <div className="flex items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2 font-mono text-xs font-extrabold uppercase text-emerald-200">
+                <div className="flex min-h-[42px] items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2 font-mono text-xs font-extrabold uppercase text-emerald-200">
                   <span className="truncate">
                     {groupName.trim() ||
                       (lockedTeam === 'home' ? homeTeamLabel : awayTeamLabel)}
@@ -3195,7 +3356,7 @@ export function PhoneControllerPage({
                   }
                   maxLength={14}
                   autoFocus={Boolean(lockedTeam && editingLockedTeamName)}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs font-bold uppercase text-white outline-none focus:border-emerald-400"
+                  className="min-h-[42px] w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs font-bold uppercase text-white outline-none focus:border-emerald-400"
                 />
               )}
             </div>
@@ -3211,7 +3372,9 @@ export function PhoneControllerPage({
 
             <div
               className={`grid gap-2 ${
-                !lockedTeam && awaySlots.length > 0 ? 'grid-cols-2' : 'grid-cols-1'
+                !lockedTeam && awaySlots.length > 0
+                  ? 'grid-cols-1 min-[340px]:grid-cols-2'
+                  : 'grid-cols-1'
               }`}
             >
               {/* Left / Home Team Column (hidden if QR locked to Away team) */}
@@ -3423,7 +3586,7 @@ export function PhoneControllerPage({
             <div className="grid grid-cols-3 gap-1 rounded-2xl border border-slate-800 bg-slate-950 p-1">
               {(
                 [
-                  { id: 'erovoutika', label: 'Erovoutika Pad', icon: SlidersHorizontal },
+                  { id: 'erovoutika', label: 'Erovoutika', icon: SlidersHorizontal },
                   { id: 'joystick', label: 'Joystick', icon: Gamepad2 },
                   { id: 'keyboard', label: 'Keyboard', icon: Keyboard },
                 ] as const
@@ -3437,14 +3600,14 @@ export function PhoneControllerPage({
                       unlockAudioOnce();
                       setControlStyle(id);
                     }}
-                    className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl px-1.5 py-2 font-mono text-[10px] font-bold transition-all ${
+                    className={`flex min-h-[44px] cursor-pointer flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 font-mono text-[9.5px] font-bold transition-all sm:px-1.5 sm:text-[10px] ${
                       active
                         ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/70'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5" />
-                    <span className="truncate">{label}</span>
+                    <span className="max-w-full truncate">{label}</span>
                   </button>
                 );
               })}
@@ -3459,7 +3622,7 @@ export function PhoneControllerPage({
             type="button"
             disabled={selectedSlotDisabled}
             onClick={handleJoinAndDrive}
-            className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 font-display text-sm font-extrabold text-slate-950 shadow-xl shadow-emerald-500/20 transition-transform hover:bg-emerald-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 font-display text-sm font-extrabold text-slate-950 shadow-xl shadow-emerald-500/20 transition-transform hover:bg-emerald-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Zap className="h-4 w-4" />
             Join &amp; Drive
@@ -3472,11 +3635,15 @@ export function PhoneControllerPage({
   // ============================================================================
   // SHARED CENTER CONTROLS PANEL (Used in Erovoutika, Joystick & Keyboard layouts)
   // ============================================================================
+  const isShortLand = !isPortrait && isCompactViewport;
+  const isShortPortrait = isPortrait && isCompactViewport;
+  const isCompactControls = isShortLand || isShortPortrait;
   const renderMiddleControls = (layout: 'erovoutika-land' | 'side' | 'portrait-top', hideBoost = false) => {
-    const isShortLand = !isPortrait && isCompactViewport;
     const colClass =
       layout === 'portrait-top'
-        ? 'w-full min-h-[52%] max-h-[58%] flex-1'
+        ? isShortPortrait
+          ? 'w-full min-h-[48%] max-h-[60%] flex-1'
+          : 'w-full min-h-[52%] max-h-[58%] flex-1'
         : layout === 'side'
           ? 'col-span-7 h-full'
           : 'min-w-0 h-full';
@@ -3485,110 +3652,151 @@ export function PhoneControllerPage({
       <div
         className={`flex min-h-0 flex-col justify-between gap-1 overflow-hidden rounded-2xl border border-slate-700/80 bg-[#040914] p-1 shadow-xl sm:gap-1.5 sm:p-2 ${colClass}`}
       >
-        {/* Top Bar: Player + LIVE + MiniPitch Toggle + Settings + Sleek Fullscreen Pill */}
-        <div className="flex shrink-0 items-center justify-between gap-1 border-b border-slate-800 pb-0.5 sm:pb-1">
-          <div className="flex min-w-0 items-center gap-1">
-            <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: bodyHex }} />
-            <span
-              className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/60"
-              style={{ backgroundColor: armHex }}
-            />
-            <span className="truncate font-mono text-[9.5px] font-bold uppercase tracking-wider text-white sm:text-[10px]">
-              {displayPlayerName}
-            </span>
+        {/* Top Bar: Always-Visible Connection Status Pill + Player + Camera/Flip/Pitch/Settings/Fullscreen */}
+        <div className="flex shrink-0 flex-col gap-1 border-b border-slate-800 pb-1">
+          {/* Row 1: Player Identity + Unmistakable Always-Visible Connection Status Pill */}
+          <div className="flex min-w-0 items-center justify-between gap-1.5">
+            <div className="flex min-w-0 items-center gap-1">
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: bodyHex }} />
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/60"
+                style={{ backgroundColor: armHex }}
+              />
+              <span className="truncate font-mono text-[9.5px] font-bold uppercase tracking-wider text-white sm:text-[10px]">
+                {displayPlayerName}
+              </span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              {frameHud?.overtime && effectiveMatchPhase === 'PLAYING' && (
+                <span className="inline-flex animate-pulse items-center rounded-full border border-amber-400/70 bg-amber-500/20 px-1.5 py-0.5 font-mono text-[8px] font-extrabold text-amber-200">
+                  OT
+                </span>
+              )}
+              {connState === 'connected' && !isReconnecting ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-2 py-0.5 font-mono text-[8px] font-extrabold tracking-wide text-emerald-300 sm:text-[9px]">
+                  <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-400" />
+                  <span>
+                    {isShortLand ? 'CONNECTED' : 'CONTROLLER CONNECTED'}
+                    {connectedRoomCode || roomInput ? ` · ${connectedRoomCode || roomInput}` : ''}
+                    {` · ${selectedSlot.toUpperCase()}`}
+                  </span>
+                </span>
+              ) : connState === 'connecting' || (isReconnecting && !reconnectExhausted) ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/55 bg-amber-500/15 px-2 py-0.5 font-mono text-[8px] font-extrabold text-amber-200 sm:text-[9px]">
+                  <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
+                  <span>CONNECTING…</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/60 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[8px] font-extrabold text-rose-200 sm:text-[9px]">
+                  <WifiOff className="h-2.5 w-2.5 shrink-0" />
+                  <span>NOT CONNECTED</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockAudioOnce();
+                      reconnectAttemptRef.current = 0;
+                      setReconnectExhausted(false);
+                      setIsReconnecting(true);
+                      setReconnectStatus(`Reconnecting to Room ${roomInput}…`);
+                      handleConnectRoom(roomInput, true, { preserveOverlay: true });
+                    }}
+                    className="ml-0.5 inline-flex cursor-pointer items-center gap-0.5 rounded-full bg-rose-500 px-1.5 py-0.5 text-[8px] font-extrabold text-white hover:bg-rose-400"
+                  >
+                    <RefreshCw className="h-2.5 w-2.5" />
+                    Reconnect
+                  </button>
+                </span>
+              )}
+            </div>
           </div>
-          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-            {frameHud?.overtime && effectiveMatchPhase === 'PLAYING' ? (
-              <span className="inline-flex animate-pulse items-center gap-1 rounded-full border border-amber-400/70 bg-amber-500/20 px-1.5 py-0.5 font-mono text-[8px] font-extrabold text-amber-200">
-                OT
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-emerald-300 sm:text-[9px]">
-                <Wifi className="h-2.5 w-2.5" />
-                {!isShortLand && 'LIVE'}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                unlockAudioOnce();
-                sendAction('camera');
-              }}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9px] font-bold transition-colors sm:py-1 ${
-                (lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'chase'
-                  ? 'border-amber-400/70 bg-amber-500/25 text-amber-200'
-                  : (lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'top'
-                    ? 'border-sky-400/70 bg-sky-500/25 text-sky-200'
-                    : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
-              }`}
-              title="Switch Desktop Camera (Overhead / Top View / Chase)"
-            >
-              <Camera className="h-3 w-3" />
-              {!isShortLand && (
+
+          {/* Row 2: Compact Action Controls (zero clipping on 320px portrait & 568px/667px short landscape) */}
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
+            <div className="flex min-w-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  unlockAudioOnce();
+                  sendAction('camera');
+                }}
+                className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[8.5px] font-bold transition-colors sm:py-1 sm:text-[9px] ${
+                  (lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'chase'
+                    ? 'border-amber-400/70 bg-amber-500/25 text-amber-200'
+                    : (lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'top'
+                      ? 'border-sky-400/70 bg-sky-500/25 text-sky-200'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                }`}
+                title="Switch Desktop Camera (Overhead / Top View / Chase)"
+              >
+                <Camera className="h-3 w-3 shrink-0" />
                 <span>
                   {cameraModeLabel(
                     lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead',
                   )}
                 </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                unlockAudioOnce();
-                sendAction('flip_camera');
-              }}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9px] font-bold transition-colors sm:py-1 ${
-                Boolean(lobby?.flippedOverheadBySlot?.[selectedSlot] ?? lobby?.flippedOverhead)
-                  ? 'border-sky-400/70 bg-sky-500/25 text-sky-200'
-                  : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
-              }`}
-              title="Flip Desktop Overhead Camera (Mirror Left / Right)"
-            >
-              <FlipHorizontal2 className="h-3 w-3" />
-              {!isShortLand && <span className="hidden xs:inline">Flip</span>}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowLivePitch((v) => !v)}
-              className={`inline-flex cursor-pointer items-center rounded border p-1 ${
-                showLivePitch
-                  ? 'border-sky-400/60 bg-sky-500/20 text-sky-300'
-                  : 'border-slate-700 bg-slate-900 text-slate-400'
-              }`}
-              title="Toggle Live Arena View"
-            >
-              <Eye className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                unlockAudioOnce();
-                setSettingsOpen(true);
-              }}
-              className="inline-flex cursor-pointer items-center rounded border border-slate-700 bg-slate-900 p-1 text-slate-200 hover:bg-slate-800"
-              title="Controller Settings"
-            >
-              <Settings className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => void toggleFullscreen()}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-200 hover:bg-slate-800 sm:px-2 sm:py-1"
-              title="Toggle Fullscreen"
-            >
-              {isFullscreen ? (
-                <Minimize2 className="h-3 w-3" />
-              ) : (
-                <Maximize2 className="h-3 w-3" />
-              )}
-              <span className="hidden sm:inline">{isFullscreen ? 'Exit' : 'Fullscreen'}</span>
-            </button>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  unlockAudioOnce();
+                  sendAction('flip_camera');
+                }}
+                className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[8.5px] font-bold transition-colors sm:py-1 sm:text-[9px] ${
+                  Boolean(lobby?.flippedOverheadBySlot?.[selectedSlot] ?? lobby?.flippedOverhead)
+                    ? 'border-sky-400/70 bg-sky-500/25 text-sky-200'
+                    : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                }`}
+                title="Flip Desktop Overhead Camera (Mirror Left / Right)"
+              >
+                <FlipHorizontal2 className="h-3 w-3 shrink-0" />
+                {!isShortLand && <span>Flip</span>}
+              </button>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setShowLivePitch((v) => !v)}
+                className={`inline-flex cursor-pointer items-center rounded border p-1 ${
+                  showLivePitch
+                    ? 'border-sky-400/60 bg-sky-500/20 text-sky-300'
+                    : 'border-slate-700 bg-slate-900 text-slate-400'
+                }`}
+                title="Toggle Live Arena View"
+              >
+                <Eye className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  unlockAudioOnce();
+                  setSettingsOpen(true);
+                }}
+                className="inline-flex cursor-pointer items-center rounded border border-slate-700 bg-slate-900 p-1 text-slate-200 hover:bg-slate-800"
+                title="Controller Settings"
+              >
+                <Settings className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void toggleFullscreen()}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-200 hover:bg-slate-800 sm:px-2 sm:py-1"
+                title="Toggle Fullscreen"
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="h-3 w-3" />
+                ) : (
+                  <Maximize2 className="h-3 w-3" />
+                )}
+                <span className="hidden sm:inline">{isFullscreen ? 'Exit' : 'Fullscreen'}</span>
+              </button>
+            </div>
           </div>
         </div>
 
-        {/* Team & Slot Badge (hidden on short landscape phones & fullscreen so Live Arena gets max space!) */}
-        {!isFullscreen && !isShortLand && (
+        {/* Team & Slot Badge (hidden on compact phones & fullscreen so Live Arena + Boost never clip!) */}
+        {!isFullscreen && !isCompactControls && (
           <div className="flex shrink-0 items-center justify-between rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[8.5px] uppercase text-slate-300">
             <span className="truncate">
               {lobby?.roomLabel ? `${lobby.roomLabel} · ` : ''}
@@ -3656,7 +3864,7 @@ export function PhoneControllerPage({
         {/* PRE-MATCH POSITIONING READY / FIX SETUP BUTTONS (Always pops up in READY or Standby!) */}
         {(effectiveMatchPhase === 'READY' || lobby?.tournamentStarted === false) && (
           <div className="flex shrink-0 flex-col gap-0.5">
-            {!isShortLand && (
+            {!isCompactControls && (
               <div className="flex items-center justify-between font-mono text-[8.5px] uppercase text-sky-300">
                 <span className="truncate">
                   {lobby?.tournamentStarted === false
@@ -3684,7 +3892,7 @@ export function PhoneControllerPage({
                 title="Customize name, team, colors & controller before kickoff"
               >
                 <Palette className="h-3 w-3" />
-                <span>{isShortLand ? 'Setup' : 'Fix Setup'}</span>
+                <span>{isCompactControls ? 'Setup' : 'Fix Setup'}</span>
               </button>
               <button
                 type="button"
@@ -3704,7 +3912,7 @@ export function PhoneControllerPage({
                     <span className="truncate">
                       {lobby?.roomLabel === '1v1 Queue Standby'
                         ? 'IN QUEUE…'
-                        : isShortLand
+                        : isCompactControls
                           ? 'STANDBY'
                           : 'STANDBY · WAIT FOR START'}
                     </span>
@@ -3714,7 +3922,7 @@ export function PhoneControllerPage({
                     {isReady ? <X className="h-3 w-3 sm:h-3.5 sm:w-3.5" /> : <CheckCircle2 className="h-3 w-3 sm:h-3.5 sm:w-3.5" />}
                     {isReady
                       ? `CANCEL (${readyCount}/${Math.max(connectedCount, 1)})`
-                      : isShortLand
+                      : isCompactControls
                         ? `READY (${readyCount}/${Math.max(connectedCount, 1)})`
                         : justEnteredTurnRoom
                           ? 'TAP WHEN READY'
@@ -3726,14 +3934,14 @@ export function PhoneControllerPage({
           </div>
         )}
 
-        {/* Speed Selector + HOLD BOOST (Combined into ONE compact row on short landscape phones so Live Arena stays large!) */}
+        {/* Speed Selector + HOLD BOOST (Combined into ONE compact row on short portrait & landscape phones so Live Arena + Boost never clip!) */}
         <div
           className={`flex shrink-0 ${
-            isShortLand && !hideBoost ? 'flex-row items-stretch gap-1' : 'flex-col gap-1'
+            isCompactControls && !hideBoost ? 'flex-row items-stretch gap-1' : 'flex-col gap-1'
           }`}
         >
-          <div className={`flex flex-col gap-0.5 ${isShortLand && !hideBoost ? 'flex-1' : 'w-full'}`}>
-            {!isShortLand && (
+          <div className={`flex flex-col gap-0.5 ${isCompactControls && !hideBoost ? 'flex-1' : 'w-full'}`}>
+            {!isCompactControls && (
               <div className="flex items-center justify-between font-mono text-[8.5px] uppercase tracking-wider text-slate-400">
                 <span>Speed</span>
                 <span className={boostHeld ? 'font-bold text-amber-300' : 'text-slate-200'}>
@@ -3761,7 +3969,7 @@ export function PhoneControllerPage({
                       active ? 'shadow' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {isShortLand ? preset[0].toUpperCase() : preset}
+                    {isCompactControls ? preset[0].toUpperCase() : preset}
                   </button>
                 );
               })}
@@ -3777,7 +3985,7 @@ export function PhoneControllerPage({
               onLostPointerCapture={(e) => releaseBoost(e.pointerId)}
               style={{ touchAction: 'none' }}
               className={`flex shrink-0 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 px-2 py-1 font-display text-[10px] font-extrabold tracking-wider transition-colors sm:gap-1 sm:py-1.5 sm:text-[11px] ${
-                isShortLand ? 'min-w-[44%]' : 'w-full'
+                isCompactControls ? 'min-w-[46%]' : 'w-full'
               } ${
                 boostHeld && boostEnergy > 0
                   ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/40'
@@ -3897,9 +4105,9 @@ export function PhoneControllerPage({
       {controlStyle === 'erovoutika' ? (
         isPortrait ? (
           /* PORTRAIT EROVOUTIKA LAYOUT: Spacious Controls/MiniPitch Top + Wide Dual Pads Bottom */
-          <div className="flex min-h-0 flex-1 flex-col gap-2 p-2.5">
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2 sm:p-2.5">
             {renderMiddleControls('portrait-top')}
-            <div className="grid min-h-[195px] flex-1 grid-cols-2 gap-2.5">
+            <div className="grid min-h-[168px] flex-1 grid-cols-2 gap-2 sm:min-h-[195px] sm:gap-2.5">
               {/* LEFT PAD: Vertical Throttle */}
               <div
                 ref={leftPadRef}
@@ -3908,7 +4116,7 @@ export function PhoneControllerPage({
                 onPointerUp={handleLeftUp}
                 onPointerCancel={handleLeftUp}
                 onLostPointerCapture={(e) => releaseLeftPad(e.pointerId)}
-                className="relative flex flex-col items-center justify-between overflow-hidden rounded-[1.75rem] border-2 bg-slate-900/80 py-3 shadow-inner"
+                className="relative flex min-w-0 flex-col items-center justify-between overflow-hidden rounded-[1.5rem] border-2 bg-slate-900/80 py-2.5 shadow-inner sm:rounded-[1.75rem] sm:py-3"
                 style={{ touchAction: 'none', borderColor: leftActive ? bodyHex : `${bodyHex}66` }}
               >
                 <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[10px] font-bold tracking-widest text-slate-300">
@@ -3916,10 +4124,10 @@ export function PhoneControllerPage({
                   <span>FWD</span>
                 </div>
                 <div className="pointer-events-none relative flex flex-1 items-center justify-center">
-                  <div className="h-24 w-1.5 rounded-full bg-slate-800/90" />
+                  <div className="h-20 w-1.5 rounded-full bg-slate-800/90 min-[375px]:h-24" />
                   <div
                     ref={leftKnobElRef}
-                    className="absolute flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 shadow-2xl will-change-transform"
+                    className="absolute flex h-12 w-12 flex-col items-center justify-center rounded-full border-2 shadow-2xl will-change-transform min-[375px]:h-16 min-[375px]:w-16"
                     style={{
                       backgroundColor: bodyHex,
                       color: bodyInk,
@@ -3946,18 +4154,18 @@ export function PhoneControllerPage({
                 onPointerUp={handleRightUp}
                 onPointerCancel={handleRightUp}
                 onLostPointerCapture={(e) => releaseRightPad(e.pointerId)}
-                className="relative flex items-center justify-between overflow-hidden rounded-[1.75rem] border-2 bg-slate-900/80 px-2.5 shadow-inner"
+                className="relative flex min-w-0 items-center justify-between overflow-hidden rounded-[1.5rem] border-2 bg-slate-900/80 px-2 shadow-inner sm:rounded-[1.75rem] sm:px-2.5"
                 style={{ touchAction: 'none', borderColor: rightActive ? armHex : `${armHex}66` }}
               >
                 <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[10px] font-bold tracking-widest text-slate-300">
                   <ChevronLeft className="h-4 w-4 text-slate-400" />
                   <span>L</span>
                 </div>
-                <div className="pointer-events-none relative flex flex-1 items-center justify-center">
-                  <div className="h-1.5 w-24 rounded-full bg-slate-800/90" />
+                <div className="pointer-events-none relative flex min-w-0 flex-1 items-center justify-center">
+                  <div className="h-1.5 w-16 rounded-full bg-slate-800/90 min-[375px]:w-24" />
                   <div
                     ref={rightKnobElRef}
-                    className="absolute flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl will-change-transform"
+                    className="absolute flex h-12 w-12 items-center justify-center rounded-full border-2 shadow-2xl will-change-transform min-[375px]:h-16 min-[375px]:w-16"
                     style={{
                       backgroundColor: armHex,
                       color: armInk,
@@ -3979,7 +4187,7 @@ export function PhoneControllerPage({
           </div>
         ) : (
           /* LANDSCAPE EROVOUTIKA DUAL-PAD CONTROLLER: Left FWD/BWD · Wider Center Live Arena · Right LEFT/RIGHT */
-          <div className="grid min-h-0 flex-1 grid-cols-[1fr_1.45fr_1fr] gap-2 p-2 sm:gap-3 sm:p-3">
+          <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,0.88fr)_minmax(0,1.62fr)_minmax(0,0.88fr)] gap-1.5 overflow-hidden p-1.5 sm:gap-3 sm:p-3">
             {/* LEFT PAD: Vertical Throttle */}
             <div
               ref={leftPadRef}
@@ -3988,19 +4196,19 @@ export function PhoneControllerPage({
               onPointerUp={handleLeftUp}
               onPointerCancel={handleLeftUp}
               onLostPointerCapture={(e) => releaseLeftPad(e.pointerId)}
-              className="relative flex flex-col items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 py-4 shadow-inner"
+              className="relative flex min-w-0 flex-col items-center justify-between overflow-hidden rounded-[1.5rem] border-2 bg-slate-900/80 py-2.5 shadow-inner sm:rounded-[2rem] sm:py-4"
               style={{ touchAction: 'none', borderColor: leftActive ? bodyHex : `${bodyHex}66` }}
             >
-              <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+              <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[10px] font-bold tracking-widest text-slate-300 sm:text-[11px]">
                 <ChevronUp className="h-4 w-4 text-slate-400" />
                 <span>FWD</span>
               </div>
 
               <div className="pointer-events-none relative flex flex-1 items-center justify-center">
-                <div className="h-28 w-1.5 rounded-full bg-slate-800/90" />
+                <div className="h-20 w-1.5 rounded-full bg-slate-800/90 sm:h-28" />
                 <div
                   ref={leftKnobElRef}
-                  className="absolute flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 shadow-2xl will-change-transform sm:h-20 sm:w-20"
+                  className="absolute flex h-12 w-12 flex-col items-center justify-center rounded-full border-2 shadow-2xl will-change-transform min-[700px]:h-16 min-[700px]:w-16 lg:h-20 lg:w-20"
                   style={{
                     backgroundColor: bodyHex,
                     color: bodyInk,
@@ -4014,7 +4222,7 @@ export function PhoneControllerPage({
                 </div>
               </div>
 
-              <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+              <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[10px] font-bold tracking-widest text-slate-300 sm:text-[11px]">
                 <span>BWD</span>
                 <ChevronDown className="h-4 w-4 text-slate-400" />
               </div>
@@ -4030,19 +4238,19 @@ export function PhoneControllerPage({
               onPointerUp={handleRightUp}
               onPointerCancel={handleRightUp}
               onLostPointerCapture={(e) => releaseRightPad(e.pointerId)}
-              className="relative flex items-center justify-between overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 px-3 shadow-inner sm:px-5"
+              className="relative flex min-w-0 items-center justify-between overflow-hidden rounded-[1.5rem] border-2 bg-slate-900/80 px-2 shadow-inner sm:rounded-[2rem] sm:px-4"
               style={{ touchAction: 'none', borderColor: rightActive ? armHex : `${armHex}66` }}
             >
-              <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+              <div className="pointer-events-none flex shrink-0 flex-col items-center gap-0.5 font-mono text-[9.5px] font-bold tracking-widest text-slate-300 sm:text-[11px]">
                 <ChevronLeft className="h-4 w-4 text-slate-400" />
-                <span>LEFT</span>
+                <span>{isShortLand ? 'L' : 'LEFT'}</span>
               </div>
 
-              <div className="pointer-events-none relative flex flex-1 items-center justify-center">
-                <div className="h-1.5 w-28 rounded-full bg-slate-800/90" />
+              <div className="pointer-events-none relative flex min-w-0 flex-1 items-center justify-center">
+                <div className="h-1.5 w-16 rounded-full bg-slate-800/90 min-[700px]:w-24 sm:w-28" />
                 <div
                   ref={rightKnobElRef}
-                  className="absolute flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl will-change-transform sm:h-20 sm:w-20"
+                  className="absolute flex h-12 w-12 items-center justify-center rounded-full border-2 shadow-2xl will-change-transform min-[700px]:h-16 min-[700px]:w-16 lg:h-20 lg:w-20"
                   style={{
                     backgroundColor: armHex,
                     color: armInk,
@@ -4056,9 +4264,9 @@ export function PhoneControllerPage({
                 </div>
               </div>
 
-              <div className="pointer-events-none flex flex-col items-center gap-0.5 font-mono text-[11px] font-bold tracking-widest text-slate-300">
+              <div className="pointer-events-none flex shrink-0 flex-col items-center gap-0.5 font-mono text-[9.5px] font-bold tracking-widest text-slate-300 sm:text-[11px]">
                 <ChevronRight className="h-4 w-4 text-slate-400" />
-                <span>RIGHT</span>
+                <span>{isShortLand ? 'R' : 'RIGHT'}</span>
               </div>
             </div>
           </div>
@@ -4066,9 +4274,9 @@ export function PhoneControllerPage({
       ) : controlStyle === 'joystick' ? (
         isPortrait ? (
           /* PORTRAIT 360° JOYSTICK LAYOUT: Top Controls + Bottom Dual-Thumb Stick & Big Boost */
-          <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-2.5">
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2 sm:gap-2.5 sm:p-2.5">
             {renderMiddleControls('portrait-top', true)}
-            <div className="grid min-h-[210px] flex-1 grid-cols-12 gap-2.5">
+            <div className="grid min-h-[176px] flex-1 grid-cols-12 gap-2 sm:min-h-[210px] sm:gap-2.5">
               <div
                 ref={joyPadRef}
                 onPointerDown={handleJoyDown}
@@ -4076,12 +4284,12 @@ export function PhoneControllerPage({
                 onPointerUp={handleJoyUp}
                 onPointerCancel={handleJoyUp}
                 onLostPointerCapture={(e) => releaseJoyPad(e.pointerId)}
-                className="relative col-span-8 overflow-hidden rounded-[1.75rem] border-2 bg-slate-900/80 shadow-inner"
+                className="relative col-span-8 min-w-0 overflow-hidden rounded-[1.5rem] border-2 bg-slate-900/80 shadow-inner sm:rounded-[1.75rem]"
                 style={{ touchAction: 'none', borderColor: joyActive ? bodyHex : `${bodyHex}66` }}
               >
                 <div
                   ref={joyRingElRef}
-                  className="pointer-events-none absolute flex h-36 w-36 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60"
+                  className="pointer-events-none absolute flex h-32 w-32 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60 min-[375px]:h-36 min-[375px]:w-36"
                   style={{
                     left: '50%',
                     top: '50%',
@@ -4095,7 +4303,7 @@ export function PhoneControllerPage({
                   <span className="absolute right-2 font-mono text-[9px] font-bold text-slate-400">▶</span>
                   <div
                     ref={joyKnobElRef}
-                    className="flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl will-change-transform"
+                    className="flex h-14 w-14 items-center justify-center rounded-full border-2 shadow-2xl will-change-transform min-[375px]:h-16 min-[375px]:w-16"
                     style={{
                       backgroundColor: bodyHex,
                       color: bodyInk,
@@ -4104,7 +4312,7 @@ export function PhoneControllerPage({
                       transform: 'translate3d(0px, 0px, 0)',
                     }}
                   >
-                    <Gamepad2 className="h-6 w-6 opacity-90" />
+                    <Gamepad2 className="h-5 w-5 opacity-90 min-[375px]:h-6 min-[375px]:w-6" />
                   </div>
                 </div>
               </div>
@@ -4115,14 +4323,14 @@ export function PhoneControllerPage({
                 onPointerCancel={handleBoostPointerUp}
                 onLostPointerCapture={(e) => releaseBoost(e.pointerId)}
                 style={{ touchAction: 'none' }}
-                className={`col-span-4 flex cursor-pointer flex-col items-center justify-center gap-2 rounded-[1.75rem] border-2 px-3 font-display text-sm font-extrabold tracking-wider transition-colors ${
+                className={`col-span-4 flex min-w-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-[1.5rem] border-2 px-1.5 font-display text-xs font-extrabold tracking-wider transition-colors min-[375px]:gap-2 min-[375px]:rounded-[1.75rem] min-[375px]:px-3 min-[375px]:text-sm ${
                   boostHeld && boostEnergy > 0
                     ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-xl shadow-amber-500/40'
                     : 'border-amber-400/55 bg-amber-500/15 text-amber-300'
                 }`}
               >
-                <Zap className="h-7 w-7" />
-                <span ref={boostLabelRef}>
+                <Zap className="h-6 w-6 min-[375px]:h-7 min-[375px]:w-7" />
+                <span ref={boostLabelRef} className="max-w-full truncate">
                   {boostEnergy <= 0
                     ? 'EMPTY'
                     : boostHeld
@@ -4147,7 +4355,7 @@ export function PhoneControllerPage({
           </div>
         ) : (
           /* LANDSCAPE 360° JOYSTICK CONTROLLER: Large Analog Stick Left + Controls Right */
-          <div className="grid min-h-0 flex-1 grid-cols-12 gap-3 p-3 sm:gap-4 sm:p-4">
+          <div className="grid min-h-0 flex-1 grid-cols-12 gap-2 overflow-hidden p-1.5 sm:gap-3 sm:p-3">
             <div
               ref={joyPadRef}
               onPointerDown={handleJoyDown}
@@ -4155,12 +4363,12 @@ export function PhoneControllerPage({
               onPointerUp={handleJoyUp}
               onPointerCancel={handleJoyUp}
               onLostPointerCapture={(e) => releaseJoyPad(e.pointerId)}
-              className="relative col-span-5 overflow-hidden rounded-[2rem] border-2 bg-slate-900/80 shadow-inner"
+              className="relative col-span-5 min-w-0 overflow-hidden rounded-[1.5rem] border-2 bg-slate-900/80 shadow-inner sm:rounded-[2rem]"
               style={{ touchAction: 'none', borderColor: joyActive ? bodyHex : `${bodyHex}66` }}
             >
               <div
                 ref={joyRingElRef}
-                className="pointer-events-none absolute flex h-40 w-40 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60 sm:h-48 sm:w-48"
+                className="pointer-events-none absolute flex h-32 w-32 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60 min-[700px]:h-40 min-[700px]:w-40 lg:h-48 lg:w-48"
                 style={{
                   left: '50%',
                   top: '50%',
@@ -4168,14 +4376,14 @@ export function PhoneControllerPage({
                   opacity: joyActive ? 1 : 0.78,
                 }}
               >
-                <span className="absolute top-2 font-mono text-[10px] font-bold text-slate-400">▲</span>
-                <span className="absolute bottom-2 font-mono text-[10px] font-bold text-slate-400">▼</span>
-                <span className="absolute left-2.5 font-mono text-[10px] font-bold text-slate-400">◀</span>
-                <span className="absolute right-2.5 font-mono text-[10px] font-bold text-slate-400">▶</span>
+                <span className="absolute top-1.5 font-mono text-[9px] font-bold text-slate-400 sm:top-2 sm:text-[10px]">▲</span>
+                <span className="absolute bottom-1.5 font-mono text-[9px] font-bold text-slate-400 sm:bottom-2 sm:text-[10px]">▼</span>
+                <span className="absolute left-2 font-mono text-[9px] font-bold text-slate-400 sm:left-2.5 sm:text-[10px]">◀</span>
+                <span className="absolute right-2 font-mono text-[9px] font-bold text-slate-400 sm:right-2.5 sm:text-[10px]">▶</span>
 
                 <div
                   ref={joyKnobElRef}
-                  className="flex h-16 w-16 items-center justify-center rounded-full border-2 shadow-2xl will-change-transform sm:h-20 sm:w-20"
+                  className="flex h-14 w-14 items-center justify-center rounded-full border-2 shadow-2xl will-change-transform min-[700px]:h-16 min-[700px]:w-16 lg:h-20 lg:w-20"
                   style={{
                     backgroundColor: bodyHex,
                     color: bodyInk,
@@ -4184,7 +4392,7 @@ export function PhoneControllerPage({
                     transform: 'translate3d(0px, 0px, 0)',
                   }}
                 >
-                  <Gamepad2 className="h-6 w-6 opacity-90" />
+                  <Gamepad2 className="h-5 w-5 opacity-90 min-[700px]:h-6 min-[700px]:w-6" />
                 </div>
               </div>
             </div>
@@ -5188,7 +5396,7 @@ export function PhoneControllerPage({
             {/* Switch Desktop Camera View (Overhead / Top View / Chase + Flip) */}
             <div className="flex flex-col gap-1.5 border-t border-slate-800 pt-2.5">
               <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                <Camera className="h-3 w-3 text-violet-400" />
+                <Camera className="h-3 w-3 text-sky-400" />
                 Desktop Camera View
               </span>
               <div className="grid grid-cols-2 gap-2">
@@ -5204,9 +5412,9 @@ export function PhoneControllerPage({
                         unlockAudioOnce();
                         if (!isActive) sendAction('camera', cam);
                       }}
-                      className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[11px] font-bold transition-colors ${
+                      className={`flex min-h-[40px] cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[11px] font-bold transition-colors ${
                         isActive
-                          ? 'border-violet-400 bg-violet-500/20 text-violet-200'
+                          ? 'border-sky-400 bg-sky-500/20 text-sky-200'
                           : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
                       }`}
                     >

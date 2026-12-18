@@ -149,15 +149,13 @@ function FloatingStickZone({
   const beginStickAt = useCallback(
     (clientX: number, clientY: number) => {
       const local = clientToZoneLocal(clientX, clientY);
-      // Outer circle stays fixed in its anchor position; tapping immediately moves only the inner knob!
-      const fixedX = side === 'left' ? 18 + BASE_SIZE * 0.5 : local.w - 18 - BASE_SIZE * 0.5;
-      const fixedY = centerVertically ? local.h * 0.5 : local.h - 18 - BASE_SIZE * 0.5;
-
-      originLocalRef.current = { x: fixedX, y: fixedY };
+      // Wherever the user touches in the box becomes the neutral joystick center;
+      // the outer circle stays fixed in place and ONLY the inner knob moves as they drag.
+      originLocalRef.current = { x: local.x, y: local.y };
       setDragging(true);
-      emitFromLocalDelta(local.x - fixedX, local.y - fixedY);
+      emitFromLocalDelta(0, 0);
     },
-    [clientToZoneLocal, emitFromLocalDelta, side, centerVertically],
+    [clientToZoneLocal, emitFromLocalDelta],
   );
 
   const moveStickTo = useCallback(
