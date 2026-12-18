@@ -29,11 +29,35 @@ interface TargetRect {
 type TargetRectMap = Record<PartId, TargetRect>;
 
 const FALLBACK_TARGETS: TargetRectMap = {
-  wheelL: { x: CAR_CX - 64, y: CAR_CY - 68, w: 86, h: 34 },
-  wheelR: { x: CAR_CX - 64, y: CAR_CY + 68, w: 86, h: 34 },
-  bat1: { x: CAR_CX - 28, y: CAR_CY - 13, w: 82, h: 24 },
-  bat2: { x: CAR_CX - 28, y: CAR_CY + 13, w: 82, h: 24 },
+  wheelL: { x: CAR_CX - 62, y: CAR_CY - 62, w: 72, h: 36 },
+  wheelR: { x: CAR_CX - 62, y: CAR_CY + 62, w: 72, h: 36 },
+  bat1: { x: CAR_CX - 28, y: CAR_CY + 13, w: 66, h: 20 },
+  bat2: { x: CAR_CX - 28, y: CAR_CY - 13, w: 66, h: 20 },
 };
+
+function sanitizeTargetRect(rect: TargetRect | null, fallback: TargetRect): TargetRect {
+  if (!rect) return fallback;
+  if (
+    !Number.isFinite(rect.x) ||
+    !Number.isFinite(rect.y) ||
+    !Number.isFinite(rect.w) ||
+    !Number.isFinite(rect.h)
+  ) {
+    return fallback;
+  }
+  // Projected guide MUST stay inside the 3D car viewport box — otherwise camera matrices were unready
+  if (
+    rect.x < CAR_BOX_LEFT + 8 ||
+    rect.x > CAR_BOX_LEFT + CAR_BOX_W - 8 ||
+    rect.y < CAR_BOX_TOP + 8 ||
+    rect.y > CAR_BOX_TOP + CAR_BOX_H - 8 ||
+    rect.w > CAR_BOX_W * 0.7 ||
+    rect.h > CAR_BOX_H * 0.7
+  ) {
+    return fallback;
+  }
+  return rect;
+}
 
 interface ScatteredPart {
   id: PartId;
@@ -188,6 +212,9 @@ function RepairRobot3DCanvas({
     // Clean slight-angle top-down camera so 3D depth & 180° flip read crisply while keeping guides exact
     camera.position.set(0.0, 0.44, 0.02);
     camera.lookAt(0, 0, 0);
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld(true);
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
 
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -337,6 +364,12 @@ function RepairRobot3DCanvas({
 
       // Measure EXACT 3D -> 2D projected guide rectangles for Top View (wheels) and Bottom View (batteries)!
       if (onTargetsMeasuredRef.current) {
+        // Ensure camera matrices are 100% up-to-date even when GLB resolves from cache before the 1st render!
+        camera.aspect = CAR_BOX_W / CAR_BOX_H;
+        camera.updateProjectionMatrix();
+        camera.updateMatrixWorld(true);
+        camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+
         const savedRotX = flipPivot.rotation.x;
         const savedPosY = flipPivot.position.y;
         flipPivot.position.y = 0;
@@ -362,10 +395,10 @@ function RepairRobot3DCanvas({
         scene.updateMatrixWorld(true);
 
         onTargetsMeasuredRef.current({
-          wheelL: wLProj ?? FALLBACK_TARGETS.wheelL,
-          wheelR: wRProj ?? FALLBACK_TARGETS.wheelR,
-          bat1: b1Proj ?? FALLBACK_TARGETS.bat1,
-          bat2: b2Proj ?? FALLBACK_TARGETS.bat2,
+          wheelL: sanitizeTargetRect(wLProj, FALLBACK_TARGETS.wheelL),
+          wheelR: sanitizeTargetRect(wRProj, FALLBACK_TARGETS.wheelR),
+          bat1: sanitizeTargetRect(b1Proj, FALLBACK_TARGETS.bat1),
+          bat2: sanitizeTargetRect(b2Proj, FALLBACK_TARGETS.bat2),
         });
       }
     });
@@ -477,7 +510,13 @@ export function RobotRepairPuzzle({
   const [stage, setStage] = useState<'wheels' | 'battery'>('wheels');
   const repairedFiredRef = useRef(false);
 
-  const [zoom, setZoom] = useState(0.98);
+  // Auto-fit initial zoom so the whole 580x390 workbench + guides + wheels are visible immediately on phones & desktops
+  const [zoom, setZoom] = useState(() => {
+    if (typeof window === 'undefined') return 0.98;
+    const fitW = (window.innerWidth - 16) / BOARD_W;
+    const fitH = (window.innerHeight - 72) / BOARD_H;
+    return Number(Math.min(1.0, Math.max(0.56, Math.min(fitW, fitH))).toFixed(2));
+  });
   const [pan, setPan] = useState({ x: 0, y: 0 });
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -561,7 +600,14 @@ export function RobotRepairPuzzle({
   const handlePartPointerDown = (e: React.PointerEvent, id: PartId) => {
     if (repairedFiredRef.current) return;
     e.stopPropagation();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    // Capture pointer on containerRef (which owns onPointerMove & onPointerUp) so mobile touch drag NEVER drops!
+    if (containerRef.current) {
+      try {
+        containerRef.current.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if pointer cannot be captured
+      }
+    }
     const boardPt = clientToBoard(e.clientX, e.clientY);
     const p = parts[id];
     draggingPartRef.current = {

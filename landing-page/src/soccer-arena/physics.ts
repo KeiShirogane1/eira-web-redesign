@@ -303,6 +303,7 @@ export function startCountdownInPlace(state: MatchState): void {
     r.pwmLeft = 0;
     r.pwmRight = 0;
     r.boostEnergy = 100;
+    r.boostSpentInBurst = 0;
     r.broken = false;
     r.repairProgress = undefined;
     r.breakdownCooldown = 0;
@@ -1663,18 +1664,22 @@ export function stepMatchPhysics(
   }
 
   // Helper: drain boost energy while boosting, slowly recharge while not boosting.
-  // Players can still activate boost even when the bar is not full (> 0.5%), never unlimited!
+  // Also tracks continuous boost energy spent in this burst (must reach >= 30% to trigger sidewall breakdown).
   const applyBoostGauge = (robot: RobotState, input: DriveInput): DriveInput => {
     const curEnergy = robot.boostEnergy ?? 100;
     const wantsBoost = input.speedLevel >= BOOST_SPEED_LEVEL;
     if (wantsBoost) {
       if (curEnergy > 0.5) {
-        robot.boostEnergy = Math.max(0, curEnergy - BOOST_DRAIN_PER_SEC * dt);
+        const nextEnergy = Math.max(0, curEnergy - BOOST_DRAIN_PER_SEC * dt);
+        robot.boostEnergy = nextEnergy;
+        robot.boostSpentInBurst = (robot.boostSpentInBurst ?? 0) + (curEnergy - nextEnergy);
         return input;
       }
+      robot.boostSpentInBurst = 0;
       return { ...input, speedLevel: DEFAULT_SPEED_LEVEL };
     }
     robot.boostEnergy = Math.min(100, curEnergy + BOOST_RECHARGE_PER_SEC * dt);
+    robot.boostSpentInBurst = 0;
     return input;
   };
 
@@ -1877,7 +1882,13 @@ export function stepMatchPhysics(
         return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
       }
       const cpuIn = computeCpuInput(robot, state, idx);
-      return computeDifferentialPwm(cpuIn.throttle, cpuIn.turn, cpuIn.speedLevel, false);
+      const cpuPwm = computeDifferentialPwm(cpuIn.throttle, cpuIn.turn, cpuIn.speedLevel, false);
+      if (Math.max(Math.abs(cpuPwm.pwmLeft), Math.abs(cpuPwm.pwmRight)) >= 230) {
+        robot.boostSpentInBurst = Math.min(100, (robot.boostSpentInBurst ?? 0) + BOOST_DRAIN_PER_SEC * dt);
+      } else {
+        robot.boostSpentInBurst = 0;
+      }
+      return cpuPwm;
     }
     if (!options?.allowUnconnectedCpuFallback) {
       if (robot.controller === 'player1') {
@@ -1889,7 +1900,13 @@ export function stepMatchPhysics(
     }
     robot.boostEnergy = Math.min(100, (robot.boostEnergy ?? 100) + BOOST_RECHARGE_PER_SEC * dt);
     const cpuIn = computeCpuInput(robot, state, idx);
-    return computeDifferentialPwm(cpuIn.throttle, cpuIn.turn, cpuIn.speedLevel, false);
+    const cpuPwm = computeDifferentialPwm(cpuIn.throttle, cpuIn.turn, cpuIn.speedLevel, false);
+    if (Math.max(Math.abs(cpuPwm.pwmLeft), Math.abs(cpuPwm.pwmRight)) >= 230) {
+      robot.boostSpentInBurst = Math.min(100, (robot.boostSpentInBurst ?? 0) + BOOST_DRAIN_PER_SEC * dt);
+    } else {
+      robot.boostSpentInBurst = 0;
+    }
+    return cpuPwm;
   });
 
   const inGoalRipple = state.goalRespawnTimer > 0;
@@ -2047,7 +2064,9 @@ export function stepMatchPhysics(
         if (r.hidden) continue;
         byId.set(r.id, r);
         const maxPwm = Math.max(Math.abs(pwms[i].pwmLeft), Math.abs(pwms[i].pwmRight));
-        if (!r.broken && (maxPwm > 255 || (r.controller === 'cpu' && maxPwm >= 230))) {
+        const isActivelyBoosting = maxPwm > 255 || (r.controller === 'cpu' && maxPwm >= 230);
+        // Attacker must have spent at least 30% of their boost bar on this push (1% taps never trigger repair!)
+        if (!r.broken && isActivelyBoosting && (r.boostSpentInBurst ?? 0) >= 30) {
           isBoostingById.add(r.id);
         }
       }

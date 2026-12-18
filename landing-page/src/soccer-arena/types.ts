@@ -100,6 +100,8 @@ export interface RobotState {
   wheelAngleRight: number;
   /** Boost energy gauge in [0, 100]: drains while boosting, slowly recharges when idle, usable even if partially charged */
   boostEnergy?: number;
+  /** Boost energy (%) continuously spent in the current boost push (must reach >= 30% to trigger sidewall breakdown) */
+  boostSpentInBurst?: number;
   /** True when the robot suffered a wall-slam breakdown and must be repaired before driving again */
   broken?: boolean;
   /** Live pit-stop repair progress (synced to ally-only PiP camera) */
