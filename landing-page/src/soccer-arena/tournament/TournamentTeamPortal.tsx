@@ -266,6 +266,7 @@ function resolveTeamBracketProgress(
   let finalPlacement: number | null = null;
   if (!hasMoreFights && currentMatch.status === 'FINISHED') {
     if (isGrandFinal) finalPlacement = wonCurrent ? 1 : 2;
+    else if (currentMatch.placementTier === '2nd-place') finalPlacement = wonCurrent ? 2 : 3;
     else if (currentMatch.placementTier === '3rd-place') finalPlacement = wonCurrent ? 3 : 4;
     else if (currentMatch.placementTier === '5th-place') finalPlacement = wonCurrent ? 5 : 6;
     else if (currentMatch.placementTier === '7th-place') finalPlacement = wonCurrent ? 7 : 8;
@@ -1694,14 +1695,25 @@ export function TournamentTeamPortal({
         : undefined;
     const hasMoreFights = Boolean(destMatch) || Boolean(progress?.hasMoreFights);
 
+    const placementTargetText =
+      destMatch?.placementTier === '2nd-place'
+        ? '2nd Place (2nd vs 3rd)'
+        : destMatch?.placementTier === '3rd-place'
+          ? '3rd Place (3rd vs 4th)'
+          : destMatch?.placementTier === '5th-sf' || destMatch?.placementTier === '5th-place'
+            ? '5th / 6th Place'
+            : destMatch?.placementTier === '7th-place'
+              ? '7th / 8th Place'
+              : destMatch?.placementBadge ?? destMatch?.roundTitle ?? 'Placement';
+
     const subtitle = isChamp
       ? `${myResolvedName} won the Tournament!`
       : didWin
         ? destMatch
-          ? `Advancing to ${destMatch.label} (${destMatch.roundTitle}) — tap Ready in the next room to start!`
+          ? `Proceeding to ${destMatch.label} (${destMatch.roundTitle}) — stay in your arena, match transfers automatically!`
           : 'Advancing to the next round!'
         : destMatch
-          ? `Moving to ${destMatch.label} (${destMatch.placementBadge ?? destMatch.roundTitle}) — wait in the next arena for your placement match!`
+          ? `Do not exit! You will fight for ${placementTargetText} in ${destMatch.label} — proceeding to your placement arena now!`
           : 'Eliminated from the bracket. You can spectate live matches or view the bracket.';
 
     setPcOutcomeModal({

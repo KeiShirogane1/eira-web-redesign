@@ -44,9 +44,19 @@ export interface BracketMatch {
   loserNextMatchId?: string | null;
   loserNextSide?: 'home' | 'away' | null;
   /** Placement tier tag for lower placement bracket row */
-  placementTier?: 'grand-final' | '3rd-place' | '5th-sf' | '5th-place' | '7th-place' | null;
-  /** Short placement header label (e.g. '1ST / 2ND', '3RD / 4TH', '5TH / 6TH', '7TH / 8TH') */
+  placementTier?: 'grand-final' | '2nd-place' | '3rd-place' | '5th-sf' | '5th-place' | '7th-place' | null;
+  /** Short placement header label (e.g. '1ST / 2ND', '2ND / 3RD', '3RD / 4TH', '5TH / 6TH', '7TH / 8TH') */
   placementBadge?: string;
+  /** True exclusively on a Semifinals BYE slot where Hard-Mode AI challenges the lone human semifinalist */
+  isSfAiBye?: boolean;
+}
+
+export const SF_AI_HARD_NAME = 'EIRA AI (HARD)';
+
+export function isAiOpponentName(name?: string | null): boolean {
+  if (!name) return false;
+  const u = name.trim().toUpperCase();
+  return u === SF_AI_HARD_NAME || u === 'EIRA AI (BYE)' || u.startsWith('EIRA AI');
 }
 
 export interface RoomRuntimeSummary {
@@ -265,7 +275,9 @@ export function buildDynamicBracket(
     for (let p = 0; p < pairs; p++) {
       const leftSrc = prevRound[p * 2];
       const rightSrc = prevRound[p * 2 + 1]; // undefined if odd -> BYE!
-      const isBye = !rightSrc;
+      const isSemifinalRound = totalRounds >= 2 && r === totalRounds - 2;
+      const isSfAiBye = !rightSrc && isSemifinalRound;
+      const isBye = !rightSrc && !isSfAiBye;
       const matchId = `r${r}-m${p}`;
       const stageRoomId = isBye ? null : nextStageRoomId++;
       const shortRound =
@@ -277,11 +289,13 @@ export function buildDynamicBracket(
               ? 'QF'
               : `R${r + 1}`;
       const isGrandFinal = r === totalRounds - 1 && !isBye;
-      const stageLabel = isBye
-        ? `${shortRound} ${p + 1} · BYE`
-        : isGrandFinal
-          ? 'Grand Final'
-          : `${shortRound} ${p + 1}`;
+      const stageLabel = isSfAiBye
+        ? `${shortRound} ${p + 1} · VS AI HARD`
+        : isBye
+          ? `${shortRound} ${p + 1} · BYE`
+          : isGrandFinal
+            ? 'Grand Final'
+            : `${shortRound} ${p + 1}`;
 
       // Mixed-mode bracket protection: never downgrade a higher-player-count winner (3v3 > 2v2 > 1v1)
       const stageMode: GameMode =
@@ -300,10 +314,11 @@ export function buildDynamicBracket(
         mode: stageMode,
         targetScore: leftSrc.targetScore,
         homeTeam: 'TBD',
-        awayTeam: isBye ? 'BYE' : 'TBD',
+        awayTeam: isSfAiBye ? SF_AI_HARD_NAME : isBye ? 'BYE' : 'TBD',
         scoreHome: 0,
         scoreAway: 0,
         isBye,
+        isSfAiBye: isSfAiBye || undefined,
         status: 'WAITING',
         winner: null,
         nextMatchId: null,
@@ -332,7 +347,7 @@ export function buildDynamicBracket(
   // ============================================================================
   // PLACEMENT MATCHES (Customizable Top-N Placers: 3rd/4th, 5th/6th, 7th/8th)
   // ============================================================================
-  const placers = Math.max(2, Math.min(8, Math.round(topPlacersCount || DEFAULT_TOP_PLACERS)));
+  const placers = Math.max(2, Math.min(16, Math.round(topPlacersCount || DEFAULT_TOP_PLACERS)));
   const grandFinal = roundsByIndex[totalRounds - 1]?.[0];
   const baseMode: GameMode = grandFinal?.mode ?? seedRooms[0].mode;
   const baseTarget: number | null =

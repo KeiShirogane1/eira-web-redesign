@@ -10,6 +10,7 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  Palette,
   Pause,
   Play,
   QrCode,
@@ -311,6 +312,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const [phoneBoostMode, setPhoneBoostMode] = useState<PhoneBoostMode>(loadPhoneBoostMode);
   const [phoneInvertSteer, setPhoneInvertSteer] = useState<boolean>(loadPhoneInvertSteer);
   const [phoneSettingsOpen, setPhoneSettingsOpen] = useState(false);
+  const [phoneColorModalOpen, setPhoneColorModalOpen] = useState(false);
+  const [phoneColorPart, setPhoneColorPart] = useState<'body' | 'arm'>('body');
   const pausedByPhoneSettingsRef = useRef(false);
 
   const touchControlStyleRef = useRef<TouchControlStyle>(touchControlStyle);
@@ -2486,6 +2489,41 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
+                  const s = matchRef.current;
+                  if (s.phase === 'PLAYING' || s.phase === 'COUNTDOWN') {
+                    s.phase = 'PAUSED';
+                    pausedByPhoneSettingsRef.current = true;
+                    syncHudFromState();
+                  }
+                  clearTouchDriveInputs();
+                  setPhoneColorModalOpen(true);
+                }}
+                title="Customize Car Color"
+                aria-label="Customize Car Color"
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] font-bold transition-colors sm:px-2 sm:text-[11px] ${
+                  phoneColorModalOpen
+                    ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
+                    : 'border-current/15 opacity-95 hover:bg-current/10 hover:opacity-100'
+                }`}
+              >
+                <span
+                  className="h-3 w-3 shrink-0 rounded-full border border-white/70 shadow-sm"
+                  style={{
+                    backgroundColor: resolveRobotHex(
+                      customColors.p1?.body ?? getSlotsForMode(hud.mode)[0]?.body ?? 'orange',
+                    ),
+                  }}
+                />
+                <Palette className="h-3.5 w-3.5" />
+                {effectiveW >= 480 && <span>Color</span>}
+              </button>
+            )}
+
+            {isMobileDevice && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
                   handleOpenPhoneSettings();
                 }}
                 title="Phone Touch Controls & Settings"
@@ -3893,6 +3931,138 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       </span>
                     </button>
                   </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Dedicated Mobile Car Color Customizer Modal (Available BEFORE & AFTER starting Practice game!) */}
+          {isMobileDevice && phoneColorModalOpen && (() => {
+            const p1Raw = getSlotsForMode(hud.mode)[0];
+            if (!p1Raw) return null;
+            const p1Desc = getEffectiveSlot(p1Raw);
+            const activeHex = resolveRobotHex(
+              phoneColorPart === 'body' ? p1Desc.body : p1Desc.arm,
+            );
+            const closeColorModal = () => {
+              setPhoneColorModalOpen(false);
+              if (pausedByPhoneSettingsRef.current) {
+                pausedByPhoneSettingsRef.current = false;
+                const s = matchRef.current;
+                if (s.phase === 'PAUSED') {
+                  s.phase = s.countdownTimer > 0 ? 'COUNTDOWN' : 'PLAYING';
+                  syncHudFromState();
+                }
+              }
+            };
+            const PRESETS = [
+              '#F05A1A',
+              '#0EA5E9',
+              '#10B981',
+              '#F59E0B',
+              '#EF4444',
+              '#EC4899',
+              '#FFFFFF',
+              '#1E293B',
+            ];
+            return (
+              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                  closeColorModal();
+                }}
+                className={`pointer-events-auto ${
+                  isCssRotatedLandscape ? 'absolute inset-0 z-40' : 'fixed inset-0 z-[85]'
+                } flex items-center justify-center bg-slate-950/90 p-2.5`}
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="flex max-h-[94%] w-full max-w-sm flex-col gap-3 overflow-y-auto rounded-2xl border border-amber-400/50 bg-slate-900 p-4 text-slate-100 shadow-2xl"
+                >
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                    <div className="flex items-center gap-2">
+                      <Palette className="h-4 w-4 text-amber-400" />
+                      <h3 className="font-display text-sm font-extrabold text-white">
+                        Customize Your Car Color
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={closeColorModal}
+                      aria-label="Close Car Color Customizer"
+                      className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-300 hover:bg-slate-800"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  {/* Body vs Arm Toggle with live color dots */}
+                  <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setPhoneColorPart('body')}
+                      className={`flex cursor-pointer items-center justify-center gap-2 rounded-xl border py-2 font-extrabold transition-colors ${
+                        phoneColorPart === 'body'
+                          ? 'border-amber-400 bg-amber-500/20 text-white'
+                          : 'border-slate-700 bg-slate-950 text-slate-400'
+                      }`}
+                    >
+                      <span
+                        className="h-3.5 w-3.5 rounded-full border border-white/70"
+                        style={{ backgroundColor: resolveRobotHex(p1Desc.body) }}
+                      />
+                      Body Color
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPhoneColorPart('arm')}
+                      className={`flex cursor-pointer items-center justify-center gap-2 rounded-xl border py-2 font-extrabold transition-colors ${
+                        phoneColorPart === 'arm'
+                          ? 'border-sky-400 bg-sky-500/20 text-white'
+                          : 'border-slate-700 bg-slate-950 text-slate-400'
+                      }`}
+                    >
+                      <span
+                        className="h-3.5 w-3.5 rounded-full border border-white/70"
+                        style={{ backgroundColor: resolveRobotHex(p1Desc.arm) }}
+                      />
+                      Arm Color
+                    </button>
+                  </div>
+
+                  {/* Instant Swatches */}
+                  <div className="grid grid-cols-8 gap-1.5">
+                    {PRESETS.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => handleCustomizeColor(p1Desc, phoneColorPart, hex)}
+                        aria-label={`Select color ${hex}`}
+                        style={{ backgroundColor: hex }}
+                        className={`h-8 w-full cursor-pointer rounded-lg border-2 transition-transform active:scale-90 ${
+                          activeHex.toLowerCase() === hex.toLowerCase()
+                            ? 'scale-105 border-white shadow-[0_0_10px_rgba(255,255,255,0.6)]'
+                            : 'border-slate-700'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  {/* Full Color Wheel Picker */}
+                  <div className="flex justify-center">
+                    <ColorWheelPicker
+                      value={activeHex}
+                      onChange={(hex) => handleCustomizeColor(p1Desc, phoneColorPart, hex)}
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={closeColorModal}
+                    className="w-full cursor-pointer rounded-xl bg-emerald-500 py-2.5 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
+                  >
+                    Done · Back to Match
+                  </button>
                 </div>
               </div>
             );

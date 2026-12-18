@@ -318,6 +318,12 @@ export interface HostRoomDeletedPacket {
   reason: string;
 }
 
+export interface HostModeSwitchedPacket {
+  kind: 'mode_switched';
+  newMode: GameMode;
+  message: string;
+}
+
 export interface HostReplyPacket {
   kind: 'accepted' | 'rejected' | 'pong';
   slot?: PlayerSlot;
@@ -333,6 +339,7 @@ export type HostPacket =
   | HostTournamentMetaPacket
   | HostSpectatorTransferPacket
   | HostRoomDeletedPacket
+  | HostModeSwitchedPacket
   | HostReplyPacket;
 
 export interface WirelessHostStatus {
@@ -397,6 +404,8 @@ export interface ArenaWirelessHost {
     spectatorRoomCode?: string,
   ): void;
   notifyRoomDeleted(reason: string): void;
+  /** Keep valid slots for `newMode` and disconnect excess player slots with a clear mode-switched banner! */
+  kickExtraSlotsForMode(newMode: GameMode, message: string): void;
   resetReadyStates(): void;
   disconnectSlot(slot: PlayerSlot): void;
   destroy(): void;
@@ -593,6 +602,7 @@ function isHostPacket(data: unknown): data is HostPacket {
     obj.kind === 'tournament_meta' ||
     obj.kind === 'spectator_transfer' ||
     obj.kind === 'room_deleted' ||
+    obj.kind === 'mode_switched' ||
     obj.kind === 'accepted' ||
     obj.kind === 'rejected' ||
     obj.kind === 'pong'
@@ -1477,6 +1487,54 @@ export function createArenaWirelessHost(callbacks: {
         reason,
       });
     },
+    kickExtraSlotsForMode(newMode: GameMode, message: string) {
+      if (destroyed) return;
+      const keepSlots: PlayerSlot[] =
+        newMode === '2p-1v1' || newMode === '1v1-cpu'
+          ? ['p1', 'p2']
+          : newMode === '2v2-cpu'
+            ? ['p1', 'p2', 'p3', 'p4']
+            : ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+      // Note: When downgrading from 2v2/3v3 -> 1v1, Home P1 stays as p1 and Away P3 (first away player)
+      // becomes Away's lone player while Home P2/P3 and Away P4/P5/P6 are disconnected cleanly!
+      const isDownTo1v1 = newMode === '2p-1v1' || newMode === '1v1-cpu';
+      const wasTeamMode = currentMode === '2v2-cpu' || currentMode === '3v3-cpu';
+      for (const s of ALL_SLOTS) {
+        const cid = slotClients[s];
+        if (!cid) continue;
+        // In 2v2/3v3 -> 1v1: keep p1 (Home #1) and p3 (Away #1, remapped to p2 below) and disconnect extra players!
+        const shouldKick = isDownTo1v1 && wasTeamMode
+          ? s !== 'p1' && s !== 'p3'
+          : !keepSlots.includes(s);
+        if (shouldKick) {
+          sendToClient(cid, {
+            kind: 'mode_switched',
+            newMode,
+            message,
+          });
+          closeClient(cid);
+          handleClientDrop(cid);
+        }
+      }
+      // If Away #1 was in slot p3 during 2v2/3v3 -> 1v1, remap their server-side slot cleanly to p2!
+      if (isDownTo1v1 && wasTeamMode && slotClients.p3 && !slotClients.p2) {
+        const awayCid = slotClients.p3;
+        slotClients.p2 = awayCid;
+        slotReady.p2 = slotReady.p3;
+        slotLastSeen.p2 = slotLastSeen.p3;
+        slotReconnectIds.p2 = slotReconnectIds.p3;
+        profiles.p2 = { ...profiles.p3, slot: 'p2' };
+        slotClients.p3 = null;
+        slotReady.p3 = false;
+        slotLastSeen.p3 = 0;
+        slotReconnectIds.p3 = null;
+        clientLockedSlot.set(awayCid, 'p2');
+        sendToClient(awayCid, { kind: 'accepted', slot: 'p2' });
+        callbacks.onProfileChange(profiles.p2);
+      }
+      currentMode = newMode;
+      emitStatus();
+    },
     resetReadyStates() {
       for (const s of ALL_SLOTS) slotReady[s] = false;
       emitStatus();
@@ -1530,6 +1588,7 @@ export function connectPhoneController(options: {
   ) => void;
   onChampion?: (packet: HostChampionPacket) => void;
   onRoomDeleted?: (reason: string) => void;
+  onModeSwitched?: (newMode: GameMode, message: string) => void;
   onStateChange: (
     state: 'connecting' | 'lobby' | 'connected' | 'slot_taken' | 'disconnected',
     message?: string,
@@ -1792,6 +1851,21 @@ export function connectPhoneController(options: {
         }
         return;
       }
+      if (raw.kind === 'mode_switched') {
+        joinedSlot = null;
+        pendingJoinProfile = null;
+        lastJoinedProfile = null;
+        closed = true;
+        clearAuxTimers();
+        window.clearInterval(heartbeatTimer);
+        options.onModeSwitched?.(raw.newMode, raw.message);
+        try {
+          sock.close(1000, 'mode_switched');
+        } catch {
+          // ignore
+        }
+        return;
+      }
       if (raw.kind === 'accepted' && raw.slot) {
         joinedSlot = raw.slot;
         retryAttempt = 0;
@@ -2041,6 +2115,7 @@ export function connectSpectatorClient(options: {
   }) => void;
   onTransfer?: (packet: HostSpectatorTransferPacket) => void;
   onRoomDeleted?: (reason: string) => void;
+  onModeSwitched?: (newMode: GameMode, message: string) => void;
   onStateChange: (
     state: 'connecting' | 'connected' | 'disconnected',
     message?: string,

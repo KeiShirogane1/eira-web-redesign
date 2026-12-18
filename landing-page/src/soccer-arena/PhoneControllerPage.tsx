@@ -657,6 +657,10 @@ export function PhoneControllerPage({
   );
   const [slotError, setSlotError] = useState<string | null>(null);
   const [roomDeletedNotice, setRoomDeletedNotice] = useState<string | null>(null);
+  const [modeSwitchedNotice, setModeSwitchedNotice] = useState<{
+    newMode: GameMode;
+    message: string;
+  } | null>(null);
   const [pendingTransfer, setPendingTransfer] = useState<HostTransferPacket | null>(null);
   const [outcomeModal, setOutcomeModal] = useState<{
     outcome: 'win' | 'lose' | 'champion';
@@ -1315,6 +1319,7 @@ export function PhoneControllerPage({
       slotTakenRetryCountRef.current = 0;
       resetAllPads();
       setRoomDeletedNotice(null);
+      setModeSwitchedNotice(null);
       setSlotError(null);
       setEliminatedInfo(null);
       setChampionPacket(null);
@@ -1954,6 +1959,38 @@ export function PhoneControllerPage({
             // ignore
           }
           setRoomDeletedNotice(reason || 'This room has been deleted by Management.');
+        },
+        onModeSwitched: (newMode, message) => {
+          if (sessionId !== connectSessionIdRef.current) return;
+          clearPendingTimers();
+          saveActiveSession(null);
+          manualDisconnectRef.current = true;
+          joinedOnceRef.current = false;
+          isAutoRejoinRef.current = false;
+          transferInFlightRef.current = false;
+          silentBracketBgRef.current = false;
+          clientRef.current?.disconnect();
+          clientRef.current = null;
+          connStateRef.current = 'disconnected';
+          setConnState('disconnected');
+          setConnectedRoomCode('');
+          setRoomInput('');
+          setTransferringInfo(null);
+          setIsReconnecting(false);
+          setReconnectExhausted(false);
+          setPendingTransfer(null);
+          setOutcomeModal(null);
+          setLeaveConfirmOpen(false);
+          const modeTxt =
+            newMode === '2p-1v1' || newMode === '1v1-cpu'
+              ? '1v1 Mode'
+              : newMode === '2v2-cpu'
+                ? '2v2 Mode'
+                : '3v3 Mode';
+          setModeSwitchedNotice({
+            newMode,
+            message: message || `The Mode has been switched into ${modeTxt}.`,
+          });
         },
         onStateChange: (state, msg, acceptedSlot) => {
           if (sessionId !== connectSessionIdRef.current) return;
@@ -3767,6 +3804,35 @@ export function PhoneControllerPage({
               >
                 <Eye className="h-3.5 w-3.5" />
               </button>
+              {canPlayerPause &&
+                (effectiveMatchPhase === 'PLAYING' || effectiveMatchPhase === 'PAUSED') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockAudioOnce();
+                      sendAction('pause');
+                    }}
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-1 font-mono text-[9.5px] font-extrabold transition-colors ${
+                      effectiveMatchPhase === 'PAUSED'
+                        ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                        : 'border-amber-400/60 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                    }`}
+                    title={
+                      effectiveMatchPhase === 'PAUSED'
+                        ? 'Resume room match'
+                        : 'Pause your room match if something happened'
+                    }
+                  >
+                    {effectiveMatchPhase === 'PAUSED' ? (
+                      <Play className="h-3 w-3 fill-current" />
+                    ) : (
+                      <Pause className="h-3 w-3" />
+                    )}
+                    <span className="hidden min-[380px]:inline">
+                      {effectiveMatchPhase === 'PAUSED' ? 'Resume' : 'Pause'}
+                    </span>
+                  </button>
+                )}
               <button
                 type="button"
                 onClick={() => {
@@ -5662,6 +5728,50 @@ export function PhoneControllerPage({
                 Leave Room
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODE SWITCHED BY MANAGEMENT MODAL (e.g. 2v2 -> 1v1 kicks extra player with clear banner!) */}
+      {modeSwitchedNotice && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[99] flex items-center justify-center bg-slate-950/90 p-4"
+        >
+          <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border-2 border-amber-400/60 bg-slate-900 p-6 text-center text-slate-100 shadow-2xl">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-500/15 px-3 py-1 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300">
+              Mode Switched
+            </span>
+            <h3 className="font-display text-xl font-black text-white">
+              {modeSwitchedNotice.message}
+            </h3>
+            <p className="font-mono text-xs leading-relaxed text-slate-300">
+              Management changed the match format. Player 1 remains in the arena while extra player
+              slots were released.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                clearPendingTimers();
+                manualDisconnectRef.current = true;
+                joinedOnceRef.current = false;
+                isAutoRejoinRef.current = false;
+                clientRef.current?.disconnect();
+                clientRef.current = null;
+                setModeSwitchedNotice(null);
+                setConnectedRoomCode('');
+                setRoomInput('');
+                if (onBackToChooser) {
+                  onBackToChooser();
+                } else if (onBack) {
+                  onBack();
+                }
+              }}
+              className="mt-1 w-full cursor-pointer rounded-xl bg-amber-400 py-3 font-display text-sm font-extrabold text-slate-950 transition-colors hover:bg-amber-300"
+            >
+              OK · Back to Setup
+            </button>
           </div>
         </div>
       )}

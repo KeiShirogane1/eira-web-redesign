@@ -1380,13 +1380,31 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     return (tournamentState.bracket ?? []).filter((m) => modeMatchesFilter(m.mode, formatFilter));
   }, [formatFilter, selectedArchive, showHistoryPublic, tournamentState.bracket, tournamentSubView]);
 
+  const hubMainMatches = useMemo(
+    () =>
+      activeHubMatches.filter(
+        (m) => !m.placementTier || m.placementTier === 'grand-final',
+      ),
+    [activeHubMatches],
+  );
+
+  const hubPlacementMatches = useMemo(
+    () =>
+      activeHubMatches.filter(
+        (m) => Boolean(m.placementTier) && m.placementTier !== 'grand-final' && !m.isBye,
+      ),
+    [activeHubMatches],
+  );
+
   const hubBracketRounds = useMemo(() => {
-    if (activeHubMatches.length === 0) return [];
-    const roundIndices = Array.from(new Set(activeHubMatches.map((m) => m.roundIndex))).sort(
+    if (hubMainMatches.length === 0) return [];
+    const roundIndices = Array.from(new Set(hubMainMatches.map((m) => m.roundIndex))).sort(
       (a, b) => a - b,
     );
-    return roundIndices.map((r) => activeHubMatches.filter((m) => m.roundIndex === r));
-  }, [activeHubMatches]);
+    return roundIndices.map((r) => hubMainMatches.filter((m) => m.roundIndex === r));
+  }, [hubMainMatches]);
+
+  const [specBracketZoom, setSpecBracketZoom] = useState<number>(0.88);
 
   const hubLeaderboard = useMemo(() => {
     const modeArg = formatFilterToGameMode(formatFilter);
@@ -1738,136 +1756,240 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                     </p>
                   </div>
                 ) : (
-                  <div className="flex-1 overflow-x-auto pb-2">
-                    <div
-                      ref={specBracketStageRef}
-                      className="relative grid min-h-full items-center gap-x-10 gap-y-4"
-                      style={{
-                        gridTemplateColumns: `repeat(${hubBracketRounds.length}, minmax(205px, 1fr))`,
-                      }}
-                    >
-                      <BracketConnectorOverlay
-                        containerRef={specBracketStageRef}
-                        matches={activeHubMatches}
-                        layoutKey={`${tournamentSubView}-${formatFilter}-${hubBracketRounds.length}-${activeHubMatches.length}`}
-                      />
-                      {hubBracketRounds.map((roundList, rIdx) => (
-                        <div key={rIdx} className="relative z-10 flex flex-col justify-around gap-3">
-                          <span
-                            className={`text-center font-mono text-[11px] font-bold uppercase tracking-wider ${
-                              rIdx === hubBracketRounds.length - 1
-                                ? 'text-[#F59E0B]'
-                                : 'text-[#8da2bf]'
-                            }`}
-                          >
-                            {roundList[0]?.roundTitle ?? `Round ${rIdx + 1}`}
-                          </span>
-
-                          {roundList.map((m) => {
-                            const matchCode =
-                              tournamentSubView === 'live' ? roomCodesByMatchId[m.id] ?? null : null;
-                            const isBothTbd = isTbdTeam(m.homeTeam) && isTbdTeam(m.awayTeam);
-                            const canWatch = Boolean(
-                              tournamentSubView === 'live' && matchCode && !m.isBye && !isBothTbd,
-                            );
-
-                            return (
-                              <button
-                                key={m.id}
-                                data-bracket-match-id={m.id}
-                                type="button"
-                                disabled={!canWatch}
-                                onClick={() => {
-                                  if (!canWatch || !matchCode) return;
-                                  unlockAudio();
-                                  connectToRoom(matchCode, { label: m.label });
-                                }}
-                                className={`group flex flex-col gap-1.5 rounded-xl border p-3 text-left transition-[transform,border-color,background-color] duration-150 ${
-                                  m.isBye
-                                    ? 'cursor-default border-[#F59E0B]/30 bg-[#F59E0B]/[0.04]'
-                                    : canWatch
-                                      ? 'cursor-pointer border-white/[0.12] bg-[#0f1a30] hover:-translate-y-[2px] hover:border-[#0EA5E9]/80 hover:bg-[#13223d]'
-                                      : 'cursor-default border-white/[0.08] bg-[#0c1425]/80 opacity-80'
+                  <div className="relative flex flex-1 flex-col overflow-hidden">
+                    <div className="flex-1 overflow-auto rounded-lg border border-white/[0.06] bg-[#070d19]/75 p-4">
+                      <div
+                        className="inline-flex min-w-max flex-col items-start gap-6 origin-top-left transition-transform duration-100"
+                        style={{
+                          transform: `scale(${specBracketZoom})`,
+                        }}
+                      >
+                        <div
+                          ref={specBracketStageRef}
+                          className="relative grid items-center gap-x-10 gap-y-4"
+                          style={{
+                            gridTemplateColumns: `repeat(${hubBracketRounds.length}, 215px)`,
+                          }}
+                        >
+                          <BracketConnectorOverlay
+                            containerRef={specBracketStageRef}
+                            matches={hubMainMatches}
+                            layoutKey={`${tournamentSubView}-${formatFilter}-${hubBracketRounds.length}-${hubMainMatches.length}-${specBracketZoom}`}
+                          />
+                          {hubBracketRounds.map((roundList, rIdx) => (
+                            <div key={rIdx} className="relative z-10 flex flex-col justify-around gap-3">
+                              <span
+                                className={`text-center font-mono text-[11px] font-bold uppercase tracking-wider ${
+                                  rIdx === hubBracketRounds.length - 1
+                                    ? 'text-[#F59E0B]'
+                                    : 'text-[#8da2bf]'
                                 }`}
                               >
-                                <div className="flex items-center justify-between gap-1.5">
-                                  <span className="truncate font-mono text-[11px] font-bold uppercase text-[#7dd3fc]">
-                                    {m.label}
-                                  </span>
-                                  <span
-                                    className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                                {roundList[0]?.roundTitle ?? `Round ${rIdx + 1}`}
+                              </span>
+
+                              {roundList.map((m) => {
+                                const matchCode =
+                                  tournamentSubView === 'live' ? roomCodesByMatchId[m.id] ?? null : null;
+                                const isBothTbd = isTbdTeam(m.homeTeam) && isTbdTeam(m.awayTeam);
+                                const canWatch = Boolean(
+                                  tournamentSubView === 'live' && matchCode && !m.isBye && !isBothTbd,
+                                );
+
+                                return (
+                                  <button
+                                    key={m.id}
+                                    data-bracket-match-id={m.id}
+                                    type="button"
+                                    disabled={!canWatch}
+                                    onClick={() => {
+                                      if (!canWatch || !matchCode) return;
+                                      unlockAudio();
+                                      connectToRoom(matchCode, { label: m.label });
+                                    }}
+                                    className={`group flex flex-col gap-1.5 rounded-xl border p-3 text-left transition-[transform,border-color,background-color] duration-150 ${
                                       m.isBye
-                                        ? 'bg-[#F59E0B]/15 text-[#fcd34d]'
-                                        : m.status === 'LIVE'
-                                          ? 'bg-[#F05A1A]/20 text-[#fb923c]'
-                                          : m.status === 'FINISHED'
-                                            ? 'bg-[#10B981]/15 text-[#34d399]'
-                                            : 'bg-white/[0.06] text-[#94a8c4]'
+                                        ? 'cursor-default border-[#F59E0B]/30 bg-[#F59E0B]/[0.04]'
+                                        : canWatch
+                                          ? 'cursor-pointer border-white/[0.12] bg-[#0f1a30] hover:-translate-y-[2px] hover:border-[#0EA5E9]/80 hover:bg-[#13223d]'
+                                          : 'cursor-default border-white/[0.08] bg-[#0c1425]/80 opacity-85'
                                     }`}
                                   >
-                                    {m.isBye ? 'BYE' : m.status}
-                                  </span>
-                                </div>
-
-                                {!m.isBye && (
-                                  <div className="flex items-center justify-between gap-1.5">
-                                    <div className="flex items-center gap-1">
-                                      <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#fb923c]">
-                                        {formatModeBadge(m.mode)}
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <span className="truncate font-mono text-[11px] font-bold uppercase text-[#7dd3fc]">
+                                        {m.label}
                                       </span>
-                                      <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#fcd34d]">
-                                        {m.targetScore === null ? 'DM 3:00' : `FT ${m.targetScore}`}
+                                      <span
+                                        className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                                          m.isBye
+                                            ? 'bg-[#F59E0B]/15 text-[#fcd34d]'
+                                            : m.status === 'LIVE'
+                                              ? 'bg-[#F05A1A]/20 text-[#fb923c]'
+                                              : m.status === 'FINISHED'
+                                                ? 'bg-[#10B981]/15 text-[#34d399]'
+                                                : 'bg-white/[0.06] text-[#94a8c4]'
+                                        }`}
+                                      >
+                                        {m.isBye ? 'BYE' : m.status}
                                       </span>
                                     </div>
-                                    {canWatch && (
-                                      <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-[#38bdf8] group-hover:text-white">
-                                        <Eye className="h-3 w-3" />
-                                        Watch 3D
-                                      </span>
+
+                                    {!m.isBye && (
+                                      <div className="flex items-center justify-between gap-1.5">
+                                        <div className="flex items-center gap-1">
+                                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#fb923c]">
+                                            {formatModeBadge(m.mode)}
+                                          </span>
+                                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#fcd34d]">
+                                            {m.targetScore === null ? 'DM 3:00' : `FT ${m.targetScore}`}
+                                          </span>
+                                        </div>
+                                        {canWatch && (
+                                          <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-[#38bdf8] group-hover:text-white">
+                                            <Eye className="h-3 w-3" />
+                                            Watch 3D
+                                          </span>
+                                        )}
+                                      </div>
                                     )}
-                                  </div>
-                                )}
 
-                                {/* Home Team */}
-                                <div
-                                  className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[12px] font-bold ${
-                                    m.status === 'FINISHED' && m.winner === 'home'
-                                      ? 'border-[#10B981]/60 bg-[#10B981]/15 text-[#a7f3d0]'
-                                      : m.status === 'FINISHED' && m.winner === 'away'
-                                        ? 'border-rose-500/40 bg-rose-500/10 text-rose-200/80 line-through'
-                                        : isTbdTeam(m.homeTeam)
-                                          ? 'border-white/[0.06] bg-[#080f1d] text-[#647a98]'
-                                          : 'border-white/[0.08] bg-[#080f1d] text-white'
-                                  }`}
-                                >
-                                  <span className="truncate uppercase">{m.homeTeam}</span>
-                                  {!m.isBye && <span>{m.scoreHome}</span>}
-                                </div>
+                                    {/* Home Team */}
+                                    <div
+                                      className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[12px] font-bold ${
+                                        m.status === 'FINISHED' && m.winner === 'home'
+                                          ? 'border-[#10B981]/60 bg-[#10B981]/15 text-[#a7f3d0]'
+                                          : m.status === 'FINISHED' && m.winner === 'away'
+                                            ? 'border-rose-500/40 bg-rose-500/10 text-rose-200/80 line-through'
+                                            : isTbdTeam(m.homeTeam)
+                                              ? 'border-white/[0.06] bg-[#080f1d] text-[#647a98]'
+                                              : 'border-white/[0.08] bg-[#080f1d] text-white'
+                                      }`}
+                                    >
+                                      <span className="truncate uppercase">{m.homeTeam}</span>
+                                      {!m.isBye && <span>{m.scoreHome}</span>}
+                                    </div>
 
-                                {/* Away Team */}
-                                <div
-                                  className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[12px] font-bold ${
-                                    m.isBye
-                                      ? 'border-dashed border-[#F59E0B]/35 bg-[#F59E0B]/[0.06] text-[#fcd34d]'
-                                      : m.status === 'FINISHED' && m.winner === 'away'
-                                        ? 'border-[#10B981]/60 bg-[#10B981]/15 text-[#a7f3d0]'
-                                        : m.status === 'FINISHED' && m.winner === 'home'
-                                          ? 'border-rose-500/40 bg-rose-500/10 text-rose-200/80 line-through'
-                                          : isTbdTeam(m.awayTeam)
-                                            ? 'border-white/[0.06] bg-[#080f1d] text-[#647a98]'
-                                            : 'border-white/[0.08] bg-[#080f1d] text-white'
-                                  }`}
-                                >
-                                  <span className="truncate uppercase">
-                                    {m.isBye ? 'BYE' : m.awayTeam}
-                                  </span>
-                                  {!m.isBye && <span>{m.scoreAway}</span>}
-                                </div>
-                              </button>
-                            );
-                          })}
+                                    {/* Away Team */}
+                                    <div
+                                      className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[12px] font-bold ${
+                                        m.isBye
+                                          ? 'border-dashed border-[#F59E0B]/35 bg-[#F59E0B]/[0.06] text-[#fcd34d]'
+                                          : m.status === 'FINISHED' && m.winner === 'away'
+                                            ? 'border-[#10B981]/60 bg-[#10B981]/15 text-[#a7f3d0]'
+                                            : m.status === 'FINISHED' && m.winner === 'home'
+                                              ? 'border-rose-500/40 bg-rose-500/10 text-rose-200/80 line-through'
+                                              : isTbdTeam(m.awayTeam)
+                                                ? 'border-white/[0.06] bg-[#080f1d] text-[#647a98]'
+                                                : 'border-white/[0.08] bg-[#080f1d] text-white'
+                                      }`}
+                                    >
+                                      <span className="truncate uppercase">
+                                        {m.isBye ? 'BYE' : m.awayTeam}
+                                      </span>
+                                      {!m.isBye && <span>{m.scoreAway}</span>}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ))}
                         </div>
-                      ))}
+
+                        {/* Dedicated Lower Placement Matches Strip (Cleanly separated from main elimination rounds!) */}
+                        {hubPlacementMatches.length > 0 && (
+                          <div className="flex w-full flex-col items-start gap-2.5 border-t border-white/[0.08] pt-4">
+                            <span className="font-mono text-[10.5px] font-extrabold uppercase tracking-[0.2em] text-amber-300/90">
+                              Placement Matches
+                            </span>
+                            <div className="flex flex-wrap items-start gap-4">
+                              {hubPlacementMatches.map((pm) => {
+                                const matchCode =
+                                  tournamentSubView === 'live' ? roomCodesByMatchId[pm.id] ?? null : null;
+                                const isBothTbd = isTbdTeam(pm.homeTeam) && isTbdTeam(pm.awayTeam);
+                                const canWatch = Boolean(
+                                  tournamentSubView === 'live' && matchCode && !pm.isBye && !isBothTbd,
+                                );
+                                return (
+                                  <div key={pm.id} className="flex w-[215px] flex-col gap-1.5">
+                                    <span
+                                      className={`text-center font-display text-xs font-black uppercase tracking-wider ${
+                                        pm.placementTier === '2nd-place'
+                                          ? 'text-amber-300'
+                                          : pm.placementTier === '3rd-place'
+                                            ? 'text-orange-400'
+                                            : pm.placementTier === '5th-place' || pm.placementTier === '5th-sf'
+                                              ? 'text-emerald-400'
+                                              : 'text-sky-400'
+                                      }`}
+                                    >
+                                      {pm.placementBadge || pm.label}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={!canWatch}
+                                      onClick={() => {
+                                        if (!canWatch || !matchCode) return;
+                                        unlockAudio();
+                                        connectToRoom(matchCode, { label: pm.label });
+                                      }}
+                                      className={`flex flex-col gap-1.5 rounded-xl border p-3 text-left transition-colors ${
+                                        canWatch
+                                          ? 'cursor-pointer border-white/[0.12] bg-[#0f1a30] hover:border-[#0EA5E9]/80'
+                                          : 'cursor-default border-white/[0.08] bg-[#0c1425]/80 opacity-85'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1.5">
+                                        <span className="truncate font-mono text-[11px] font-bold uppercase text-[#7dd3fc]">
+                                          {pm.label}
+                                        </span>
+                                        <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-[#94a8c4]">
+                                          {pm.status}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#080f1d] px-2.5 py-1.5 font-mono text-[12px] font-bold text-white">
+                                        <span className="truncate uppercase">{pm.homeTeam}</span>
+                                        <span>{pm.scoreHome}</span>
+                                      </div>
+                                      <div className="flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#080f1d] px-2.5 py-1.5 font-mono text-[12px] font-bold text-white">
+                                        <span className="truncate uppercase">{pm.awayTeam}</span>
+                                        <span>{pm.scoreAway}</span>
+                                      </div>
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Clean Zoom Controls Pill */}
+                    <div className="absolute bottom-2.5 right-3 z-20 flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#0b1324]/95 p-1 font-mono text-[10px] text-[#cbd5e1] shadow-lg">
+                      <button
+                        type="button"
+                        onClick={() => setSpecBracketZoom((z) => Math.max(0.55, Number((z - 0.1).toFixed(2))))}
+                        title="Zoom out bracket"
+                        className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] font-bold text-white hover:bg-white/[0.1]"
+                      >
+                        −
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSpecBracketZoom(0.88)}
+                        title="Reset bracket zoom"
+                        className="inline-flex h-6 min-w-[44px] cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] px-1.5 font-bold tabular-nums text-[#fcd34d] hover:bg-white/[0.1]"
+                      >
+                        {Math.round(specBracketZoom * 100)}%
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSpecBracketZoom((z) => Math.min(1.4, Number((z + 0.1).toFixed(2))))}
+                        title="Zoom in bracket"
+                        className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] font-bold text-white hover:bg-white/[0.1]"
+                      >
+                        +
+                      </button>
                     </div>
                   </div>
                 )}

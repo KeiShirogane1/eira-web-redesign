@@ -10,6 +10,7 @@ import {
   getDefaultTournamentEventMeta,
   getPlacementVisualStyle,
   getTodayIsoDate,
+  isAiOpponentName,
   isPlaceholderTeamName,
   loadSavedTournamentState,
   resolveDestinationAfterLoss,
@@ -35,6 +36,7 @@ export {
   getDefaultTournamentEventMeta,
   getPlacementVisualStyle,
   getTodayIsoDate,
+  isAiOpponentName,
   isPlaceholderTeamName,
   loadSavedTournamentState,
   resolveDestinationAfterLoss,
@@ -89,7 +91,7 @@ export function formatEventDate(eventDate?: string): string {
 function isRealCompetitor(name: string | undefined | null): boolean {
   if (!name) return false;
   const upper = name.trim().toUpperCase();
-  if (!upper || upper === 'BYE') return false;
+  if (!upper || upper === 'BYE' || isAiOpponentName(upper)) return false;
   return !isPlaceholderTeamName(upper);
 }
 
@@ -181,6 +183,9 @@ export function computeTournamentLeaderboard(
         if (isGrandFinal) {
           winnerEntry.isChampion = true;
           winnerEntry.finalPlacement = 1;
+        } else if (m.placementTier === '2nd-place') {
+          winnerEntry.isFinalist = true;
+          winnerEntry.finalPlacement = 2;
         } else if (m.placementTier === '3rd-place') {
           winnerEntry.finalPlacement = 3;
         } else if (m.placementTier === '5th-place') {
@@ -195,6 +200,9 @@ export function computeTournamentLeaderboard(
         if (isGrandFinal) {
           loserEntry.isFinalist = true;
           loserEntry.finalPlacement = 2;
+        } else if (m.placementTier === '2nd-place') {
+          loserEntry.finalPlacement = 3;
+          loserEntry.isEliminated = true;
         } else if (m.placementTier === '3rd-place') {
           loserEntry.finalPlacement = 4;
           loserEntry.isEliminated = true;
@@ -516,7 +524,7 @@ export function createNewTournamentSlot(
       ? options.targetScore
       : defaultRaceTargetForMode(chosenFormat);
   const chosenPlacers = options?.topPlacersCount ?? currentState.topPlacersCount ?? DEFAULT_TOP_PLACERS;
-  const roomCount = Math.max(0, Math.min(16, Math.floor(options?.initialRoomCount ?? 4)));
+  const roomCount = Math.max(0, Math.min(32, Math.floor(options?.initialRoomCount ?? 4)));
 
   const initialSeeds = Array.from({ length: roomCount }, (_, idx) => ({
     roomId: idx + 1,
