@@ -788,6 +788,26 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function createSmokePuffTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 256, 256);
+    const grad = ctx.createRadialGradient(128, 128, 8, 128, 128, 120);
+    grad.addColorStop(0, 'rgba(203, 213, 225, 0.92)');
+    grad.addColorStop(0.42, 'rgba(148, 163, 184, 0.52)');
+    grad.addColorStop(0.76, 'rgba(148, 163, 184, 0.16)');
+    grad.addColorStop(1, 'rgba(148, 163, 184, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 256);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function splitChestMedallionTriangles(
   mesh: THREE.Mesh,
   origMat: THREE.MeshStandardMaterial,
@@ -1151,6 +1171,44 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     const soccerBall = new THREE.Mesh(new THREE.SphereGeometry(0.16, 24, 24), soccerBallMat);
     soccerBall.visible = false;
     scene.add(soccerBall);
+
+    // Reusable 12-puff 3D impact smoke/dust billboard pool for Ch 9 Sumo landing & plow SLAM
+    const smokePuffTex = createSmokePuffTexture();
+    const smokePuffGeo = new THREE.PlaneGeometry(0.62, 0.62);
+    const smokeGroup = new THREE.Group();
+    scene.add(smokeGroup);
+    const smokePuffs: {
+      mesh: THREE.Mesh;
+      mat: THREE.MeshBasicMaterial;
+      dirX: number;
+      dirY: number;
+      dirZ: number;
+      spread: number;
+      spin: number;
+    }[] = [];
+    for (let i = 0; i < 12; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        map: smokePuffTex,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(smokePuffGeo, mat);
+      mesh.visible = false;
+      mesh.renderOrder = 3;
+      smokeGroup.add(mesh);
+      const side = i % 2 === 0 ? -1 : 1;
+      const tier = Math.floor(i / 2);
+      smokePuffs.push({
+        mesh,
+        mat,
+        dirX: side * (0.38 + (tier % 3) * 0.28),
+        dirY: 0.14 + (tier % 4) * 0.085,
+        dirZ: ((i % 3) - 1) * 0.26,
+        spread: 0.85 + (tier % 3) * 0.22,
+        spin: side * (0.4 + tier * 0.12),
+      });
+    }
 
     // Dynamic teal elastic band, sliding sight block & release lever references inside E-Archery V1
     let archerCarNode: THREE.Object3D | null = null;
@@ -1684,6 +1742,10 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       soccerPitch.visible = false;
       soccerGoal.visible = false;
       soccerBall.visible = false;
+      for (let i = 0; i < smokePuffs.length; i++) {
+        smokePuffs[i].mesh.visible = false;
+        smokePuffs[i].mat.opacity = 0;
+      }
       if (archerStaticBand) archerStaticBand.visible = true;
       if (archerDynBandTop) archerDynBandTop.visible = false;
       if (archerDynBandBot) archerDynBandBot.visible = false;
@@ -1962,136 +2024,178 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           lerp(stickY, ARCHER_BOW_WORLD_Y + 0.14, settleBlend),
           ARCHER_STAGE_Z,
         );
-      } else if (p < 0.730) {
-        // CH 9: 5-Beat Sumo Showdown (0.620 -> 0.730):
-        // 9A Target Exits Strictly LEFT + Sumo #1 Fast Drop -> 9B Drive Right & Slow Zoom IN to Face-Off POV
-        // -> 9C ZOOM OUT Wind-Up -> 9D SLAM & Pushing Battle -> 9E Middle-Gap Plunge -> White Flash to Pure Black
+      } else if (p < 0.732) {
+        // CH 9: Strict 6-Beat Sumo Showdown (0.620 -> 0.732):
+        // 9A Target Exits 100% Off LEFT (NO Sumo visible) -> 9B ONLY Left Sumo #1 Fast Drop + Bottom Smoke Burst
+        // -> 9C Drive RIGHT to Standby Right Sumo #2 + Tight Face-Off -> 9D Zoom OUT Wind-Up
+        // -> 9E SLAM + Center Dust Burst & Pushing Battle -> 9F Middle-Gap Plunge -> White Flash to Pure Black
         tYansheeVis = false;
-        // Keep dojoX anchored right at Ch 8's settled camera X (-3.30) so target (-4.85) ALWAYS exits strictly off the LEFT edge!
-        const dojoX = TARGET_STAGE_X + 1.55;
+        const dojoX = TARGET_STAGE_X + 1.55; // -3.30
+        const sumo1StartX = dojoX - 2.45; // -5.75
         const sumo = carRoots.get('megasumo');
         const sumoRival = carRoots.get('megasumo_rival');
-
-        // Beat 9A Target Exit (0.620 -> 0.638): Swiftly slide target + embedded stick OFF the LEFT edge
-        const slideT = smoothstep(0.620, 0.638, p);
-        const targetSlideX = lerp(TARGET_STAGE_X, TARGET_STAGE_X - 6.5, slideT);
-        if (targetSlideX > -9.5) {
-          archeryTarget.visible = true;
-          archeryTarget.position.set(targetSlideX, 0, ARCHER_STAGE_Z);
-          woodenStick.visible = true;
-          woodenStick.position.set(targetSlideX + 0.56, ARCHER_BOW_WORLD_Y, ARCHER_STAGE_Z);
-        }
-
-        const dropT = clamp((p - 0.621) / 0.021, 0, 1); // 0.621 -> 0.642
-        const driveT = smoothstep(0.642, 0.674, p); // 0.642 -> 0.674
-        const zoomOutT = smoothstep(0.674, 0.692, p); // 0.674 -> 0.692 (Zoom out + wind-up)
-        const slamT = smoothstep(0.692, 0.699, p); // 0.692 -> 0.699 (Charge & SLAM!)
-        const pushT = clamp((p - 0.699) / 0.016, 0, 1); // 0.699 -> 0.715 (Pushing battle)
-        const gapZoomT = smoothstep(0.715, 0.730, p); // 0.715 -> 0.730 (Plunge into middle gap)
-
-        let sumoY = 0.0;
-        if (!reducedMotion && p < 0.642) {
-          if (dropT < 0.74) {
-            const g = dropT / 0.74;
-            sumoY = lerp(2.3, 0.0, g * g);
-            tSumoShadowMult = clamp(g * g, 0.1, 1.0);
-          } else {
-            const b = (dropT - 0.74) / 0.26;
-            sumoY = Math.sin(b * Math.PI) * 0.11;
-            tSumoShadowMult = 1.0;
-          }
-        }
-
         const sumoScale = 1.06;
-        let sumo1X = dojoX - 1.35;
-        let sumo2X = dojoX + 0.88;
-        let shudder = 0;
-        let shakeX = 0;
-        let shakeY = 0;
-        let sumo1Wheels = 0;
-        let sumo2Wheels = 0;
 
-        if (p < 0.674) {
-          // Beat 9A-9B: Sumo #1 drops at dojoX - 1.35, then drives right to meet standby Sumo #2 at dojoX + 0.88
-          sumo1X = lerp(dojoX - 1.35, dojoX - 0.88, driveT);
-          sumo2X = dojoX + 0.88;
-          sumo1Wheels = driveT * 1.9;
-          sumo2Wheels = 0;
-        } else if (p < 0.692) {
-          // Beat 9C: Wind-up — both Sumos back up slightly (0.88 -> 1.18) as camera zooms OUT!
-          const halfGap = lerp(0.88, 1.18, zoomOutT);
-          sumo1X = dojoX - halfGap;
-          sumo2X = dojoX + halfGap;
-          sumo1Wheels = 1.9 - zoomOutT * 0.55;
-          sumo2Wheels = -zoomOutT * 0.55;
-        } else {
-          // Beat 9D-9E: Charge & SLAM (1.18 -> 0.73) with recoil + camera shake, then Left <-> Right pushing battle!
-          const slamRecoil =
-            !reducedMotion && p >= 0.698 && p < 0.704
-              ? Math.sin(((p - 0.698) / 0.006) * Math.PI) * 0.055
-              : 0;
-          const halfGap = lerp(1.18, 0.73, slamT) + slamRecoil;
-          const pushOffset =
-            p >= 0.699 && !reducedMotion
-              ? Math.sin(pushT * Math.PI * 3.0) * 0.42 * (1 - gapZoomT * 0.88)
-              : 0;
-          sumo1X = dojoX - halfGap + pushOffset;
-          sumo2X = dojoX + halfGap + pushOffset;
-          if (!reducedMotion && p < 0.715) {
-            shudder = Math.sin((slamT + pushT) * Math.PI * 18) * 0.026;
-            const impactShake =
-              p >= 0.697 && p < 0.706
-                ? Math.sin(((p - 0.697) / 0.009) * Math.PI * 5) * Math.exp(-(p - 0.697) * 260) * 0.075
-                : 0;
-            shakeX = impactShake;
-            shakeY = Math.abs(impactShake) * 0.6;
+        const updateSmokeBurst = (centerX: number, centerZ: number, burstT: number, intensity = 0.68) => {
+          if (reducedMotion || burstT <= 0.001 || burstT >= 0.999) return;
+          const easeOut = 1 - Math.pow(1 - burstT, 2.2);
+          const fade = Math.sin(burstT * Math.PI) * intensity;
+          const sc = lerp(0.35, 1.28, easeOut);
+          for (let i = 0; i < smokePuffs.length; i++) {
+            const sp = smokePuffs[i];
+            sp.mesh.visible = true;
+            sp.mesh.position.set(
+              centerX + sp.dirX * easeOut * 1.15 * sp.spread,
+              -1.36 + sp.dirY * easeOut * 0.95,
+              centerZ + sp.dirZ * easeOut * 0.85,
+            );
+            sp.mesh.scale.setScalar(sc * (0.82 + (i % 3) * 0.16));
+            sp.mesh.rotation.z = sp.spin * easeOut;
+            sp.mat.opacity = fade * (0.75 + (i % 2) * 0.25);
           }
-          sumo1Wheels = 1.35 + slamT * 1.4 + pushT * 4.4;
-          sumo2Wheels = -0.55 + slamT * 1.4 + pushT * 4.4;
-        }
+        };
 
-        if (sumo) {
-          sumo.visible = true;
-          sumo.scale.setScalar(sumoScale);
-          sumo.position.set(sumo1X, sumoY + 1.43 * (sumoScale - 1), 0.15);
-          sumo.rotation.set(shudder, -Math.PI * 0.5, 0.0);
-          setCarWheelTravel('megasumo', sumo1Wheels);
-        }
-
-        if (sumoRival) {
-          sumoRival.visible = true;
-          sumoRival.scale.setScalar(sumoScale);
-          sumoRival.position.set(sumo2X, 1.43 * (sumoScale - 1), 0.15);
-          sumoRival.rotation.set(-shudder, Math.PI * 0.5, 0.0);
-          setCarWheelTravel('megasumo_rival', sumo2Wheels);
-        }
-
-        // Camera: Medium drop (3.45) -> Slow Zoom IN to tight face-off (2.08) -> ZOOM OUT (3.55) -> Plunge into middle gap (0.45)
-        const dropLookLift = (1 - smoothstep(0.621, 0.644, p)) * 0.26;
-        const centerX = (sumo1X + sumo2X) * 0.5;
-        let camZ = isPortrait ? 4.4 : 3.45;
-        let camY = -0.64 + dropLookLift * 0.35;
-        let lookY = -0.94 + dropLookLift;
-
-        if (p < 0.674) {
-          camZ = lerp(isPortrait ? 4.4 : 3.45, isPortrait ? 3.15 : 2.08, driveT);
-          camY = lerp(-0.64 + dropLookLift * 0.35, isPortrait ? -0.68 : -0.78, driveT);
-          lookY = lerp(-0.94 + dropLookLift, isPortrait ? -0.92 : -0.94, driveT);
-        } else if (p < 0.715) {
-          camZ = lerp(isPortrait ? 3.15 : 2.08, isPortrait ? 4.85 : 3.55, zoomOutT);
-          camY = lerp(isPortrait ? -0.68 : -0.78, isPortrait ? -0.48 : -0.56, zoomOutT);
-          lookY = lerp(isPortrait ? -0.92 : -0.94, -0.90, zoomOutT);
+        if (p < 0.638) {
+          // BEAT 9A (0.620 -> 0.638): Target + embedded stick exit 100% off LEFT edge — NO Sumos visible!
+          const slideT = smoothstep(0.620, 0.636, p);
+          const targetSlideX = lerp(TARGET_STAGE_X, TARGET_STAGE_X - 7.0, slideT);
+          if (targetSlideX > -10.5) {
+            archeryTarget.visible = true;
+            archeryTarget.position.set(targetSlideX, 0, ARCHER_STAGE_Z);
+            woodenStick.visible = true;
+            woodenStick.position.set(targetSlideX + 0.56, ARCHER_BOW_WORLD_Y, ARCHER_STAGE_Z);
+          }
+          // Smoothly hold camera right of target while it clears off-left
+          targetCamPos.set(dojoX, ARCHER_BOW_WORLD_Y + 0.22, isPortrait ? 4.15 : 3.25);
+          targetLookAt.set(TARGET_STAGE_X + 0.18, ARCHER_BOW_WORLD_Y + 0.14, ARCHER_STAGE_Z);
         } else {
-          camZ = lerp(isPortrait ? 4.85 : 3.55, 0.45, gapZoomT);
-          camY = lerp(isPortrait ? -0.48 : -0.56, -1.04, gapZoomT);
-          lookY = lerp(-0.90, -1.08, gapZoomT);
-        }
+          // Beats 9B -> 9F: Target is 100% GONE!
+          const dropT = clamp((p - 0.638) / 0.014, 0, 1); // 0.638 -> 0.652 (fast drop + bounce)
+          const landingSmokeT = clamp((p - 0.648) / 0.022, 0, 1); // 0.648 -> 0.670 (bottom tire smoke burst)
+          const driveT = smoothstep(0.654, 0.684, p); // 0.654 -> 0.684 (Left Sumo drives right to standby Right Sumo)
+          const faceOffBlend = smoothstep(0.670, 0.684, p);
+          const zoomOutT = smoothstep(0.684, 0.698, p); // 0.684 -> 0.698 (Zoom out + wind-up)
+          const slamT = smoothstep(0.698, 0.704, p); // 0.698 -> 0.704 (Charge & SLAM!)
+          const slamSmokeT = clamp((p - 0.702) / 0.015, 0, 1);
+          const pushT = clamp((p - 0.704) / 0.014, 0, 1); // 0.704 -> 0.718 (Pushing battle)
+          const gapZoomT = smoothstep(0.718, 0.732, p); // 0.718 -> 0.732 (Middle-gap plunge)
 
-        const trackCamX = p < 0.642 ? dojoX : lerp(dojoX, centerX, smoothstep(0.642, 0.674, p));
-        targetCamPos.set(trackCamX + shakeX, camY + shakeY, camZ);
-        targetLookAt.set(trackCamX, lookY, 0.15);
+          let sumoY = 0.0;
+          if (!reducedMotion && p < 0.654) {
+            if (dropT < 0.74) {
+              const g = dropT / 0.74;
+              sumoY = lerp(2.4, 0.0, g * g);
+              tSumoShadowMult = clamp(g * g, 0.1, 1.0);
+            } else {
+              const b = (dropT - 0.74) / 0.26;
+              sumoY = Math.sin(b * Math.PI) * 0.11;
+              tSumoShadowMult = 1.0;
+            }
+          }
+
+          let sumo1X = sumo1StartX;
+          let sumo2X = dojoX + 0.88;
+          let shudder = 0;
+          let shakeX = 0;
+          let shakeY = 0;
+          let sumo1Wheels = 0;
+          let sumo2Wheels = 0;
+
+          if (p < 0.684) {
+            // Beat 9B-9C: Left Sumo drops alone at sumo1StartX, then drives right to meet standby Right Sumo at dojoX + 0.88
+            sumo1X = lerp(sumo1StartX, dojoX - 0.88, driveT);
+            sumo2X = dojoX + 0.88;
+            sumo1Wheels = driveT * 3.15;
+            sumo2Wheels = 0;
+            if (landingSmokeT > 0 && landingSmokeT < 1) {
+              updateSmokeBurst(sumo1StartX, 0.25, landingSmokeT, 0.66);
+            }
+          } else if (p < 0.698) {
+            // Beat 9D: Zoom OUT & wind-up
+            const halfGap = lerp(0.88, 1.18, zoomOutT);
+            sumo1X = dojoX - halfGap;
+            sumo2X = dojoX + halfGap;
+            sumo1Wheels = 3.15 - zoomOutT * 0.55;
+            sumo2Wheels = -zoomOutT * 0.55;
+          } else {
+            // Beat 9E-9F: SLAM + center dust puff + Left <-> Right pushing battle
+            const slamRecoil =
+              !reducedMotion && p >= 0.703 && p < 0.709
+                ? Math.sin(((p - 0.703) / 0.006) * Math.PI) * 0.055
+                : 0;
+            const halfGap = lerp(1.18, 0.73, slamT) + slamRecoil;
+            const pushOffset =
+              p >= 0.704 && !reducedMotion
+                ? Math.sin(pushT * Math.PI * 3.0) * 0.42 * (1 - gapZoomT * 0.88)
+                : 0;
+            sumo1X = dojoX - halfGap + pushOffset;
+            sumo2X = dojoX + halfGap + pushOffset;
+            if (!reducedMotion && p < 0.718) {
+              shudder = Math.sin((slamT + pushT) * Math.PI * 18) * 0.026;
+              const impactShake =
+                p >= 0.702 && p < 0.710
+                  ? Math.sin(((p - 0.702) / 0.008) * Math.PI * 5) * Math.exp(-(p - 0.702) * 260) * 0.075
+                  : 0;
+              shakeX = impactShake;
+              shakeY = Math.abs(impactShake) * 0.6;
+            }
+            if (slamSmokeT > 0 && slamSmokeT < 1) {
+              updateSmokeBurst((sumo1X + sumo2X) * 0.5, 0.25, slamSmokeT, 0.52);
+            }
+            sumo1Wheels = 2.6 + slamT * 1.4 + pushT * 4.4;
+            sumo2Wheels = -0.55 + slamT * 1.4 + pushT * 4.4;
+          }
+
+          if (sumo) {
+            sumo.visible = true;
+            sumo.scale.setScalar(sumoScale);
+            sumo.position.set(sumo1X, sumoY + 1.43 * (sumoScale - 1), 0.15);
+            sumo.rotation.set(shudder, -Math.PI * 0.5, 0.0);
+            setCarWheelTravel('megasumo', sumo1Wheels);
+          }
+
+          // Standby Right Sumo waits off-screen right during Beat 9B drop, visible as Left Sumo drives toward it
+          if (sumoRival && p >= 0.654) {
+            sumoRival.visible = true;
+            sumoRival.scale.setScalar(sumoScale);
+            sumoRival.position.set(sumo2X, 1.43 * (sumoScale - 1), 0.15);
+            sumoRival.rotation.set(-shudder, Math.PI * 0.5, 0.0);
+            setCarWheelTravel('megasumo_rival', sumo2Wheels);
+          }
+
+          // Camera choreography across 9B -> 9F
+          const dropLookLift = (1 - smoothstep(0.638, 0.654, p)) * 0.24;
+          const centerX = (sumo1X + sumo2X) * 0.5;
+          let trackCamX = sumo1StartX;
+          let camZ = isPortrait ? 4.1 : 3.05;
+          let camY = -0.66 + dropLookLift * 0.35;
+          let lookY = -0.94 + dropLookLift;
+
+          if (p < 0.684) {
+            // 9B Drop centered on Left Sumo #1 -> 9C Track Left Sumo #1 right & zoom IN to tight Face-Off (2.08)
+            trackCamX = lerp(sumo1X + 0.08, dojoX, faceOffBlend);
+            camZ = lerp(isPortrait ? 4.1 : 3.05, isPortrait ? 3.15 : 2.08, driveT);
+            camY = lerp(-0.66 + dropLookLift * 0.35, isPortrait ? -0.68 : -0.78, driveT);
+            lookY = lerp(-0.94 + dropLookLift, isPortrait ? -0.92 : -0.94, driveT);
+          } else if (p < 0.718) {
+            // 9D Zoom OUT (3.55) -> 9E SLAM & Pushing Battle
+            trackCamX = centerX;
+            camZ = lerp(isPortrait ? 3.15 : 2.08, isPortrait ? 4.85 : 3.55, zoomOutT);
+            camY = lerp(isPortrait ? -0.68 : -0.78, isPortrait ? -0.48 : -0.56, zoomOutT);
+            lookY = lerp(isPortrait ? -0.92 : -0.94, -0.90, zoomOutT);
+          } else {
+            // 9F Middle-gap plunge (0.45)
+            trackCamX = centerX;
+            camZ = lerp(isPortrait ? 4.85 : 3.55, 0.45, gapZoomT);
+            camY = lerp(isPortrait ? -0.48 : -0.56, -1.04, gapZoomT);
+            lookY = lerp(-0.90, -1.08, gapZoomT);
+          }
+
+          targetCamPos.set(trackCamX + shakeX, camY + shakeY, camZ);
+          targetLookAt.set(trackCamX, lookY, 0.15);
+        }
       } else if (p < 0.890) {
-        // CH 10: PURE BLACK DARK PITCH — E-SoccerBot V1 "La Croqueta" vs. 2 Opponents -> Chase -> GOAL! (0.730 -> 0.890)
+        // CH 10: PURE BLACK DARK PITCH — E-SoccerBot V1 "La Croqueta" vs. 2 Opponents -> Chase -> GOAL! (0.732 -> 0.890)
         tYansheeVis = false;
         soccerPitch.visible = true;
         soccerGoal.visible = true;
@@ -2296,23 +2400,14 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           targetLookAt.set(3.55, isPortrait ? -0.72 : -0.88, 0.0);
         }
       } else if (p < 0.945) {
-        // CH 11: Obsidian Contrast Impact Band — Yanshee + E-MEGA SUMO V1 Duo (0.890 -> 0.945)
+        // CH 11: Obsidian Contrast Impact Band — Solo Rim-Lit Yanshee on Left, Verified Credentials on Right (0.890 -> 0.945)
         const t = smoothstep(0.890, 0.945, p);
-        targetCamPos.set(0.92, 0.22, 6.35);
-        targetLookAt.set(0.88, 0.08, 0.0);
-        tYansheeX = -0.35;
-        tYansheeYaw = lerp(0.18, 0.36, t);
+        targetCamPos.set(0.88, 0.24, 5.75);
+        targetLookAt.set(0.76, 0.08, 0.0);
+        tYansheeX = -0.25;
+        tYansheeYaw = lerp(0.16, 0.38, t);
         tHeadYaw = 0.08;
-
-        const sumo = carRoots.get('megasumo');
-        if (sumo) {
-          sumo.visible = true;
-          sumo.position.set(0.76, 0.0, 0.25);
-          sumo.scale.setScalar(0.90);
-          sumo.rotation.set(0.0, 0.95, 0.0);
-          setCarWheelTravel('megasumo', 0);
-        }
-        tShadowX = -0.35;
+        tShadowX = -0.25;
       } else {
         // CH 12: Avelon Interactive 6-Model 3D Studio Finale + Bottom Bento Bar (0.945 -> 1.000)
         const activeModel = SHOWCASE_MODELS[activeIdx] ?? SHOWCASE_MODELS[0];
@@ -2415,7 +2510,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       }
 
       // Lighting adapts seamlessly across Dark Hero -> White Gallery (Ch3..Ch9) -> Pure Black Pitch & Impact (Ch10..Ch11) -> White Finale (Ch12)
-      const inWhite1 = smoothstep(0.145, 0.195, p) * (1 - smoothstep(0.723, 0.730, p));
+      const inWhite1 = smoothstep(0.145, 0.195, p) * (1 - smoothstep(0.725, 0.732, p));
       const inWhite2 = smoothstep(0.932, 0.958, p);
       const lightFactor = clamp(inWhite1 + inWhite2, 0, 1);
 
@@ -2463,6 +2558,9 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       soccerBallTex.dispose();
       soccerBallMat.dispose();
       soccerBackNetGeo.dispose();
+      smokePuffTex.dispose();
+      smokePuffGeo.dispose();
+      smokePuffs.forEach((sp) => sp.mat.dispose());
       dynBandGeo.dispose();
       dynBandMat.dispose();
       chestEmblem3DMat.dispose();
@@ -2477,16 +2575,16 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
 
   const ch2Opacity = smoothstep(0.076, 0.098, scrollP) * (1 - smoothstep(0.130, 0.148, scrollP));
 
-  // White gallery ground active during Ch3..Ch9 (0.145..0.730) and Ch12 Finale (0.945..1.0)
-  const whitePhase1 = smoothstep(0.145, 0.195, scrollP) * (1 - smoothstep(0.723, 0.730, scrollP));
+  // White gallery ground active during Ch3..Ch9 (0.145..0.732) and Ch12 Finale (0.945..1.0)
+  const whitePhase1 = smoothstep(0.145, 0.195, scrollP) * (1 - smoothstep(0.725, 0.732, scrollP));
   const whitePhase2 = smoothstep(0.932, 0.958, scrollP);
   const lightCanvasProgress = clamp(whitePhase1 + whitePhase2, 0, 1);
   const isLightTheme = lightCanvasProgress >= 0.45;
 
-  // Ch9 -> Ch10 White Impact Flash peaking at p = 0.725 before cutting cleanly to Pure Black at 0.730
+  // Ch9 -> Ch10 White Impact Flash peaking at p = 0.727 before cutting cleanly to Pure Black at 0.732
   const impactFlashOpacity = prefersReducedMotion
     ? 0
-    : smoothstep(0.717, 0.725, scrollP) * (1 - smoothstep(0.725, 0.733, scrollP));
+    : smoothstep(0.719, 0.727, scrollP) * (1 - smoothstep(0.727, 0.735, scrollP));
 
   // Avelon dark-to-white rounded card morph during Ch3 (0.145..0.210)
   const cardMorph = smoothstep(0.145, 0.175, scrollP) * (1 - smoothstep(0.195, 0.222, scrollP));
@@ -2521,11 +2619,11 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
   // Ch8 Flying Wooden Stick -> Bullseye Target Impact (0.548..0.620)
   const targetHitOpacity = smoothstep(0.552, 0.570, scrollP) * (1 - smoothstep(0.608, 0.620, scrollP));
 
-  // Ch9 E-MEGA SUMO V1 Drop -> Face-Off -> Zoom Out -> Slam & Pushing Battle -> Flash (0.620..0.730)
-  const sumoPovOpacity = smoothstep(0.624, 0.642, scrollP) * (1 - smoothstep(0.712, 0.722, scrollP));
+  // Ch9 E-MEGA SUMO V1 Drop + Smoke -> Face-Off -> Zoom Out -> Slam & Pushing Battle -> Flash (0.620..0.732)
+  const sumoPovOpacity = smoothstep(0.638, 0.650, scrollP) * (1 - smoothstep(0.715, 0.724, scrollP));
 
-  // Ch10 Dark Pitch E-SoccerBot V1 "La Croqueta" -> Chase -> GOAL! (0.730..0.890)
-  const soccerOpacity = smoothstep(0.735, 0.750, scrollP) * (1 - smoothstep(0.878, 0.890, scrollP));
+  // Ch10 Dark Pitch E-SoccerBot V1 "La Croqueta" -> Chase -> GOAL! (0.732..0.890)
+  const soccerOpacity = smoothstep(0.736, 0.750, scrollP) * (1 - smoothstep(0.878, 0.890, scrollP));
 
   // Ch11 Obsidian Contrast Impact Band (0.890..0.945)
   const impactOpacity = smoothstep(0.894, 0.910, scrollP) * (1 - smoothstep(0.932, 0.945, scrollP));
@@ -2551,7 +2649,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                   ? '07'
                   : scrollP < 0.620
                     ? '08'
-                    : scrollP < 0.730
+                    : scrollP < 0.732
                       ? '09'
                       : scrollP < 0.890
                         ? '10'
@@ -2608,7 +2706,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         backgroundColor: isLightTheme ? '#FFFFFF' : '#000000',
         transition: 'background-color 320ms cubic-bezier(0.22, 1, 0.36, 1)',
       }}
-      className="relative h-[3600vh] w-full overflow-x-clip font-sans antialiased"
+      className="relative h-[4200vh] w-full overflow-x-clip font-sans antialiased"
     >
       <style>{`
         @keyframes eiraScrollGlide {
