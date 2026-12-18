@@ -1644,57 +1644,55 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           woodenStick.position.set(targetSlideX + 0.56, ARCHER_BOW_WORLD_Y, ARCHER_STAGE_Z);
         }
 
-        // 0.774 -> 0.802: Sumo #1 drops FAST from top (+2.6 -> 0.0) with snappy gravity + heavy bounce
+        // 0.774 -> 0.802: Sumo #1 drops FAST from top (+2.4 -> 0.0) with snappy gravity + heavy bounce
         const dropT = clamp((p - 0.774) / 0.028, 0, 1);
-        const driveT = smoothstep(0.802, 0.855, p);
-        const rivalT = smoothstep(0.812, 0.855, p);
-        const zoomT = smoothstep(0.84, 0.87, p);
+        const driveT = smoothstep(0.802, 0.862, p);
+        const showdownBlend = smoothstep(0.825, 0.865, p);
 
         let sumoY = 0.0;
         if (!reducedMotion && p < 0.802) {
           if (dropT < 0.74) {
             const g = dropT / 0.74;
-            sumoY = lerp(2.6, 0.0, g * g);
+            sumoY = lerp(2.4, 0.0, g * g);
             tSumoShadowMult = clamp(g * g, 0.1, 1.0);
           } else {
             const b = (dropT - 0.74) / 0.26;
-            sumoY = Math.sin(b * Math.PI) * 0.12;
+            sumoY = Math.sin(b * Math.PI) * 0.11;
             tSumoShadowMult = 1.0;
           }
         }
 
-        // Sumo #1 lands left of center & drives slowly RIGHT facing +X (-PI/2)
-        const sumo1X = lerp(dojoX - 1.25, dojoX - 0.76, driveT);
+        // Sumo #1 lands left and drives RIGHT toward standby Sumo #2, facing +X (-PI/2)
+        const sumoScale = 1.06;
+        const sumo1X = lerp(dojoX - 2.45, dojoX - 0.88, driveT);
         if (sumo) {
-          const sumoScale = 1.06;
           sumo.visible = true;
           sumo.scale.setScalar(sumoScale);
           sumo.position.set(sumo1X, sumoY + 1.43 * (sumoScale - 1), 0.15);
           sumo.rotation.set(0.0, -Math.PI * 0.5, 0.0);
-          setCarWheelTravel('megasumo', driveT * 1.45);
+          setCarWheelTravel('megasumo', driveT * 3.15);
         }
 
-        // Sumo #2 (cloned rival) drives in from right facing LEFT (+PI/2) to meet Sumo #1 plow-to-plow!
-        if (sumoRival && p >= 0.808) {
-          const sumoScale = 1.06;
-          const sumo2X = lerp(dojoX + 2.75, dojoX + 0.76, rivalT);
+        // Sumo #2 (right rival) sits STANDBY motionless on the right, facing LEFT (+PI/2)
+        if (sumoRival) {
           sumoRival.visible = true;
           sumoRival.scale.setScalar(sumoScale);
-          sumoRival.position.set(sumo2X, 1.43 * (sumoScale - 1), 0.15);
+          sumoRival.position.set(dojoX + 0.88, 1.43 * (sumoScale - 1), 0.15);
           sumoRival.rotation.set(0.0, Math.PI * 0.5, 0.0);
-          setCarWheelTravel('megasumo_rival', rivalT * 2.15);
+          setCarWheelTravel('megasumo_rival', 0);
         }
 
-        // Camera frames target-slide & fast drop, then zooms in onto the dramatic TWO Sumos FACE-TO-FACE showdown!
-        const dropLookLift = (1 - smoothstep(0.774, 0.806, p)) * 0.35;
+        // Tight hero zoom tracking Sumo #1 (Image 2), then ultra-close face-to-face showdown with standby Sumo #2 (Image 3)
+        const dropLookLift = (1 - smoothstep(0.774, 0.806, p)) * 0.28;
+        const trackCamX = lerp(sumo1X + 0.08, dojoX, showdownBlend);
         targetCamPos.set(
-          dojoX,
-          lerp(-0.18 + dropLookLift * 0.35, isPortrait ? -0.45 : -0.58, zoomT),
-          lerp(isPortrait ? 5.65 : 4.55, isPortrait ? 4.85 : 3.45, zoomT),
+          trackCamX,
+          lerp(-0.72 + dropLookLift * 0.4, isPortrait ? -0.68 : -0.78, showdownBlend),
+          lerp(isPortrait ? 3.55 : 2.38, isPortrait ? 3.15 : 2.08, showdownBlend),
         );
         targetLookAt.set(
-          dojoX,
-          lerp(-0.92 + dropLookLift, isPortrait ? -0.82 : -0.88, zoomT),
+          trackCamX,
+          lerp(-0.96 + dropLookLift, isPortrait ? -0.92 : -0.94, showdownBlend),
           0.15,
         );
       } else if (p < 0.935) {
