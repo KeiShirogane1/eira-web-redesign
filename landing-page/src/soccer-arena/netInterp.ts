@@ -24,6 +24,11 @@ export class SnapshotInterpolator {
   private meanIntervalMs = 18;
   private jitterEmaMs = 4;
   private lastRecvAt = 0;
+  private predSlot: PlayerSlot | null = null;
+  private predX = 0;
+  private predZ = 0;
+  private predHeading = 0;
+  private predInit = false;
   private readonly activeSlotsScratch = new Set<string>();
   private readonly robotBySlotScratch = new Map<PlayerSlot, MatchState['robots'][number]>();
   private readonly prevRobotBySlotScratch = new Map<
@@ -38,6 +43,8 @@ export class SnapshotInterpolator {
     this.meanIntervalMs = 18;
     this.jitterEmaMs = 4;
     this.lastRecvAt = 0;
+    this.predSlot = null;
+    this.predInit = false;
   }
 
   push(frame: SpectatorStateSnapshot, now: number = performance.now()): void {
@@ -100,6 +107,17 @@ export class SnapshotInterpolator {
     options?: {
       hideMissingSlots?: boolean;
       applyColors?: (m: MatchState, slot: PlayerSlot, body: string, arm: string) => void;
+      localPrediction?: {
+        slot: PlayerSlot;
+        throttle: number;
+        turn: number;
+        speedLevel: number;
+        controlMode: 'arcade' | 'car';
+        dt: number;
+        flippedOverhead: boolean;
+        isChase: boolean;
+        rttMs: number;
+      };
     },
   ): SpectatorStateSnapshot | null {
     const snaps = this.snapshots;
@@ -254,6 +272,77 @@ export class SnapshotInterpolator {
       bot.isReady = Boolean(sr.isReady);
       bot.broken = Boolean(sr.broken);
       bot.repairProgress = sr.repairProgress;
+
+      // Client-side prediction + smooth reconciliation for the local player's own robot
+      const lp = options?.localPrediction;
+      if (
+        lp &&
+        lp.slot === sr.slot &&
+        (nextF.phase === 'PLAYING' || nextF.phase === 'READY') &&
+        !bot.broken
+      ) {
+        const predDt = Math.min(Math.max(lp.dt, 0.001), 0.05);
+        if (!this.predInit || this.predSlot !== lp.slot || snapAll || wasHidden || rDist > 1.2) {
+          this.predSlot = lp.slot;
+          this.predX = bot.x;
+          this.predZ = bot.z;
+          this.predHeading = bot.heading;
+          this.predInit = true;
+        } else {
+          // Kinematic prediction step matching local steering & speed level
+          const speedScale = Math.max(0, Math.min(1.5, lp.speedLevel / 255));
+          const maxLinear = 2.05 * speedScale;
+          const maxOmega = 5.4 * Math.max(0.55, speedScale);
+          let fwdCmd = 0;
+          let turnCmd = 0;
+
+          if (lp.controlMode === 'arcade' && !lp.isChase) {
+            const flipSign = lp.flippedOverhead ? -1 : 1;
+            const dirX = -lp.turn * flipSign;
+            const dirUp = lp.throttle * flipSign;
+            const mag = Math.min(1, Math.hypot(dirX, dirUp));
+            if (mag >= 0.04) {
+              const desiredHeading = Math.atan2(dirUp, dirX);
+              let err = desiredHeading - this.predHeading;
+              while (err > Math.PI) err -= Math.PI * 2;
+              while (err < -Math.PI) err += Math.PI * 2;
+              turnCmd = Math.abs(err) < 0.04 ? 0 : Math.max(-1, Math.min(1, err / 0.55));
+              const align = Math.abs(err) >= 2.0 ? 0 : Math.cos(err * 0.78);
+              fwdCmd = mag * Math.max(0, align);
+            }
+          } else {
+            fwdCmd = Math.max(-1, Math.min(1, lp.throttle));
+            turnCmd = Math.max(-1, Math.min(1, lp.turn));
+          }
+
+          const leadSec = Math.min(0.08, (lp.rttMs * 0.4 + this.adaptiveDelayMs * 0.5) / 1000);
+          const stepSec = predDt + leadSec * 0.06;
+          this.predHeading += turnCmd * maxOmega * stepSec;
+          while (this.predHeading > Math.PI) this.predHeading -= Math.PI * 2;
+          while (this.predHeading < -Math.PI) this.predHeading += Math.PI * 2;
+          this.predX += Math.cos(this.predHeading) * fwdCmd * maxLinear * stepSec;
+          this.predZ += Math.sin(this.predHeading) * fwdCmd * maxLinear * stepSec;
+
+          // Smooth reconciliation toward authoritative snapshot (snap if large correction e.g. kickoff/collision)
+          const errDist = Math.hypot(sr.x - this.predX, sr.z - this.predZ);
+          if (errDist > 0.85) {
+            this.predX = sr.x;
+            this.predZ = sr.z;
+            this.predHeading = sr.heading;
+          } else {
+            const alpha = 1 - Math.exp(-12 * predDt);
+            this.predX += (sr.x - this.predX) * alpha;
+            this.predZ += (sr.z - this.predZ) * alpha;
+            let dh = sr.heading - this.predHeading;
+            while (dh > Math.PI) dh -= Math.PI * 2;
+            while (dh < -Math.PI) dh += Math.PI * 2;
+            this.predHeading += dh * alpha;
+          }
+        }
+        bot.x = this.predX;
+        bot.z = this.predZ;
+        bot.heading = this.predHeading;
+      }
     }
 
     this.needsSnap = false;

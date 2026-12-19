@@ -259,6 +259,14 @@ export interface SpectatorSubscribePacket {
   kind: 'spectate';
 }
 
+export interface RtcSignalPacket {
+  kind: 'rtc_signal';
+  signal: {
+    sdp?: RTCSessionDescriptionInit;
+    candidate?: RTCIceCandidateInit;
+  };
+}
+
 export type PhonePacket =
   | ControllerJoinPacket
   | ControllerProfilePacket
@@ -266,7 +274,8 @@ export type PhonePacket =
   | ControllerActionPacket
   | ControllerReadyPacket
   | ControllerPingPacket
-  | SpectatorSubscribePacket;
+  | SpectatorSubscribePacket
+  | RtcSignalPacket;
 
 export interface SpectatorRoomDirectoryItem {
   roomId: number;
@@ -443,7 +452,8 @@ export type HostPacket =
   | HostSpectatorTransferPacket
   | HostRoomDeletedPacket
   | HostModeSwitchedPacket
-  | HostReplyPacket;
+  | HostReplyPacket
+  | RtcSignalPacket;
 
 export interface WirelessHostStatus {
   roomCode: string;
@@ -716,6 +726,7 @@ function isPhonePacket(data: unknown): data is PhonePacket {
   if (!data || typeof data !== 'object') return false;
   const obj = data as Record<string, unknown>;
   if (obj.kind === 'spectate') return true;
+  if (obj.kind === 'rtc_signal') return Boolean(obj.signal && typeof obj.signal === 'object');
   if (obj.kind === 'ping') return obj.slot === null || isPlayerSlot(obj.slot);
   if (!isPlayerSlot(obj.slot)) return false;
   return (
@@ -742,7 +753,8 @@ function isHostPacket(data: unknown): data is HostPacket {
     obj.kind === 'mode_switched' ||
     obj.kind === 'accepted' ||
     obj.kind === 'rejected' ||
-    obj.kind === 'pong'
+    obj.kind === 'pong' ||
+    obj.kind === 'rtc_signal'
   );
 }
 
@@ -943,6 +955,22 @@ export function createArenaWirelessHost(callbacks: {
   const allClients = new Set<string>();
   const spectatorClients = new Set<string>();
   const clientLockedSlot = new Map<string, PlayerSlot>();
+  const rtcPeers = new Map<string, { pc: RTCPeerConnection; dc: RTCDataChannel | null }>();
+  const closeRtcPeer = (cid: string) => {
+    const entry = rtcPeers.get(cid);
+    if (!entry) return;
+    rtcPeers.delete(cid);
+    try {
+      entry.dc?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      entry.pc.close();
+    } catch {
+      // ignore
+    }
+  };
   let latestSpectatorFrame: SpectatorStateSnapshot | null = null;
   let latestTournamentMeta: {
     availableRooms: SpectatorRoomDirectoryItem[];
@@ -1192,6 +1220,75 @@ export function createArenaWirelessHost(callbacks: {
   const handleClientPacket = (clientId: string, raw: unknown) => {
     allClients.add(clientId);
     if (!isPhonePacket(raw)) return;
+
+    if (raw.kind === 'rtc_signal') {
+      if (typeof RTCPeerConnection === 'undefined') return;
+      try {
+        let entry = rtcPeers.get(clientId);
+        if (!entry) {
+          const pc = new RTCPeerConnection({
+            iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],
+          });
+          entry = { pc, dc: null };
+          rtcPeers.set(clientId, entry);
+          pc.onicecandidate = (ev) => {
+            if (ev.candidate && !destroyed) {
+              sendToClient(clientId, {
+                kind: 'rtc_signal',
+                signal: { candidate: ev.candidate.toJSON() },
+              });
+            }
+          };
+          pc.ondatachannel = (ev) => {
+            const dc = ev.channel;
+            if (entry) entry.dc = dc;
+            dc.onmessage = (msgEv) => {
+              if (destroyed || typeof msgEv.data !== 'string') return;
+              try {
+                const pkt = JSON.parse(msgEv.data);
+                if (pkt && typeof pkt === 'object' && pkt.kind === 'drive') {
+                  handleClientPacket(clientId, pkt);
+                }
+              } catch {
+                // ignore
+              }
+            };
+          };
+          pc.onconnectionstatechange = () => {
+            if (
+              pc.connectionState === 'failed' ||
+              pc.connectionState === 'closed' ||
+              pc.connectionState === 'disconnected'
+            ) {
+              closeRtcPeer(clientId);
+            }
+          };
+        }
+        const pc = entry.pc;
+        if (raw.signal.sdp) {
+          void pc
+            .setRemoteDescription(new RTCSessionDescription(raw.signal.sdp))
+            .then(async () => {
+              if (raw.signal.sdp?.type === 'offer') {
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                if (!destroyed) {
+                  sendToClient(clientId, {
+                    kind: 'rtc_signal',
+                    signal: { sdp: pc.localDescription ?? answer },
+                  });
+                }
+              }
+            })
+            .catch(() => {});
+        } else if (raw.signal.candidate) {
+          void pc.addIceCandidate(new RTCIceCandidate(raw.signal.candidate)).catch(() => {});
+        }
+      } catch {
+        // ignore WebRTC setup failures; WebSocket continues working
+      }
+      return;
+    }
 
     if (raw.kind === 'spectate') {
       spectatorClients.add(clientId);
@@ -1672,6 +1769,9 @@ export function createArenaWirelessHost(callbacks: {
       allClients.clear();
       spectatorClients.clear();
       clientLockedSlot.clear();
+      for (const cid of Array.from(rtcPeers.keys())) {
+        closeRtcPeer(cid);
+      }
       try {
         ws?.close(1000, 'host_destroyed');
       } catch {
@@ -1751,6 +1851,70 @@ export function connectPhoneController(options: {
       ws.send(JSON.stringify(pkt));
     } catch {
       // ignore
+    }
+  };
+
+  let rtcPc: RTCPeerConnection | null = null;
+  let rtcDc: RTCDataChannel | null = null;
+
+  const closeRtcFastPath = () => {
+    try {
+      rtcDc?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      rtcPc?.close();
+    } catch {
+      // ignore
+    }
+    rtcDc = null;
+    rtcPc = null;
+  };
+
+  const startRtcFastPath = () => {
+    if (closed || typeof RTCPeerConnection === 'undefined') return;
+    closeRtcFastPath();
+    try {
+      const pc = new RTCPeerConnection({
+        iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],
+      });
+      rtcPc = pc;
+      const dc = pc.createDataChannel('drive', {
+        ordered: false,
+        maxRetransmits: 0,
+      });
+      rtcDc = dc;
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate && !closed) {
+          sendPkt({
+            kind: 'rtc_signal',
+            signal: { candidate: ev.candidate.toJSON() },
+          });
+        }
+      };
+      pc.onconnectionstatechange = () => {
+        if (
+          pc.connectionState === 'failed' ||
+          pc.connectionState === 'closed' ||
+          pc.connectionState === 'disconnected'
+        ) {
+          if (rtcPc === pc) closeRtcFastPath();
+        }
+      };
+      void pc
+        .createOffer()
+        .then(async (offer) => {
+          if (closed || rtcPc !== pc) return;
+          await pc.setLocalDescription(offer);
+          sendPkt({
+            kind: 'rtc_signal',
+            signal: { sdp: pc.localDescription ?? offer },
+          });
+        })
+        .catch(() => {});
+    } catch {
+      closeRtcFastPath();
     }
   };
 
@@ -1986,6 +2150,21 @@ export function connectPhoneController(options: {
           lastJoinedProfile = { ...lastJoinedProfile, slot: raw.slot };
         }
         options.onStateChange('connected', `Playing as ${raw.slot.toUpperCase()}`, raw.slot);
+        startRtcFastPath();
+        return;
+      }
+      if (raw.kind === 'rtc_signal' && rtcPc && typeof RTCPeerConnection !== 'undefined') {
+        try {
+          if (raw.signal.sdp) {
+            void rtcPc
+              .setRemoteDescription(new RTCSessionDescription(raw.signal.sdp))
+              .catch(() => {});
+          } else if (raw.signal.candidate) {
+            void rtcPc.addIceCandidate(new RTCIceCandidate(raw.signal.candidate)).catch(() => {});
+          }
+        } catch {
+          // ignore
+        }
         return;
       }
       if (raw.kind === 'rejected') {
@@ -2113,7 +2292,7 @@ export function connectPhoneController(options: {
     },
     sendDrive(throttle, turn, speedLevel, active, controlMode) {
       if (joinedSlot) {
-        sendPkt({
+        const pkt: ControllerDrivePacket = {
           kind: 'drive',
           slot: joinedSlot,
           throttle,
@@ -2121,7 +2300,16 @@ export function connectPhoneController(options: {
           speedLevel,
           active,
           controlMode,
-        });
+        };
+        if (rtcDc && rtcDc.readyState === 'open') {
+          try {
+            rtcDc.send(JSON.stringify(pkt));
+            return;
+          } catch {
+            // fall back to WebSocket
+          }
+        }
+        sendPkt(pkt);
       }
     },
     sendAction(action, payload) {
@@ -2189,6 +2377,7 @@ export function connectPhoneController(options: {
     },
     disconnect() {
       closed = true;
+      closeRtcFastPath();
       clearAuxTimers();
       window.clearInterval(heartbeatTimer);
       pendingJoinProfile = null;

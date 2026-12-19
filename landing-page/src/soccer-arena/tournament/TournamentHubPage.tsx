@@ -4003,14 +4003,16 @@ export function TournamentHubPage() {
         rt.match.breakdownEnabled = breakdownEnabledRef.current;
         rt.match.breakdownChancePct = breakdownChancePctRef.current;
         rt.match.breakdownRequiredAttackers = breakdownRequiredAttackersRef.current;
-        for (let k = 0; k < subStepCount; k++) {
-          stepMatchPhysics(rt.match, p1Fallback, p2Fallback, stepDt, remoteInputs, {
-            allowUnconnectedCpuFallback: rt.byeAiActive,
-            manualCpuOnly: !rt.byeAiActive,
-            cpuControlledSlots: rt.cpuFilledSlots,
-            flippedOverheadSlots: rt.flippedSlots,
-            chaseSlots: rt.chaseSlots,
-          });
+        if (rt.match.phase !== 'PAUSED' && rt.match.phase !== 'GAME_OVER') {
+          for (let k = 0; k < subStepCount; k++) {
+            stepMatchPhysics(rt.match, p1Fallback, p2Fallback, stepDt, remoteInputs, {
+              allowUnconnectedCpuFallback: rt.byeAiActive,
+              manualCpuOnly: !rt.byeAiActive,
+              cpuControlledSlots: rt.cpuFilledSlots,
+              flippedOverheadSlots: rt.flippedSlots,
+              chaseSlots: rt.chaseSlots,
+            });
+          }
         }
 
         // Sync broken robot slots to connected phones whenever a breakdown/repair state changes
@@ -4074,12 +4076,27 @@ export function TournamentHubPage() {
           }
         }
 
-        // Adaptive live broadcast cadence (16ms for 1-2 rooms, 22ms for 3-4, 30ms for 5+) for smooth 20+ player scaling
+        // Adaptive + staggered live broadcast cadence (prevents 6-16+ simultaneous rooms from bursting on the same frame)
+        const hasActiveDrive = ALL_SLOTS.some(
+          (s) =>
+            rt.remoteSlots[s].connected &&
+            (rt.remoteSlots[s].active ||
+              Math.abs(rt.remoteSlots[s].throttle) > 0.02 ||
+              Math.abs(rt.remoteSlots[s].turn) > 0.02),
+        );
         const roomBroadcastInterval =
-          rt.match.phase === 'PLAYING' || rt.match.phase === 'COUNTDOWN'
-            ? liveBroadcastIntervalMs
-            : 40;
-        if (rt.host.getTotalConnectionCount() > 0 && now - rt.lastBroadcastAt >= roomBroadcastInterval) {
+          rt.match.phase === 'PAUSED' || rt.match.phase === 'GAME_OVER'
+            ? 500
+            : rt.match.phase === 'PLAYING' || rt.match.phase === 'COUNTDOWN'
+              ? liveBroadcastIntervalMs
+              : hasActiveDrive
+                ? 40
+                : 200;
+        const staggerMs = (rt.roomId * 5) % roomBroadcastInterval;
+        if (
+          rt.host.getTotalConnectionCount() > 0 &&
+          now - rt.lastBroadcastAt >= roomBroadcastInterval + staggerMs
+        ) {
           rt.lastBroadcastAt = now;
           const matchNode =
             bracketById.get(rt.matchId) ?? bracketRef.current.find((bm) => bm.id === rt.matchId);

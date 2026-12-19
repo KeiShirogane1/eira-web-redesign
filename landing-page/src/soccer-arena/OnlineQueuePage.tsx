@@ -356,6 +356,8 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   const [vsCountdown, setVsCountdown] = useState<number>(3);
   const [opponentDisconnected, setOpponentDisconnected] = useState<boolean>(false);
   const [pingMs, setPingMs] = useState<number | null>(null);
+  const pingMsRef = useRef<number | null>(null);
+  pingMsRef.current = pingMs;
   const [readyDeadlineSec, setReadyDeadlineSec] = useState<number | null>(null);
   const [reconnectingSec, setReconnectingSec] = useState<number | null>(null);
   const [autoPerfToast, setAutoPerfToast] = useState<boolean>(false);
@@ -1850,8 +1852,23 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       } else {
         const dt = Math.min(Math.max((now - lastTime) / 1000, 0.001), 0.05);
         lastTime = now;
+        const phoneDrive = hostStatusRef.current?.connectedSlots.p1
+          ? hostRemoteDrivesRef.current.p1
+          : null;
+        const localDrive = phoneDrive ?? readLocalDriveInput().drive;
         const frame = guestInterpRef.current.applyToMatch(guestRenderState, now, {
           hideMissingSlots: false,
+          localPrediction: {
+            slot: mInfo.side === 'away' ? 'p2' : 'p1',
+            throttle: localDrive.throttle,
+            turn: localDrive.turn,
+            speedLevel: localDrive.speedLevel,
+            controlMode: localDrive.controlMode === 'arcade' ? 'arcade' : 'car',
+            dt,
+            flippedOverhead: flippedOverheadRef.current,
+            isChase: cameraModeRef.current === 'chase',
+            rttMs: pingMsRef.current ?? 40,
+          },
         });
         if (frame) {
           controller.syncState(guestRenderState, dt);
@@ -2717,7 +2734,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
                     : 'border-rose-400/55 bg-rose-500/20 text-rose-200'
               }`}
             >
-              {pingMs} ms
+              {pingMs} ms · {pingMs < 60 ? 'Good' : pingMs <= 140 ? 'Fair' : 'Unstable'}
             </span>
           )}
         </div>
