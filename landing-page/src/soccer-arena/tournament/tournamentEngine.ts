@@ -1,4 +1,4 @@
-import type { GameMode } from '../types';
+import type { GameMode, TournamentControlPolicy } from '../types';
 import {
   DEFAULT_TOP_PLACERS,
   DEFAULT_TOURNAMENT_EVENT_META,
@@ -399,6 +399,7 @@ function buildSlotFromState(id: string, state: SavedTournamentState): SavedTourn
     breakdownEnabled: state.breakdownEnabled,
     breakdownChancePct: state.breakdownChancePct,
     breakdownRequiredAttackers: state.breakdownRequiredAttackers,
+    controlPolicy: state.controlPolicy,
     tournamentStatus: state.tournamentStatus ?? 'STANDBY',
     tournamentLocked: Boolean(state.tournamentLocked),
     visibility: state.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
@@ -513,6 +514,7 @@ export function createNewTournamentSlot(
     breakdownEnabled?: boolean;
     breakdownChancePct?: number;
     breakdownRequiredAttackers?: number;
+    controlPolicy?: TournamentControlPolicy;
   },
 ): {
   activeTournamentId: string;
@@ -561,6 +563,7 @@ export function createNewTournamentSlot(
     breakdownEnabled: options?.breakdownEnabled ?? true,
     breakdownChancePct: options?.breakdownChancePct,
     breakdownRequiredAttackers: options?.breakdownRequiredAttackers,
+    controlPolicy: options?.controlPolicy ?? 'any',
     roomCodesByMatchId: {},
     archivedTournaments: archivedCurrent.archivedTournaments ?? [],
     visibility: currentState.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },

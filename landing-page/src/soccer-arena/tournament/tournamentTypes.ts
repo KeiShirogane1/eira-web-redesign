@@ -1,4 +1,4 @@
-import type { GameMode, MatchPhase } from '../types';
+import type { GameMode, MatchPhase, TournamentControlPolicy } from '../types';
 
 export interface SeedRoomConfig {
   roomId: number;
@@ -740,6 +740,7 @@ export interface SavedTournamentSlot {
   breakdownEnabled?: boolean;
   breakdownChancePct?: number;
   breakdownRequiredAttackers?: number;
+  controlPolicy?: TournamentControlPolicy;
   tournamentStatus: TournamentStartStatus;
   tournamentLocked: boolean;
   visibility: TournamentVisibilitySettings;
@@ -779,6 +780,8 @@ export interface SavedTournamentState {
   breakdownChancePct?: number;
   /** Management-controlled number of boosting opponents required to push a victim into the sidewall for repair (1–3) */
   breakdownRequiredAttackers?: number;
+  /** Management-controlled player controller policy ('any' = player chooses, 'joystick' / 'erovoutika' = locked, no PC keyboard) */
+  controlPolicy?: TournamentControlPolicy;
   /** Live Management WebRTC room codes keyed by BracketMatch.id so Team Screens auto-link to the exact room! */
   roomCodesByMatchId?: Record<string, string>;
   /** Archived snapshots of completed tournaments (persisted across resets) */
@@ -852,6 +855,7 @@ export function loadSavedTournamentState(
           breakdownEnabled: parsed.breakdownEnabled,
           breakdownChancePct: parsed.breakdownChancePct,
           breakdownRequiredAttackers: parsed.breakdownRequiredAttackers,
+          controlPolicy: parsed.controlPolicy,
           roomCodesByMatchId: allLegacyTeamPlaceholders ? {} : parsed.roomCodesByMatchId,
           archivedTournaments: Array.isArray(parsed.archivedTournaments)
             ? parsed.archivedTournaments
@@ -1763,6 +1767,7 @@ export function swapOrTransferBracketTeams(opts: {
   currentState: SavedTournamentState;
 }): {
   changed: boolean;
+  error?: string;
   fromTeam: string;
   toTeam: string;
   affectedRoomIds: number[];
@@ -1790,6 +1795,30 @@ export function swapOrTransferBracketTeams(opts: {
 
   if (isPlaceholderTeamName(srcSlot.team)) {
     return { changed: false, fromTeam: srcSlot.team, toTeam: dstSlot.team, affectedRoomIds: [], state: currentState };
+  }
+
+  // Prevent placing the same team in both slots of a single room
+  if (fromMatchId !== toMatchId) {
+    const sameTeam = (
+      a: { team: string; clientId?: string },
+      b: { team: string; clientId?: string },
+    ) => {
+      if (isPlaceholderTeamName(a.team) || isPlaceholderTeamName(b.team)) return false;
+      if (a.clientId && b.clientId && a.clientId === b.clientId) return true;
+      return a.team.trim().toUpperCase() === b.team.trim().toUpperCase();
+    };
+    const dstOther = readSlot(dstMatch, toSide === 'home' ? 'away' : 'home');
+    const srcOther = readSlot(srcMatch, fromSide === 'home' ? 'away' : 'home');
+    if (sameTeam(srcSlot, dstOther) || sameTeam(dstSlot, srcOther)) {
+      return {
+        changed: false,
+        error: 'Cannot place the same team in both Home and Away slots of the same room.',
+        fromTeam: srcSlot.team,
+        toTeam: dstSlot.team,
+        affectedRoomIds: [],
+        state: currentState,
+      };
+    }
   }
 
   const writeSlot = (

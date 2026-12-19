@@ -8,6 +8,7 @@ import type {
   RepairProgress,
   RobotColor,
   TeamSide,
+  TournamentControlPolicy,
 } from './types';
 import { getManagementHubPeerId } from './tournament/tournamentTypes';
 
@@ -201,6 +202,8 @@ export interface LobbySnapshot {
   guestQueueSignal?: 'queue_again' | 'queue_menu' | null;
   /** Currently broken robot slots & their live pit-stop repair progress */
   brokenSlots?: Partial<Record<PlayerSlot, RepairProgress>>;
+  /** Tournament control mode policy ('any' = player can choose, 'joystick' / 'erovoutika' = locked, no PC keyboard) */
+  controlPolicy?: TournamentControlPolicy;
   slots: Record<PlayerSlot, LobbySlotInfo>;
 }
 
@@ -471,6 +474,7 @@ export interface ArenaWirelessHost {
       flippedOverheadBySlot?: Partial<Record<PlayerSlot, boolean>>;
       guestQueueSignal?: 'queue_again' | 'queue_menu' | null;
       brokenSlots?: Partial<Record<PlayerSlot, RepairProgress>>;
+      controlPolicy?: TournamentControlPolicy;
     },
   ): void;
   updateHostProfile(profile: PlayerProfile): void;
@@ -932,6 +936,7 @@ export function createArenaWirelessHost(callbacks: {
   let flippedOverheadBySlot: Partial<Record<PlayerSlot, boolean>> | undefined;
   let guestQueueSignal: 'queue_again' | 'queue_menu' | null = null;
   let brokenSlots: Partial<Record<PlayerSlot, RepairProgress>> = {};
+  let controlPolicy: TournamentControlPolicy | undefined;
   let teamNames = { ...callbacks.initialTeamNames };
   let profiles: Record<PlayerSlot, PlayerProfile> = defaultProfilesForMode(currentMode);
 
@@ -1014,6 +1019,7 @@ export function createArenaWirelessHost(callbacks: {
       flippedOverheadBySlot,
       guestQueueSignal,
       brokenSlots,
+      controlPolicy,
       slots,
     };
   };
@@ -1431,6 +1437,9 @@ export function createArenaWirelessHost(callbacks: {
       }
       if (opts?.brokenSlots !== undefined) {
         brokenSlots = { ...opts.brokenSlots };
+      }
+      if (opts?.controlPolicy !== undefined) {
+        controlPolicy = opts.controlPolicy;
       }
       if (modeChanged) {
         profiles = defaultProfilesForMode(mode);
@@ -2470,6 +2479,13 @@ export type ManagementHubCommand =
       teamName: string;
       enabled: boolean;
       clientId?: string;
+    }
+  | {
+      kind: 'relay_player_view';
+      teamName: string;
+      flippedOverhead: boolean;
+      cameraMode: CameraMode;
+      clientId?: string;
     };
 
 export interface ManagementHubServer {
@@ -2540,7 +2556,8 @@ export function createManagementHubServer(callbacks: {
         pkt.kind === 'relay_player_input' ||
         pkt.kind === 'relay_player_ready' ||
         pkt.kind === 'reclaim_team' ||
-        pkt.kind === 'toggle_bye_ai'
+        pkt.kind === 'toggle_bye_ai' ||
+        pkt.kind === 'relay_player_view'
       ) {
         callbacks.onCommand(pkt);
       }
@@ -2763,12 +2780,19 @@ export function connectMatchmakingQueue(options: {
       }
       options.onConnected?.();
       try {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+        const region = tz.startsWith('America/')
+          ? 'US'
+          : tz.startsWith('Europe/') || tz.startsWith('Africa/')
+            ? 'EU'
+            : 'SEA';
         sock.send(
           JSON.stringify({
             kind: 'queue_join',
             playerName: cleanName,
             bodyColor: options.bodyColor,
             armColor: options.armColor,
+            region,
           }),
         );
       } catch {

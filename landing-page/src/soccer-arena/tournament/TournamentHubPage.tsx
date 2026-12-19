@@ -16,6 +16,7 @@ import {
   FileSpreadsheet,
   FileText,
   Flag,
+  Gamepad2,
   GripVertical,
   History,
   Lock,
@@ -29,6 +30,9 @@ import {
   Printer,
   QrCode,
   RotateCcw,
+  Shield,
+  SlidersHorizontal,
+  Smartphone,
   Trash2,
   Trophy,
   Unlock,
@@ -77,6 +81,7 @@ import {
   type MatchPhase,
   type MatchState,
   type PlayerSlot,
+  type TournamentControlPolicy,
 } from '../types';
 import {
   buildRoomJoinUrl,
@@ -192,6 +197,10 @@ interface RoomRuntime {
   prePausePhase: MatchPhase | null;
   /** Manually added CPU bot slots by Management (replaces missing players on chosen team) */
   cpuFilledSlots: Partial<Record<PlayerSlot, boolean>>;
+  /** Per-slot 180° Flipped Overhead POV flags (from player portal view) */
+  flippedSlots: Partial<Record<PlayerSlot, boolean>>;
+  /** Per-slot 3rd-person Chase camera flags (from player portal view) */
+  chaseSlots: Partial<Record<PlayerSlot, boolean>>;
   /** Serialized signature of broken slots to broadcast lobby_state only when breakdown/repair state changes */
   lastBrokenSig?: string;
 }
@@ -490,6 +499,11 @@ export function TournamentHubPage() {
   });
   const breakdownRequiredAttackersRef = useRef<number>(breakdownRequiredAttackers);
   breakdownRequiredAttackersRef.current = breakdownRequiredAttackers;
+  const [controlPolicy, setControlPolicy] = useState<TournamentControlPolicy>(
+    () => initialSaved.current.controlPolicy ?? 'any',
+  );
+  const controlPolicyRef = useRef<TournamentControlPolicy>(controlPolicy);
+  controlPolicyRef.current = controlPolicy;
   const lastModeForBreakdownRef = useRef<GameMode>(initialPrimaryMode);
   const [tournamentStatus, setTournamentStatus] = useState<TournamentStartStatus>(
     initialSaved.current.tournamentStatus ?? 'STANDBY',
@@ -547,6 +561,36 @@ export function TournamentHubPage() {
       initialSaved.current.breakdownRequiredAttackers ??
       defaultBreakdownAttackersForMode(primarySeedMode),
   );
+  const [draftControlPolicy, setDraftControlPolicy] = useState<TournamentControlPolicy>(
+    () => initialSaved.current.controlPolicy ?? 'any',
+  );
+  const [gameSettingsOpen, setGameSettingsOpen] = useState(false);
+  const [mgmtPin, setMgmtPin] = useState<string>(() => {
+    try {
+      return localStorage.getItem('eira_mgmt_pin_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [mgmtPinUnlocked, setMgmtPinUnlocked] = useState<boolean>(() => {
+    try {
+      const pin = localStorage.getItem('eira_mgmt_pin_v1') || '';
+      if (!pin) return true;
+      return sessionStorage.getItem('eira_mgmt_unlocked_v1') === pin;
+    } catch {
+      return true;
+    }
+  });
+  const [mgmtPinInput, setMgmtPinInput] = useState<string>('');
+  const [mgmtPinError, setMgmtPinError] = useState<string | null>(null);
+  const [mgmtPinDraft, setMgmtPinDraft] = useState<string>(() => {
+    try {
+      return localStorage.getItem('eira_mgmt_pin_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [swapErrorBanner, setSwapErrorBanner] = useState<string | null>(null);
 
   // Multi-Tournament Switcher & + New Tournament Creator state
   const initialSlotsBundle = useRef(loadAllTournaments(initialSaved.current));
@@ -597,11 +641,14 @@ export function TournamentHubPage() {
   const [newTournamentBreakdownAttackers, setNewTournamentBreakdownAttackers] = useState<number>(
     () => defaultBreakdownAttackersForMode('2v2-cpu'),
   );
+  const [newTournamentControlPolicy, setNewTournamentControlPolicy] =
+    useState<TournamentControlPolicy>('any');
   const [roomsFullNotice, setRoomsFullNotice] = useState<string | null>(null);
 
   // Management Bracket Team vs Team Modal + Drag-and-Drop Team Switcher
   const [bracketMatchModalId, setBracketMatchModalId] = useState<string | null>(null);
-  const [openModalTeamMenuSide, setOpenModalTeamMenuSide] = useState<'home' | 'away' | null>(null);
+  const [teamSettingsSide, setTeamSettingsSide] = useState<'home' | 'away' | null>(null);
+  const [teamRenameDraft, setTeamRenameDraft] = useState<string>('');
   const bracketMatchModalRef = useRef<HTMLDivElement | null>(null);
   const [dragTeamState, setDragTeamState] = useState<{
     fromMatchId: string;
@@ -635,7 +682,6 @@ export function TournamentHubPage() {
   );
   const [exportModalTab, setExportModalTab] = useState<'standings' | 'matches'>('standings');
   const [mobilePanel, setMobilePanel] = useState<'bracket' | 'live' | 'rooms'>('bracket');
-  const [mobileToolsOpen, setMobileToolsOpen] = useState<boolean>(false);
   const [confirmDialog, setConfirmDialog] = useState<{
     eyebrow: string;
     title: string;
@@ -807,6 +853,7 @@ export function TournamentHubPage() {
       breakdownEnabled: breakdownEnabledRef.current,
       breakdownChancePct: breakdownChancePctRef.current,
       breakdownRequiredAttackers: breakdownRequiredAttackersRef.current,
+      controlPolicy: controlPolicyRef.current,
       roomCodesByMatchId,
       archivedTournaments: archivedTournamentsRef.current,
       visibility: visibilityRef.current,
@@ -888,6 +935,7 @@ export function TournamentHubPage() {
           ),
         ),
       );
+      setDraftControlPolicy(slot?.controlPolicy ?? controlPolicyRef.current);
       setEventModalOpen(true);
     },
     [],
@@ -933,8 +981,13 @@ export function TournamentHubPage() {
       );
       breakdownRequiredAttackersRef.current = nextAtk;
       setBreakdownRequiredAttackers(nextAtk);
+      controlPolicyRef.current = draftControlPolicy;
+      setControlPolicy(draftControlPolicy);
       for (const rt of roomsRef.current.values()) {
         rt.match.breakdownRequiredAttackers = nextAtk;
+        rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+          controlPolicy: draftControlPolicy,
+        });
       }
 
       const prevSeeds = seedRoomsRef.current;
@@ -1135,6 +1188,9 @@ export function TournamentHubPage() {
       setBreakdownChanceInput(String(nextBrkPct));
       breakdownRequiredAttackersRef.current = nextBrkAtk;
       setBreakdownRequiredAttackers(nextBrkAtk);
+      const nextPolicy: TournamentControlPolicy = nextState.controlPolicy ?? 'any';
+      controlPolicyRef.current = nextPolicy;
+      setControlPolicy(nextPolicy);
       lastModeForBreakdownRef.current = nextFormat;
       eventMetaRef.current = nextMeta;
       tournamentLockedRef.current = nextLocked;
@@ -1183,6 +1239,7 @@ export function TournamentHubPage() {
     setNewTournamentRooms(4);
     setNewTournamentRoomsInput('4');
     setNewTournamentBreakdownAttackers(defaultBreakdownAttackersForMode(defaultFmt));
+    setNewTournamentControlPolicy('any');
     setSwitcherTab('create');
     setSwitcherModalOpen(true);
   }, [tournamentSlots.length]);
@@ -1210,6 +1267,7 @@ export function TournamentHubPage() {
           1,
           Math.min(maxBreakdownAttackersForMode(fmt), newTournamentBreakdownAttackers),
         ),
+        controlPolicy: newTournamentControlPolicy,
       },
     );
     applySwitchedTournamentState(res.activeTournamentId, res.slots, res.nextState);
@@ -1220,6 +1278,7 @@ export function TournamentHubPage() {
     applySwitchedTournamentState,
     buildCurrentSavedState,
     newTournamentBreakdownAttackers,
+    newTournamentControlPolicy,
     newTournamentDraft,
     newTournamentRooms,
     newTournamentRule,
@@ -1950,6 +2009,31 @@ export function TournamentHubPage() {
             if (now - lastBgDriveStepAtRef.current >= 22) {
               lastBgDriveStepAtRef.current = now;
               stepAllRoomsRef.current?.(now, false);
+            }
+          }
+          return;
+        }
+        if (cmd.kind === 'relay_player_view') {
+          const targetTeam = cmd.teamName.trim().toUpperCase();
+          const targetCid = cmd.clientId;
+          for (const rt of roomsRef.current.values()) {
+            const bm = bracketRef.current.find((m) => m.id === rt.matchId);
+            let isHome = false;
+            let isAway = false;
+            if (targetCid && bm && (bm.homeClientId === targetCid || bm.awayClientId === targetCid)) {
+              isHome = bm.homeClientId === targetCid;
+              isAway = bm.awayClientId === targetCid;
+            } else {
+              isHome = rt.teamNames.home.trim().toUpperCase() === targetTeam;
+              isAway = rt.teamNames.away.trim().toUpperCase() === targetTeam;
+            }
+            if (!isHome && !isAway) continue;
+            const side: 'home' | 'away' = isAway ? 'away' : 'home';
+            for (const bot of rt.match.robots) {
+              if (!bot.hidden && bot.team === side) {
+                rt.flippedSlots[bot.slot] = cmd.flippedOverhead;
+                rt.chaseSlots[bot.slot] = cmd.cameraMode === 'chase';
+              }
             }
           }
           return;
@@ -2748,6 +2832,8 @@ export function TournamentHubPage() {
         byeAiActive: false,
         prePausePhase: null,
         cpuFilledSlots: sfAiCpuSlots,
+        flippedSlots: {},
+        chaseSlots: {},
       };
 
       const roomId = m.roomId;
@@ -3169,6 +3255,7 @@ export function TournamentHubPage() {
         waitingForOpponent,
         roomLabel: m.label,
         allowPlayerPause: true,
+        controlPolicy: controlPolicyRef.current,
       });
 
       roomsRef.current.set(roomId, rt);
@@ -3921,6 +4008,8 @@ export function TournamentHubPage() {
             allowUnconnectedCpuFallback: rt.byeAiActive,
             manualCpuOnly: !rt.byeAiActive,
             cpuControlledSlots: rt.cpuFilledSlots,
+            flippedOverheadSlots: rt.flippedSlots,
+            chaseSlots: rt.chaseSlots,
           });
         }
 
@@ -4596,6 +4685,47 @@ export function TournamentHubPage() {
     [buildCurrentSavedState, primarySeedMode, tournamentId],
   );
 
+  const requestControlPolicyChange = useCallback(
+    (nextPolicy: TournamentControlPolicy) => {
+      if (nextPolicy === controlPolicyRef.current) return;
+      const label =
+        nextPolicy === 'joystick'
+          ? 'Joystick Only'
+          : nextPolicy === 'erovoutika'
+            ? 'Erovoutika Only'
+            : 'Can Change (Joystick or Erovoutika)';
+      setConfirmDialog({
+        eyebrow: 'Player Controls Policy',
+        title: `Switch Phone Controls to "${label}"?`,
+        message: `All connected phones in this tournament will immediately follow "${label}" (no PC keyboard allowed).`,
+        confirmLabel: 'Proceed · Apply Controls',
+        tone: 'amber',
+        onConfirm: () => {
+          controlPolicyRef.current = nextPolicy;
+          setControlPolicy(nextPolicy);
+          for (const rt of roomsRef.current.values()) {
+            rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+              controlPolicy: nextPolicy,
+            });
+          }
+          const st = buildCurrentSavedState();
+          st.controlPolicy = nextPolicy;
+          lastSelfBroadcastAtRef.current = Date.now();
+          const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, st);
+          tournamentSlotsRef.current = updatedBundle.slots;
+          setTournamentSlots(updatedBundle.slots);
+          st.availableTournaments = buildPublicTournamentSummaries(
+            updatedBundle.slots,
+            activeSlotIdRef.current,
+          );
+          mgmtHubServerRef.current?.broadcastState(st);
+          saveAndBroadcastTournamentState(st, tournamentId);
+        },
+      });
+    },
+    [buildCurrentSavedState, tournamentId],
+  );
+
   const requestTopPlacersChange = useCallback(
     (nextCount: number) => {
       const clamped = Math.max(2, Math.min(16, Math.round(nextCount)));
@@ -4986,6 +5116,8 @@ export function TournamentHubPage() {
     (toSide: 'home' | 'away') => {
       if (!pickSwitchTarget) return;
       const curState = buildCurrentSavedState();
+      const prevSrcMatch = curState.bracket.find((bm) => bm.id === pickSwitchTarget.fromMatchId);
+      const prevDstMatch = curState.bracket.find((bm) => bm.id === pickSwitchTarget.toMatchId);
       const res = swapOrTransferBracketTeams({
         fromMatchId: pickSwitchTarget.fromMatchId,
         fromSide: pickSwitchTarget.fromSide,
@@ -4994,6 +5126,10 @@ export function TournamentHubPage() {
         currentState: curState,
       });
       if (!res.changed) {
+        if (res.error) {
+          setSwapErrorBanner(res.error);
+          window.setTimeout(() => setSwapErrorBanner(null), 4500);
+        }
         setPickSwitchTarget(null);
         return;
       }
@@ -5003,7 +5139,51 @@ export function TournamentHubPage() {
       setSeedRooms(res.state.seedRooms);
       setBracket(res.state.bracket);
 
-      // Live-sync affected active rooms so PC screens & phone controllers immediately reflect the swapped teams!
+      const slotsForSide = (mode: GameMode, side: 'home' | 'away'): PlayerSlot[] =>
+        mode === '3v3-cpu'
+          ? side === 'home'
+            ? ['p1', 'p2', 'p3']
+            : ['p4', 'p5', 'p6']
+          : mode === '2v2-cpu'
+            ? side === 'home'
+              ? ['p1', 'p2']
+              : ['p3', 'p4']
+            : side === 'home'
+              ? ['p1']
+              : ['p2'];
+
+      const redirectMovedSide = (
+        oldMatch: BracketMatch | undefined,
+        oldSide: 'home' | 'away',
+        newMatch: BracketMatch | undefined,
+        newSide: 'home' | 'away',
+      ) => {
+        if (!oldMatch?.roomId || !newMatch?.roomId || oldMatch.roomId === newMatch.roomId) return;
+        const oldRt = roomsRef.current.get(oldMatch.roomId);
+        const newRt = roomsRef.current.get(newMatch.roomId);
+        if (!oldRt || !newRt) return;
+        const oldList = slotsForSide(oldRt.match.mode, oldSide);
+        const newList = slotsForSide(newRt.match.mode, newSide);
+        oldList.forEach((oldSlot, idx) => {
+          if (oldRt.status?.connectedSlots[oldSlot]) {
+            const targetSlot = newList[Math.min(idx, newList.length - 1)] ?? newList[0];
+            oldRt.host.transferSlot(
+              oldSlot,
+              newRt.host.roomCode,
+              targetSlot,
+              newRt.match.mode,
+              `Moved to ${newRt.label}`,
+              { silentDirectSwitch: true },
+            );
+          }
+        });
+      };
+
+      if (prevSrcMatch && prevDstMatch) {
+        redirectMovedSide(prevSrcMatch, pickSwitchTarget.fromSide, prevDstMatch, toSide);
+        redirectMovedSide(prevDstMatch, toSide, prevSrcMatch, pickSwitchTarget.fromSide);
+      }
+
       for (const bm of res.state.bracket) {
         if (bm.roomId === null || !res.affectedRoomIds.includes(bm.roomId)) continue;
         const rt = roomsRef.current.get(bm.roomId);
@@ -5017,6 +5197,7 @@ export function TournamentHubPage() {
           allowPlayerPause: true,
           tournamentStarted: tournamentStatusRef.current === 'STARTED',
           tournamentCountdown: tournamentCountdownRef.current,
+          controlPolicy: controlPolicyRef.current,
         });
       }
 
@@ -5037,6 +5218,128 @@ export function TournamentHubPage() {
       setBracketMatchModalId(null);
     },
     [buildCurrentSavedState, pickSwitchTarget, tournamentId],
+  );
+
+  const handleRenameBracketTeam = useCallback(
+    (m: BracketMatch, side: 'home' | 'away', nextNameRaw: string) => {
+      const nextName = nextNameRaw.trim().toUpperCase().slice(0, 16);
+      if (!nextName || isPlaceholderTeamName(nextName)) return;
+      const otherName = side === 'home' ? m.awayTeam : m.homeTeam;
+      if (!isPlaceholderTeamName(otherName) && otherName.trim().toUpperCase() === nextName) {
+        setSwapErrorBanner('Home and Away teams in the same room cannot have the same name.');
+        window.setTimeout(() => setSwapErrorBanner(null), 4000);
+        return;
+      }
+      const nextBracket = bracketRef.current.map((bm) =>
+        bm.id === m.id
+          ? side === 'home'
+            ? { ...bm, homeTeam: nextName }
+            : { ...bm, awayTeam: nextName }
+          : bm,
+      );
+      const nextSeeds = seedRoomsRef.current.map((sr) =>
+        m.roundIndex === 0 && m.roomId === sr.roomId
+          ? side === 'home'
+            ? { ...sr, homeTeam: nextName }
+            : { ...sr, awayTeam: nextName }
+          : sr,
+      );
+      bracketRef.current = nextBracket;
+      seedRoomsRef.current = nextSeeds;
+      setBracket(nextBracket);
+      setSeedRooms(nextSeeds);
+      if (m.roomId !== null) {
+        const rt = roomsRef.current.get(m.roomId);
+        if (rt) {
+          rt.teamNames =
+            side === 'home'
+              ? { ...rt.teamNames, home: nextName }
+              : { ...rt.teamNames, away: nextName };
+          rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+            roomLabel: rt.label,
+            controlPolicy: controlPolicyRef.current,
+          });
+        }
+      }
+      const st = buildCurrentSavedState();
+      st.bracket = nextBracket;
+      st.seedRooms = nextSeeds;
+      metaVersionRef.current += 1;
+      lastSelfBroadcastAtRef.current = Date.now();
+      const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, st);
+      tournamentSlotsRef.current = updatedBundle.slots;
+      setTournamentSlots(updatedBundle.slots);
+      st.availableTournaments = buildPublicTournamentSummaries(
+        updatedBundle.slots,
+        activeSlotIdRef.current,
+      );
+      mgmtHubServerRef.current?.broadcastState(st);
+      saveAndBroadcastTournamentState(st, tournamentId);
+      setTeamSettingsSide(null);
+    },
+    [buildCurrentSavedState, tournamentId],
+  );
+
+  const handleSwapRoomSides = useCallback(
+    (m: BracketMatch) => {
+      if (m.status === 'FINISHED') return;
+      const nextBracket = bracketRef.current.map((bm) =>
+        bm.id === m.id
+          ? {
+              ...bm,
+              homeTeam: bm.awayTeam,
+              awayTeam: bm.homeTeam,
+              homeClientId: bm.awayClientId,
+              awayClientId: bm.homeClientId,
+              homePlayers: bm.awayPlayers,
+              awayPlayers: bm.homePlayers,
+            }
+          : bm,
+      );
+      const nextSeeds = seedRoomsRef.current.map((sr) =>
+        m.roundIndex === 0 && m.roomId === sr.roomId
+          ? {
+              ...sr,
+              homeTeam: sr.awayTeam,
+              awayTeam: sr.homeTeam,
+              homeClientId: sr.awayClientId,
+              awayClientId: sr.homeClientId,
+              homePlayers: sr.awayPlayers,
+              awayPlayers: sr.homePlayers,
+            }
+          : sr,
+      );
+      bracketRef.current = nextBracket;
+      seedRoomsRef.current = nextSeeds;
+      setBracket(nextBracket);
+      setSeedRooms(nextSeeds);
+      if (m.roomId !== null) {
+        const rt = roomsRef.current.get(m.roomId);
+        if (rt) {
+          rt.teamNames = { home: rt.teamNames.away, away: rt.teamNames.home };
+          rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+            roomLabel: rt.label,
+            controlPolicy: controlPolicyRef.current,
+          });
+        }
+      }
+      const st = buildCurrentSavedState();
+      st.bracket = nextBracket;
+      st.seedRooms = nextSeeds;
+      metaVersionRef.current += 1;
+      lastSelfBroadcastAtRef.current = Date.now();
+      const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, st);
+      tournamentSlotsRef.current = updatedBundle.slots;
+      setTournamentSlots(updatedBundle.slots);
+      st.availableTournaments = buildPublicTournamentSummaries(
+        updatedBundle.slots,
+        activeSlotIdRef.current,
+      );
+      mgmtHubServerRef.current?.broadcastState(st);
+      saveAndBroadcastTournamentState(st, tournamentId);
+      setTeamSettingsSide(null);
+    },
+    [buildCurrentSavedState, tournamentId],
   );
 
   // Official Management 3-dots actions inside the Team vs Team Modal (Win / Lose / Disqualify / Remove)
@@ -5127,7 +5430,7 @@ export function TournamentHubPage() {
         handleMatchComplete(m.roomId, finalH, finalA, winnerSide, opts);
       };
 
-      setOpenModalTeamMenuSide(null);
+      setTeamSettingsSide(null);
 
       if (action === 'win') {
         setConfirmDialog({
@@ -5505,45 +5808,6 @@ export function TournamentHubPage() {
               New
             </button>
 
-            {tournamentCreated && tournamentSlots.length > 0 && (
-              <button
-                type="button"
-                onClick={() => handleOpenEditTournament()}
-                title="Edit tournament name, format, match rule, room count, and schedule"
-                className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-sky-400/45 bg-sky-500/12 px-2.5 font-mono text-[10.5px] font-bold uppercase text-sky-200 transition-colors hover:bg-sky-500/22"
-              >
-                <Pencil className="h-3 w-3" />
-                Edit
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={requestToggleTournamentLock}
-              title={
-                tournamentLocked
-                  ? 'Tournament Locked (Joining Closed) — Click to Unlock'
-                  : 'Tournament Open — Click to Lock Joining'
-              }
-              className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 font-mono text-[10.5px] font-bold uppercase transition-colors ${
-                tournamentLocked
-                  ? 'border-rose-500/60 bg-rose-500/18 text-rose-200 hover:bg-rose-500/28'
-                  : 'border-white/[0.12] bg-[#070d19] text-[#cbd5e1] hover:border-[#F59E0B]/50 hover:text-white'
-              }`}
-            >
-              {tournamentLocked ? (
-                <>
-                  <Lock className="h-3 w-3 text-rose-400" />
-                  Locked
-                </>
-              ) : (
-                <>
-                  <Unlock className="h-3 w-3 text-[#10B981]" />
-                  Open
-                </>
-              )}
-            </button>
-
             {hubReplaced ? (
               <button
                 type="button"
@@ -5579,7 +5843,7 @@ export function TournamentHubPage() {
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => {
@@ -5587,7 +5851,7 @@ export function TournamentHubPage() {
                 setCopiedTournamentLink(true);
                 window.setTimeout(() => setCopiedTournamentLink(false), 1800);
               }}
-              className="hidden h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#0EA5E9]/45 bg-[#0EA5E9]/12 px-3 font-mono text-[10.5px] font-bold text-[#bae6fd] transition-colors hover:bg-[#0EA5E9]/22 sm:inline-flex"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#0EA5E9]/45 bg-[#0EA5E9]/12 px-3 font-mono text-[10.5px] font-bold text-[#bae6fd] transition-colors hover:bg-[#0EA5E9]/22"
               title={onlineTournamentJoinUrl}
             >
               {copiedTournamentLink ? (
@@ -5598,365 +5862,10 @@ export function TournamentHubPage() {
               {copiedTournamentLink ? 'Copied!' : 'Copy Link'}
             </button>
 
-            {/* Primary Match Lifecycle: Start / Pause / Resume / Finished */}
-            {tournamentStatus === 'FINISHED' ? (
-              <span className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[#10B981]/45 bg-[#10B981]/12 px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-[#6ee7b7] sm:h-8">
-                <Crown className="h-3.5 w-3.5 text-[#fcd34d]" />
-                Finished
-              </span>
-            ) : tournamentStatus === 'STANDBY' ? (
-              <button
-                type="button"
-                onClick={requestStartTournament}
-                title="Start the tournament with a 3 · 2 · 1 countdown and unlock READY on all phones"
-                className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#10B981] px-3 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-emerald-400 active:scale-[0.98] sm:h-8 sm:px-3.5"
-              >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                <span>Start</span>
-                <span className="hidden sm:inline">Tournament</span>
-              </button>
-            ) : tournamentStatus === 'COUNTDOWN' ? (
-              <span className="inline-flex h-9 animate-pulse items-center justify-center gap-1.5 rounded-lg border border-amber-400/70 bg-amber-500/20 px-3 font-mono text-[11px] font-extrabold uppercase text-amber-200 sm:h-8">
-                Starting {tournamentCountdown ?? 3}…
-              </span>
-            ) : tournamentStatus === 'PAUSED' ? (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={requestResumeTournament}
-                  title="Resume all paused tournament rooms with a 3 · 2 · 1 countdown"
-                  className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#10B981] px-3 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-emerald-400 active:scale-[0.98] sm:h-8 sm:px-3.5"
-                >
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  <span>Resume</span>
-                  <span className="hidden sm:inline">Tournament</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRestartTournament}
-                  title="Reset all scores, timers, and bracket progress back to 0 – 0 (asks confirmation)"
-                  className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-500/15 px-3 font-mono text-[11px] font-extrabold uppercase tracking-wider text-amber-200 transition-colors hover:bg-amber-500/25 hover:text-white active:scale-[0.98] sm:h-8 sm:px-3"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>Restart</span>
-                  <span className="hidden lg:inline">Tournament</span>
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={requestPauseTournament}
-                title="Pause all active tournament rooms and freeze connected robots"
-                className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#F59E0B] px-3 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-amber-400 active:scale-[0.98] sm:h-8 sm:px-3.5"
-              >
-                <Pause className="h-3.5 w-3.5" />
-                <span>Pause</span>
-                <span className="hidden sm:inline">Tournament</span>
-              </button>
-            )}
-
-            {/* Right-edge anchor: Finish Tournament -> Export Results */}
-            {tournamentStatus === 'FINISHED' ? (
-              <button
-                type="button"
-                onClick={handleOpenCurrentExport}
-                title="View Official Standings and export results to PDF, Excel, or Docs"
-                className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#D94A10] px-3 font-mono text-[11px] font-extrabold uppercase tracking-wider text-white transition-colors hover:bg-[#F05A1A] active:scale-[0.98] sm:h-8 sm:px-3.5"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Export Results
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleFinishTournament}
-                title="Conclude this tournament, archive results, and export PDF / Excel / Docs"
-                className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-rose-500/55 bg-rose-500/15 px-3 font-mono text-[11px] font-extrabold uppercase tracking-wider text-rose-200 transition-colors hover:border-rose-400 hover:bg-rose-500/25 hover:text-white active:scale-[0.98] sm:h-8 sm:px-3.5"
-              >
-                <Flag className="h-3.5 w-3.5" />
-                <span>Finish</span>
-                <span className="hidden sm:inline">Tournament</span>
-              </button>
-            )}
-          </div>
-
-          {/* Mobile compact drawer toggle for Match Rules, Visibility, Copy Link, History & Reset */}
-          <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2 md:hidden">
-            <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[10px] font-bold text-[#9eb0c9]">
-              <span
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                  hubOnline ? 'bg-[#10B981]' : 'animate-pulse bg-amber-400'
-                }`}
-              />
-              <span className="truncate">
-                {formatEventDate(eventMeta.eventDate)} ·{' '}
-                {formatScheduleWindow(eventMeta.startTime, eventMeta.endTime)}
-              </span>
-            </span>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(onlineTournamentJoinUrl);
-                  setCopiedTournamentLink(true);
-                  window.setTimeout(() => setCopiedTournamentLink(false), 1800);
-                }}
-                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border border-[#0EA5E9]/45 bg-[#0EA5E9]/12 px-2.5 font-mono text-[10px] font-bold text-[#bae6fd]"
-              >
-                {copiedTournamentLink ? (
-                  <Check className="h-3 w-3 text-[#6ee7b7]" />
-                ) : (
-                  <Copy className="h-3 w-3" />
-                )}
-                {copiedTournamentLink ? 'Copied' : 'Link'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setMobileToolsOpen((o) => !o)}
-                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border border-white/[0.14] bg-[#070d19] px-2.5 font-mono text-[10px] font-bold text-[#cbd5e1]"
-              >
-                <span>{mobileToolsOpen ? 'Hide Tools' : 'Rules & Tools'}</span>
-                <ChevronDown
-                  className={`h-3 w-3 transition-transform ${mobileToolsOpen ? 'rotate-180' : ''}`}
-                />
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Row 2: Match Rules & Public Visibility (Left) | Rankings & Reset (Right) */}
-        <div
-          className={`${
-            mobileToolsOpen ? 'flex' : 'hidden md:flex'
-          } w-full flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-2 font-mono text-[11px]`}
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Custom Scoring Input OR Deathmatch (3:00) */}
-            <div className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.1] bg-[#070d19] p-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  const n = Math.max(1, Math.min(99, parseInt(globalScoreInput, 10) || defaultRaceTargetForMode(lockedTournamentFormat)));
-                  requestGlobalWinRuleChange(n);
-                }}
-                className={`h-full cursor-pointer rounded-md px-2.5 text-[10.5px] font-bold transition-colors ${
-                  targetScoreState !== null
-                    ? 'bg-[#F59E0B] text-slate-950'
-                    : 'text-[#8da2bf] hover:text-white'
-                }`}
-              >
-                First to
-              </button>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={globalScoreInput}
-                onChange={(e) => {
-                  const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
-                  setGlobalScoreInput(raw);
-                }}
-                onBlur={() => {
-                  const parsed = parseInt(globalScoreInput, 10);
-                  if (!Number.isNaN(parsed) && parsed >= 1 && parsed !== targetScoreState) {
-                    requestGlobalWinRuleChange(Math.min(99, parsed));
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const parsed = parseInt(globalScoreInput, 10);
-                    if (!Number.isNaN(parsed) && parsed >= 1) {
-                      requestGlobalWinRuleChange(Math.min(99, parsed));
-                    }
-                  }
-                }}
-                aria-label="Custom target score"
-                title="Type target score and press Enter (or click First to) to confirm switch"
-                className="h-6 w-10 rounded-md border border-white/[0.12] bg-[#0b1324] text-center font-mono text-xs font-extrabold tabular-nums text-[#fcd34d] outline-none focus:border-[#F59E0B]"
-              />
-              <button
-                type="button"
-                onClick={() => requestGlobalWinRuleChange(null)}
-                className={`h-full cursor-pointer rounded-md px-2.5 text-[10.5px] font-bold transition-colors ${
-                  targetScoreState === null
-                    ? 'bg-[#D94A10] text-white'
-                    : 'text-[#8da2bf] hover:text-white'
-                }`}
-              >
-                Deathmatch (3:00)
-              </button>
-            </div>
-
-            {/* Management-Only Fully Customizable Top Placers (Presets + Custom Number 2–16) */}
-            <div
-              title="Management only: Customize how many official placers to award (2–16). Automatically builds 3rd Place, 5th Place, 7th Place playoff matches."
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-400/35 bg-[#070d19] px-2 text-[10.5px] font-bold text-amber-200"
-            >
-              <Award className="h-3.5 w-3.5 text-amber-400" />
-              <span className="uppercase tracking-wider text-slate-400">Placers:</span>
-              <select
-                value={[2, 3, 4, 5, 6, 8, 10, 12, 16].includes(topPlacersCount) ? topPlacersCount : 'custom'}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (!Number.isNaN(v)) requestTopPlacersChange(v);
-                }}
-                aria-label="Preset tournament placers"
-                className="cursor-pointer rounded bg-[#0b1324] px-1 py-0.5 font-mono text-[10.5px] font-extrabold text-amber-300 outline-none focus:ring-1 focus:ring-amber-400"
-              >
-                <option value={2}>Top 2</option>
-                <option value={3}>Top 3</option>
-                <option value={4}>Top 4</option>
-                <option value={5}>Top 5</option>
-                <option value={6}>Top 6</option>
-                <option value={8}>Top 8</option>
-                <option value={10}>Top 10</option>
-                <option value={12}>Top 12</option>
-                <option value={16}>Top 16</option>
-                {![2, 3, 4, 5, 6, 8, 10, 12, 16].includes(topPlacersCount) && (
-                  <option value="custom">Top {topPlacersCount}</option>
-                )}
-              </select>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={topPlacersInput}
-                onChange={(e) => {
-                  const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
-                  setTopPlacersInput(raw);
-                }}
-                onBlur={() => {
-                  const n = parseInt(topPlacersInput, 10);
-                  if (!Number.isNaN(n) && n >= 2 && n <= 16 && n !== topPlacersCount) {
-                    requestTopPlacersChange(n);
-                  }
-                  setTopPlacersInput(String(topPlacersCount));
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const n = parseInt(topPlacersInput, 10);
-                    if (!Number.isNaN(n) && n >= 2 && n <= 16) {
-                      requestTopPlacersChange(n);
-                    }
-                  }
-                }}
-                aria-label="Custom number of placers (2 to 16)"
-                title="Type custom number of placers (2–16) and press Enter to confirm"
-                className="h-6 w-9 rounded border border-amber-400/50 bg-[#0b1324] text-center font-mono text-[11px] font-extrabold text-white outline-none focus:border-amber-300"
-              />
-            </div>
-
-            {/* Wall-Slam Breakdown Challenge Toggle + Live Editable % Chance */}
-            <div
-              title="Toggle Sidewall Breakdown Challenge & customize break probability % (defaults: 30% 1v1, 40% 2v2, 50% 3v3; requires >=15% boost)"
-              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2 text-[10.5px] font-bold transition-colors ${
-                breakdownEnabled
-                  ? 'border-amber-400/45 bg-amber-500/15 text-amber-200'
-                  : 'border-white/[0.1] bg-[#070d19] text-slate-400'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={requestToggleBreakdown}
-                className="inline-flex cursor-pointer items-center gap-1.5 hover:opacity-90"
-              >
-                <Wrench className="h-3.5 w-3.5" />
-                <span>Breakdown: {breakdownEnabled ? 'ON' : 'OFF'}</span>
-              </button>
-              <span className="h-3.5 w-px bg-white/15" aria-hidden="true" />
-              <div className="inline-flex items-center gap-0.5">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  disabled={!breakdownEnabled}
-                  value={breakdownChanceInput}
-                  onChange={(e) => {
-                    const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 3);
-                    setBreakdownChanceInput(raw);
-                  }}
-                  onBlur={() => {
-                    const n = parseInt(breakdownChanceInput, 10);
-                    if (!Number.isNaN(n) && n >= 0 && n <= 100 && n !== breakdownChancePct) {
-                      requestBreakdownChanceChange(n);
-                    }
-                    setBreakdownChanceInput(String(breakdownChancePct));
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      const n = parseInt(breakdownChanceInput, 10);
-                      if (!Number.isNaN(n) && n >= 0 && n <= 100) {
-                        requestBreakdownChanceChange(n);
-                      }
-                    }
-                  }}
-                  aria-label="Breakdown chance percentage (0 to 100)"
-                  title="Edit repair trigger probability (0–100%) and press Enter to confirm"
-                  className="h-6 w-10 rounded border border-amber-400/50 bg-[#0b1324] text-center font-mono text-[11px] font-extrabold text-white outline-none focus:border-amber-300 disabled:opacity-45"
-                />
-                <span className="font-mono text-[10.5px] font-extrabold text-amber-300">%</span>
-              </div>
-              <span className="h-3.5 w-px bg-white/15" aria-hidden="true" />
-              <div className="inline-flex items-center gap-0.5" title="How many boosting players must push an opponent against the sidewall to trigger repair">
-                <span className="mr-0.5 font-mono text-[9.5px] font-bold uppercase text-amber-200/80">
-                  Push:
-                </span>
-                {[1, 2, 3]
-                  .filter((n) => n <= maxBreakdownAttackersForMode(primarySeedMode))
-                  .map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      disabled={!breakdownEnabled}
-                      onClick={() => requestBreakdownAttackersChange(n)}
-                      title={`Require ${n} boosting ${n === 1 ? 'player' : 'players'} pushing to wall for repair`}
-                      className={`h-6 cursor-pointer rounded px-1.5 font-mono text-[10px] font-extrabold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-                        breakdownRequiredAttackers === n
-                          ? 'bg-amber-400 text-slate-950'
-                          : 'bg-[#0b1324] text-amber-200/80 hover:bg-white/10 hover:text-white'
-                      }`}
-                    >
-                      {n}P
-                    </button>
-                  ))}
-              </div>
-            </div>
-
-            {/* Public Visibility Toggles (Bracket / Board / History) */}
-            <div className="inline-flex h-8 items-center gap-0.5 rounded-lg border border-white/[0.1] bg-[#070d19] p-0.5 text-[10.5px]">
-              <span className="hidden px-2 text-[9.5px] font-bold uppercase tracking-wider text-[#64748b] lg:inline">
-                Public
-              </span>
-              {(
-                [
-                  { key: 'showBracket', label: 'Bracket', full: 'Live Bracket' },
-                  { key: 'showLeaderboard', label: 'Board', full: 'Overall Leaderboard' },
-                  { key: 'showHistory', label: 'History', full: 'Previous Tournaments' },
-                ] as const
-              ).map((item) => {
-                const on = visibility[item.key];
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => requestToggleGlobalVisibility(item.key, item.full)}
-                    title={`${item.full}: ${on ? 'Visible (click to hide from Players & Spectators)' : 'Hidden (click to show to Players & Spectators)'}`}
-                    className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-md px-2 font-bold transition-colors ${
-                      on
-                        ? 'bg-[#10B981]/18 text-[#6ee7b7] hover:bg-[#10B981]/28'
-                        : 'bg-rose-500/15 text-rose-300 line-through hover:bg-rose-500/25'
-                    }`}
-                  >
-                    {on ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setLiveCameraOpen((o) => !o)}
-              className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-[10.5px] font-bold transition-colors ${
+              className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 font-mono text-[10.5px] font-bold transition-colors ${
                 liveCameraOpen
                   ? 'border-sky-400 bg-sky-500 text-slate-950 shadow-sm'
                   : 'border-sky-400/45 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
@@ -5976,33 +5885,78 @@ export function TournamentHubPage() {
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => setHistoryModalOpen(true)}
-              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/12 px-3 text-[10.5px] font-bold text-[#fde68a] transition-colors hover:bg-[#F59E0B]/22"
-              title="Open Overall Leaderboard, Previous Tournaments & Visibility Controls"
-            >
-              <History className="h-3.5 w-3.5" />
-              <span>Rankings &amp; History</span>
-              {archivedTournaments.length > 0 && (
-                <span className="rounded bg-[#F59E0B] px-1.5 py-0.5 text-[9.5px] font-extrabold text-slate-950">
-                  {archivedTournaments.length}
-                </span>
-              )}
-            </button>
+            {tournamentStatus === 'FINISHED' ? (
+              <span className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#10B981]/45 bg-[#10B981]/12 px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-[#6ee7b7]">
+                <Crown className="h-3.5 w-3.5 text-[#fcd34d]" />
+                Finished
+              </span>
+            ) : tournamentStatus === 'STANDBY' ? (
+              <button
+                type="button"
+                onClick={requestStartTournament}
+                title="Start the tournament with a 3 · 2 · 1 countdown and unlock READY on all phones"
+                className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#10B981] px-3 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-emerald-400 active:scale-[0.98] sm:px-3.5"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                <span>Start</span>
+                <span className="hidden sm:inline">Tournament</span>
+              </button>
+            ) : tournamentStatus === 'COUNTDOWN' ? (
+              <span className="inline-flex h-8 animate-pulse items-center justify-center gap-1.5 rounded-lg border border-amber-400/70 bg-amber-500/20 px-3 font-mono text-[11px] font-extrabold uppercase text-amber-200">
+                Starting {tournamentCountdown ?? 3}…
+              </span>
+            ) : tournamentStatus === 'PAUSED' ? (
+              <button
+                type="button"
+                onClick={requestResumeTournament}
+                title="Resume all paused tournament rooms with a 3 · 2 · 1 countdown"
+                className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#10B981] px-3 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-emerald-400 active:scale-[0.98] sm:px-3.5"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                <span>Resume</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={requestPauseTournament}
+                title="Pause all active tournament rooms and freeze connected robots"
+                className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#F59E0B] px-3 font-mono text-[11px] font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-amber-400 active:scale-[0.98] sm:px-3.5"
+              >
+                <Pause className="h-3.5 w-3.5" />
+                <span>Pause</span>
+              </button>
+            )}
 
             <button
               type="button"
-              onClick={handleResetBracket}
-              title="Archive any finished champion and reset all match scores to 0-0"
-              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#070d19] px-3 text-[10.5px] font-bold text-[#cbd5e1] transition-colors hover:border-white/[0.25] hover:bg-white/[0.06] hover:text-white"
+              onClick={() => {
+                setMgmtPinDraft(mgmtPin);
+                setGameSettingsOpen(true);
+              }}
+              title="Open Game Settings (Edit Tournament, Rules, Controls Policy, Visibility, PIN Lock, Reset)"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-amber-400/55 bg-amber-500/15 px-3 font-mono text-[11px] font-extrabold text-amber-200 transition-colors hover:bg-amber-500/25 hover:text-white"
             >
-              <RotateCcw className="h-3 w-3" />
-              Reset Bracket
+              <Pencil className="h-3.5 w-3.5" />
+              <span>Game Settings</span>
             </button>
           </div>
         </div>
+
       </div>
+
+      {/* Duplicate Team / Swap Error Banner */}
+      {swapErrorBanner && (
+        <div className="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-rose-500/60 bg-rose-500/15 px-3.5 py-2 font-mono text-xs text-rose-100">
+          <span>{swapErrorBanner}</span>
+          <button
+            type="button"
+            onClick={() => setSwapErrorBanner(null)}
+            className="cursor-pointer rounded-lg border border-rose-400/40 px-2 py-0.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Rooms Full Notice Banner (when players try to join beyond Management's room capacity) */}
       {roomsFullNotice && (
@@ -8099,6 +8053,35 @@ export function TournamentHubPage() {
                     </div>
                   </div>
 
+                  {/* PHONE CONTROLS POLICY (Edit Modal) */}
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Phone Controls Policy (No PC Keyboard)
+                    </span>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'any', label: 'Can Change' },
+                          { id: 'joystick', label: 'Joystick Only' },
+                          { id: 'erovoutika', label: 'Erovoutika Only' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setDraftControlPolicy(opt.id)}
+                          className={`cursor-pointer rounded-xl border py-2 text-[10.5px] font-extrabold transition-colors ${
+                            draftControlPolicy === opt.id
+                              ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                              : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <label className="flex flex-col gap-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                       Event Date
@@ -8452,6 +8435,35 @@ export function TournamentHubPage() {
                           </button>
                         );
                       })}
+                    </div>
+                  </div>
+
+                  {/* PHONE CONTROLS POLICY (Create Modal) */}
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Phone Controls Policy (No PC Keyboard)
+                    </span>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'any', label: 'Can Change' },
+                          { id: 'joystick', label: 'Joystick Only' },
+                          { id: 'erovoutika', label: 'Erovoutika Only' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setNewTournamentControlPolicy(opt.id)}
+                          className={`cursor-pointer rounded-xl border py-2 text-[10.5px] font-extrabold transition-colors ${
+                            newTournamentControlPolicy === opt.id
+                              ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                              : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
 
@@ -9039,6 +9051,484 @@ export function TournamentHubPage() {
           </div>
         </div>
       )}
+      {/* MANAGEMENT GAME SETTINGS MODAL (Organized Control Center with Pencil Edit Icon) */}
+      {gameSettingsOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="game-settings-title"
+          onClick={() => setGameSettingsOpen(false)}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-md sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col gap-4 overflow-y-auto rounded-3xl border border-amber-400/45 bg-[#0b1324] p-5 text-slate-100 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-amber-400/50 bg-amber-500/15 text-amber-300">
+                  <Pencil className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 id="game-settings-title" className="font-display text-lg font-extrabold text-white">
+                    Game Settings
+                  </h2>
+                  <p className="font-mono text-[11px] text-slate-400">
+                    {eventMeta.eventName} · {modeShortLabel(lockedTournamentFormat)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGameSettingsOpen(false)}
+                aria-label="Close Game Settings"
+                className="cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Section 1: Tournament Info & Status */}
+            <div className="flex flex-col gap-2.5 rounded-2xl border border-white/[0.08] bg-[#070d19] p-4">
+              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                1. Tournament Info &amp; Status
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {tournamentCreated && tournamentSlots.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGameSettingsOpen(false);
+                      handleOpenEditTournament();
+                    }}
+                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/15 px-3.5 font-mono text-xs font-bold text-sky-200 hover:bg-sky-500/25"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Edit Tournament Details
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={requestToggleTournamentLock}
+                  className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border px-3.5 font-mono text-xs font-bold ${
+                    tournamentLocked
+                      ? 'border-rose-500/60 bg-rose-500/18 text-rose-200 hover:bg-rose-500/28'
+                      : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                  }`}
+                >
+                  {tournamentLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+                  {tournamentLocked ? 'Registration Locked' : 'Registration Open'}
+                </button>
+                {tournamentStatus === 'PAUSED' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGameSettingsOpen(false);
+                      handleRestartTournament();
+                    }}
+                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/55 bg-amber-500/15 px-3.5 font-mono text-xs font-bold text-amber-200 hover:bg-amber-500/25"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Restart Matches (0-0)
+                  </button>
+                )}
+                {tournamentStatus === 'FINISHED' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGameSettingsOpen(false);
+                      handleOpenCurrentExport();
+                    }}
+                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-[#D94A10] px-3.5 font-mono text-xs font-bold text-white hover:bg-[#F05A1A]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export Results
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGameSettingsOpen(false);
+                      handleFinishTournament();
+                    }}
+                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/55 bg-rose-500/15 px-3.5 font-mono text-xs font-bold text-rose-200 hover:bg-rose-500/25"
+                  >
+                    <Flag className="h-3.5 w-3.5" />
+                    Finish &amp; Archive
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Section 2: Match & Phone Control Rules */}
+            <div className="flex flex-col gap-3 rounded-2xl border border-white/[0.08] bg-[#070d19] p-4 font-mono text-xs">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                2. Match &amp; Phone Control Rules
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex h-9 items-center gap-1 rounded-xl border border-white/[0.1] bg-[#0b1324] p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const n = Math.max(
+                        1,
+                        Math.min(
+                          99,
+                          parseInt(globalScoreInput, 10) ||
+                            defaultRaceTargetForMode(lockedTournamentFormat),
+                        ),
+                      );
+                      requestGlobalWinRuleChange(n);
+                    }}
+                    className={`h-full cursor-pointer rounded-lg px-3 text-[11px] font-bold ${
+                      targetScoreState !== null
+                        ? 'bg-[#F59E0B] text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    First to
+                  </button>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={globalScoreInput}
+                    onChange={(e) =>
+                      setGlobalScoreInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
+                    }
+                    onBlur={() => {
+                      const parsed = parseInt(globalScoreInput, 10);
+                      if (!Number.isNaN(parsed) && parsed >= 1 && parsed !== targetScoreState) {
+                        requestGlobalWinRuleChange(Math.min(99, parsed));
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const parsed = parseInt(globalScoreInput, 10);
+                        if (!Number.isNaN(parsed) && parsed >= 1) {
+                          requestGlobalWinRuleChange(Math.min(99, parsed));
+                        }
+                      }
+                    }}
+                    className="h-7 w-11 rounded-md border border-white/[0.12] bg-[#070d19] text-center font-mono text-xs font-extrabold text-[#fcd34d] outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => requestGlobalWinRuleChange(null)}
+                    className={`h-full cursor-pointer rounded-lg px-3 text-[11px] font-bold ${
+                      targetScoreState === null
+                        ? 'bg-[#D94A10] text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Deathmatch (3:00)
+                  </button>
+                </div>
+
+                <div className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-amber-400/35 bg-[#0b1324] px-2.5 text-[11px] font-bold text-amber-200">
+                  <Award className="h-3.5 w-3.5 text-amber-400" />
+                  <span>Placers:</span>
+                  <select
+                    value={
+                      [2, 3, 4, 5, 6, 8, 10, 12, 16].includes(topPlacersCount)
+                        ? topPlacersCount
+                        : 'custom'
+                    }
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (!Number.isNaN(v)) requestTopPlacersChange(v);
+                    }}
+                    className="cursor-pointer rounded bg-[#070d19] px-1.5 py-1 text-[11px] font-extrabold text-amber-300 outline-none"
+                  >
+                    {[2, 3, 4, 5, 6, 8, 10, 12, 16].map((n) => (
+                      <option key={n} value={n}>
+                        Top {n}
+                      </option>
+                    ))}
+                    {![2, 3, 4, 5, 6, 8, 10, 12, 16].includes(topPlacersCount) && (
+                      <option value="custom">Top {topPlacersCount}</option>
+                    )}
+                  </select>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={topPlacersInput}
+                    onChange={(e) => setTopPlacersInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))}
+                    onBlur={() => {
+                      const parsed = parseInt(topPlacersInput, 10);
+                      if (!Number.isNaN(parsed) && parsed >= 2 && parsed !== topPlacersCount) {
+                        requestTopPlacersChange(parsed);
+                      } else {
+                        setTopPlacersInput(String(topPlacersCount));
+                      }
+                    }}
+                    className="h-7 w-10 rounded-md border border-white/[0.12] bg-[#070d19] text-center font-mono text-xs font-extrabold text-amber-300 outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Phone Controls Policy */}
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Phone Controls Policy (Phones Only · No PC Keyboard)
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'any', label: 'Can Change', icon: Smartphone },
+                      { id: 'joystick', label: 'Joystick Only', icon: Gamepad2 },
+                      { id: 'erovoutika', label: 'Erovoutika Only', icon: SlidersHorizontal },
+                    ] as const
+                  ).map(({ id, label, icon: Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => requestControlPolicyChange(id)}
+                      className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border py-2 text-[11px] font-extrabold transition-colors ${
+                        controlPolicy === id
+                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                          : 'border-slate-700 bg-[#0b1324] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Breakdown & Wall Push */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-amber-400/35 bg-[#0b1324] p-1 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={requestToggleBreakdown}
+                    className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-lg px-2.5 ${
+                      breakdownEnabled
+                        ? 'bg-amber-500/20 text-amber-200'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Wrench className="h-3.5 w-3.5 text-amber-400" />
+                    Breakdown: {breakdownEnabled ? 'ON' : 'OFF'}
+                  </button>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={breakdownChanceInput}
+                    onChange={(e) =>
+                      setBreakdownChanceInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 3))
+                    }
+                    onBlur={() => {
+                      const parsed = parseInt(breakdownChanceInput, 10);
+                      if (!Number.isNaN(parsed) && parsed !== breakdownChancePct) {
+                        requestBreakdownChanceChange(parsed);
+                      } else {
+                        setBreakdownChanceInput(String(breakdownChancePct));
+                      }
+                    }}
+                    className="h-7 w-11 rounded-md border border-white/[0.12] bg-[#070d19] text-center font-mono text-xs font-extrabold text-amber-300 outline-none"
+                  />
+                  <span className="pr-1 text-amber-300/80">%</span>
+                  <div className="flex items-center gap-1 border-l border-white/[0.1] pl-1.5">
+                    {[1, 2, 3]
+                      .filter((n) => n <= maxBreakdownAttackersForMode(primarySeedMode))
+                      .map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          disabled={!breakdownEnabled}
+                          onClick={() => requestBreakdownAttackersChange(n)}
+                          className={`h-7 cursor-pointer rounded-md px-2 text-[10.5px] font-extrabold disabled:opacity-40 ${
+                            breakdownRequiredAttackers === n
+                              ? 'bg-amber-400 text-slate-950'
+                              : 'bg-[#070d19] text-amber-200/80 hover:text-white'
+                          }`}
+                        >
+                          {n}P
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Section 3: Public Display & Management PIN Lock */}
+            <div className="flex flex-col gap-3 rounded-2xl border border-white/[0.08] bg-[#070d19] p-4 font-mono text-xs">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                3. Public Visibility, History &amp; Security
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { key: 'showBracket', label: 'Bracket', full: 'Live Bracket' },
+                    { key: 'showLeaderboard', label: 'Board', full: 'Overall Leaderboard' },
+                    { key: 'showHistory', label: 'History', full: 'Previous Tournaments' },
+                  ] as const
+                ).map((item) => {
+                  const on = visibility[item.key];
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => requestToggleGlobalVisibility(item.key, item.full)}
+                      className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-[11px] font-bold ${
+                        on
+                          ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
+                          : 'border-rose-500/45 bg-rose-500/15 text-rose-300 line-through'
+                      }`}
+                    >
+                      {on ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                      Public {item.label}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGameSettingsOpen(false);
+                    setHistoryModalOpen(true);
+                  }}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-3 text-[11px] font-bold text-[#fde68a] hover:bg-[#F59E0B]/25"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  Rankings &amp; History ({archivedTournaments.length})
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-2.5">
+                <Shield className="h-4 w-4 text-sky-400" />
+                <span className="text-[11px] font-bold text-slate-300">Management PIN Lock:</span>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={mgmtPinDraft}
+                  onChange={(e) => setMgmtPinDraft(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
+                  placeholder="4–6 digits (optional)"
+                  className="h-8 w-40 rounded-lg border border-slate-700 bg-[#0b1324] px-2.5 font-mono text-xs text-white outline-none focus:border-sky-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const clean = mgmtPinDraft.trim();
+                    try {
+                      if (clean) {
+                        localStorage.setItem('eira_mgmt_pin_v1', clean);
+                        sessionStorage.setItem('eira_mgmt_unlocked_v1', clean);
+                      } else {
+                        localStorage.removeItem('eira_mgmt_pin_v1');
+                        sessionStorage.removeItem('eira_mgmt_unlocked_v1');
+                      }
+                    } catch {
+                      // ignore
+                    }
+                    setMgmtPin(clean);
+                    setMgmtPinUnlocked(true);
+                  }}
+                  className="h-8 cursor-pointer rounded-lg bg-sky-500 px-3 text-[11px] font-extrabold text-slate-950 hover:bg-sky-400"
+                >
+                  {mgmtPinDraft.trim() ? 'Save PIN' : 'Disable PIN'}
+                </button>
+              </div>
+            </div>
+
+            {/* Section 4: Danger Zone */}
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-rose-500/35 bg-rose-500/10 p-3.5 font-mono text-xs">
+              <div>
+                <div className="font-bold text-rose-200">Danger Zone</div>
+                <div className="text-[10.5px] text-rose-200/75">
+                  Archive any finished champion and reset all match scores to 0–0.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setGameSettingsOpen(false);
+                  handleResetBracket();
+                }}
+                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-rose-400/60 bg-rose-500/20 px-3.5 font-bold text-rose-100 hover:bg-rose-500/35"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset Bracket
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MANAGEMENT PIN LOCK OVERLAY (Protects ?view=management on public web when PIN is set) */}
+      {mgmtPin && !mgmtPinUnlocked && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/95 p-4 backdrop-blur-lg"
+        >
+          <div className="flex w-full max-w-sm flex-col gap-4 rounded-3xl border border-sky-400/45 bg-[#0b1324] p-6 text-center shadow-2xl">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-sky-400/40 bg-sky-500/15 text-sky-300">
+              <Shield className="h-6 w-6" />
+            </div>
+            <div>
+              <h2 className="font-display text-xl font-extrabold text-white">
+                Management PIN Required
+              </h2>
+              <p className="mt-1 font-mono text-xs text-slate-400">
+                Enter your organizer PIN to access Tournament Management controls.
+              </p>
+            </div>
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={6}
+              autoFocus
+              value={mgmtPinInput}
+              onChange={(e) => {
+                setMgmtPinError(null);
+                setMgmtPinInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 6));
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  if (mgmtPinInput === mgmtPin) {
+                    try {
+                      sessionStorage.setItem('eira_mgmt_unlocked_v1', mgmtPin);
+                    } catch {
+                      // ignore
+                    }
+                    setMgmtPinUnlocked(true);
+                    setMgmtPinInput('');
+                  } else {
+                    setMgmtPinError('Incorrect PIN. Try again.');
+                  }
+                }
+              }}
+              placeholder="Enter PIN"
+              className="w-full rounded-xl border border-slate-700 bg-[#070d19] px-4 py-3 text-center font-mono text-lg font-extrabold tracking-[0.35em] text-white outline-none focus:border-sky-400"
+            />
+            {mgmtPinError && (
+              <p className="font-mono text-xs font-bold text-rose-400">{mgmtPinError}</p>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (mgmtPinInput === mgmtPin) {
+                  try {
+                    sessionStorage.setItem('eira_mgmt_unlocked_v1', mgmtPin);
+                  } catch {
+                    // ignore
+                  }
+                  setMgmtPinUnlocked(true);
+                  setMgmtPinInput('');
+                } else {
+                  setMgmtPinError('Incorrect PIN. Try again.');
+                }
+              }}
+              className="w-full cursor-pointer rounded-xl bg-sky-500 py-3 font-mono text-xs font-extrabold uppercase tracking-wider text-slate-950 hover:bg-sky-400"
+            >
+              Unlock Management
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* STYLED IN-APP CONFIRMATION MODAL (replaces all native browser confirm dialogs) */}
       {confirmDialog && (
         <div
@@ -9404,65 +9894,22 @@ export function TournamentHubPage() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setOpenModalTeamMenuSide((cur) =>
+                              setTeamRenameDraft(slot.team);
+                              setTeamSettingsSide((cur) =>
                                 cur === slot.side ? null : slot.side,
                               );
                             }}
-                            aria-label={`Manage ${slot.team} (Win, Lose, Disqualify, Remove)`}
-                            title="Team Actions: Win, Lose, Disqualify, Remove"
-                            className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border border-slate-700 bg-slate-900 text-slate-300 transition-colors hover:border-slate-500 hover:bg-slate-800 hover:text-white"
+                            aria-label={`Team Settings for ${slot.team}`}
+                            title="Team Settings (Rename, Kick Players, Swap Side, Win/Lose/DQ/Remove)"
+                            className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[9.5px] font-bold transition-colors ${
+                              teamSettingsSide === slot.side
+                                ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                                : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500 hover:bg-slate-800'
+                            }`}
                           >
-                            <MoreVertical className="h-3.5 w-3.5" />
+                            <SlidersHorizontal className="h-3 w-3" />
+                            <span>Team Settings</span>
                           </button>
-                          {openModalTeamMenuSide === slot.side && (
-                            <div
-                              role="menu"
-                              onClick={(e) => e.stopPropagation()}
-                              className="absolute right-0 top-7 z-30 flex w-40 flex-col rounded-xl border border-slate-700 bg-slate-950 p-1 font-mono text-[11px] shadow-2xl"
-                            >
-                              {m.status !== 'FINISHED' && (
-                                <>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => handleModalTeamAction(m, slot.side, 'win')}
-                                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-bold text-emerald-300 hover:bg-emerald-500/20"
-                                  >
-                                    <Check className="h-3.5 w-3.5" />
-                                    Win
-                                  </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => handleModalTeamAction(m, slot.side, 'lose')}
-                                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-bold text-amber-300 hover:bg-amber-500/20"
-                                  >
-                                    <Flag className="h-3.5 w-3.5" />
-                                    Lose
-                                  </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => handleModalTeamAction(m, slot.side, 'disqualify')}
-                                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-bold text-rose-300 hover:bg-rose-500/20"
-                                  >
-                                    <X className="h-3.5 w-3.5" />
-                                    Disqualified
-                                  </button>
-                                  <div className="my-1 border-t border-slate-800" />
-                                </>
-                              )}
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => handleModalTeamAction(m, slot.side, 'remove')}
-                                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-bold text-slate-300 hover:bg-rose-500/20 hover:text-rose-200"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                Remove
-                              </button>
-                            </div>
-                          )}
                         </div>
                       )}
                     </div>
@@ -9509,6 +9956,142 @@ export function TournamentHubPage() {
                   </div>
                 ))}
               </div>
+
+              {/* Team Settings Panel (Rename, Connected Players + Kick, Swap Side, Win/Lose/DQ/Remove) */}
+              {teamSettingsSide && (() => {
+                const activeSide = teamSettingsSide;
+                const activeTeamName = activeSide === 'home' ? m.homeTeam : m.awayTeam;
+                const isRealTeam = !isPlaceholderTeamName(activeTeamName);
+                const rt = m.roomId !== null ? roomsRef.current.get(m.roomId) : undefined;
+                const sideSlots: PlayerSlot[] = rt
+                  ? rt.match.mode === '3v3-cpu'
+                    ? activeSide === 'home'
+                      ? ['p1', 'p2', 'p3']
+                      : ['p4', 'p5', 'p6']
+                    : rt.match.mode === '2v2-cpu'
+                      ? activeSide === 'home'
+                        ? ['p1', 'p2']
+                        : ['p3', 'p4']
+                      : activeSide === 'home'
+                        ? ['p1']
+                        : ['p2']
+                  : [];
+                if (!isRealTeam) return null;
+                return (
+                  <div className="flex flex-col gap-3 rounded-2xl border border-amber-400/50 bg-slate-950/95 p-4 font-mono text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold uppercase tracking-wider text-amber-300">
+                        Team Settings · {activeTeamName} ({activeSide === 'home' ? 'Blue' : 'Orange'})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setTeamSettingsSide(null)}
+                        className="cursor-pointer rounded-md border border-slate-700 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-800"
+                      >
+                        Close
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        maxLength={16}
+                        value={teamRenameDraft}
+                        onChange={(e) => setTeamRenameDraft(e.target.value)}
+                        placeholder="Team name"
+                        className="h-8 min-w-[160px] flex-1 rounded-lg border border-slate-700 bg-[#0b1324] px-2.5 text-xs font-bold uppercase text-white outline-none focus:border-amber-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleRenameBracketTeam(m, activeSide, teamRenameDraft)}
+                        className="h-8 cursor-pointer rounded-lg bg-amber-400 px-3 text-[11px] font-extrabold text-slate-950 hover:bg-amber-300"
+                      >
+                        Save Name
+                      </button>
+                      {m.status !== 'FINISHED' && (
+                        <button
+                          type="button"
+                          onClick={() => handleSwapRoomSides(m)}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-sky-400/50 bg-sky-500/15 px-3 text-[11px] font-bold text-sky-200 hover:bg-sky-500/25"
+                        >
+                          <ArrowLeftRight className="h-3 w-3" />
+                          Swap Blue ↔ Orange
+                        </button>
+                      )}
+                    </div>
+
+                    {rt && sideSlots.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] uppercase text-slate-400">Slots:</span>
+                        {sideSlots.map((sl) => {
+                          const conn = Boolean(rt.status?.connectedSlots[sl]);
+                          const pName = rt.status?.profiles[sl]?.playerName || sl.toUpperCase();
+                          return (
+                            <div
+                              key={sl}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] ${
+                                conn
+                                  ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
+                                  : 'border-slate-800 bg-[#0b1324] text-slate-500'
+                              }`}
+                            >
+                              <span className="font-bold">{sl.toUpperCase()} · {pName}</span>
+                              {conn && (
+                                <button
+                                  type="button"
+                                  onClick={() => rt.host.disconnectSlot(sl)}
+                                  className="cursor-pointer rounded bg-rose-500/30 px-1.5 py-0.5 text-[9px] font-extrabold text-rose-200 hover:bg-rose-500/50"
+                                >
+                                  Kick
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2.5">
+                      {m.status !== 'FINISHED' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleModalTeamAction(m, activeSide, 'win')}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            Mark Win
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleModalTeamAction(m, activeSide, 'lose')}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25"
+                          >
+                            <Flag className="h-3.5 w-3.5" />
+                            Mark Lose
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleModalTeamAction(m, activeSide, 'disqualify')}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-400/50 bg-rose-500/15 px-3 py-1.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            Disqualify
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleModalTeamAction(m, activeSide, 'remove')}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-slate-300 hover:border-rose-400/50 hover:bg-rose-500/20 hover:text-rose-200"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove Team
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Quick Match Actions */}
               {m.roomId !== null && (
@@ -9607,7 +10190,19 @@ export function TournamentHubPage() {
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <button
                   type="button"
-                  onClick={() => executeSwapOrTransferTeam('home')}
+                  onClick={() => {
+                    const targetLabel = dstHomeReal ? dstMatch.homeTeam : 'Empty Slot (TBD)';
+                    setConfirmDialog({
+                      eyebrow: 'Confirm Team Switch',
+                      title: `Switch ${pickSwitchTarget.teamName} into ${dstMatch.label}?`,
+                      message: dstHomeReal
+                        ? `${pickSwitchTarget.teamName} will swap places with ${targetLabel} live across brackets, room screens, and connected phone controllers.`
+                        : `${pickSwitchTarget.teamName} will transfer into ${dstMatch.label} (Home slot) live.`,
+                      confirmLabel: 'Confirm Switch',
+                      tone: 'amber',
+                      onConfirm: () => executeSwapOrTransferTeam('home'),
+                    });
+                  }}
                   className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-sky-400/60 bg-sky-500/15 px-4 py-5 text-center transition-all hover:scale-[1.02] hover:border-sky-300 hover:bg-sky-500/25 active:scale-[0.98]"
                 >
                   <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-sky-300">
@@ -9623,7 +10218,19 @@ export function TournamentHubPage() {
 
                 <button
                   type="button"
-                  onClick={() => executeSwapOrTransferTeam('away')}
+                  onClick={() => {
+                    const targetLabel = dstAwayReal ? dstMatch.awayTeam : 'Empty Slot (TBD)';
+                    setConfirmDialog({
+                      eyebrow: 'Confirm Team Switch',
+                      title: `Switch ${pickSwitchTarget.teamName} into ${dstMatch.label}?`,
+                      message: dstAwayReal
+                        ? `${pickSwitchTarget.teamName} will swap places with ${targetLabel} live across brackets, room screens, and connected phone controllers.`
+                        : `${pickSwitchTarget.teamName} will transfer into ${dstMatch.label} (Away slot) live.`,
+                      confirmLabel: 'Confirm Switch',
+                      tone: 'amber',
+                      onConfirm: () => executeSwapOrTransferTeam('away'),
+                    });
+                  }}
                   className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-[#F05A1A]/60 bg-[#F05A1A]/15 px-4 py-5 text-center transition-all hover:scale-[1.02] hover:border-[#fb923c] hover:bg-[#F05A1A]/25 active:scale-[0.98]"
                 >
                   <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#fb923c]">

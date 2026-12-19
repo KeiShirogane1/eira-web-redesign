@@ -102,6 +102,7 @@ export interface SoccerArenaSceneOptions {
   graphicsQuality?: GraphicsQuality;
   arenaBackdrop?: ArenaBackdropId | null;
   onModelLoaded?: (loaded: boolean) => void;
+  onAutoPerfDowngrade?: () => void;
 }
 
 export interface SoccerArenaSceneController {
@@ -1604,6 +1605,7 @@ export function createSoccerArenaScene(
   let slowFrameStreak = 0;
   let fastFrameStreak = 0;
   let lastAppliedDpr = 0;
+  let autoPerfNotified = false;
   const computeTargetDpr = () => {
     const liveDpr = window.devicePixelRatio || 1;
     const baseCap =
@@ -2355,6 +2357,10 @@ export function createSoccerArenaScene(
             applyDprIfChanged();
           } else if (graphicsQuality !== 'fast') {
             applyGraphicsQuality('fast');
+            if (!autoPerfNotified) {
+              autoPerfNotified = true;
+              options.onAutoPerfDowngrade?.();
+            }
           }
         }
       } else if (frameEmaMs < 15.5) {

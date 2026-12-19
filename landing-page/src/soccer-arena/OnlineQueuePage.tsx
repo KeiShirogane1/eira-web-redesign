@@ -70,6 +70,8 @@ import {
   connectPhoneController,
   connectSpectatorClient,
   createArenaWirelessHost,
+  getActiveRelayWsBase,
+  isLanRelayActive,
   publishLiveRoomToRelay,
   removeLiveRoomFromRelay,
   type ArenaWirelessHost,
@@ -353,6 +355,11 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   matchInfoRef.current = matchInfo;
   const [vsCountdown, setVsCountdown] = useState<number>(3);
   const [opponentDisconnected, setOpponentDisconnected] = useState<boolean>(false);
+  const [pingMs, setPingMs] = useState<number | null>(null);
+  const [readyDeadlineSec, setReadyDeadlineSec] = useState<number | null>(null);
+  const [reconnectingSec, setReconnectingSec] = useState<number | null>(null);
+  const [autoPerfToast, setAutoPerfToast] = useState<boolean>(false);
+  const authWsRef = useRef<WebSocket | null>(null);
 
   // Arena controls & settings
   const [controlMode, setControlMode] = useState<ControlMode>(initPrefs.current.controlMode);
@@ -492,6 +499,17 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       guestCtrlRef.current = null;
       guestSpecRef.current?.disconnect();
       guestSpecRef.current = null;
+      if (authWsRef.current) {
+        try {
+          authWsRef.current.close();
+        } catch {
+          // ignore
+        }
+        authWsRef.current = null;
+      }
+      setPingMs(null);
+      setReadyDeadlineSec(null);
+      setReconnectingSec(null);
       guestLobbyRef.current = null;
       guestFrameRef.current = null;
       guestInterpRef.current.reset();
@@ -970,6 +988,167 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   }, [matchInfo]);
 
   // ============================================================================
+  // SERVER-AUTHORITATIVE 1V1 CLIENT (Cloudflare Public Web — zero cross-player freeze!)
+  // ============================================================================
+  useEffect(() => {
+    if (!matchInfo || isLanRelayActive()) return;
+    if (stage !== 'vs_intro' && stage !== 'arena') return;
+
+    let cancelled = false;
+    let reconnectTimer: number | null = null;
+    let pingTimer: number | null = null;
+    let driveTimer: number | null = null;
+    let lastDriveSig = '';
+
+    const openAuthWs = () => {
+      if (cancelled) return;
+      const wsUrl = `${getActiveRelayWsBase()}/ws/room/${matchInfo.roomCode}?auth=1v1&side=${matchInfo.side}`;
+      const ws = new WebSocket(wsUrl);
+      authWsRef.current = ws;
+
+      ws.onopen = () => {
+        if (cancelled) {
+          ws.close();
+          return;
+        }
+        ws.send(
+          JSON.stringify({
+            kind: 'init',
+            homeName: matchInfo.homeName,
+            awayName: matchInfo.awayName,
+            homeBodyColor: matchInfo.homeBodyColor,
+            homeArmColor: matchInfo.homeArmColor,
+            awayBodyColor: matchInfo.awayBodyColor,
+            awayArmColor: matchInfo.awayArmColor,
+          }),
+        );
+        ws.send(
+          JSON.stringify({
+            kind: 'view',
+            flippedOverhead: flippedOverheadRef.current,
+            cameraMode: cameraModeRef.current,
+          }),
+        );
+        ws.send(JSON.stringify({ kind: 'ready', ready: localReadyRef.current }));
+        ws.send(JSON.stringify({ kind: 'ping', t: performance.now() }));
+      };
+
+      ws.onmessage = (ev) => {
+        if (cancelled || typeof ev.data !== 'string') return;
+        let pkt: {
+          kind?: string;
+          t?: number;
+          frame?: SpectatorStateSnapshot;
+          secondsLeft?: number;
+          side?: 'home' | 'away';
+        };
+        try {
+          pkt = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (pkt.kind === 'pong' && typeof pkt.t === 'number') {
+          setPingMs(Math.max(1, Math.round(performance.now() - pkt.t)));
+          return;
+        }
+        if (pkt.kind === 'auth_frame' && pkt.frame) {
+          guestFrameRef.current = pkt.frame;
+          guestInterpRef.current.push(pkt.frame, performance.now());
+          if (pkt.frame.phase !== 'READY') {
+            setReadyDeadlineSec(null);
+          }
+          return;
+        }
+        if (pkt.kind === 'ready_countdown' && typeof pkt.secondsLeft === 'number') {
+          setReadyDeadlineSec(pkt.secondsLeft);
+          return;
+        }
+        if (pkt.kind === 'ready_timeout') {
+          setReadyDeadlineSec(null);
+          backToMenuActionRef.current?.();
+          return;
+        }
+        if (pkt.kind === 'opponent_reconnecting' && pkt.side && pkt.side !== matchInfo.side) {
+          setReconnectingSec(pkt.secondsLeft ?? 15);
+          return;
+        }
+        if (pkt.kind === 'opponent_reconnected' && pkt.side && pkt.side !== matchInfo.side) {
+          setReconnectingSec(null);
+          setOpponentDisconnected(false);
+          return;
+        }
+        if (pkt.kind === 'opponent_forfeit' && pkt.side && pkt.side !== matchInfo.side) {
+          setReconnectingSec(null);
+          setOpponentDisconnected(true);
+        }
+      };
+
+      ws.onclose = () => {
+        if (cancelled) return;
+        if (guestFrameRef.current?.phase !== 'GAME_OVER') {
+          reconnectTimer = window.setTimeout(openAuthWs, 1200);
+        }
+      };
+    };
+
+    openAuthWs();
+
+    pingTimer = window.setInterval(() => {
+      const ws = authWsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ kind: 'ping', t: performance.now() }));
+      }
+    }, 2000);
+
+    driveTimer = window.setInterval(() => {
+      const ws = authWsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const phoneSlot = hostStatusRef.current?.connectedSlots.p1 ? hostRemoteDrivesRef.current.p1 : null;
+      const drive = phoneSlot ?? readLocalDriveInput().drive;
+      const sig = `${drive.throttle}|${drive.turn}|${drive.speedLevel}|${drive.controlMode}`;
+      if (sig === lastDriveSig && drive.throttle === 0 && drive.turn === 0) return;
+      lastDriveSig = sig;
+      ws.send(
+        JSON.stringify({
+          kind: 'drive',
+          throttle: drive.throttle,
+          turn: drive.turn,
+          speedLevel: drive.speedLevel,
+          controlMode: drive.controlMode,
+        }),
+      );
+    }, 16);
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (pingTimer !== null) window.clearInterval(pingTimer);
+      if (driveTimer !== null) window.clearInterval(driveTimer);
+      if (authWsRef.current) {
+        try {
+          authWsRef.current.close();
+        } catch {
+          // ignore
+        }
+        authWsRef.current = null;
+      }
+    };
+  }, [matchInfo, stage, readLocalDriveInput]);
+
+  useEffect(() => {
+    const ws = authWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(
+        JSON.stringify({
+          kind: 'view',
+          flippedOverhead,
+          cameraMode,
+        }),
+      );
+    }
+  }, [flippedOverhead, cameraMode]);
+
+  // ============================================================================
   // HOST NETWORKING (Starts immediately on match_found so Guest connects during VS splash!)
   // ============================================================================
   useEffect(() => {
@@ -1286,6 +1465,17 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       guestCtrlRef.current = null;
       guestSpecRef.current?.disconnect();
       guestSpecRef.current = null;
+      if (authWsRef.current) {
+        try {
+          authWsRef.current.close();
+        } catch {
+          // ignore
+        }
+        authWsRef.current = null;
+      }
+      setPingMs(null);
+      setReadyDeadlineSec(null);
+      setReconnectingSec(null);
     };
   }, [matchInfo, stage, inputMode]);
 
@@ -1296,6 +1486,18 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     const mInfo = matchInfoRef.current;
     if (!mInfo) return;
     unlockAudio();
+    if (!isLanRelayActive() && authWsRef.current) {
+      setLocalReady((prev) => {
+        const next = !prev;
+        localReadyRef.current = next;
+        if (authWsRef.current?.readyState === WebSocket.OPEN) {
+          authWsRef.current.send(JSON.stringify({ kind: 'ready', ready: next }));
+        }
+        playReadyClick(next);
+        return next;
+      });
+      return;
+    }
     if (mInfo.role === 'host') {
       if (hostStatusRef.current?.connectedSlots.p1) return;
       setLocalReady((prev) => {
@@ -1465,6 +1667,10 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       darkMode: true,
       cameraMode: cameraModeRef.current,
       flippedOverhead: flippedOverheadRef.current,
+      onAutoPerfDowngrade: () => {
+        setAutoPerfToast(true);
+        window.setTimeout(() => setAutoPerfToast(false), 4500);
+      },
     });
     controller.setSpectateTarget(mInfo.side === 'away' ? 'p2' : 'p1');
     controller.setFocusMode(isFullscreenRef.current);
@@ -1639,7 +1845,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     stepHostPhysicsRef.current = stepHost;
 
     const tick = (now: number) => {
-      if (mInfo.role === 'host') {
+      if (mInfo.role === 'host' && isLanRelayActive()) {
         stepHost(now, true);
       } else {
         const dt = Math.min(Math.max((now - lastTime) / 1000, 0.001), 0.05);
@@ -2500,6 +2706,20 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               <span>Keyboard Active</span>
             </span>
           )}
+          {pingMs !== null && (
+            <span
+              title="Live round-trip latency to Cloudflare Edge"
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 font-mono text-[10px] font-bold ${
+                pingMs < 60
+                  ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
+                  : pingMs <= 140
+                    ? 'border-amber-400/45 bg-amber-500/15 text-amber-300'
+                    : 'border-rose-400/55 bg-rose-500/20 text-rose-200'
+              }`}
+            >
+              {pingMs} ms
+            </span>
+          )}
         </div>
 
         {/* Center Scoreboard & Match Timer (Mirrors Left/Right automatically when Flipped POV is active!) */}
@@ -2640,11 +2860,29 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             <div className="flex flex-col items-center gap-0.5 rounded-2xl border border-amber-400/65 bg-slate-950/95 px-5 py-2 text-center shadow-2xl">
               <span className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
                 Center Barrier Active · Position on Your Side &amp; Tap READY ({readyTotal}/2)
+                {readyDeadlineSec !== null ? ` · ${readyDeadlineSec}s` : ''}
               </span>
               <span className="font-mono text-[10px] text-slate-300">
                 Barrier drops automatically after both players are READY and 3 · 2 · 1 finishes!
               </span>
             </div>
+          </div>
+        )}
+
+        {/* Non-blocking Opponent Reconnecting Pill (15s grace period without freezing your screen) */}
+        {reconnectingSec !== null && !opponentDisconnected && hud.phase !== 'GAME_OVER' && (
+          <div className="pointer-events-none absolute inset-x-0 top-14 z-30 flex justify-center px-3">
+            <span className="rounded-full border border-amber-400/70 bg-slate-950/95 px-4 py-1 font-mono text-[11px] font-extrabold text-amber-200 shadow-xl">
+              Opponent Reconnecting… ({reconnectingSec}s) · Your arena stays live
+            </span>
+          </div>
+        )}
+
+        {autoPerfToast && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-14 z-30 flex justify-center px-3">
+            <span className="rounded-full border border-sky-400/60 bg-slate-950/95 px-4 py-1 font-mono text-[11px] font-bold text-sky-200 shadow-xl">
+              Auto-Performance Mode enabled for smoother FPS
+            </span>
           </div>
         )}
 

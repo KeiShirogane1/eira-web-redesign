@@ -406,6 +406,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   );
   const [glbReady, setGlbReady] = useState<boolean | null>(null);
   const [phoneModalOpen, setPhoneModalOpen] = useState(false);
+  const [autoPerfToast, setAutoPerfToast] = useState(false);
+  const qrAutoMinimizedForRoomRef = useRef<string | null>(null);
   const [startPromptOpen, setStartPromptOpen] = useState(false);
   const [boardMinimized, setBoardMinimized] = useState(false);
   const [kbControlsOpen, setKbControlsOpen] = useState(false);
@@ -791,6 +793,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       darkMode,
       cameraMode,
       onModelLoaded: (ok) => setGlbReady(ok),
+      onAutoPerfDowngrade: () => {
+        setAutoPerfToast(true);
+        window.setTimeout(() => setAutoPerfToast(false), 4500);
+      },
     });
     sceneRef.current = controller;
     controller.setFocusMode(fullscreenRef.current);
@@ -1730,6 +1736,28 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       phoneHostRef.current.updateLobbyMeta(hud.mode, teamNames, hud.phase);
     }
   }, [hud.mode, hud.phase, teamNames]);
+
+  // Auto-minimize QR modal & get ready once all players for the mode are connected
+  useEffect(() => {
+    if (!phoneModalOpen || hud.phase !== 'READY' || !phoneHostStatus?.roomCode) return;
+    const activeSlots = getSlotsForMode(hud.mode);
+    if (activeSlots.length === 0) return;
+    const connectedCount = activeSlots.filter((d) => phoneHostStatus.connectedSlots[d.slot]).length;
+    if (
+      connectedCount >= activeSlots.length &&
+      qrAutoMinimizedForRoomRef.current !== phoneHostStatus.roomCode
+    ) {
+      qrAutoMinimizedForRoomRef.current = phoneHostStatus.roomCode;
+      setActiveColorWheel(null);
+      setPhoneModalOpen(false);
+      setBoardMinimized(true);
+      setArenaFocused(true);
+    }
+  }, [hud.mode, hud.phase, phoneHostStatus, phoneModalOpen]);
+
+  useEffect(() => {
+    qrAutoMinimizedForRoomRef.current = null;
+  }, [hud.mode]);
 
   // Auto-start match when all connected phone players press READY (no need to press Start on laptop!)
   useEffect(() => {
@@ -3547,6 +3575,13 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           )}
 
           {/* Final 10 -> 1 Big Countdown Overlay (regulation time <= 10s) */}
+          {autoPerfToast && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-14 z-30 flex justify-center px-3">
+              <span className="rounded-full border border-sky-400/60 bg-slate-950/95 px-4 py-1 font-mono text-[11px] font-bold text-sky-200 shadow-xl">
+                Auto-Performance Mode enabled for smoother FPS
+              </span>
+            </div>
+          )}
           {!hud.countdownLabel &&
             hud.phase === 'PLAYING' &&
             !hud.overtime &&

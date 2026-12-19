@@ -1,5 +1,7 @@
 export type TeamSide = 'home' | 'away';
 
+export type TournamentControlPolicy = 'any' | 'joystick' | 'erovoutika';
+
 export type RobotColor = string;
 
 export const ROBOT_COLOR_PRESETS: Record<string, string> = {

@@ -1264,6 +1264,30 @@ export function PhoneControllerPage({
     return enteredNativeFs;
   }, [acquireWakeLock]);
 
+  const policy = lobby?.controlPolicy;
+  const isTournamentPolicy = policy !== undefined;
+  const policyLockedStyle: 'joystick' | 'erovoutika' | null =
+    policy === 'joystick' ? 'joystick' : policy === 'erovoutika' ? 'erovoutika' : null;
+
+  useEffect(() => {
+    if (policyLockedStyle && controlStyle !== policyLockedStyle) {
+      setControlStyle(policyLockedStyle);
+    } else if (isTournamentPolicy && controlStyle === 'keyboard') {
+      setControlStyle('erovoutika');
+    }
+  }, [policyLockedStyle, isTournamentPolicy, controlStyle]);
+
+  useEffect(() => {
+    if (connState !== 'connected') return;
+    const onVisChange = () => {
+      if (!document.hidden) {
+        void acquireWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => document.removeEventListener('visibilitychange', onVisChange);
+  }, [acquireWakeLock, connState]);
+
   // Lock body scroll/bounce while actively driving (stops iOS Safari rubber-band & pull-to-refresh)
   // AND auto-enter native fullscreen on first touch gesture when QR auto-join bypassed an initial tap!
   useEffect(() => {
@@ -3880,40 +3904,61 @@ export function PhoneControllerPage({
             )}
           </div>
 
-          {/* 4. Compact 3-Pill Controller Style Selector right on Setup Screen */}
+          {/* 4. Compact Controller Style Selector right on Setup Screen */}
           <div className="flex flex-col gap-1.5">
-            <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
-              Controller Style
-            </span>
-            <div className="grid grid-cols-3 gap-1 rounded-2xl border border-slate-800 bg-slate-950 p-1">
-              {(
-                [
-                  { id: 'erovoutika', label: 'Erovoutika', icon: SlidersHorizontal },
-                  { id: 'joystick', label: 'Joystick', icon: Gamepad2 },
-                  { id: 'keyboard', label: 'Keyboard', icon: Keyboard },
-                ] as const
-              ).map(({ id, label, icon: Icon }) => {
-                const active = controlStyle === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => {
-                      unlockAudioOnce();
-                      setControlStyle(id);
-                    }}
-                    className={`flex min-h-[44px] cursor-pointer flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 font-mono text-[9.5px] font-bold transition-all sm:px-1.5 sm:text-[10px] ${
-                      active
-                        ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/70'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    <span className="max-w-full truncate">{label}</span>
-                  </button>
-                );
-              })}
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                Controller Style
+              </span>
+              {policyLockedStyle && (
+                <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-amber-300">
+                  <Lock className="h-2.5 w-2.5" />
+                  LOCKED: {policyLockedStyle.toUpperCase()}
+                </span>
+              )}
             </div>
+            {policyLockedStyle ? (
+              <div className="flex items-center justify-center gap-2 rounded-2xl border border-emerald-400/50 bg-emerald-500/15 px-3 py-2.5 font-mono text-[10.5px] font-bold text-emerald-300">
+                {policyLockedStyle === 'joystick' ? (
+                  <Gamepad2 className="h-4 w-4" />
+                ) : (
+                  <SlidersHorizontal className="h-4 w-4" />
+                )}
+                <span>
+                  Tournament Mode: {policyLockedStyle === 'joystick' ? 'Joystick Only' : 'Erovoutika Only'}
+                </span>
+              </div>
+            ) : (
+              <div className={`grid gap-1 rounded-2xl border border-slate-800 bg-slate-950 p-1 ${isTournamentPolicy ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                {(
+                  [
+                    { id: 'erovoutika', label: 'Erovoutika', icon: SlidersHorizontal },
+                    { id: 'joystick', label: 'Joystick', icon: Gamepad2 },
+                    ...(!isTournamentPolicy ? [{ id: 'keyboard' as const, label: 'Keyboard', icon: Keyboard }] : []),
+                  ] as Array<{ id: ControlStyle; label: string; icon: typeof Gamepad2 }>
+                ).map(({ id, label, icon: Icon }) => {
+                  const active = controlStyle === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        unlockAudioOnce();
+                        setControlStyle(id);
+                      }}
+                      className={`flex min-h-[44px] cursor-pointer flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 font-mono text-[9.5px] font-bold transition-all sm:px-1.5 sm:text-[10px] ${
+                        active
+                          ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/70'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span className="max-w-full truncate">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <p className="text-center font-mono text-[9px] text-slate-400">
               {styleHints[controlStyle]}
             </p>
@@ -4040,48 +4085,7 @@ export function PhoneControllerPage({
           </div>
 
           {/* Row 2: Compact Action Controls (zero clipping on 320px portrait & 568px/667px short landscape) */}
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
-            <div className="flex min-w-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  unlockAudioOnce();
-                  sendAction('camera');
-                }}
-                className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[8.5px] font-bold transition-colors sm:py-1 sm:text-[9px] ${
-                  (lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'chase'
-                    ? 'border-amber-400/70 bg-amber-500/25 text-amber-200'
-                    : (lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead') === 'top'
-                      ? 'border-sky-400/70 bg-sky-500/25 text-sky-200'
-                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
-                }`}
-                title="Switch Desktop Camera (Overhead / Top View / Chase)"
-              >
-                <Camera className="h-3 w-3 shrink-0" />
-                <span>
-                  {cameraModeLabel(
-                    lobby?.cameraModeBySlot?.[selectedSlot] ?? lobby?.cameraMode ?? 'overhead',
-                  )}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  unlockAudioOnce();
-                  sendAction('flip_camera');
-                }}
-                className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[8.5px] font-bold transition-colors sm:py-1 sm:text-[9px] ${
-                  Boolean(lobby?.flippedOverheadBySlot?.[selectedSlot] ?? lobby?.flippedOverhead)
-                    ? 'border-sky-400/70 bg-sky-500/25 text-sky-200'
-                    : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
-                }`}
-                title="Flip Desktop Overhead Camera (Mirror Left / Right)"
-              >
-                <FlipHorizontal2 className="h-3 w-3 shrink-0" />
-                {!isShortLand && <span>Flip</span>}
-              </button>
-            </div>
-
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
             <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
@@ -5581,35 +5585,50 @@ export function PhoneControllerPage({
 
             {/* Controller Style Switch */}
             <div className="flex flex-col gap-1.5">
-              <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                Controller Style
-              </span>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { id: 'erovoutika', label: 'Erovoutika', icon: SlidersHorizontal },
-                    { id: 'joystick', label: 'Joystick', icon: Gamepad2 },
-                    { id: 'keyboard', label: 'Keyboard', icon: Keyboard },
-                  ] as const
-                ).map(({ id, label, icon: Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => {
-                      resetAllPads();
-                      setControlStyle(id);
-                    }}
-                    className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
-                      controlStyle === id
-                        ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
-                        : 'border-slate-700 bg-slate-950 text-slate-300'
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    {label}
-                  </button>
-                ))}
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                  Controller Style
+                </span>
+                {policyLockedStyle && (
+                  <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-amber-300">
+                    <Lock className="h-2.5 w-2.5" />
+                    LOCKED
+                  </span>
+                )}
               </div>
+              {policyLockedStyle ? (
+                <div className="flex items-center justify-center gap-1.5 rounded-xl border border-emerald-400/50 bg-emerald-500/15 py-2 font-mono text-[10px] font-bold text-emerald-300">
+                  <Lock className="h-3.5 w-3.5" />
+                  {policyLockedStyle === 'joystick' ? 'Joystick Only' : 'Erovoutika Only'}
+                </div>
+              ) : (
+                <div className={`grid gap-1.5 ${isTournamentPolicy ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                  {(
+                    [
+                      { id: 'erovoutika', label: 'Erovoutika', icon: SlidersHorizontal },
+                      { id: 'joystick', label: 'Joystick', icon: Gamepad2 },
+                      ...(!isTournamentPolicy ? [{ id: 'keyboard' as const, label: 'Keyboard', icon: Keyboard }] : []),
+                    ] as Array<{ id: ControlStyle; label: string; icon: typeof Gamepad2 }>
+                  ).map(({ id, label, icon: Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        resetAllPads();
+                        setControlStyle(id);
+                      }}
+                      className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
+                        controlStyle === id
+                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                          : 'border-slate-700 bg-slate-950 text-slate-300'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <p className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-center font-mono text-[10px] text-sky-200">
@@ -5851,56 +5870,73 @@ export function PhoneControllerPage({
 
             {/* Switch Control Layout */}
             <div className="flex flex-col gap-1.5 border-t border-slate-800 pt-2.5">
-              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Control Type
-              </span>
-              <div className="grid grid-cols-3 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetAllPads();
-                    setControlStyle('erovoutika');
-                  }}
-                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
-                    controlStyle === 'erovoutika'
-                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
-                      : 'border-slate-700 bg-slate-950 text-slate-300'
-                  }`}
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
-                  Erovoutika
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetAllPads();
-                    setControlStyle('joystick');
-                  }}
-                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
-                    controlStyle === 'joystick'
-                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
-                      : 'border-slate-700 bg-slate-950 text-slate-300'
-                  }`}
-                >
-                  <Gamepad2 className="h-3.5 w-3.5" />
-                  Joystick
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetAllPads();
-                    setControlStyle('keyboard');
-                  }}
-                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
-                    controlStyle === 'keyboard'
-                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
-                      : 'border-slate-700 bg-slate-950 text-slate-300'
-                  }`}
-                >
-                  <Keyboard className="h-3.5 w-3.5" />
-                  Keyboard
-                </button>
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Control Type
+                </span>
+                {policyLockedStyle && (
+                  <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-amber-300">
+                    <Lock className="h-2.5 w-2.5" />
+                    LOCKED
+                  </span>
+                )}
               </div>
+              {policyLockedStyle ? (
+                <div className="flex items-center justify-center gap-1.5 rounded-xl border border-emerald-400/50 bg-emerald-500/15 py-2 font-mono text-[10px] font-bold text-emerald-300">
+                  <Lock className="h-3.5 w-3.5" />
+                  {policyLockedStyle === 'joystick' ? 'Joystick Only' : 'Erovoutika Only'}
+                </div>
+              ) : (
+                <div className={`grid gap-1.5 ${isTournamentPolicy ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetAllPads();
+                      setControlStyle('erovoutika');
+                    }}
+                    className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
+                      controlStyle === 'erovoutika'
+                        ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                        : 'border-slate-700 bg-slate-950 text-slate-300'
+                    }`}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    Erovoutika
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetAllPads();
+                      setControlStyle('joystick');
+                    }}
+                    className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
+                      controlStyle === 'joystick'
+                        ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                        : 'border-slate-700 bg-slate-950 text-slate-300'
+                    }`}
+                  >
+                    <Gamepad2 className="h-3.5 w-3.5" />
+                    Joystick
+                  </button>
+                  {!isTournamentPolicy && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetAllPads();
+                        setControlStyle('keyboard');
+                      }}
+                      className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border py-2 font-mono text-[10px] font-bold ${
+                        controlStyle === 'keyboard'
+                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                          : 'border-slate-700 bg-slate-950 text-slate-300'
+                      }`}
+                    >
+                      <Keyboard className="h-3.5 w-3.5" />
+                      Keyboard
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Steering Sensitivity / Joystick Response */}

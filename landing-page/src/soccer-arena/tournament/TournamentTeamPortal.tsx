@@ -1171,12 +1171,8 @@ export function TournamentTeamPortal({
           });
         },
         onDrive: (pkt) => {
-          const shouldInvertFlipped =
-            duelFlippedOverheadRef.current &&
-            duelCameraModeRef.current !== 'chase' &&
-            pkt.controlMode === 'arcade';
-          const adjThrottle = shouldInvertFlipped ? -pkt.throttle : pkt.throttle;
-          const adjTurn = shouldInvertFlipped ? -pkt.turn : pkt.turn;
+          const adjThrottle = pkt.throttle;
+          const adjTurn = pkt.turn;
 
           localDrivesBySlotRef.current[pkt.slot] = {
             throttle: adjThrottle,
@@ -1456,12 +1452,8 @@ export function TournamentTeamPortal({
         },
         onDrive: (pkt) => {
           if (pkt.slot === 'p1' || pkt.slot === 'p2') {
-            const shouldInvertFlipped =
-              duelFlippedOverheadRef.current &&
-              duelCameraModeRef.current === 'overhead' &&
-              pkt.controlMode === 'arcade';
-            const adjThrottle = shouldInvertFlipped ? -pkt.throttle : pkt.throttle;
-            const adjTurn = shouldInvertFlipped ? -pkt.turn : pkt.turn;
+            const adjThrottle = pkt.throttle;
+            const adjTurn = pkt.turn;
 
             const driveObj: DriveInput = {
               throttle: adjThrottle,
@@ -2154,6 +2146,15 @@ export function TournamentTeamPortal({
     duelSceneRef.current?.setSpectateTarget(primarySlot);
     duelSceneRef.current?.setCameraMode(duelCameraMode);
     duelSceneRef.current?.setFlippedOverhead(duelFlippedOverhead);
+    if (mgmtClientRef.current && activeTeamNameRef.current) {
+      mgmtClientRef.current.sendCommand({
+        kind: 'relay_player_view',
+        teamName: activeTeamNameRef.current,
+        flippedOverhead: duelFlippedOverhead,
+        cameraMode: duelCameraMode,
+        clientId: portalClientIdRef.current,
+      });
+    }
     if (hostRef.current && stepRef.current === 'duel1v1') {
       hostRef.current.updateLobbyMeta(
         '2p-1v1',
