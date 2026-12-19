@@ -276,6 +276,7 @@ export class GameRoomDO extends DurableObject<Env> {
 export class MgmtHubDO extends DurableObject<Env> {
   private nextClientSeq = 1;
   private latestStateJson: string | null = null;
+  private liveRooms = new Map<string, { entry: Record<string, unknown>; expiresAt: number }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -296,6 +297,57 @@ export class MgmtHubDO extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    if (path === "/api/live-rooms" || path.startsWith("/api/live-rooms/")) {
+      const now = Date.now();
+      for (const [code, item] of this.liveRooms.entries()) {
+        if (now > item.expiresAt) {
+          this.liveRooms.delete(code);
+        }
+      }
+
+      if (request.method === "GET" && path === "/api/live-rooms") {
+        return Response.json(
+          { rooms: Array.from(this.liveRooms.values()).map((v) => v.entry) },
+          { headers: CORS_HEADERS },
+        );
+      }
+
+      if (request.method === "POST" && path === "/api/live-rooms") {
+        try {
+          const body = (await request.json()) as Record<string, unknown>;
+          const rawCode = typeof body?.roomCode === "string" ? body.roomCode : "";
+          const roomCode = rawCode.trim().toUpperCase();
+          if (/^[A-Z0-9_-]{4,16}$/.test(roomCode)) {
+            if (!this.liveRooms.has(roomCode) && this.liveRooms.size >= 200) {
+              const oldestKey = this.liveRooms.keys().next().value;
+              if (oldestKey) this.liveRooms.delete(oldestKey);
+            }
+            this.liveRooms.set(roomCode, {
+              entry: { ...body, roomCode, updatedAt: now },
+              expiresAt: now + 25_000,
+            });
+          }
+          return Response.json({ ok: true }, { headers: CORS_HEADERS });
+        } catch {
+          return Response.json({ ok: false, error: "Invalid JSON" }, { status: 400, headers: CORS_HEADERS });
+        }
+      }
+
+      if (request.method === "DELETE" && path.startsWith("/api/live-rooms/")) {
+        const rawCode = decodeURIComponent(path.slice("/api/live-rooms/".length));
+        const roomCode = rawCode.trim().toUpperCase();
+        if (roomCode) {
+          this.liveRooms.delete(roomCode);
+        }
+        return Response.json({ ok: true }, { headers: CORS_HEADERS });
+      }
+
+      return Response.json({ ok: false, error: "Method not allowed" }, { status: 405, headers: CORS_HEADERS });
+    }
+
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return Response.json(
         {
@@ -307,7 +359,6 @@ export class MgmtHubDO extends DurableObject<Env> {
       );
     }
 
-    const url = new URL(request.url);
     const isQueue = url.searchParams.get("queue") === "1";
     const role = url.searchParams.get("role") === "host" ? "host" : "client";
 
@@ -542,6 +593,11 @@ export default {
         },
         { headers: CORS_HEADERS },
       );
+    }
+
+    if (path === "/api/live-rooms" || path.startsWith("/api/live-rooms/")) {
+      const stub = env.MGMT_HUB.getByName("__live_rooms__");
+      return stub.fetch(request);
     }
 
     // /ws/room/<ROOM_CODE>

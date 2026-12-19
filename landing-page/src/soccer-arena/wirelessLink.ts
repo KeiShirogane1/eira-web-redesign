@@ -95,7 +95,7 @@ export interface RelayLiveRoomEntry {
 }
 
 export function publishLiveRoomToRelay(entry: RelayLiveRoomEntry): void {
-  if (typeof window === 'undefined' || !isLanRelayActive()) return;
+  if (typeof window === 'undefined') return;
   try {
     void fetch(`${getActiveRelayHttpBase()}/api/live-rooms`, {
       method: 'POST',
@@ -109,7 +109,7 @@ export function publishLiveRoomToRelay(entry: RelayLiveRoomEntry): void {
 }
 
 export function removeLiveRoomFromRelay(roomCode: string): void {
-  if (typeof window === 'undefined' || !isLanRelayActive()) return;
+  if (typeof window === 'undefined') return;
   const clean = sanitizeRoomCode(roomCode);
   if (clean.length < 4) return;
   try {
@@ -123,7 +123,7 @@ export function removeLiveRoomFromRelay(roomCode: string): void {
 }
 
 export async function fetchLiveRoomsFromRelay(): Promise<RelayLiveRoomEntry[]> {
-  if (typeof window === 'undefined' || !isLanRelayActive()) return [];
+  if (typeof window === 'undefined') return [];
   try {
     const res = await fetch(`${getActiveRelayHttpBase()}/api/live-rooms`, {
       method: 'GET',
