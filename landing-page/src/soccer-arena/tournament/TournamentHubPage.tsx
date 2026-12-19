@@ -2396,11 +2396,26 @@ export function TournamentHubPage() {
   const togglePauseRoom = useCallback((roomId: number) => {
     const rt = roomsRef.current.get(roomId);
     if (!rt) return;
-    if (rt.match.phase === 'PLAYING' || rt.match.phase === 'COUNTDOWN') {
+    if (rt.match.phase === 'PLAYING' || rt.match.phase === 'COUNTDOWN' || rt.match.phase === 'READY') {
+      rt.prePausePhase = rt.match.phase;
       rt.match.phase = 'PAUSED';
+      for (const r of rt.match.robots) {
+        r.vx = 0;
+        r.vz = 0;
+        r.omega = 0;
+        r.pwmLeft = 0;
+        r.pwmRight = 0;
+      }
+      rt.match.ball.vx = 0;
+      rt.match.ball.vz = 0;
     } else if (rt.match.phase === 'PAUSED') {
-      // Resume with an in-place 3 · 2 · 1 countdown before unlocking PLAYING!
-      startCountdownInPlace(rt.match);
+      if (rt.prePausePhase === 'READY') {
+        rt.match.phase = 'READY';
+      } else {
+        // Resume with an in-place 3 · 2 · 1 countdown before unlocking PLAYING!
+        startCountdownInPlace(rt.match);
+      }
+      rt.prePausePhase = null;
     }
     rt.lastLobbyPhase = rt.match.phase;
     metaVersionRef.current += 1;
@@ -2951,9 +2966,14 @@ export function TournamentHubPage() {
             }
             return;
           }
-          // Allow any connected player in this room to Pause (or Resume if not globally paused by Management)
+          // Allow any connected player in this room to Pause (in PLAYING, COUNTDOWN, or READY) or Resume (if not globally paused by Management)
           if (pkt.action !== 'pause') return;
-          if (rt.match.phase === 'PLAYING') {
+          if (
+            rt.match.phase === 'PLAYING' ||
+            rt.match.phase === 'COUNTDOWN' ||
+            rt.match.phase === 'READY'
+          ) {
+            rt.prePausePhase = rt.match.phase;
             rt.match.phase = 'PAUSED';
             rt.lastLobbyPhase = 'PAUSED';
             for (const r of rt.match.robots) {
@@ -2972,20 +2992,32 @@ export function TournamentHubPage() {
               tournamentStarted: tournamentStatusRef.current === 'STARTED',
               tournamentCountdown: tournamentCountdownRef.current,
             });
+            const mNode = bracketRef.current.find((bm) => bm.id === rt.matchId);
+            rt.lastBroadcastAt = performance.now();
+            rt.host.broadcastSpectatorFrame(buildSnapshot(rt, mNode));
             metaVersionRef.current += 1;
           } else if (
             rt.match.phase === 'PAUSED' &&
             tournamentStatusRef.current !== 'PAUSED'
           ) {
-            startCountdownInPlace(rt.match);
-            rt.lastLobbyPhase = 'COUNTDOWN';
-            rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, 'COUNTDOWN', {
+            if (rt.prePausePhase === 'READY') {
+              rt.match.phase = 'READY';
+              rt.lastLobbyPhase = 'READY';
+            } else {
+              startCountdownInPlace(rt.match);
+              rt.lastLobbyPhase = 'COUNTDOWN';
+            }
+            rt.prePausePhase = null;
+            rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
               waitingForOpponent: rt.waitingForOpponent,
               roomLabel: rt.label,
               allowPlayerPause: true,
               tournamentStarted: tournamentStatusRef.current === 'STARTED',
               tournamentCountdown: tournamentCountdownRef.current,
             });
+            const mNode = bracketRef.current.find((bm) => bm.id === rt.matchId);
+            rt.lastBroadcastAt = performance.now();
+            rt.host.broadcastSpectatorFrame(buildSnapshot(rt, mNode));
             metaVersionRef.current += 1;
           }
         },
@@ -4195,17 +4227,87 @@ export function TournamentHubPage() {
     [toggleGlobalVisibility],
   );
 
+  const getStartControllerReadiness = useCallback(() => {
+    const missing: Array<{ roomLabel: string; teamName: string; filled: number; required: number }> = [];
+    let joinedTeams = 0;
+    const round1Matches = bracketRef.current.filter((m) => m.roundIndex === 0 && !m.placementTier);
+    for (const m of round1Matches) {
+      if (m.roomId === null) continue;
+      const rt = roomsRef.current.get(m.roomId);
+      if (!rt) continue;
+      const { connectedSlots } = getEffectiveSlotFlags(rt);
+      const homeSlots: PlayerSlot[] =
+        rt.match.mode === '3v3-cpu'
+          ? ['p1', 'p2', 'p3']
+          : rt.match.mode === '2v2-cpu'
+            ? ['p1', 'p2']
+            : ['p1'];
+      const awaySlots: PlayerSlot[] =
+        rt.match.mode === '3v3-cpu'
+          ? ['p4', 'p5', 'p6']
+          : rt.match.mode === '2v2-cpu'
+            ? ['p3', 'p4']
+            : ['p2'];
+
+      const homeName = (m.homeTeam || rt.teamNames.home || '').trim();
+      const awayName = (m.awayTeam || rt.teamNames.away || '').trim();
+
+      if (homeName && !isPlaceholderTeamName(homeName)) {
+        joinedTeams += 1;
+        const filled = homeSlots.filter((s) => connectedSlots[s] || Boolean(rt.cpuFilledSlots[s])).length;
+        if (filled < homeSlots.length) {
+          missing.push({ roomLabel: m.label, teamName: homeName, filled, required: homeSlots.length });
+        }
+      }
+      if (awayName && !isPlaceholderTeamName(awayName) && !m.isBye) {
+        joinedTeams += 1;
+        const filled = awaySlots.filter((s) => connectedSlots[s] || Boolean(rt.cpuFilledSlots[s])).length;
+        if (filled < awaySlots.length) {
+          missing.push({ roomLabel: m.label, teamName: awayName, filled, required: awaySlots.length });
+        }
+      }
+    }
+    return { joinedTeams, missing };
+  }, []);
+
   const requestStartTournament = useCallback(() => {
+    const { joinedTeams, missing } = getStartControllerReadiness();
+    if (joinedTeams === 0) {
+      setConfirmDialog({
+        eyebrow: 'Controllers Required',
+        title: 'Cannot Start · No Teams Connected',
+        message:
+          'At least one team must join a room and connect all of their phone controllers before starting the tournament.',
+        confirmLabel: 'OK',
+        tone: 'amber',
+        onConfirm: () => {},
+      });
+      return;
+    }
+    if (missing.length > 0) {
+      const listText = missing
+        .map((x) => `${x.roomLabel} · ${x.teamName} (${x.filled}/${x.required} connected)`)
+        .join('  |  ');
+      setConfirmDialog({
+        eyebrow: 'Controllers Required Before Start',
+        title: `Waiting for ${missing.length} Team${missing.length > 1 ? 's' : ''} to Connect Controllers`,
+        message: `Every joined team must have all controllers connected (or filled with CPU) before starting:\n${listText}`,
+        confirmLabel: 'OK · Wait for Controllers',
+        tone: 'amber',
+        onConfirm: () => {},
+      });
+      return;
+    }
     setConfirmDialog({
       eyebrow: 'Start Tournament',
       title: 'Start Tournament Now?',
       message:
-        'Begins a live 3 · 2 · 1 countdown across all rooms, locks new joining, and unlocks READY on every player phone.',
+        'All joined team controllers are connected! Begins a live 3 · 2 · 1 countdown across all rooms. Rooms can still be paused and controllers can still connect or reconnect anytime mid-game.',
       confirmLabel: 'Proceed · Start',
       tone: 'emerald',
       onConfirm: () => handleStartTournament(),
     });
-  }, [handleStartTournament]);
+  }, [getStartControllerReadiness, handleStartTournament]);
 
   const requestPauseTournament = useCallback(() => {
     setConfirmDialog({

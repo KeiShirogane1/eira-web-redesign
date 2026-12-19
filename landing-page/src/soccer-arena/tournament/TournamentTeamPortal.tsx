@@ -2406,13 +2406,28 @@ export function TournamentTeamPortal({
 
   const handleCreateTeam = (e: React.FormEvent) => {
     e.preventDefault();
-    if (tournamentState.tournamentLocked) {
-      setFormError('Tournament is locked by Management — joining is closed.');
-      return;
-    }
     const cleaned = teamNameInput.trim().toUpperCase().slice(0, 14);
     if (!cleaned) {
       setFormError('Please enter a Team Name first.');
+      return;
+    }
+    // Check if team is ALREADY seated in the tournament (allows rejoining / connecting controllers even when tournament is started, locked, paused, or mid-game!)
+    const alreadySeated =
+      tournamentState.seedRooms.some(
+        (r) =>
+          r.homeClientId === portalClientIdRef.current ||
+          r.awayClientId === portalClientIdRef.current ||
+          (!isPlaceholderTeamName(r.homeTeam) && r.homeTeam.trim().toUpperCase() === cleaned) ||
+          (!isPlaceholderTeamName(r.awayTeam) && r.awayTeam.trim().toUpperCase() === cleaned),
+      ) ||
+      tournamentState.bracket.some(
+        (m) =>
+          (!isPlaceholderTeamName(m.homeTeam) && m.homeTeam.trim().toUpperCase() === cleaned) ||
+          (!isPlaceholderTeamName(m.awayTeam) && m.awayTeam.trim().toUpperCase() === cleaned),
+      );
+
+    if (tournamentState.tournamentLocked && !alreadySeated) {
+      setFormError('Tournament is locked by Management — enter your existing team name to reconnect controllers.');
       return;
     }
     setFormError('');
@@ -2426,14 +2441,6 @@ export function TournamentTeamPortal({
         ? tournamentState.targetScore
         : ruleToTargetScore(selectedRule, lockedMode);
 
-    // Check if team is already seated OR if Management has an open slot (NEVER auto-create a new room on join!)
-    const alreadySeated = tournamentState.seedRooms.some(
-      (r) =>
-        r.homeClientId === portalClientIdRef.current ||
-        r.awayClientId === portalClientIdRef.current ||
-        (!isPlaceholderTeamName(r.homeTeam) && r.homeTeam.trim().toUpperCase() === cleaned) ||
-        (!isPlaceholderTeamName(r.awayTeam) && r.awayTeam.trim().toUpperCase() === cleaned),
-    );
     if (!alreadySeated && openRoomSlotCount === 0) {
       setFormError(
         tournamentState.seedRooms.length === 0

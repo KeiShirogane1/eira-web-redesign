@@ -3929,29 +3929,28 @@ export function PhoneControllerPage({
               >
                 <Eye className="h-3.5 w-3.5" />
               </button>
-              {canPlayerPause &&
-                (effectiveMatchPhase === 'PLAYING' || effectiveMatchPhase === 'PAUSED') && (
+              {canPlayerPause && effectiveMatchPhase !== 'GAME_OVER' && (
                   <button
                     type="button"
                     onClick={() => {
                       unlockAudioOnce();
                       sendAction('pause');
                     }}
-                    className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-1 font-mono text-[9.5px] font-extrabold transition-colors ${
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-1 font-mono text-[9.5px] font-extrabold shadow-sm transition-colors ${
                       effectiveMatchPhase === 'PAUSED'
-                        ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
-                        : 'border-amber-400/60 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                        ? 'border-emerald-300 bg-emerald-400 text-slate-950 hover:bg-emerald-300'
+                        : 'border-yellow-300 bg-yellow-400 text-slate-950 hover:bg-yellow-300'
                     }`}
                     title={
                       effectiveMatchPhase === 'PAUSED'
                         ? 'Resume room match'
-                        : 'Pause your room match if something happened'
+                        : 'Pause your room match'
                     }
                   >
                     {effectiveMatchPhase === 'PAUSED' ? (
                       <Play className="h-3 w-3 fill-current" />
                     ) : (
-                      <Pause className="h-3 w-3" />
+                      <Pause className="h-3 w-3 fill-current" />
                     )}
                     <span className="hidden min-[380px]:inline">
                       {effectiveMatchPhase === 'PAUSED' ? 'Resume' : 'Pause'}
