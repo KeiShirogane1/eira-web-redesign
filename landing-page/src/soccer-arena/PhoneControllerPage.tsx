@@ -378,6 +378,7 @@ function ControllerLivePitch({
   idleCountdown,
   flippedOverhead = false,
   layout: _layout = 'erovoutika-land',
+  ultraCompact = false,
 }: {
   frameRef: MutableRefObject<SpectatorStateSnapshot | null>;
   mySlot: PlayerSlot;
@@ -388,6 +389,7 @@ function ControllerLivePitch({
   idleCountdown: number | null;
   flippedOverhead?: boolean;
   layout?: 'erovoutika-land' | 'side' | 'portrait-top';
+  ultraCompact?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const modeRef = useRef<GameMode>(mode);
@@ -625,25 +627,39 @@ function ControllerLivePitch({
 
   return (
     <div
-      className="relative flex min-h-[88px] flex-1 flex-col overflow-hidden rounded-xl border border-sky-500/45 bg-slate-950/95 p-1 shadow-inner"
+      className={`relative flex flex-1 flex-col overflow-hidden rounded-xl border border-sky-500/45 bg-slate-950/95 shadow-inner ${
+        ultraCompact ? 'min-h-[54px] p-0.5' : 'min-h-[88px] p-1'
+      }`}
     >
-      <div className="mb-0.5 flex shrink-0 items-center justify-between gap-1.5 rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[8.5px] font-bold uppercase text-sky-300">
-        <span className="inline-flex items-center gap-1 truncate">
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-          Live Arena
-        </span>
-        <span className={`shrink-0 ${overtime ? 'animate-pulse text-amber-300' : 'text-white'}`}>
-          {scoreLabel}
-        </span>
-      </div>
+      {!ultraCompact && (
+        <div className="mb-0.5 flex shrink-0 items-center justify-between gap-1.5 rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[8.5px] font-bold uppercase text-sky-300">
+          <span className="inline-flex items-center gap-1 truncate">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            Live Arena
+          </span>
+          <span className={`shrink-0 ${overtime ? 'animate-pulse text-amber-300' : 'text-white'}`}>
+            {scoreLabel}
+          </span>
+        </div>
+      )}
 
-      <div className="relative flex min-h-[64px] flex-1 items-center justify-center overflow-hidden rounded-lg bg-[#081327]">
+      <div
+        className={`relative flex flex-1 items-center justify-center overflow-hidden rounded-lg bg-[#081327] ${
+          ultraCompact ? 'min-h-[44px]' : 'min-h-[64px]'
+        }`}
+      >
         <canvas
           ref={canvasRef}
           width={480}
           height={320}
           className={canvasSizeClass}
         />
+
+        {ultraCompact && (
+          <div className="pointer-events-none absolute right-1.5 top-1 z-10 rounded-md border border-slate-700/80 bg-slate-950/85 px-1.5 py-0.5 font-mono text-[8px] font-extrabold uppercase text-white">
+            <span className={overtime ? 'animate-pulse text-amber-300' : ''}>{scoreLabel}</span>
+          </div>
+        )}
 
         {/* Floating Ball Locked [1/2/3] & Idle Reset pill (floats over pitch, zero layout shift!) */}
         {(deadlockCount !== null || idleCountdown !== null) && (
@@ -848,24 +864,31 @@ export function PhoneControllerPage({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [iosFullscreenHint, setIosFullscreenHint] = useState<string | null>(null);
   const userExitedFsRef = useRef(false);
-  const [liveViewport, setLiveViewport] = useState<{ w: number; h: number } | null>(() => {
+  const [liveViewport, setLiveViewport] = useState<{ w: number; h: number; top: number; left: number } | null>(() => {
     if (typeof window === 'undefined') return null;
     const vv = window.visualViewport;
     return {
       w: Math.round(vv ? vv.width : window.innerWidth),
       h: Math.round(vv ? vv.height : window.innerHeight),
+      top: Math.round(vv ? vv.offsetTop : 0),
+      left: Math.round(vv ? vv.offsetLeft : 0),
     };
   });
   const iosHintTimerRef = useRef<number | null>(null);
-  const [isPortrait, setIsPortrait] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
-  );
-  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined'
-      ? (window.innerHeight <= 440 && window.innerWidth > window.innerHeight) ||
-        window.innerHeight <= 680
-      : false,
-  );
+  const [isPortrait, setIsPortrait] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const vv = window.visualViewport;
+    const vw = vv ? vv.width : window.innerWidth;
+    const vh = vv ? vv.height : window.innerHeight;
+    return vh > vw;
+  });
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const vv = window.visualViewport;
+    const vw = vv ? vv.width : window.innerWidth;
+    const vh = vv ? vv.height : window.innerHeight;
+    return (vh <= 440 && vw > vh) || vh <= 690;
+  });
 
   // Dual E-Robot split pad visuals (direct GPU DOM refs = ZERO 120Hz React re-renders while driving!)
   const [leftActive, setLeftActive] = useState(false);
@@ -1130,13 +1153,17 @@ export function PhoneControllerPage({
 
   useEffect(() => {
     const onResize = () => {
-      const portrait = window.innerHeight > window.innerWidth;
-      setIsPortrait(portrait);
-      setIsCompactViewport((!portrait && window.innerHeight <= 440) || window.innerHeight <= 680);
       const vv = window.visualViewport;
+      const vw = Math.round(vv ? vv.width : window.innerWidth);
+      const vh = Math.round(vv ? vv.height : window.innerHeight);
+      const portrait = vh > vw;
+      setIsPortrait(portrait);
+      setIsCompactViewport((!portrait && vh <= 440) || vh <= 690);
       setLiveViewport({
-        w: Math.round(vv ? vv.width : window.innerWidth),
-        h: Math.round(vv ? vv.height : window.innerHeight),
+        w: vw,
+        h: vh,
+        top: Math.round(vv ? vv.offsetTop : 0),
+        left: Math.round(vv ? vv.offsetLeft : 0),
       });
     };
     const onFsChange = () => {
@@ -1286,13 +1313,13 @@ export function PhoneControllerPage({
       }
     };
     if (hasNativeFs) {
-      window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+      window.addEventListener('click', onFirstGesture, { passive: true });
       window.addEventListener('touchend', onFirstGesture, { passive: true });
     }
 
     return () => {
       if (hasNativeFs) {
-        window.removeEventListener('pointerdown', onFirstGesture);
+        window.removeEventListener('click', onFirstGesture);
         window.removeEventListener('touchend', onFirstGesture);
       }
       html.style.overflow = prevHtmlOverflow;
@@ -1335,8 +1362,13 @@ export function PhoneControllerPage({
         const next = !prev;
         userExitedFsRef.current = !next;
         if (next) {
+          const isInAppWebView = /FBAN|FBAV|Instagram|Line|MicroMessenger|wv/i.test(
+            navigator.userAgent,
+          );
           setIosFullscreenHint(
-            'iOS Immersive Mode ON · For 100% edge-to-edge in Safari, tap "aA" → Hide Toolbar or Share → Add to Home Screen.',
+            isInAppWebView
+              ? 'In-App Browser blocks fullscreen · Open in Chrome/Safari or Add to Home Screen.'
+              : 'Immersive Mode ON · For edge-to-edge in Safari, tap "aA" → Hide Toolbar or Add to Home Screen.',
           );
           if (iosHintTimerRef.current !== null) {
             window.clearTimeout(iosHintTimerRef.current);
@@ -3837,23 +3869,35 @@ export function PhoneControllerPage({
   // ============================================================================
   const isShortLand = !isPortrait && isCompactViewport;
   const isShortPortrait = isPortrait && isCompactViewport;
+  const isUltraShortLand = !isPortrait && (liveViewport?.h ?? 999) <= 325;
+  const isUltraShortPortrait = isPortrait && (liveViewport?.h ?? 999) <= 560;
+  const isTinyJoystick =
+    isUltraShortLand || isUltraShortPortrait || (liveViewport?.w ?? 999) <= 350;
   const isCompactControls = isShortLand || isShortPortrait;
   const renderMiddleControls = (layout: 'erovoutika-land' | 'side' | 'portrait-top', hideBoost = false) => {
     const colClass =
       layout === 'portrait-top'
-        ? isShortPortrait
-          ? 'w-full min-h-[48%] max-h-[60%] flex-1'
-          : 'w-full min-h-[52%] max-h-[58%] flex-1'
+        ? isUltraShortPortrait
+          ? 'w-full min-h-[44%] max-h-[54%] flex-1'
+          : isShortPortrait
+            ? 'w-full min-h-[48%] max-h-[60%] flex-1'
+            : 'w-full min-h-[52%] max-h-[58%] flex-1'
         : layout === 'side'
           ? 'col-span-7 h-full'
           : 'min-w-0 h-full';
 
     return (
       <div
-        className={`flex min-h-0 flex-col justify-between gap-1 overflow-hidden rounded-2xl border border-slate-700/80 bg-[#040914] p-1 shadow-xl sm:gap-1.5 sm:p-2 ${colClass}`}
+        className={`flex min-h-0 flex-col justify-between overflow-hidden rounded-2xl border border-slate-700/80 bg-[#040914] shadow-xl sm:gap-1.5 sm:p-2 ${
+          isUltraShortLand ? 'gap-0.5 p-1' : 'gap-1 p-1'
+        } ${colClass}`}
       >
         {/* Top Bar: Always-Visible Connection Status Pill + Player + Camera/Flip/Pitch/Settings/Fullscreen */}
-        <div className="flex shrink-0 flex-col gap-1 border-b border-slate-800 pb-1">
+        <div
+          className={`flex shrink-0 border-b border-slate-800 ${
+            isUltraShortLand ? 'flex-row items-center justify-between gap-1 pb-0.5' : 'flex-col gap-1 pb-1'
+          }`}
+        >
           {/* Row 1: Player Identity + Unmistakable Always-Visible Connection Status Pill */}
           <div className="flex min-w-0 items-center justify-between gap-1.5">
             <div className="flex min-w-0 items-center gap-1">
@@ -3862,9 +3906,11 @@ export function PhoneControllerPage({
                 className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/60"
                 style={{ backgroundColor: armHex }}
               />
-              <span className="truncate font-mono text-[9.5px] font-bold uppercase tracking-wider text-white sm:text-[10px]">
-                {displayPlayerName}
-              </span>
+              {!isUltraShortLand && (
+                <span className="truncate font-mono text-[9.5px] font-bold uppercase tracking-wider text-white sm:text-[10px]">
+                  {displayPlayerName}
+                </span>
+              )}
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
@@ -3874,12 +3920,14 @@ export function PhoneControllerPage({
                 </span>
               )}
               {connState === 'connected' && !isReconnecting ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-2 py-0.5 font-mono text-[8px] font-extrabold tracking-wide text-emerald-300 sm:text-[9px]">
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[8px] font-extrabold tracking-wide text-emerald-300 sm:px-2 sm:text-[9px]">
                   <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-400" />
                   <span>
-                    {isShortLand ? 'CONNECTED' : 'CONTROLLER CONNECTED'}
-                    {connectedRoomCode || roomInput ? ` · ${connectedRoomCode || roomInput}` : ''}
-                    {` · ${selectedSlot.toUpperCase()}`}
+                    {isUltraShortLand
+                      ? selectedSlot.toUpperCase()
+                      : `${isShortLand ? 'CONNECTED' : 'CONTROLLER CONNECTED'}${
+                          connectedRoomCode || roomInput ? ` · ${connectedRoomCode || roomInput}` : ''
+                        } · ${selectedSlot.toUpperCase()}`}
                   </span>
                 </span>
               ) : connState === 'connecting' || (isReconnecting && !reconnectExhausted) ? (
@@ -4086,6 +4134,7 @@ export function PhoneControllerPage({
               lobby?.flippedOverheadBySlot?.[selectedSlot] ?? lobby?.flippedOverhead,
             )}
             layout={layout}
+            ultraCompact={isUltraShortLand}
           />
         )}
 
@@ -4321,8 +4370,10 @@ export function PhoneControllerPage({
   // ============================================================================
   return (
     <div
-      className="fixed inset-0 flex h-[100dvh] w-[100dvw] select-none flex-col overflow-hidden overscroll-none bg-[#060d19] text-slate-100 touch-none"
+      className="fixed flex select-none flex-col overflow-hidden overscroll-none bg-[#060d19] text-slate-100 touch-none"
       style={{
+        top: liveViewport ? `${liveViewport.top}px` : '0px',
+        left: liveViewport ? `${liveViewport.left}px` : '0px',
         width: liveViewport ? `${liveViewport.w}px` : '100dvw',
         height: liveViewport ? `${liveViewport.h}px` : '100dvh',
         overscrollBehavior: 'none',
@@ -4336,9 +4387,17 @@ export function PhoneControllerPage({
       {controlStyle === 'erovoutika' ? (
         isPortrait ? (
           /* PORTRAIT EROVOUTIKA LAYOUT: Spacious Controls/MiniPitch Top + Wide Dual Pads Bottom */
-          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2 sm:p-2.5">
+          <div
+            className={`flex min-h-0 flex-1 flex-col overflow-hidden ${
+              isUltraShortPortrait ? 'gap-1.5 p-1.5' : 'gap-2 p-2 sm:p-2.5'
+            }`}
+          >
             {renderMiddleControls('portrait-top')}
-            <div className="grid min-h-[168px] flex-1 grid-cols-2 gap-2 sm:min-h-[195px] sm:gap-2.5">
+            <div
+              className={`grid flex-1 grid-cols-2 gap-2 sm:gap-2.5 ${
+                isUltraShortPortrait ? 'min-h-[136px]' : 'min-h-[168px] sm:min-h-[195px]'
+              }`}
+            >
               {/* LEFT PAD: Vertical Throttle */}
               <div
                 ref={leftPadRef}
@@ -4505,9 +4564,17 @@ export function PhoneControllerPage({
       ) : controlStyle === 'joystick' ? (
         isPortrait ? (
           /* PORTRAIT 360° JOYSTICK LAYOUT: Top Controls + Bottom Dual-Thumb Stick & Big Boost */
-          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2 sm:gap-2.5 sm:p-2.5">
+          <div
+            className={`flex min-h-0 flex-1 flex-col overflow-hidden ${
+              isUltraShortPortrait ? 'gap-1.5 p-1.5' : 'gap-2 p-2 sm:gap-2.5 sm:p-2.5'
+            }`}
+          >
             {renderMiddleControls('portrait-top', true)}
-            <div className="grid min-h-[176px] flex-1 grid-cols-12 gap-2 sm:min-h-[210px] sm:gap-2.5">
+            <div
+              className={`grid flex-1 grid-cols-12 gap-2 sm:gap-2.5 ${
+                isUltraShortPortrait ? 'min-h-[136px]' : 'min-h-[176px] sm:min-h-[210px]'
+              }`}
+            >
               <div
                 ref={joyPadRef}
                 onPointerDown={handleJoyDown}
@@ -4520,7 +4587,11 @@ export function PhoneControllerPage({
               >
                 <div
                   ref={joyRingElRef}
-                  className="pointer-events-none absolute flex h-32 w-32 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60 min-[375px]:h-36 min-[375px]:w-36"
+                  className={`pointer-events-none absolute flex items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60 ${
+                    isTinyJoystick
+                      ? 'h-24 w-24'
+                      : 'h-32 w-32 min-[375px]:h-36 min-[375px]:w-36'
+                  }`}
                   style={{
                     left: '50%',
                     top: '50%',
@@ -4534,7 +4605,11 @@ export function PhoneControllerPage({
                   <span className="absolute right-2 font-mono text-[9px] font-bold text-slate-400">▶</span>
                   <div
                     ref={joyKnobElRef}
-                    className="flex h-14 w-14 items-center justify-center rounded-full border-2 shadow-2xl will-change-transform min-[375px]:h-16 min-[375px]:w-16"
+                    className={`flex items-center justify-center rounded-full border-2 shadow-2xl will-change-transform ${
+                      isTinyJoystick
+                        ? 'h-11 w-11'
+                        : 'h-14 w-14 min-[375px]:h-16 min-[375px]:w-16'
+                    }`}
                     style={{
                       backgroundColor: bodyHex,
                       color: bodyInk,
@@ -4543,7 +4618,7 @@ export function PhoneControllerPage({
                       transform: 'translate3d(0px, 0px, 0)',
                     }}
                   >
-                    <Gamepad2 className="h-5 w-5 opacity-90 min-[375px]:h-6 min-[375px]:w-6" />
+                    <Gamepad2 className={isTinyJoystick ? 'h-4 w-4 opacity-90' : 'h-5 w-5 opacity-90 min-[375px]:h-6 min-[375px]:w-6'} />
                   </div>
                 </div>
               </div>
@@ -4599,7 +4674,11 @@ export function PhoneControllerPage({
             >
               <div
                 ref={joyRingElRef}
-                className="pointer-events-none absolute flex h-32 w-32 items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60 min-[700px]:h-40 min-[700px]:w-40 lg:h-48 lg:w-48"
+                className={`pointer-events-none absolute flex items-center justify-center rounded-full border-2 border-dashed border-slate-700/90 bg-slate-950/60 ${
+                  isTinyJoystick
+                    ? 'h-24 w-24'
+                    : 'h-32 w-32 min-[700px]:h-40 min-[700px]:w-40 lg:h-48 lg:w-48'
+                }`}
                 style={{
                   left: '50%',
                   top: '50%',
@@ -4614,7 +4693,11 @@ export function PhoneControllerPage({
 
                 <div
                   ref={joyKnobElRef}
-                  className="flex h-14 w-14 items-center justify-center rounded-full border-2 shadow-2xl will-change-transform min-[700px]:h-16 min-[700px]:w-16 lg:h-20 lg:w-20"
+                  className={`flex items-center justify-center rounded-full border-2 shadow-2xl will-change-transform ${
+                    isTinyJoystick
+                      ? 'h-11 w-11'
+                      : 'h-14 w-14 min-[700px]:h-16 min-[700px]:w-16 lg:h-20 lg:w-20'
+                  }`}
                   style={{
                     backgroundColor: bodyHex,
                     color: bodyInk,
@@ -4623,7 +4706,7 @@ export function PhoneControllerPage({
                     transform: 'translate3d(0px, 0px, 0)',
                   }}
                 >
-                  <Gamepad2 className="h-5 w-5 opacity-90 min-[700px]:h-6 min-[700px]:w-6" />
+                  <Gamepad2 className={isTinyJoystick ? 'h-4 w-4 opacity-90' : 'h-5 w-5 opacity-90 min-[700px]:h-6 min-[700px]:w-6'} />
                 </div>
               </div>
             </div>

@@ -545,32 +545,6 @@ export function RobotRepairPuzzle({
   const [stage, setStage] = useState<'wheels' | 'battery'>('wheels');
   const repairedFiredRef = useRef(false);
 
-  // Auto-fit initial zoom & keep it fitted on mobile orientation / visualViewport changes
-  const computeFitZoom = useCallback(() => {
-    if (typeof window === 'undefined') return 0.98;
-    const vv = window.visualViewport;
-    const vw = vv ? vv.width : window.innerWidth;
-    const vh = vv ? vv.height : window.innerHeight;
-    const fitW = (vw - 16) / BOARD_W;
-    const fitH = (vh - 68) / BOARD_H;
-    return Number(Math.min(1.0, Math.max(0.54, Math.min(fitW, fitH))).toFixed(2));
-  }, []);
-  const [zoom, setZoom] = useState(computeFitZoom);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-
-  useEffect(() => {
-    const onResize = () => {
-      setZoom(computeFitZoom());
-      setPan({ x: 0, y: 0 });
-    };
-    window.addEventListener('orientationchange', onResize);
-    window.visualViewport?.addEventListener('resize', onResize);
-    return () => {
-      window.removeEventListener('orientationchange', onResize);
-      window.visualViewport?.removeEventListener('resize', onResize);
-    };
-  }, [computeFitZoom]);
-
   const containerRef = useRef<HTMLDivElement | null>(null);
   const draggingPartRef = useRef<{
     id: PartId;
@@ -578,6 +552,64 @@ export function RobotRepairPuzzle({
     offsetX: number;
     offsetY: number;
   } | null>(null);
+
+  const readVisualViewport = useCallback(() => {
+    if (typeof window === 'undefined') {
+      return { w: 1280, h: 720, top: 0, left: 0 };
+    }
+    const vv = window.visualViewport;
+    return {
+      w: Math.round(vv ? vv.width : window.innerWidth),
+      h: Math.round(vv ? vv.height : window.innerHeight),
+      top: Math.round(vv ? vv.offsetTop : 0),
+      left: Math.round(vv ? vv.offsetLeft : 0),
+    };
+  }, []);
+
+  const [vp, setVp] = useState(readVisualViewport);
+
+  // Auto-fit initial zoom & keep it fitted on mobile orientation / visualViewport / container size changes
+  const computeFitZoom = useCallback(() => {
+    if (typeof window === 'undefined') return 0.98;
+    const el = containerRef.current;
+    const vv = window.visualViewport;
+    const cw = el && el.clientWidth > 0 ? el.clientWidth : (vv ? vv.width : window.innerWidth) - 12;
+    const ch = el && el.clientHeight > 0 ? el.clientHeight : (vv ? vv.height : window.innerHeight) - 56;
+    const fitW = (cw - 12) / BOARD_W;
+    const fitH = (ch - 12) / BOARD_H;
+    return Number(Math.min(1.05, Math.max(0.36, Math.min(fitW, fitH))).toFixed(2));
+  }, []);
+  const [zoom, setZoom] = useState(computeFitZoom);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+
+  useEffect(() => {
+    const syncLayout = () => {
+      setVp(readVisualViewport());
+      if (!draggingPartRef.current) {
+        setZoom(computeFitZoom());
+        setPan({ x: 0, y: 0 });
+      }
+    };
+    syncLayout();
+    const ro =
+      typeof ResizeObserver !== 'undefined' && containerRef.current
+        ? new ResizeObserver(syncLayout)
+        : null;
+    if (ro && containerRef.current) {
+      ro.observe(containerRef.current);
+    }
+    window.addEventListener('resize', syncLayout);
+    window.addEventListener('orientationchange', syncLayout);
+    window.visualViewport?.addEventListener('resize', syncLayout);
+    window.visualViewport?.addEventListener('scroll', syncLayout);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncLayout);
+      window.removeEventListener('orientationchange', syncLayout);
+      window.visualViewport?.removeEventListener('resize', syncLayout);
+      window.visualViewport?.removeEventListener('scroll', syncLayout);
+    };
+  }, [computeFitZoom, readVisualViewport]);
   const panningRef = useRef<{
     pointerId: number;
     startX: number;
@@ -698,7 +730,10 @@ export function RobotRepairPuzzle({
     if (activeTouchesRef.current.size === 2 && pinchStartRef.current) {
       const pts = Array.from(activeTouchesRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      const nextZoom = Math.min(1.65, Math.max(0.5, pinchStartRef.current.zoom * (dist / pinchStartRef.current.dist)));
+      const nextZoom = Math.min(
+        1.65,
+        Math.max(0.36, pinchStartRef.current.zoom * (dist / pinchStartRef.current.dist)),
+      );
       setZoom(nextZoom);
       return;
     }
@@ -735,9 +770,11 @@ export function RobotRepairPuzzle({
     if (panDrag && panDrag.pointerId === e.pointerId) {
       const dx = e.clientX - panDrag.startX;
       const dy = e.clientY - panDrag.startY;
+      const maxPanX = Math.max(80, Math.round(BOARD_W * zoom * 0.45));
+      const maxPanY = Math.max(60, Math.round(BOARD_H * zoom * 0.45));
       setPan({
-        x: Math.min(240, Math.max(-240, panDrag.origPanX + dx)),
-        y: Math.min(180, Math.max(-180, panDrag.origPanY + dy)),
+        x: Math.min(maxPanX, Math.max(-maxPanX, panDrag.origPanX + dx)),
+        y: Math.min(maxPanY, Math.max(-maxPanY, panDrag.origPanY + dy)),
       });
     }
   };
@@ -799,7 +836,7 @@ export function RobotRepairPuzzle({
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
     const delta = e.deltaY > 0 ? -0.1 : 0.1;
-    setZoom((z) => Math.min(1.65, Math.max(0.5, Number((z + delta).toFixed(2)))));
+    setZoom((z) => Math.min(1.65, Math.max(0.36, Number((z + delta).toFixed(2)))));
   };
 
   const activeLooseParts: ScatteredPart[] =
@@ -813,10 +850,17 @@ export function RobotRepairPuzzle({
     (parts.bat1.attached ? 1 : 0) +
     (parts.bat2.attached ? 1 : 0);
 
+  const isShortScreen = vp.h <= 390;
+  const isNarrowScreen = vp.w < 420;
+
   return (
     <div
-      className="fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden overscroll-none bg-slate-950/95 backdrop-blur-md text-white select-none touch-none"
+      className="fixed z-50 flex flex-col overflow-hidden overscroll-none bg-slate-950/95 backdrop-blur-md text-white select-none touch-none"
       style={{
+        top: `${vp.top}px`,
+        left: `${vp.left}px`,
+        width: `${vp.w}px`,
+        height: `${vp.h}px`,
         paddingTop: 'env(safe-area-inset-top)',
         paddingBottom: 'env(safe-area-inset-bottom)',
         paddingLeft: 'env(safe-area-inset-left)',
@@ -824,17 +868,29 @@ export function RobotRepairPuzzle({
       }}
     >
       {/* Top Status Bar */}
-      <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 bg-slate-900/90 border-b border-amber-500/30">
+      <div
+        className={`shrink-0 flex items-center justify-between gap-2 bg-slate-900/90 border-b border-amber-500/30 ${
+          isShortScreen ? 'px-2.5 py-1' : 'px-3 py-2'
+        }`}
+      >
         <div className="flex items-center gap-2 min-w-0">
-          <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-300 shrink-0">
-            <Wrench className="w-4 h-4" />
+          <span
+            className={`inline-flex items-center justify-center rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-300 shrink-0 ${
+              isShortScreen ? 'w-6 h-6' : 'w-7 h-7'
+            }`}
+          >
+            <Wrench className={isShortScreen ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
           </span>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="text-xs sm:text-sm font-black tracking-wide uppercase text-amber-300 truncate">
+              <span className="text-[11px] sm:text-sm font-black tracking-wide uppercase text-amber-300 truncate">
                 {stage === 'wheels'
-                  ? 'STEP 1/2 · ATTACH BOTH WHEELS (3D TOP VIEW)'
-                  : 'STEP 2/2 · INSERT BOTH 18650 BATTERIES (3D BOTTOM VIEW)'}
+                  ? isNarrowScreen
+                    ? '1/2 · ATTACH WHEELS'
+                    : 'STEP 1/2 · ATTACH BOTH WHEELS (3D TOP VIEW)'
+                  : isNarrowScreen
+                    ? '2/2 · INSERT BATTERIES'
+                    : 'STEP 2/2 · INSERT BOTH 18650 BATTERIES (3D BOTTOM VIEW)'}
               </span>
               {playerLabel && (
                 <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-mono text-slate-300">
@@ -842,43 +898,45 @@ export function RobotRepairPuzzle({
                 </span>
               )}
             </div>
-            <p className="text-[10px] sm:text-xs text-slate-300/90 truncate">
-              Drag each part onto its glowing guide (pinch or use − / + to zoom).
-            </p>
+            {!isShortScreen && (
+              <p className="text-[10px] sm:text-xs text-slate-300/90 truncate">
+                Drag each part onto its glowing guide (pinch or use − / + to zoom).
+              </p>
+            )}
           </div>
         </div>
 
         {/* Zoom & Fit Controls */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <span className="px-2 py-1 rounded-md bg-slate-800 border border-white/10 font-mono text-xs font-bold text-emerald-300">
+        <div className="flex items-center gap-1 shrink-0 sm:gap-1.5">
+          <span className="px-1.5 py-0.5 sm:px-2 sm:py-1 rounded-md bg-slate-800 border border-white/10 font-mono text-[11px] sm:text-xs font-bold text-emerald-300">
             {attachedCount}/4
           </span>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.16).toFixed(2))))}
-            className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 flex items-center justify-center text-white"
+            onClick={() => setZoom((z) => Math.max(0.36, Number((z - 0.14).toFixed(2))))}
+            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 flex items-center justify-center text-white"
             title="Zoom Out"
           >
-            <Minus className="w-4 h-4" />
+            <Minus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </button>
           <span className="hidden sm:inline-block w-11 text-center font-mono text-xs text-slate-300">
             {Math.round(zoom * 100)}%
           </span>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(1.65, Number((z + 0.16).toFixed(2))))}
-            className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 flex items-center justify-center text-white"
+            onClick={() => setZoom((z) => Math.min(1.65, Number((z + 0.14).toFixed(2))))}
+            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 flex items-center justify-center text-white"
             title="Zoom In"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </button>
           <button
             type="button"
             onClick={() => {
-              setZoom(0.75);
+              setZoom(computeFitZoom());
               setPan({ x: 0, y: 0 });
             }}
-            className="h-8 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 flex items-center gap-1 text-[11px] font-semibold text-sky-300"
+            className="h-7 sm:h-8 px-1.5 sm:px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 flex items-center gap-1 text-[11px] font-semibold text-sky-300"
             title="Fit Workbench"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -1017,7 +1075,7 @@ export function RobotRepairPuzzle({
                 key={part.id}
                 data-part={part.id}
                 onPointerDown={(e) => handlePartPointerDown(e, part.id)}
-                className={`absolute flex flex-col items-center justify-center cursor-grab active:cursor-grabbing transition-shadow ${
+                className={`absolute -m-3 p-3 box-content flex flex-col items-center justify-center cursor-grab active:cursor-grabbing transition-shadow ${
                   isDragging ? 'z-30 scale-110' : 'z-20 hover:scale-105'
                 }`}
                 style={{
