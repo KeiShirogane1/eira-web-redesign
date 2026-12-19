@@ -119,7 +119,7 @@ export function buildTournamentReportData(input: {
   runnerUpName?: string | null;
   topPlacersCount?: number;
 }): TournamentReportData {
-  const topPlacersCount = Math.max(2, Math.min(8, input.topPlacersCount ?? DEFAULT_TOP_PLACERS));
+  const topPlacersCount = Math.max(2, Math.min(32, input.topPlacersCount ?? DEFAULT_TOP_PLACERS));
   const baseLeaderboard =
     input.leaderboard && input.leaderboard.length > 0
       ? input.leaderboard

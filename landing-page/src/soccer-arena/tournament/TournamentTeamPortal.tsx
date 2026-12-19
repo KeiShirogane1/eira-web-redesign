@@ -76,9 +76,12 @@ import {
   type WirelessHostStatus,
 } from '../wirelessLink';
 import {
+  SF_AI_HARD_NAME,
+  formatOrdinalPlacement,
   getTournamentStorageKey,
   getTournamentSyncChannel,
   hasTournamentStartedOrProgressed,
+  isAiOpponentName,
   isPlaceholderTeamName,
   listActiveRejoinableTeams,
   loadSavedTournamentState,
@@ -267,7 +270,13 @@ function resolveTeamBracketProgress(
 
   let finalPlacement: number | null = null;
   if (!hasMoreFights && currentMatch.status === 'FINISHED') {
-    if (isGrandFinal) finalPlacement = wonCurrent ? 1 : 2;
+    const exactPlacement = wonCurrent
+      ? currentMatch.winnerPlacement
+      : lostCurrent
+        ? currentMatch.loserPlacement
+        : undefined;
+    if (exactPlacement !== undefined) finalPlacement = exactPlacement;
+    else if (isGrandFinal) finalPlacement = wonCurrent ? 1 : 2;
     else if (currentMatch.placementTier === '2nd-place') finalPlacement = wonCurrent ? 2 : 3;
     else if (currentMatch.placementTier === '3rd-place') finalPlacement = wonCurrent ? 3 : 4;
     else if (currentMatch.placementTier === '5th-place') finalPlacement = wonCurrent ? 5 : 6;
@@ -1703,15 +1712,19 @@ export function TournamentTeamPortal({
     const hasMoreFights = Boolean(destMatch) || Boolean(progress?.hasMoreFights);
 
     const placementTargetText =
-      destMatch?.placementTier === '2nd-place'
-        ? '2nd Place (2nd vs 3rd)'
-        : destMatch?.placementTier === '3rd-place'
-          ? '3rd Place (3rd vs 4th)'
-          : destMatch?.placementTier === '5th-sf' || destMatch?.placementTier === '5th-place'
-            ? '5th / 6th Place'
-            : destMatch?.placementTier === '7th-place'
-              ? '7th / 8th Place'
-              : destMatch?.placementBadge ?? destMatch?.roundTitle ?? 'Placement';
+      destMatch?.placementBadge
+        ? destMatch.placementBadge
+        : destMatch?.winnerPlacement !== undefined && destMatch?.loserPlacement !== undefined
+          ? `${formatOrdinalPlacement(destMatch.winnerPlacement)} / ${formatOrdinalPlacement(destMatch.loserPlacement)} Place`
+          : destMatch?.placementTier === '2nd-place'
+            ? '2nd Place (2nd vs 3rd)'
+            : destMatch?.placementTier === '3rd-place'
+              ? '3rd Place (3rd vs 4th)'
+              : destMatch?.placementTier === '5th-sf' || destMatch?.placementTier === '5th-place'
+                ? '5th / 6th Place'
+                : destMatch?.placementTier === '7th-place'
+                  ? '7th / 8th Place'
+                  : destMatch?.roundTitle ?? 'Placement';
 
     const subtitle = isChamp
       ? `${myResolvedName} won the Tournament!`
@@ -4148,8 +4161,9 @@ export function TournamentTeamPortal({
             {/* Live Top Scoreboard HUD (1v1, 2v2, 3v3 — matches flipped 3D goals when Flipped POV is active!) */}
             {liveDuelHud && (!(progress?.waitingForOpponent ?? true) || byeAiChoice === 'ai') && (() => {
               const awayLabel =
-                byeAiChoice === 'ai' && liveDuelHud.teamAway === 'TBD'
-                  ? 'EIRA AI (BYE)'
+                byeAiChoice === 'ai' &&
+                (liveDuelHud.teamAway === 'TBD' || isAiOpponentName(liveDuelHud.teamAway))
+                  ? SF_AI_HARD_NAME
                   : liveDuelHud.teamAway;
               const leftName = duelFlippedOverhead ? awayLabel : liveDuelHud.teamHome;
               const leftScore = duelFlippedOverhead ? liveDuelHud.scoreAway : liveDuelHud.scoreHome;
@@ -4536,7 +4550,7 @@ export function TournamentTeamPortal({
                       {liveDuelHud && (
                         <p className="font-mono text-sm font-bold text-slate-200">
                           {liveDuelHud.teamHome} {liveDuelHud.scoreHome} – {liveDuelHud.scoreAway}{' '}
-                          EIRA AI
+                          {SF_AI_HARD_NAME}
                         </p>
                       )}
                       <p className="font-mono text-xs text-emerald-300">
@@ -5120,23 +5134,36 @@ export function TournamentTeamPortal({
                 <button
                   type="button"
                   onClick={handleLeaveScreenOnly}
-                  className="inline-flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/15 py-2.5 font-mono text-xs font-extrabold text-sky-200 hover:bg-sky-500/25"
+                  className={
+                    isFinishedOrElim
+                      ? 'inline-flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/15 py-2.5 font-mono text-xs font-extrabold text-sky-200 hover:bg-sky-500/25'
+                      : 'inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-sky-400 bg-sky-500/20 px-3 py-2.5 font-mono text-xs font-extrabold text-sky-100 shadow-lg shadow-sky-500/10 hover:bg-sky-500/30'
+                  }
                 >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  {isFinishedOrElim
-                    ? 'Leave Tournament'
-                    : 'Leave Screen Only (Keep Team in Bracket)'}
+                  <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {isFinishedOrElim
+                      ? 'Leave Tournament'
+                      : 'Leave Screen Only (Keep Team in Bracket)'}
+                  </span>
+                  {!isFinishedOrElim && (
+                    <span className="rounded-full border border-sky-300/50 bg-sky-400/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-200">
+                      Safe
+                    </span>
+                  )}
                 </button>
 
                 {canDeleteInStandby && (
-                  <button
-                    type="button"
-                    onClick={handleDeleteActiveTeam}
-                    className="inline-flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-rose-500/50 bg-rose-500/15 py-2.5 font-mono text-xs font-extrabold text-rose-300 hover:bg-rose-500/25"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Delete {activeTeamName} from Standby Bracket
-                  </button>
+                  <div className="mt-1 border-t border-slate-800 pt-2">
+                    <button
+                      type="button"
+                      onClick={handleDeleteActiveTeam}
+                      className="inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 py-2 font-mono text-xs font-bold text-rose-300 hover:bg-rose-500/20"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete {activeTeamName} from Standby Bracket
+                    </button>
+                  </div>
                 )}
               </div>
             </div>

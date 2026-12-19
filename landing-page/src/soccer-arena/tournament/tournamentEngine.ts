@@ -3,8 +3,11 @@ import {
   DEFAULT_TOP_PLACERS,
   DEFAULT_TOURNAMENT_EVENT_META,
   DEFAULT_TOURNAMENT_VISIBILITY,
+  SF_AI_HARD_NAME,
   TOURNAMENTS_LIST_STORAGE_KEY,
   buildDynamicBracket,
+  computeAutoTopPlacers,
+  countJoinedTournamentTeams,
   defaultRaceTargetForMode,
   formatOrdinalPlacement,
   getDefaultTournamentEventMeta,
@@ -15,6 +18,7 @@ import {
   loadSavedTournamentState,
   resolveDestinationAfterLoss,
   saveAndBroadcastTournamentState,
+  syncPlacementMatchesLive,
   type ArchivedTournamentRecord,
   type BracketMatch,
   type PlacementVisualStyle,
@@ -30,7 +34,10 @@ export {
   DEFAULT_TOP_PLACERS,
   DEFAULT_TOURNAMENT_EVENT_META,
   DEFAULT_TOURNAMENT_VISIBILITY,
+  SF_AI_HARD_NAME,
   TOURNAMENTS_LIST_STORAGE_KEY,
+  computeAutoTopPlacers,
+  countJoinedTournamentTeams,
   defaultRaceTargetForMode,
   formatOrdinalPlacement,
   getDefaultTournamentEventMeta,
@@ -41,6 +48,7 @@ export {
   loadSavedTournamentState,
   resolveDestinationAfterLoss,
   saveAndBroadcastTournamentState,
+  syncPlacementMatchesLive,
   type ArchivedTournamentRecord,
   type BracketMatch,
   type PlacementVisualStyle,
@@ -180,7 +188,11 @@ export function computeTournamentLeaderboard(
 
       if (winnerEntry) {
         winnerEntry.wins += 1;
-        if (isGrandFinal) {
+        if (m.winnerPlacement !== undefined) {
+          winnerEntry.finalPlacement = m.winnerPlacement;
+          if (m.winnerPlacement === 1) winnerEntry.isChampion = true;
+          else if (m.winnerPlacement === 2) winnerEntry.isFinalist = true;
+        } else if (isGrandFinal) {
           winnerEntry.isChampion = true;
           winnerEntry.finalPlacement = 1;
         } else if (m.placementTier === '2nd-place') {
@@ -197,7 +209,11 @@ export function computeTournamentLeaderboard(
 
       if (loserEntry) {
         loserEntry.losses += 1;
-        if (isGrandFinal) {
+        if (m.loserPlacement !== undefined) {
+          loserEntry.finalPlacement = m.loserPlacement;
+          if (m.loserPlacement === 2) loserEntry.isFinalist = true;
+          if (!m.loserNextMatchId) loserEntry.isEliminated = true;
+        } else if (isGrandFinal) {
           loserEntry.isFinalist = true;
           loserEntry.finalPlacement = 2;
         } else if (m.placementTier === '2nd-place') {
@@ -396,6 +412,7 @@ function buildSlotFromState(id: string, state: SavedTournamentState): SavedTourn
     })),
     targetScore: state.targetScore,
     topPlacersCount: state.topPlacersCount,
+    placersAutoMode: state.placersAutoMode ?? true,
     breakdownEnabled: state.breakdownEnabled,
     breakdownChancePct: state.breakdownChancePct,
     breakdownRequiredAttackers: state.breakdownRequiredAttackers,
@@ -510,6 +527,7 @@ export function createNewTournamentSlot(
   options?: {
     targetScore?: number | null;
     topPlacersCount?: number;
+    placersAutoMode?: boolean;
     initialRoomCount?: number;
     breakdownEnabled?: boolean;
     breakdownChancePct?: number;
@@ -532,7 +550,11 @@ export function createNewTournamentSlot(
     options?.targetScore !== undefined
       ? options.targetScore
       : defaultRaceTargetForMode(chosenFormat);
-  const chosenPlacers = options?.topPlacersCount ?? currentState.topPlacersCount ?? DEFAULT_TOP_PLACERS;
+  const chosenPlacers = Math.max(
+    2,
+    Math.min(32, Math.round(options?.topPlacersCount ?? currentState.topPlacersCount ?? DEFAULT_TOP_PLACERS)),
+  );
+  const chosenPlacersAutoMode = options?.placersAutoMode ?? currentState.placersAutoMode ?? true;
   const roomCount = Math.max(0, Math.min(32, Math.floor(options?.initialRoomCount ?? 4)));
 
   const initialSeeds = Array.from({ length: roomCount }, (_, idx) => ({
@@ -560,6 +582,7 @@ export function createNewTournamentSlot(
     bracket: buildDynamicBracket(initialSeeds, chosenPlacers),
     targetScore: chosenTarget,
     topPlacersCount: chosenPlacers,
+    placersAutoMode: chosenPlacersAutoMode,
     breakdownEnabled: options?.breakdownEnabled ?? true,
     breakdownChancePct: options?.breakdownChancePct,
     breakdownRequiredAttackers: options?.breakdownRequiredAttackers,
@@ -611,7 +634,11 @@ export function switchActiveTournament(
       awayPlayers: m.awayPlayers ? [...m.awayPlayers] : undefined,
     })),
     targetScore: target.targetScore,
-    topPlacersCount: target.topPlacersCount ?? currentState.topPlacersCount ?? DEFAULT_TOP_PLACERS,
+    topPlacersCount: Math.max(
+      2,
+      Math.min(32, Math.round(target.topPlacersCount ?? currentState.topPlacersCount ?? DEFAULT_TOP_PLACERS)),
+    ),
+    placersAutoMode: target.placersAutoMode ?? currentState.placersAutoMode ?? true,
     roomCodesByMatchId: {},
     archivedTournaments: currentState.archivedTournaments ?? [],
     visibility: target.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
