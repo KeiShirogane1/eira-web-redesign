@@ -81,7 +81,12 @@ export const BOOST_SPEED_LEVEL = 10;
 export const BOOST_DRAIN_PER_SEC = 38;
 /** Boost energy slow recharge rate (% per second when not boosting — ~6.2s empty to full) */
 export const BOOST_RECHARGE_PER_SEC = 16;
-export const MATCH_DURATION_SECONDS = 180; // 3-minute match timer
+export const MATCH_DURATION_SECONDS = 180; // 3-minute match timer (1v1/2v2/3v3)
+export const MATCH_DURATION_5V5_SECONDS = 300; // 5-minute match timer (5v5)
+
+export function getMatchDurationSeconds(mode: GameMode): number {
+  return mode === '5v5-cpu' ? MATCH_DURATION_5V5_SECONDS : MATCH_DURATION_SECONDS;
+}
 export const DEFAULT_TARGET_SCORE: number | null = 5; // default: first to 5 points wins
 export const DEFAULT_CPU_DIFFICULTY: CpuDifficulty = 'medium';
 
@@ -275,7 +280,7 @@ export function createInitialMatchState(
     deadlockCount: null,
     deadlockAnchorX: 0,
     deadlockAnchorZ: 0,
-    matchTimeRemaining: MATCH_DURATION_SECONDS,
+    matchTimeRemaining: getMatchDurationSeconds(mode),
     overtime: false,
     goalRespawnTimer: 0,
     targetScore: DEFAULT_TARGET_SCORE,
@@ -318,7 +323,7 @@ export function startCountdownInPlace(state: MatchState): void {
   state.goalBannerTimer = 0;
   state.overtime = false;
   state.goalRespawnTimer = 0;
-  state.matchTimeRemaining = MATCH_DURATION_SECONDS;
+  state.matchTimeRemaining = getMatchDurationSeconds(state.mode);
   for (const r of state.robots) {
     r.vx = 0;
     r.vz = 0;
@@ -356,7 +361,7 @@ export function setMatchMode(state: MatchState, mode: GameMode): void {
   state.deadlockCount = null;
   state.deadlockAnchorX = 0;
   state.deadlockAnchorZ = 0;
-  state.matchTimeRemaining = MATCH_DURATION_SECONDS;
+  state.matchTimeRemaining = getMatchDurationSeconds(mode);
   state.robots = createRobotsForMode(mode);
   state.ball.x = 0;
   state.ball.z = 0;
@@ -407,7 +412,7 @@ export function resetFullMatch(state: MatchState): void {
     r.cpuRepairTimer = 0;
   }
   state.goalRespawnTimer = 0;
-  state.matchTimeRemaining = MATCH_DURATION_SECONDS;
+  state.matchTimeRemaining = getMatchDurationSeconds(state.mode);
   resetPositionsForKickoff(state);
   if (state.phase === 'GOAL_CELEBRATION' || state.phase === 'GAME_OVER') {
     state.phase = 'PLAYING';

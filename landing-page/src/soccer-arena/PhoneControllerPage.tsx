@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   Camera,
   Check,
@@ -843,6 +844,8 @@ export function PhoneControllerPage({
   const [pressedKeys, setPressedKeys] = useState<Record<string, boolean>>({});
   const pressedKeysRef = useRef<Set<string>>(new Set());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [slotSwitcherOpen, setSlotSwitcherOpen] = useState(false);
+  const switchingSlotRef = useRef(false);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [steerSensitivity, setSteerSensitivity] = useState<number>(() => {
     const s = savedPrefs.current.steerSensitivity;
@@ -2190,6 +2193,11 @@ export function PhoneControllerPage({
         onStateChange: (state, msg, acceptedSlot) => {
           if (sessionId !== connectSessionIdRef.current) return;
           if (state === 'slot_taken') {
+            if (switchingSlotRef.current && connStateRef.current === 'connected') {
+              switchingSlotRef.current = false;
+              setSlotError(msg || 'That player was just taken — pick another open player.');
+              return;
+            }
             // During auto-rejoin/transfer, retry joinSlot up to 2 times in case host hasn't reaped ghost connection yet
             if (
               (isAutoRejoinRef.current || isReconnectingRef.current || transferringRef.current) &&
@@ -2265,6 +2273,7 @@ export function PhoneControllerPage({
             joinedOnceRef.current = true;
             isAutoRejoinRef.current = false;
             transferInFlightRef.current = false;
+            switchingSlotRef.current = false;
             reconnectAttemptRef.current = 0;
             slotTakenRetryCountRef.current = 0;
             saveActiveSession({
@@ -2279,6 +2288,7 @@ export function PhoneControllerPage({
             setIsReconnecting(false);
             setReconnectExhausted(false);
             setSlotError(null);
+            setSlotSwitcherOpen(false);
             setIsReady(false);
             if (!wasSilentBg && !showBracketHubRef.current) {
               fireHaptic('ready');
@@ -2581,6 +2591,66 @@ export function PhoneControllerPage({
       teamName: groupName.trim().toUpperCase().slice(0, 14) || undefined,
       bodyColor: bodyHex,
       armColor: armHex,
+      clientReconnectId: clientReconnectIdRef.current,
+    });
+  };
+
+  const handleSwitchSlotLive = (nextSlot: PlayerSlot) => {
+    if (connStateRef.current !== 'connected') return;
+    if (nextSlot === selectedSlot) {
+      setSlotSwitcherOpen(false);
+      return;
+    }
+    if (isSlotTbd(nextSlot, lobby)) {
+      setSlotError('This side is still TBD — pick an active team slot.');
+      return;
+    }
+    if (lobby?.slots[nextSlot]?.connected) {
+      setSlotError('That player slot is already taken! Pick an open player.');
+      return;
+    }
+    unlockAudioOnce();
+    resetAllPads();
+    fireHaptic('tap');
+    setSlotError(null);
+    switchingSlotRef.current = true;
+
+    const sameSide =
+      isHomeSlot(nextSlot, activeMode) === isHomeSlot(selectedSlot, activeMode);
+    let nextBody = bodyHex;
+    let nextArm = armHex;
+    if (!hasCustomColorRef.current) {
+      const def = getSlotDefaultColors(nextSlot, activeMode);
+      nextBody = resolveRobotHex(def.bodyColor);
+      nextArm = resolveRobotHex(def.armColor);
+      setBodyColor(def.bodyColor);
+      setArmColor(def.armColor);
+    }
+
+    const nextSideTeamName = !sameSide
+      ? (isHomeSlot(nextSlot, activeMode)
+          ? lobby?.teamNames?.home
+          : lobby?.teamNames?.away
+        )?.trim().toUpperCase().slice(0, 14) || ''
+      : groupName.trim().toUpperCase().slice(0, 14);
+    if (!sameSide) {
+      setGroupName(nextSideTeamName);
+    }
+
+    profileRef.current = {
+      slot: nextSlot,
+      playerName: playerName.trim().slice(0, 12),
+      teamName: sameSide ? (nextSideTeamName || undefined) : undefined,
+      bodyColor: nextBody,
+      armColor: nextArm,
+    };
+
+    clientRef.current?.joinSlot({
+      slot: nextSlot,
+      playerName: playerName.trim().slice(0, 12),
+      teamName: sameSide ? (nextSideTeamName || undefined) : undefined,
+      bodyColor: nextBody,
+      armColor: nextArm,
       clientReconnectId: clientReconnectIdRef.current,
     });
   };
@@ -3920,7 +3990,16 @@ export function PhoneControllerPage({
                 </span>
               )}
               {connState === 'connected' && !isReconnecting ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[8px] font-extrabold tracking-wide text-emerald-300 sm:px-2 sm:text-[9px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockAudioOnce();
+                    setSlotError(null);
+                    setSlotSwitcherOpen(true);
+                  }}
+                  title="Tap to switch player or team"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[8px] font-extrabold tracking-wide text-emerald-300 transition-colors hover:border-emerald-300 hover:bg-emerald-500/25 sm:px-2 sm:text-[9px]"
+                >
                   <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-400" />
                   <span>
                     {isUltraShortLand
@@ -3929,7 +4008,8 @@ export function PhoneControllerPage({
                           connectedRoomCode || roomInput ? ` · ${connectedRoomCode || roomInput}` : ''
                         } · ${selectedSlot.toUpperCase()}`}
                   </span>
-                </span>
+                  <ArrowLeftRight className="h-2.5 w-2.5 shrink-0 opacity-85" />
+                </button>
               ) : connState === 'connecting' || (isReconnecting && !reconnectExhausted) ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/55 bg-amber-500/15 px-2 py-0.5 font-mono text-[8px] font-extrabold text-amber-200 sm:text-[9px]">
                   <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
@@ -5542,6 +5622,20 @@ export function PhoneControllerPage({
                 onClick={() => {
                   setActiveWheel(null);
                   setFixSetupOpen(false);
+                  setSlotError(null);
+                  setSlotSwitcherOpen(true);
+                }}
+                className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-xl border border-sky-400/45 bg-sky-500/15 px-3 py-2.5 font-mono text-[11px] font-bold text-sky-200 hover:bg-sky-500/25"
+                title="Switch to another player or opposite team"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+                Switch
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveWheel(null);
+                  setFixSetupOpen(false);
                 }}
                 className="flex-1 cursor-pointer rounded-xl border border-slate-700 bg-slate-800 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
               >
@@ -5887,8 +5981,21 @@ export function PhoneControllerPage({
               </button>
             </div>
 
-            {/* Safe Match Controls (Pause ONLY shown when allowPlayerPause !== false; Leave Room) */}
+            {/* Safe Match Controls (Switch Player, Pause when allowed, Leave Room) */}
             <div className="flex flex-col gap-2 border-t border-slate-800 pt-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveWheel(null);
+                  setSettingsOpen(false);
+                  setSlotError(null);
+                  setSlotSwitcherOpen(true);
+                }}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/15 py-2 font-mono text-[11px] font-bold text-sky-200 hover:bg-sky-500/25"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+                Switch Player / Team ({selectedSlot.toUpperCase()})
+              </button>
               <div className="flex gap-2">
                 {canPlayerPause && (
                   <button
@@ -5932,6 +6039,151 @@ export function PhoneControllerPage({
               >
                 Done
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* LIVE PLAYER / TEAM SWITCHER MODAL (Switch sides or open slots in-game) */}
+      {/* ===================================================================== */}
+      {slotSwitcherOpen && connState === 'connected' && (
+        <div
+          style={{ touchAction: 'pan-y' }}
+          onClick={() => setSlotSwitcherOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md sm:p-4"
+        >
+          <div
+            style={{ touchAction: 'pan-y' }}
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex max-h-[88dvh] w-full max-w-md flex-col gap-2.5 overflow-y-auto overscroll-contain rounded-3xl border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <div className="flex items-center gap-2">
+                <ArrowLeftRight className="h-4 w-4 text-emerald-400" />
+                <div>
+                  <h2 className="font-display text-base font-extrabold text-white">
+                    Switch Player / Team
+                  </h2>
+                  <p className="font-mono text-[9px] text-slate-400">
+                    Tap any open slot on either team · Currently {selectedSlot.toUpperCase()}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSlotSwitcherOpen(false)}
+                className="cursor-pointer rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {slotError && (
+              <div className="rounded-xl border border-rose-500/50 bg-rose-500/15 px-3 py-1.5 font-mono text-[10px] font-bold text-rose-200">
+                {slotError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              {(() => {
+                const switcherSlots = getAvailableSlotsForMode(activeMode);
+                const isTeamRoom =
+                  activeMode === '2v2-cpu' ||
+                  activeMode === '3v3-cpu' ||
+                  activeMode === '5v5-cpu';
+                return (
+                  [
+                    {
+                      side: 'home' as const,
+                      label: homeTeamLabel,
+                      slots: switcherSlots.filter((s) => isHomeSlot(s, activeMode)),
+                      accent: isTeamRoom
+                        ? 'border-sky-400/35 bg-sky-500/5'
+                        : 'border-orange-400/35 bg-orange-500/5',
+                      headerText: isTeamRoom ? 'text-sky-300' : 'text-orange-300',
+                    },
+                    {
+                      side: 'away' as const,
+                      label: awayTeamLabel,
+                      slots: switcherSlots.filter((s) => !isHomeSlot(s, activeMode)),
+                      accent: isTeamRoom
+                        ? 'border-orange-400/35 bg-orange-500/5'
+                        : 'border-sky-400/35 bg-sky-500/5',
+                      headerText: isTeamRoom ? 'text-orange-300' : 'text-sky-300',
+                    },
+                  ] as const
+                );
+              })().map((group) => (
+                <div
+                  key={group.side}
+                  className={`flex flex-col gap-1.5 rounded-2xl border p-2 ${group.accent}`}
+                >
+                  <div className={`truncate px-1 font-mono text-[10px] font-extrabold uppercase tracking-wider ${group.headerText}`}>
+                    {group.label}
+                  </div>
+                  {group.slots.map((slot) => {
+                    const info = lobby?.slots[slot];
+                    const isSelf = slot === selectedSlot;
+                    const isTbd = isSlotTbd(slot, lobby);
+                    const isTaken = Boolean(info?.connected) && !isSelf;
+                    const disabled = isTbd || isTaken;
+                    return (
+                      <button
+                        key={slot}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => handleSwitchSlotLive(slot)}
+                        className={`flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-xl border px-2.5 py-2 text-left transition-colors ${
+                          isSelf
+                            ? 'border-emerald-400 bg-emerald-500/20 text-white'
+                            : disabled
+                              ? 'cursor-not-allowed border-slate-800 bg-slate-950/60 text-slate-500 opacity-65'
+                              : 'border-slate-700 bg-slate-950 text-slate-100 hover:border-sky-400 hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/50"
+                            style={{
+                              backgroundColor: resolveRobotHex(
+                                info?.bodyColor ?? getSlotDefaultColors(slot, activeMode).bodyColor,
+                              ),
+                            }}
+                          />
+                          <div className="min-w-0">
+                            <div className="font-mono text-[10px] font-extrabold uppercase">
+                              {slot}
+                            </div>
+                            <div className="truncate font-mono text-[8.5px] text-slate-400">
+                              {isSelf
+                                ? displayPlayerName
+                                : isTbd
+                                  ? 'TBD'
+                                  : isTaken
+                                    ? info?.playerName || 'Connected'
+                                    : 'Open'}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[8px] font-extrabold uppercase ${
+                            isSelf
+                              ? 'bg-emerald-400 text-slate-950'
+                              : isTbd
+                                ? 'bg-slate-800 text-slate-400'
+                                : isTaken
+                                  ? 'bg-slate-800 text-slate-400'
+                                  : 'bg-sky-500/25 text-sky-300'
+                          }`}
+                        >
+                          {isSelf ? 'YOU' : isTbd ? 'TBD' : isTaken ? 'TAKEN' : 'JOIN'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
           </div>
         </div>

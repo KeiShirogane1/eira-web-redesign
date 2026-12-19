@@ -46,7 +46,7 @@ import {
   DEFAULT_CPU_DIFFICULTY,
   DEFAULT_SPEED_LEVEL,
   DEFAULT_TARGET_SCORE,
-  MATCH_DURATION_SECONDS,
+  getMatchDurationSeconds,
   repairRobot,
   resetFullMatch,
   setCpuDifficulty,
@@ -523,7 +523,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     phase: practiceSolo ? 'MODE_SELECT' : 'READY',
     scoreHome: 0,
     scoreAway: 0,
-    matchTimeRemaining: MATCH_DURATION_SECONDS,
+    matchTimeRemaining: getMatchDurationSeconds('1v1-cpu'),
     overtime: false,
     lastScorer: null,
     goalBannerActive: false,
@@ -535,6 +535,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     speedPwm: speedLevelToPwm(DEFAULT_SPEED_LEVEL),
     boostEnergy: 100,
   }));
+  const deathmatchTimeLabel = hud.mode === '5v5-cpu' ? '5:00' : '3:00';
+  const deathmatchMinutesWord = hud.mode === '5v5-cpu' ? '5-minute' : '3-minute';
 
   // Direct DOM refs for 60Hz-smooth telemetry & boost bar without triggering 8Hz full-component React re-renders
   const pwmLeftRef = useRef<HTMLSpanElement | null>(null);
@@ -3119,7 +3121,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       </div>
                       <button
                         type="button"
-                        title="Play a 3-minute timed deathmatch (most goals wins)"
+                        title={`Play a ${deathmatchMinutesWord} timed deathmatch (most goals wins)`}
                         onClick={(e) => {
                           e.stopPropagation();
                           handleChangeTargetScore(null);
@@ -3130,7 +3132,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                             : 'border-white/15 bg-white/5 text-slate-300 hover:border-white/35 hover:text-white'
                         }`}
                       >
-                        Deathmatch (3:00)
+                        Deathmatch ({deathmatchTimeLabel})
                       </button>
                     </div>
                   </div>
@@ -3170,7 +3172,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       <Play className="h-4 w-4 fill-current" />
                       {targetScoreState !== null
                         ? `Start Game (First to ${targetScoreState})`
-                        : 'Start Deathmatch (3:00)'}
+                        : `Start Deathmatch (${deathmatchTimeLabel})`}
                     </button>
                     {!isMobileDevice && (
                       <div className="flex flex-wrap items-center justify-center gap-2">
@@ -3569,7 +3571,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     : targetScoreState !== null &&
                         (hud.scoreHome >= targetScoreState || hud.scoreAway >= targetScoreState)
                       ? `FIRST TO ${targetScoreState} · MATCH COMPLETE`
-                      : 'FULL TIME · 3:00 COMPLETE'}
+                      : `FULL TIME · ${deathmatchTimeLabel} COMPLETE`}
                 </p>
                 <h3 className="font-display text-2xl font-extrabold tracking-tight sm:text-3xl">
                   {hud.scoreHome === hud.scoreAway
@@ -3602,7 +3604,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 <p className="text-xs text-slate-400">
                   {targetScoreState !== null
                     ? `Want to play another First-to-${targetScoreState} match or return to the main menu?`
-                    : 'Want to play another 3:00 Deathmatch or return to the main menu?'}
+                    : `Want to play another ${deathmatchTimeLabel} Deathmatch or return to the main menu?`}
                 </p>
                 {restartVoteUi && (
                   <div className="flex items-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/15 px-4 py-2 font-mono text-xs font-extrabold text-amber-200">
@@ -4002,7 +4004,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     </div>
                     <button
                       type="button"
-                      title="Play a 3-minute timed deathmatch"
+                      title={`Play a ${deathmatchMinutesWord} timed deathmatch`}
                       onClick={() => handleChangeTargetScore(null)}
                       className={`cursor-pointer rounded-lg border px-2.5 py-1.5 font-mono text-[10px] font-bold transition-colors ${
                         targetScoreState === null
@@ -4010,7 +4012,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                           : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
                       }`}
                     >
-                      Deathmatch (3:00)
+                      Deathmatch ({deathmatchTimeLabel})
                     </button>
                   </div>
                   <button
@@ -4022,7 +4024,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     <Play className="h-4 w-4" />
                     {targetScoreState !== null
                       ? `Start Game (First to ${targetScoreState})`
-                      : 'Start Deathmatch (3:00)'}
+                      : `Start Deathmatch (${deathmatchTimeLabel})`}
                   </button>
                 </div>
               </div>

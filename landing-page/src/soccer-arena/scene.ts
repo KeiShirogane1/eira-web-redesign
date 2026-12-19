@@ -1645,7 +1645,74 @@ export function createSoccerArenaScene(
   renderer.domElement.style.display = 'block';
 
   container.innerHTML = '';
+  if (typeof window !== 'undefined' && window.getComputedStyle(container).position === 'static') {
+    container.style.position = 'relative';
+  }
   container.appendChild(renderer.domElement);
+
+  const MIN_CAMERA_ZOOM = 0.55;
+  const MAX_CAMERA_ZOOM = 2.2;
+  let targetCameraZoom = 1.0;
+  let smoothCameraZoom = 1.0;
+  let zoomPillHideTimer: number | null = null;
+  const zoomPill = document.createElement('div');
+  zoomPill.style.cssText =
+    'position:absolute;right:12px;bottom:12px;z-index:25;pointer-events:none;padding:4px 10px;border-radius:9999px;border:1px solid rgba(56,189,248,0.45);background:rgba(4,9,20,0.82);color:#e2e8f0;font:700 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.04em;opacity:0;transition:opacity 180ms ease;backdrop-filter:blur(6px);';
+  container.appendChild(zoomPill);
+
+  const showZoomPill = (zoomVal: number) => {
+    const pct = Math.round(zoomVal * 100);
+    zoomPill.textContent = `Zoom ${pct}% · Ctrl+0 Reset`;
+    zoomPill.style.opacity = '1';
+    if (zoomPillHideTimer !== null) {
+      window.clearTimeout(zoomPillHideTimer);
+    }
+    zoomPillHideTimer = window.setTimeout(() => {
+      zoomPillHideTimer = null;
+      if (!disposed) zoomPill.style.opacity = '0';
+    }, 1500);
+  };
+
+  const applyCameraZoom = (nextZoom: number) => {
+    if (disposed) return;
+    targetCameraZoom = clamp(nextZoom, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM);
+    showZoomPill(targetCameraZoom);
+  };
+
+  const handleContainerWheelZoom = (e: WheelEvent) => {
+    if (disposed || (!e.ctrlKey && !e.metaKey)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const factor = Math.exp(-e.deltaY * 0.0018);
+    applyCameraZoom(targetCameraZoom * factor);
+  };
+
+  const handleWindowKeyZoom = (e: KeyboardEvent) => {
+    if (disposed || (!e.ctrlKey && !e.metaKey) || e.altKey) return;
+    if (container.offsetParent === null || container.clientWidth < 100) return;
+    const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+    if (
+      activeTag === 'INPUT' ||
+      activeTag === 'TEXTAREA' ||
+      activeTag === 'SELECT' ||
+      (document.activeElement as HTMLElement | null)?.isContentEditable
+    ) {
+      return;
+    }
+    if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+      e.preventDefault();
+      applyCameraZoom(targetCameraZoom * 1.12);
+    } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+      e.preventDefault();
+      applyCameraZoom(targetCameraZoom / 1.12);
+    } else if (e.key === '0' || e.code === 'Numpad0') {
+      e.preventDefault();
+      applyCameraZoom(1.0);
+    }
+  };
+
+  container.addEventListener('wheel', handleContainerWheelZoom, { passive: false });
+  window.addEventListener('keydown', handleWindowKeyZoom);
 
   const scene = new THREE.Scene();
   const darkBg = new THREE.Color(0x070d19);
@@ -2437,6 +2504,12 @@ export function createSoccerArenaScene(
       // Skip GPU render pass when tab/document is hidden to save 100% GPU work
       if (typeof document !== 'undefined' && document.hidden) return;
 
+      const zoomAlpha = 1 - Math.exp(-14 * clampedDt);
+      smoothCameraZoom += (targetCameraZoom - smoothCameraZoom) * zoomAlpha;
+      if (Math.abs(targetCameraZoom - smoothCameraZoom) < 0.0005) {
+        smoothCameraZoom = targetCameraZoom;
+      }
+
       const fullW = cachedW;
       const fullH = cachedH;
       const isSixScreenChase =
@@ -2500,8 +2573,12 @@ export function createSoccerArenaScene(
           sc.target.lerp(sc.desiredTarget, posAlpha);
 
           const nextCellAspect = vw / Math.max(vh, 1);
-          if (Math.abs(sc.cam.aspect - nextCellAspect) > 1e-4) {
+          if (
+            Math.abs(sc.cam.aspect - nextCellAspect) > 1e-4 ||
+            Math.abs(sc.cam.zoom - smoothCameraZoom) > 1e-4
+          ) {
             sc.cam.aspect = nextCellAspect;
+            sc.cam.zoom = smoothCameraZoom;
             sc.cam.updateProjectionMatrix();
           }
           sc.cam.position.copy(sc.pos);
@@ -2517,13 +2594,21 @@ export function createSoccerArenaScene(
         const rightW = fullW - halfW;
 
         const nextAspect1 = halfW / fullH;
-        if (Math.abs(camera.aspect - nextAspect1) > 1e-4) {
+        if (
+          Math.abs(camera.aspect - nextAspect1) > 1e-4 ||
+          Math.abs(camera.zoom - smoothCameraZoom) > 1e-4
+        ) {
           camera.aspect = nextAspect1;
+          camera.zoom = smoothCameraZoom;
           camera.updateProjectionMatrix();
         }
         const nextAspect2 = rightW / fullH;
-        if (Math.abs(cameraP2.aspect - nextAspect2) > 1e-4) {
+        if (
+          Math.abs(cameraP2.aspect - nextAspect2) > 1e-4 ||
+          Math.abs(cameraP2.zoom - smoothCameraZoom) > 1e-4
+        ) {
           cameraP2.aspect = nextAspect2;
+          cameraP2.zoom = smoothCameraZoom;
           cameraP2.updateProjectionMatrix();
         }
 
@@ -2544,8 +2629,12 @@ export function createSoccerArenaScene(
         renderer.setScissorTest(false);
       } else {
         const nextFullAspect = fullW / fullH;
-        if (Math.abs(camera.aspect - nextFullAspect) > 1e-4) {
+        if (
+          Math.abs(camera.aspect - nextFullAspect) > 1e-4 ||
+          Math.abs(camera.zoom - smoothCameraZoom) > 1e-4
+        ) {
           camera.aspect = nextFullAspect;
+          camera.zoom = smoothCameraZoom;
           camera.updateProjectionMatrix();
         }
         renderer.setScissorTest(false);
@@ -2642,6 +2731,15 @@ export function createSoccerArenaScene(
     dispose() {
       if (disposed) return;
       disposed = true;
+      container.removeEventListener('wheel', handleContainerWheelZoom);
+      window.removeEventListener('keydown', handleWindowKeyZoom);
+      if (zoomPillHideTimer !== null) {
+        window.clearTimeout(zoomPillHideTimer);
+        zoomPillHideTimer = null;
+      }
+      if (zoomPill.parentNode === container) {
+        container.removeChild(zoomPill);
+      }
       dracoLoader.dispose();
       envTarget.dispose();
       for (const tex of backdropTextures.values()) {

@@ -1645,6 +1645,7 @@ export function connectPhoneController(options: {
   let lastFrameTemplate: SpectatorStateSnapshot | null = null;
   let pendingJoinProfile: PlayerProfile | null = null;
   let lastJoinedProfile: PlayerProfile | null = null;
+  let previousJoinedProfile: PlayerProfile | null = null;
   let retryAttempt = 0;
   let reconnectTimer: number | null = null;
   let connectTimeout: number | null = null;
@@ -1919,7 +1920,9 @@ export function connectPhoneController(options: {
       if (raw.kind === 'rejected') {
         if (raw.reason === 'SLOT_TAKEN') {
           pendingJoinProfile = null;
-          lastJoinedProfile = null;
+          // Preserve existing connected slot profile if a live switch attempt was rejected
+          lastJoinedProfile = joinedSlot ? previousJoinedProfile : null;
+          previousJoinedProfile = null;
           options.onStateChange(
             'slot_taken',
             `${raw.slot?.toUpperCase() ?? 'Slot'} is already taken! Only 1 device allowed — pick another player.`,
@@ -2000,6 +2003,7 @@ export function connectPhoneController(options: {
         ...profile,
         clientReconnectId: profile.clientReconnectId || reconnectId,
       };
+      previousJoinedProfile = joinedSlot ? lastJoinedProfile : null;
       lastJoinedProfile = enriched;
       pendingJoinProfile = enriched;
       if (ws && ws.readyState === WebSocket.OPEN && hostOnline) {
