@@ -151,6 +151,114 @@ interface GoalVisual {
 interface PitchTextureController {
   texture: THREE.CanvasTexture;
   setGoalGlowMode: (mode: GameMode) => void;
+  setArenaTheme: (theme: ArenaBackdropId | null) => void;
+}
+
+interface ArenaThemeVisual {
+  floorInner: string;
+  floorOuter: string;
+  lineColor: string;
+  creaseLeftColor: string;
+  creaseRightColor: string;
+  wallColor: number;
+  wallRoughness: number;
+  wallMetalness: number;
+  baseColor: number;
+  railColor: number;
+  railEmissive: number;
+  rimLightColor: number;
+}
+
+const DEFAULT_ARENA_THEME_VISUAL: ArenaThemeVisual = {
+  floorInner: '#14335c',
+  floorOuter: '#0b1e38',
+  lineColor: 'rgba(241, 245, 249, 0.88)',
+  creaseLeftColor: 'rgba(241, 245, 249, 0.88)',
+  creaseRightColor: 'rgba(241, 245, 249, 0.88)',
+  wallColor: 0x1e293b,
+  wallRoughness: 0.48,
+  wallMetalness: 0.35,
+  baseColor: 0x0f172a,
+  railColor: 0x38bdf8,
+  railEmissive: 0x38bdf8,
+  rimLightColor: 0x60a5fa,
+};
+
+const ARENA_THEME_VISUALS: Record<ArenaBackdropId, ArenaThemeVisual> = {
+  winter: {
+    floorInner: '#13345e',
+    floorOuter: '#081a36',
+    lineColor: 'rgba(235, 248, 255, 0.92)',
+    creaseLeftColor: 'rgba(186, 230, 253, 0.94)',
+    creaseRightColor: 'rgba(186, 230, 253, 0.94)',
+    wallColor: 0x8ea8c4,
+    wallRoughness: 0.58,
+    wallMetalness: 0.15,
+    baseColor: 0x1b2d45,
+    railColor: 0x67e8f9,
+    railEmissive: 0x38bdf8,
+    rimLightColor: 0x7dd3fc,
+  },
+  volcano: {
+    floorInner: '#1e171b',
+    floorOuter: '#0e0b0f',
+    lineColor: 'rgba(248, 236, 224, 0.86)',
+    creaseLeftColor: 'rgba(248, 113, 113, 0.92)',
+    creaseRightColor: 'rgba(251, 146, 60, 0.92)',
+    wallColor: 0x2b1d1c,
+    wallRoughness: 0.78,
+    wallMetalness: 0.22,
+    baseColor: 0x160d0e,
+    railColor: 0xf97316,
+    railEmissive: 0xea580c,
+    rimLightColor: 0xfb923c,
+  },
+  forest: {
+    floorInner: '#122324',
+    floorOuter: '#081214',
+    lineColor: 'rgba(236, 253, 245, 0.88)',
+    creaseLeftColor: 'rgba(34, 211, 238, 0.92)',
+    creaseRightColor: 'rgba(251, 191, 36, 0.92)',
+    wallColor: 0x1f362d,
+    wallRoughness: 0.62,
+    wallMetalness: 0.32,
+    baseColor: 0x0d1b16,
+    railColor: 0x34d399,
+    railEmissive: 0x10b981,
+    rimLightColor: 0x34d399,
+  },
+  summer: {
+    floorInner: '#15304a',
+    floorOuter: '#0a1b2e',
+    lineColor: 'rgba(248, 250, 252, 0.9)',
+    creaseLeftColor: 'rgba(56, 189, 248, 0.94)',
+    creaseRightColor: 'rgba(251, 191, 36, 0.94)',
+    wallColor: 0x35506b,
+    wallRoughness: 0.44,
+    wallMetalness: 0.38,
+    baseColor: 0x12263a,
+    railColor: 0x22d3ee,
+    railEmissive: 0x06b6d4,
+    rimLightColor: 0xfbbf24,
+  },
+  galaxy: {
+    floorInner: '#0d1b36',
+    floorOuter: '#050b18',
+    lineColor: 'rgba(224, 242, 254, 0.88)',
+    creaseLeftColor: 'rgba(56, 189, 248, 0.92)',
+    creaseRightColor: 'rgba(251, 191, 36, 0.9)',
+    wallColor: 0x1b2740,
+    wallRoughness: 0.36,
+    wallMetalness: 0.55,
+    baseColor: 0x091022,
+    railColor: 0x38bdf8,
+    railEmissive: 0x0ea5e9,
+    rimLightColor: 0x60a5fa,
+  },
+};
+
+function getArenaThemeVisual(theme: ArenaBackdropId | null): ArenaThemeVisual {
+  return theme ? ARENA_THEME_VISUALS[theme] : DEFAULT_ARENA_THEME_VISUAL;
 }
 
 function normalizeAngle(rad: number): number {
@@ -365,29 +473,200 @@ function createPitchTexture(): PitchTextureController {
     return {
       texture,
       setGoalGlowMode: () => {},
+      setArenaTheme: () => {},
     };
   }
 
   let currentMode: GameMode = '1v1-cpu';
+  let currentTheme: ArenaBackdropId | null = null;
   let officialFullLogo: HTMLImageElement | null = null;
   let officialGearEmblem: HTMLImageElement | null = null;
 
-  // Helper to paint all pitch markings + official Erovoutika gear emblem & full logo cleanly
+  const paintThemeBackdropDetails = (theme: ArenaBackdropId | null, pad: number) => {
+    if (theme === 'winter') {
+      // Frosted snow-drift & icy rim crust along perimeter + subtle rink scuff lines
+      ctx.save();
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.1)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 16; i++) {
+        const sx = 120 + ((i * 193) % (w - 240));
+        const sy = 90 + ((i * 137) % (h - 180));
+        ctx.beginPath();
+        ctx.arc(sx, sy, 38 + (i % 4) * 14, i * 0.4, i * 0.4 + 1.1);
+        ctx.stroke();
+      }
+      // Translucent snow drifts hugging all 4 rounded corners
+      const frostSpots = [
+        [75, 75, 190],
+        [w - 75, 75, 190],
+        [75, h - 75, 190],
+        [w - 75, h - 75, 190],
+        [w / 2, 16, 220],
+        [w / 2, h - 16, 220],
+      ];
+      for (const [fx, fy, fr] of frostSpots) {
+        const fg = ctx.createRadialGradient(fx, fy, 10, fx, fy, fr);
+        fg.addColorStop(0, 'rgba(224, 242, 254, 0.34)');
+        fg.addColorStop(0.55, 'rgba(147, 197, 253, 0.12)');
+        fg.addColorStop(1, 'rgba(147, 197, 253, 0)');
+        ctx.fillStyle = fg;
+        ctx.fillRect(0, 0, w, h);
+      }
+      // Tiny ice-crystal sparkles near edges
+      ctx.fillStyle = 'rgba(240, 249, 255, 0.55)';
+      for (let i = 0; i < 42; i++) {
+        const px = 28 + ((i * 271) % (w - 56));
+        const py = i % 2 === 0 ? 18 + ((i * 29) % 58) : h - 18 - ((i * 31) % 58);
+        ctx.beginPath();
+        ctx.arc(px, py, 1.5 + (i % 3) * 0.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    } else if (theme === 'volcano') {
+      // Molten lava rim fissures & glowing embers around the basalt edge
+      ctx.save();
+      const lavaSpots = [
+        [95, 80, 175],
+        [w - 95, 80, 175],
+        [95, h - 80, 175],
+        [w - 95, h - 80, 175],
+      ];
+      for (const [lx, ly, lr] of lavaSpots) {
+        const lg = ctx.createRadialGradient(lx, ly, 8, lx, ly, lr);
+        lg.addColorStop(0, 'rgba(249, 115, 22, 0.34)');
+        lg.addColorStop(0.5, 'rgba(220, 38, 38, 0.14)');
+        lg.addColorStop(1, 'rgba(220, 38, 38, 0)');
+        ctx.fillStyle = lg;
+        ctx.fillRect(0, 0, w, h);
+      }
+      // Glowing magma crack veins along top & bottom edges
+      ctx.strokeStyle = 'rgba(251, 146, 60, 0.55)';
+      ctx.lineWidth = 2.5;
+      const veins = [
+        [140, 24, 185, 58, 225, 44],
+        [w - 150, 24, w - 195, 62, w - 245, 52],
+        [160, h - 24, 210, h - 64, 258, h - 48],
+        [w - 160, h - 24, w - 215, h - 60, w - 265, h - 46],
+      ];
+      for (const [x0, y0, x1, y1, x2, y2] of veins) {
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+      // Warm glowing embers
+      ctx.fillStyle = 'rgba(253, 186, 116, 0.65)';
+      for (let i = 0; i < 36; i++) {
+        const ex = 40 + ((i * 223) % (w - 80));
+        const ey = i % 2 === 0 ? 16 + ((i * 19) % 52) : h - 16 - ((i * 23) % 52);
+        ctx.beginPath();
+        ctx.arc(ex, ey, 1.4 + (i % 2), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    } else if (theme === 'forest') {
+      // Subtle diagonal tech-carbon weave + mossy emerald corner accents & fireflies
+      ctx.save();
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.06)';
+      ctx.lineWidth = 1;
+      for (let d = -h; d < w + h; d += 26) {
+        ctx.beginPath();
+        ctx.moveTo(d, 0);
+        ctx.lineTo(d + h * 0.6, h);
+        ctx.stroke();
+      }
+      const mossSpots = [
+        [70, 70, 185],
+        [w - 70, 70, 185],
+        [70, h - 70, 185],
+        [w - 70, h - 70, 185],
+      ];
+      for (const [mx, my, mr] of mossSpots) {
+        const mg = ctx.createRadialGradient(mx, my, 8, mx, my, mr);
+        mg.addColorStop(0, 'rgba(16, 185, 129, 0.28)');
+        mg.addColorStop(0.55, 'rgba(5, 150, 105, 0.12)');
+        mg.addColorStop(1, 'rgba(5, 150, 105, 0)');
+        ctx.fillStyle = mg;
+        ctx.fillRect(0, 0, w, h);
+      }
+      // Gentle aqua & warm gold fireflies around the outer perimeter
+      for (let i = 0; i < 34; i++) {
+        const fx = 36 + ((i * 251) % (w - 72));
+        const fy = i % 2 === 0 ? 18 + ((i * 29) % 56) : h - 18 - ((i * 31) % 56);
+        ctx.fillStyle = i % 3 === 0 ? 'rgba(253, 224, 71, 0.7)' : 'rgba(110, 231, 183, 0.65)';
+        ctx.beginPath();
+        ctx.arc(fx, fy, 1.8 + (i % 2) * 0.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    } else if (theme === 'summer') {
+      // Sunlit deck weave + turquoise left & warm sunset-gold right corner flares
+      ctx.save();
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.06)';
+      ctx.lineWidth = 1;
+      for (let d = -h; d < w + h; d += 28) {
+        ctx.beginPath();
+        ctx.moveTo(d, 0);
+        ctx.lineTo(d + h * 0.55, h);
+        ctx.stroke();
+      }
+      const leftSun = ctx.createRadialGradient(85, 85, 10, 85, 85, 220);
+      leftSun.addColorStop(0, 'rgba(34, 211, 238, 0.28)');
+      leftSun.addColorStop(1, 'rgba(34, 211, 238, 0)');
+      ctx.fillStyle = leftSun;
+      ctx.fillRect(0, 0, w / 2, h);
+
+      const rightSun = ctx.createRadialGradient(w - 85, 85, 10, w - 85, 85, 230);
+      rightSun.addColorStop(0, 'rgba(251, 191, 36, 0.26)');
+      rightSun.addColorStop(1, 'rgba(251, 191, 36, 0)');
+      ctx.fillStyle = rightSun;
+      ctx.fillRect(w / 2, 0, w / 2, h);
+      ctx.restore();
+    } else if (theme === 'galaxy') {
+      // Concentric orbital rings & starlight specks around outer frame
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.1)';
+      ctx.lineWidth = 1.2;
+      for (const r of [210, 320, 440]) {
+        ctx.beginPath();
+        ctx.arc(w / 2, h / 2, r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(224, 242, 254, 0.55)';
+      for (let i = 0; i < 48; i++) {
+        const sx = pad + ((i * 239) % (w - pad * 2));
+        const sy = pad + ((i * 173) % (h - pad * 2));
+        ctx.beginPath();
+        ctx.arc(sx, sy, 1.1 + (i % 3) * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  };
+
+  // Helper to paint all pitch markings + themed deck details + official Erovoutika gear emblem & full logo cleanly
   const renderPitch = () => {
+    const tv = getArenaThemeVisual(currentTheme);
     const is3v3 =
       currentMode === '3v3-cpu' || currentMode === '2v2-cpu' || currentMode === '5v5-cpu';
     const leftRgb = is3v3 ? '56, 189, 248' : '240, 90, 26';
     const rightRgb = is3v3 ? '240, 90, 26' : '56, 189, 248';
 
-    // Deep indoor robotics arena blue-slate base
+    // Theme-matched stadium floor base
     const grad = ctx.createRadialGradient(w / 2, h / 2, 60, w / 2, h / 2, w * 0.65);
-    grad.addColorStop(0, '#14335c');
-    grad.addColorStop(1, '#0b1e38');
+    grad.addColorStop(0, tv.floorInner);
+    grad.addColorStop(1, tv.floorOuter);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
     // Subtle calibration grid
-    ctx.strokeStyle = 'rgba(148, 197, 255, 0.11)';
+    ctx.strokeStyle =
+      currentTheme === 'volcano'
+        ? 'rgba(251, 146, 60, 0.09)'
+        : currentTheme === 'forest'
+          ? 'rgba(52, 211, 153, 0.09)'
+          : 'rgba(148, 197, 255, 0.11)';
     ctx.lineWidth = 1;
     const step = 40;
     for (let x = 0; x <= w; x += step) {
@@ -403,6 +682,9 @@ function createPitchTexture(): PitchTextureController {
       ctx.stroke();
     }
 
+    const pad = 22;
+    paintThemeBackdropDetails(currentTheme, pad);
+
     // Dynamic team-side floor glow accents near goals (matches 1v1 Orange/Blue and 3v3 Blue/Orange)
     const leftGlow = ctx.createRadialGradient(40, h / 2, 10, 40, h / 2, 230);
     leftGlow.addColorStop(0, `rgba(${leftRgb}, 0.25)`);
@@ -416,12 +698,11 @@ function createPitchTexture(): PitchTextureController {
     ctx.fillStyle = rightGlow;
     ctx.fillRect(w - 290, 0, 290, h);
 
-    // Crisp white stadium-oval pitch markings
-    ctx.strokeStyle = 'rgba(241, 245, 249, 0.88)';
-    ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
+    // Crisp stadium-oval pitch markings
+    ctx.strokeStyle = tv.lineColor;
+    ctx.fillStyle = tv.lineColor;
     ctx.lineWidth = 6;
 
-    const pad = 22;
     const cornerR = (ARENA_DIM.cornerRadius / ARENA_DIM.pitchLength) * w - pad;
 
     // Rounded-oval outer touchline matching the 3D stadium wall
@@ -452,41 +733,49 @@ function createPitchTexture(): PitchTextureController {
       const ew = emblemSize;
       const eh = (officialGearEmblem.naturalHeight / officialGearEmblem.naturalWidth) * ew;
       ctx.save();
-      ctx.globalAlpha = 0.92;
-      ctx.shadowColor = 'rgba(255, 255, 255, 0.28)';
-      ctx.shadowBlur = 10;
+      ctx.globalAlpha = 0.94;
+      ctx.shadowColor = 'rgba(255, 255, 255, 0.38)';
+      ctx.shadowBlur = 12;
       ctx.drawImage(officialGearEmblem, w / 2 - ew / 2, h / 2 - eh / 2, ew, eh);
       ctx.restore();
     } else {
-      drawErovoutikaGearE(ctx, w / 2, h / 2, 86, 0.86);
+      drawErovoutikaGearE(ctx, w / 2, h / 2, 86, 0.88);
     }
 
-    // Left & right goal creases (semicircular hockey/soccer arcs)
+    // Left & right goal creases (semicircular hockey/soccer arcs with theme accent)
     const creaseR = 148;
+    ctx.save();
+    ctx.strokeStyle = tv.creaseLeftColor;
     ctx.beginPath();
     ctx.arc(pad, h / 2, creaseR, -Math.PI / 2, Math.PI / 2);
     ctx.stroke();
 
+    ctx.strokeStyle = tv.creaseRightColor;
     ctx.beginPath();
     ctx.arc(w - pad, h / 2, creaseR, Math.PI / 2, Math.PI * 1.5);
     ctx.stroke();
+    ctx.restore();
 
     // Curved "EROVOUTIKA" name hugging both goal creases
     ctx.save();
     ctx.font = '800 21px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
-    ctx.fillStyle = 'rgba(241, 245, 249, 0.72)';
+    ctx.fillStyle = tv.lineColor;
     drawCurvedArcText(ctx, 'EROVOUTIKA', pad, h / 2, creaseR - 24, -Math.PI * 0.35, Math.PI * 0.35, false);
     drawCurvedArcText(ctx, 'EROVOUTIKA', w - pad, h / 2, creaseR - 24, Math.PI * 1.35, Math.PI * 0.65, true);
     ctx.restore();
 
     // Penalty spots
+    ctx.save();
+    ctx.fillStyle = tv.creaseLeftColor;
     ctx.beginPath();
     ctx.arc(pad + 190, h / 2, 7, 0, Math.PI * 2);
     ctx.fill();
 
+    ctx.fillStyle = tv.creaseRightColor;
     ctx.beginPath();
     ctx.arc(w - pad - 190, h / 2, 7, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
 
     // Bottom sideline Official Erovoutika Logo (Gear + Robotic Arm + ROVOUTIKA)
     if (
@@ -547,7 +836,14 @@ function createPitchTexture(): PitchTextureController {
   return {
     texture,
     setGoalGlowMode(mode: GameMode) {
+      if (currentMode === mode) return;
       currentMode = mode;
+      renderPitch();
+      texture.needsUpdate = true;
+    },
+    setArenaTheme(theme: ArenaBackdropId | null) {
+      if (currentTheme === theme) return;
+      currentTheme = theme;
       renderPitch();
       texture.needsUpdate = true;
     },
@@ -689,6 +985,7 @@ function buildArenaBoard(): {
   rightGoal: GoalVisual;
   railMat: THREE.MeshStandardMaterial;
   pitchTexCtrl: PitchTextureController;
+  setArenaTheme: (theme: ArenaBackdropId | null) => ArenaThemeVisual;
   updateDimensions: (dim: ArenaDimensions) => void;
 } {
   const board = new THREE.Group();
@@ -848,7 +1145,17 @@ function buildArenaBoard(): {
     rightGoal.group.position.set(dim.pitchHalfX, 0, 0);
   };
 
-  return { board, leftGoal, rightGoal, railMat, pitchTexCtrl, updateDimensions };
+  const setArenaTheme = (theme: ArenaBackdropId | null): ArenaThemeVisual => {
+    const tv = getArenaThemeVisual(theme);
+    pitchTexCtrl.setArenaTheme(theme);
+    wallMat.color.setHex(tv.wallColor);
+    wallMat.roughness = tv.wallRoughness;
+    wallMat.metalness = tv.wallMetalness;
+    baseMat.color.setHex(tv.baseColor);
+    return tv;
+  };
+
+  return { board, leftGoal, rightGoal, railMat, pitchTexCtrl, setArenaTheme, updateDimensions };
 }
 
 function drawRobotLabelCanvas(
@@ -1445,9 +1752,19 @@ export function createSoccerArenaScene(
     rightGoal,
     railMat,
     pitchTexCtrl,
+    setArenaTheme,
     updateDimensions: updateArenaDimensions,
   } = buildArenaBoard();
   let currentArenaKey = '';
+  let appliedArenaTheme: ArenaBackdropId | null | undefined = undefined;
+  let activeThemeVisual: ArenaThemeVisual = DEFAULT_ARENA_THEME_VISUAL;
+  const syncArenaTheme = (theme: ArenaBackdropId | null) => {
+    if (appliedArenaTheme === theme) return;
+    appliedArenaTheme = theme;
+    activeThemeVisual = setArenaTheme(theme);
+    rimLight.color.setHex(activeThemeVisual.rimLightColor);
+  };
+  syncArenaTheme(activeBackdropId);
   scene.add(arenaBoard);
   let lastGoalThemeMode: GameMode | null = null;
 
@@ -1964,6 +2281,7 @@ export function createSoccerArenaScene(
         activeBackdropId = state.arenaBackdrop;
         applyActiveBackground();
       }
+      syncArenaTheme(activeBackdropId);
 
       // Sync perimeter neon rail & goal glow juice (goal flash -> overtime gold -> default cyan)
       if (state.goalBannerTimer > 1.2 && state.lastScorer) {
@@ -2002,9 +2320,9 @@ export function createSoccerArenaScene(
           railMat.emissive.setHex(0xf59e0b);
           railMat.emissiveIntensity = 0.32 + otPulse * 0.34;
         } else {
-          railMat.color.setHex(0x38bdf8);
-          railMat.emissive.setHex(0x38bdf8);
-          railMat.emissiveIntensity = 0.3;
+          railMat.color.setHex(activeThemeVisual.railColor);
+          railMat.emissive.setHex(activeThemeVisual.railEmissive);
+          railMat.emissiveIntensity = 0.32;
         }
       }
 
@@ -2262,6 +2580,7 @@ export function createSoccerArenaScene(
       if (disposed || activeBackdropId === backdrop) return;
       activeBackdropId = backdrop;
       applyActiveBackground();
+      syncArenaTheme(backdrop);
     },
 
     setFocusMode(focused: boolean) {
