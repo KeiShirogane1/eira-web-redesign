@@ -16,9 +16,22 @@ export function resolveRobotHex(color: RobotColor): string {
   return ROBOT_COLOR_PRESETS[color.toLowerCase()] ?? '#F05A1A';
 }
 
-export type PlayerSlot = 'p1' | 'p2' | 'p3' | 'p4' | 'p5' | 'p6';
+export type PlayerSlot = 'p1' | 'p2' | 'p3' | 'p4' | 'p5' | 'p6' | 'p7' | 'p8' | 'p9' | 'p10';
 
-export type GameMode = '1v1-cpu' | '2p-1v1' | '2v2-cpu' | '3v3-cpu';
+export const ALL_PLAYER_SLOTS: readonly PlayerSlot[] = [
+  'p1',
+  'p2',
+  'p3',
+  'p4',
+  'p5',
+  'p6',
+  'p7',
+  'p8',
+  'p9',
+  'p10',
+] as const;
+
+export type GameMode = '1v1-cpu' | '2p-1v1' | '2v2-cpu' | '3v3-cpu' | '5v5-cpu';
 
 export type CpuDifficulty = 'easy' | 'medium' | 'hard';
 

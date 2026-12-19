@@ -560,7 +560,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                         Practice
                       </h2>
                       <p className="mt-0.5 text-[13.5px] leading-[1.45] text-[#94a8c4]">
-                        Play 1vCPU, 1v1, 2v2, or 3v3 vs AI with keyboard or QR phones.
+                        Play 1vCPU, 1v1, 2v2, 3v3, or 5v5 vs AI with keyboard or QR phones.
                       </p>
                     </div>
                     <ArrowRight

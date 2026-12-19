@@ -859,7 +859,8 @@ function InlineSpectatorViewer({
   const isGrandFinalChampion = Boolean(
     frameHud && frameHud.phase === 'GAME_OVER' && frameHud.isGrandFinal && frameHud.championName,
   );
-  const homeIsBlue = frameHud?.mode === '3v3-cpu' || frameHud?.mode === '2v2-cpu';
+  const homeIsBlue =
+    frameHud?.mode === '5v5-cpu' || frameHud?.mode === '3v3-cpu' || frameHud?.mode === '2v2-cpu';
 
   const warmupReadyCount =
     frameHud?.readyCount !== undefined

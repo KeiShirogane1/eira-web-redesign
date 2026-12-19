@@ -72,6 +72,7 @@ import {
   unlockAudio,
 } from './soundFx';
 import {
+  ALL_PLAYER_SLOTS,
   cameraModeLabel,
   nextCameraMode,
   resolveRobotHex,
@@ -106,8 +107,21 @@ function formatMatchClock(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+function isTeamPracticeMode(mode: GameMode): boolean {
+  return mode === '2v2-cpu' || mode === '3v3-cpu' || mode === '5v5-cpu';
+}
+
+function isHomeSlotForMode(slot: PlayerSlot, mode: GameMode): boolean {
+  if (mode === '5v5-cpu') {
+    return slot === 'p1' || slot === 'p2' || slot === 'p3' || slot === 'p4' || slot === 'p5';
+  }
+  if (mode === '3v3-cpu') return slot === 'p1' || slot === 'p2' || slot === 'p3';
+  if (mode === '2v2-cpu') return slot === 'p1' || slot === 'p2';
+  return slot === 'p1';
+}
+
 function defaultTeamNamesForMode(mode: GameMode): { home: string; away: string } {
-  if (mode === '3v3-cpu' || mode === '2v2-cpu') return { home: 'BLUE', away: 'ORANGE' };
+  if (isTeamPracticeMode(mode)) return { home: 'BLUE', away: 'ORANGE' };
   if (mode === '2p-1v1') return { home: 'P1', away: 'P2' };
   return { home: 'YOU', away: 'CPU' };
 }
@@ -128,6 +142,20 @@ function getSlotsForMode(mode: GameMode): SlotDescriptor[] {
       { slot: 'p2', label: 'Player 2', teamLabel: 'Blue Team', body: 'blue', arm: 'red' },
       { slot: 'p3', label: 'Player 3', teamLabel: 'Orange Team', body: 'orange', arm: 'orange' },
       { slot: 'p4', label: 'Player 4', teamLabel: 'Orange Team', body: 'orange', arm: 'blue' },
+    ];
+  }
+  if (mode === '5v5-cpu') {
+    return [
+      { slot: 'p1', label: 'Player 1', teamLabel: 'Blue Team', body: 'blue', arm: 'orange' },
+      { slot: 'p2', label: 'Player 2', teamLabel: 'Blue Team', body: 'blue', arm: 'red' },
+      { slot: 'p3', label: 'Player 3', teamLabel: 'Blue Team', body: 'blue', arm: 'blue' },
+      { slot: 'p4', label: 'Player 4', teamLabel: 'Blue Team', body: 'blue', arm: 'green' },
+      { slot: 'p5', label: 'Player 5', teamLabel: 'Blue Team', body: 'blue', arm: 'yellow' },
+      { slot: 'p6', label: 'Player 6', teamLabel: 'Orange Team', body: 'orange', arm: 'orange' },
+      { slot: 'p7', label: 'Player 7', teamLabel: 'Orange Team', body: 'orange', arm: 'red' },
+      { slot: 'p8', label: 'Player 8', teamLabel: 'Orange Team', body: 'orange', arm: 'blue' },
+      { slot: 'p9', label: 'Player 9', teamLabel: 'Orange Team', body: 'orange', arm: 'green' },
+      { slot: 'p10', label: 'Player 10', teamLabel: 'Orange Team', body: 'orange', arm: 'yellow' },
     ];
   }
   return [
@@ -466,6 +494,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     p4: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
     p5: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
     p6: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
+    p7: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
+    p8: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
+    p9: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
+    p10: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
   });
   const phoneHostRef = useRef<ArenaWirelessHost | null>(null);
   const smoothInputRef = useRef<{ throttle: number; turn: number }>({ throttle: 0, turn: 0 });
@@ -754,7 +786,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     sceneRef.current = controller;
     controller.setFocusMode(fullscreenRef.current);
     controller.setSpectateTarget(
-      practiceSolo && (matchRef.current.mode === '3v3-cpu' || matchRef.current.mode === '2v2-cpu')
+      practiceSolo && isTeamPracticeMode(matchRef.current.mode)
         ? 'p1'
         : 'all',
     );
@@ -798,10 +830,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     });
   }, [cameraMode, flippedOverhead, teamNames]);
 
-  // In Solo Practice 3v3, follow P1 full-screen in Chase POV instead of a 6-screen CPU grid
+  // In Solo Practice 2v2/3v3/5v5, follow P1 full-screen in Chase POV instead of a multi-screen CPU grid
   useEffect(() => {
     sceneRef.current?.setSpectateTarget(
-      practiceSolo && (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu') ? 'p1' : 'all',
+      practiceSolo && isTeamPracticeMode(hud.mode) ? 'p1' : 'all',
     );
   }, [practiceSolo, hud.mode, cameraMode]);
 
@@ -1401,7 +1433,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       initialMatchPhase: matchRef.current.phase,
       onStatus: (status) => {
         setPhoneHostStatus(status);
-        (['p1', 'p2', 'p3', 'p4', 'p5', 'p6'] as PlayerSlot[]).forEach((s) => {
+        ALL_PLAYER_SLOTS.forEach((s) => {
           const isConn = status.connectedSlots[s];
           if (isConn) {
             everConnectedPhoneRef.current.add(s);
@@ -1445,12 +1477,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         );
         const cleanGroup = profile.teamName?.trim().toUpperCase().slice(0, 14);
         if (cleanGroup) {
-          const isHome =
-            matchRef.current.mode === '3v3-cpu'
-              ? profile.slot === 'p1' || profile.slot === 'p2' || profile.slot === 'p3'
-              : matchRef.current.mode === '2v2-cpu'
-                ? profile.slot === 'p1' || profile.slot === 'p2'
-                : profile.slot === 'p1';
+          const isHome = isHomeSlotForMode(profile.slot, matchRef.current.mode);
           setTeamNames((prev) => (isHome ? { ...prev, home: cleanGroup } : { ...prev, away: cleanGroup }));
         }
       },
@@ -1663,8 +1690,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     const connected = activeSlots.filter((d) => phoneHostStatus.connectedSlots[d.slot]);
     const ready = activeSlots.filter((d) => phoneHostStatus.readySlots[d.slot]);
     const minRequired =
-      hud.mode === '1v1-cpu' ||
-      (practiceSolo && (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'))
+      hud.mode === '1v1-cpu' || (practiceSolo && isTeamPracticeMode(hud.mode))
         ? 1
         : 2;
     if (connected.length < minRequired || ready.length !== connected.length) return;
@@ -1927,11 +1953,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         };
       }
 
-      // Build remote phone inputs map for all connected 3v3 / 1v1 slots (p1..p6)
+      // Build remote phone inputs map for all connected slots (p1..p10)
       // Phone Joystick uses 360-degree screen-aligned 'arcade' in Overhead view, and smooth Chase-relative
       // steering in Chase view via chaseSlots (LEFT always turns LEFT, RIGHT always turns RIGHT!).
       const remoteInputs: Partial<Record<PlayerSlot, DriveInput>> = {};
-      (['p1', 'p2', 'p3', 'p4', 'p5', 'p6'] as PlayerSlot[]).forEach((slotKey) => {
+      ALL_PLAYER_SLOTS.forEach((slotKey) => {
         const rs = remoteSlotsRef.current[slotKey];
         if (!rs.connected) return;
         // During READY positioning warmup, include all connected phones (including p1 & p2) so players can position their cars!
@@ -1995,7 +2021,20 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         isChaseNow || isFlippedNow
           ? {
               ...(isChaseNow
-                ? { chaseSlots: { p1: true, p2: true, p3: true, p4: true, p5: true, p6: true } }
+                ? {
+                    chaseSlots: {
+                      p1: true,
+                      p2: true,
+                      p3: true,
+                      p4: true,
+                      p5: true,
+                      p6: true,
+                      p7: true,
+                      p8: true,
+                      p9: true,
+                      p10: true,
+                    },
+                  }
                 : {}),
               ...(isFlippedNow
                 ? {
@@ -2006,6 +2045,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       p4: true,
                       p5: true,
                       p6: true,
+                      p7: true,
+                      p8: true,
+                      p9: true,
+                      p10: true,
                     },
                   }
                 : {}),
@@ -2414,7 +2457,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             >
               {hud.mode === '2p-1v1' ? (
                 <Users className="h-3.5 w-3.5" />
-              ) : hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? (
+              ) : isTeamPracticeMode(hud.mode) ? (
                 <Swords className="h-3.5 w-3.5" />
               ) : (
                 <Bot className="h-3.5 w-3.5" />
@@ -2432,11 +2475,15 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       ? practiceSolo
                         ? '3v3 Solo'
                         : '3v3'
-                      : '1vCPU'}
+                      : hud.mode === '5v5-cpu'
+                        ? practiceSolo
+                          ? '5v5 Solo'
+                          : '5v5'
+                        : '1vCPU'}
               </span>
             </button>
 
-            {(hud.mode === '1v1-cpu' || hud.mode === '2v2-cpu' || hud.mode === '3v3-cpu') && (
+            {(hud.mode === '1v1-cpu' || isTeamPracticeMode(hud.mode)) && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -3269,7 +3316,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               }`}
             >
               <div
-                className={`my-auto w-full max-w-2xl rounded-2xl border border-white/15 bg-slate-950/95 p-4 text-center text-white shadow-2xl sm:p-6 ${
+                className={`my-auto w-full ${practiceSolo && !isMobileDevice ? 'max-w-3xl' : 'max-w-2xl'} rounded-2xl border border-white/15 bg-slate-950/95 p-4 text-center text-white shadow-2xl sm:p-6 ${
                   fullscreen ? '' : 'backdrop-blur-md'
                 }`}
               >
@@ -3283,7 +3330,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 <div
                   className={`mt-4 grid gap-2.5 sm:gap-3 ${
                     effectiveW >= 768
-                      ? 'grid-cols-4'
+                      ? practiceSolo && !isMobileDevice
+                        ? 'grid-cols-5'
+                        : 'grid-cols-4'
                       : effectiveW >= 520
                         ? 'grid-cols-2'
                         : 'grid-cols-1'
@@ -3366,6 +3415,25 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       You + 2 Blue CPU vs 3 Orange CPU
                     </span>
                   </button>
+
+                  {/* 5v5 (PC & Practice Exclusive) */}
+                  {practiceSolo && !isMobileDevice && (
+                    <button
+                      type="button"
+                      title="Play a PC-only 5v5 team practice match on an expanded arena"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSelectMode('5v5-cpu');
+                      }}
+                      className="group flex cursor-pointer flex-col items-center rounded-xl border border-cyan-400/40 bg-cyan-500/10 p-3.5 text-center transition-all hover:border-cyan-300 hover:bg-cyan-500/20 active:scale-[0.98]"
+                    >
+                      <Swords className="h-6 w-6 text-cyan-300" />
+                      <span className="mt-2 font-display text-sm font-semibold">5v5 Solo</span>
+                      <span className="mt-1 font-mono text-[10px] text-slate-300">
+                        PC Only · You + 4 Blue vs 5 Orange
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -3466,7 +3534,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 className={`rounded-2xl border px-6 py-3 text-center font-display text-lg font-bold tracking-wide text-white shadow-2xl sm:text-2xl ${
                   fullscreen ? '' : 'backdrop-blur-md'
                 } ${
-                  hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'
+                  isTeamPracticeMode(hud.mode)
                     ? hud.lastScorer === 'home'
                       ? 'border-sky-400/70 bg-sky-600/90'
                       : 'border-[#F05A1A]/70 bg-[#F05A1A]/90'
@@ -3477,8 +3545,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               >
                 GOAL! ·{' '}
                 {hud.lastScorer === 'home'
-                  ? `${teamNames.home.trim() || (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? 'BLUE TEAM' : hud.mode === '2p-1v1' ? 'P1 ORANGE' : 'YOU')} SCORES!`
-                  : `${teamNames.away.trim() || (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? 'ORANGE TEAM' : hud.mode === '2p-1v1' ? 'P2 BLUE' : 'CPU')} SCORES!`}
+                  ? `${teamNames.home.trim() || (isTeamPracticeMode(hud.mode) ? 'BLUE TEAM' : hud.mode === '2p-1v1' ? 'P1 ORANGE' : 'YOU')} SCORES!`
+                  : `${teamNames.away.trim() || (isTeamPracticeMode(hud.mode) ? 'ORANGE TEAM' : hud.mode === '2p-1v1' ? 'P2 BLUE' : 'CPU')} SCORES!`}
               </div>
             </div>
           )}
@@ -3503,13 +3571,13 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   {hud.scoreHome === hud.scoreAway
                     ? "IT'S A DRAW!"
                     : hud.scoreHome > hud.scoreAway
-                      ? `${teamNames.home.trim() || (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? 'BLUE TEAM' : hud.mode === '2p-1v1' ? 'PLAYER 1 ORANGE' : 'YOU')} WINS!`
-                      : `${teamNames.away.trim() || (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? 'ORANGE TEAM' : hud.mode === '2p-1v1' ? 'PLAYER 2 BLUE' : 'CPU')} WINS!`}
+                      ? `${teamNames.home.trim() || (isTeamPracticeMode(hud.mode) ? 'BLUE TEAM' : hud.mode === '2p-1v1' ? 'PLAYER 1 ORANGE' : 'YOU')} WINS!`
+                      : `${teamNames.away.trim() || (isTeamPracticeMode(hud.mode) ? 'ORANGE TEAM' : hud.mode === '2p-1v1' ? 'PLAYER 2 BLUE' : 'CPU')} WINS!`}
                 </h3>
                 <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/5 px-5 py-2.5 font-mono text-lg font-extrabold">
-                  <span className={hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? 'text-sky-400' : 'text-[#F05A1A]'}>
+                  <span className={isTeamPracticeMode(hud.mode) ? 'text-sky-400' : 'text-[#F05A1A]'}>
                     {teamNames.home.trim() ||
-                      (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'
+                      (isTeamPracticeMode(hud.mode)
                         ? 'BLUE'
                         : hud.mode === '2p-1v1'
                           ? 'P1'
@@ -3517,10 +3585,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     {hud.scoreHome}
                   </span>
                   <span className="opacity-40">:</span>
-                  <span className={hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu' ? 'text-[#F05A1A]' : 'text-sky-400'}>
+                  <span className={isTeamPracticeMode(hud.mode) ? 'text-[#F05A1A]' : 'text-sky-400'}>
                     {hud.scoreAway}{' '}
                     {teamNames.away.trim() ||
-                      (hud.mode === '3v3-cpu' || hud.mode === '2v2-cpu'
+                      (isTeamPracticeMode(hud.mode)
                         ? 'ORANGE'
                         : hud.mode === '2p-1v1'
                           ? 'P2'
@@ -3629,20 +3697,24 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   <h3 className="font-display text-base font-bold sm:text-lg">
                     Scan QR to Connect Phone (
                     {practiceSolo
-                      ? hud.mode === '3v3-cpu'
-                        ? '3v3 Solo Practice'
-                        : hud.mode === '2v2-cpu'
-                          ? '2v2 Solo Practice'
-                          : hud.mode === '2p-1v1'
-                            ? '1v1 Practice'
-                            : '1vCPU Practice'
-                      : hud.mode === '3v3-cpu'
-                        ? '3v3 Arena'
-                        : hud.mode === '2v2-cpu'
-                          ? '2v2 Arena'
-                          : hud.mode === '2p-1v1'
-                            ? '2P 1v1'
-                            : '1v1 CPU'}
+                      ? hud.mode === '5v5-cpu'
+                        ? '5v5 Solo Practice'
+                        : hud.mode === '3v3-cpu'
+                          ? '3v3 Solo Practice'
+                          : hud.mode === '2v2-cpu'
+                            ? '2v2 Solo Practice'
+                            : hud.mode === '2p-1v1'
+                              ? '1v1 Practice'
+                              : '1vCPU Practice'
+                      : hud.mode === '5v5-cpu'
+                        ? '5v5 Arena'
+                        : hud.mode === '3v3-cpu'
+                          ? '3v3 Arena'
+                          : hud.mode === '2v2-cpu'
+                            ? '2v2 Arena'
+                            : hud.mode === '2p-1v1'
+                              ? '2P 1v1'
+                              : '1v1 CPU'}
                     )
                   </h3>
                   {phoneHostStatus && (
@@ -3741,131 +3813,148 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       </span>
                     </div>
 
-                    <div className="grid items-start gap-2">
-                      {getSlotsForMode(hud.mode).map((rawDesc) => {
-                        const desc = getEffectiveSlot(rawDesc);
-                        const isConnected = Boolean(phoneHostStatus?.connectedSlots[desc.slot]);
-                        const isHome =
-                          hud.mode === '3v3-cpu'
-                            ? desc.slot === 'p1' || desc.slot === 'p2' || desc.slot === 'p3'
-                            : hud.mode === '2v2-cpu'
-                              ? desc.slot === 'p1' || desc.slot === 'p2'
-                              : desc.slot === 'p1';
-                        const liveTeam = isHome
-                          ? teamNames.home.trim() || desc.teamLabel
-                          : teamNames.away.trim() || desc.teamLabel;
+                    <div className="grid max-h-[46dvh] items-start gap-2 overflow-y-auto pr-1">
+                      {(() => {
+                        const modeSlots = getSlotsForMode(hud.mode);
+                        const homeSlots = modeSlots.filter((d) => isHomeSlotForMode(d.slot, hud.mode));
+                        const awaySlots = modeSlots.filter((d) => !isHomeSlotForMode(d.slot, hud.mode));
 
-                        return (
-                          <div
-                            key={desc.slot}
-                            className={`flex flex-col gap-2 rounded-xl border p-2.5 ${
-                              isConnected
-                                ? 'border-emerald-500/50 bg-emerald-500/10'
-                                : 'border-slate-700/80 bg-slate-950/70'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex min-w-0 items-center gap-2">
-                                <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-300">
-                                  {desc.slot.toUpperCase()}
-                                </span>
-                                <span className="truncate font-display text-sm font-bold text-white">
-                                  {desc.playerName ? desc.playerName : desc.label}
-                                </span>
-                                <span className="truncate font-mono text-[10px] uppercase text-slate-400">
-                                  · {liveTeam}
-                                </span>
-                              </div>
+                        const renderRosterSlotCard = (rawDesc: SlotDescriptor) => {
+                          const desc = getEffectiveSlot(rawDesc);
+                          const isConnected = Boolean(phoneHostStatus?.connectedSlots[desc.slot]);
+                          const isHome = isHomeSlotForMode(desc.slot, hud.mode);
+                          const liveTeam = isHome
+                            ? teamNames.home.trim() || desc.teamLabel
+                            : teamNames.away.trim() || desc.teamLabel;
 
-                              <div className="flex shrink-0 items-center gap-1.5">
-                                {/* Quick Body / Arm Color Dots (clickable on host too) */}
-                                <button
-                                  type="button"
-                                  title="Edit Body Color"
-                                  onClick={() =>
-                                    setActiveColorWheel((cur) =>
-                                      cur && cur.slot === desc.slot && cur.part === 'body'
-                                        ? null
-                                        : { slot: desc.slot, part: 'body' },
-                                    )
-                                  }
-                                  className="h-4 w-4 cursor-pointer rounded-full border border-white/70"
-                                  style={{ backgroundColor: resolveRobotHex(desc.body) }}
-                                />
-                                <button
-                                  type="button"
-                                  title="Edit Arm Color"
-                                  onClick={() =>
-                                    setActiveColorWheel((cur) =>
-                                      cur && cur.slot === desc.slot && cur.part === 'arm'
-                                        ? null
-                                        : { slot: desc.slot, part: 'arm' },
-                                    )
-                                  }
-                                  className="h-4 w-4 cursor-pointer rounded-full border-2 border-dashed border-white/70"
-                                  style={{ backgroundColor: resolveRobotHex(desc.arm) }}
-                                />
-
-                                {isConnected ? (
-                                  <>
-                                    {phoneHostStatus?.readySlots[desc.slot] ? (
-                                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2 py-0.5 font-mono text-[10px] font-extrabold text-slate-950">
-                                        <Check className="h-2.5 w-2.5" />
-                                        READY
-                                      </span>
-                                    ) : (
-                                      <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-300">
-                                        <Lock className="h-2.5 w-2.5" />
-                                        POSITIONING
-                                      </span>
-                                    )}
-                                    <button
-                                      type="button"
-                                      title={`Disconnect ${desc.playerName || desc.label} from this slot`}
-                                      onClick={() => phoneHostRef.current?.disconnectSlot(desc.slot)}
-                                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-red-400/40 bg-red-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-red-300 hover:bg-red-500/25"
-                                    >
-                                      <Unplug className="h-3 w-3" />
-                                      Kick
-                                    </button>
-                                  </>
-                                ) : (
-                                  <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
-                                    CPU / Open
+                          return (
+                            <div
+                              key={desc.slot}
+                              className={`flex flex-col gap-2 rounded-xl border p-2.5 ${
+                                isConnected
+                                  ? 'border-emerald-500/50 bg-emerald-500/10'
+                                  : 'border-slate-700/80 bg-slate-950/70'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-300">
+                                    {desc.slot.toUpperCase()}
                                   </span>
-                                )}
-                              </div>
-                            </div>
-
-                            {activeColorWheel?.slot === desc.slot && (
-                              <div className="flex flex-col items-center rounded-xl border border-slate-700 bg-slate-900/95 p-3">
-                                <div className="mb-2 flex w-full items-center justify-between font-mono text-[10px] font-bold uppercase text-slate-200">
-                                  <span>
-                                    Pick {desc.playerName || desc.label}{' '}
-                                    {activeColorWheel.part === 'body' ? 'Body' : 'Arm'} Color
+                                  <span className="truncate font-display text-sm font-bold text-white">
+                                    {desc.playerName ? desc.playerName : desc.label}
                                   </span>
+                                  <span className="truncate font-mono text-[10px] uppercase text-slate-400">
+                                    · {liveTeam}
+                                  </span>
+                                </div>
+
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  {/* Quick Body / Arm Color Dots (clickable on host too) */}
                                   <button
                                     type="button"
-                                    title="Close color picker"
-                                    onClick={() => setActiveColorWheel(null)}
-                                    className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] text-slate-300 hover:bg-slate-700"
-                                  >
-                                    Done
-                                  </button>
-                                </div>
-                                <ColorWheelPicker
-                                  value={resolveRobotHex(
-                                    activeColorWheel.part === 'body' ? desc.body : desc.arm,
+                                    title="Edit Body Color"
+                                    onClick={() =>
+                                      setActiveColorWheel((cur) =>
+                                        cur && cur.slot === desc.slot && cur.part === 'body'
+                                          ? null
+                                          : { slot: desc.slot, part: 'body' },
+                                      )
+                                    }
+                                    className="h-4 w-4 cursor-pointer rounded-full border border-white/70"
+                                    style={{ backgroundColor: resolveRobotHex(desc.body) }}
+                                  />
+                                  <button
+                                    type="button"
+                                    title="Edit Arm Color"
+                                    onClick={() =>
+                                      setActiveColorWheel((cur) =>
+                                        cur && cur.slot === desc.slot && cur.part === 'arm'
+                                          ? null
+                                          : { slot: desc.slot, part: 'arm' },
+                                      )
+                                    }
+                                    className="h-4 w-4 cursor-pointer rounded-full border-2 border-dashed border-white/70"
+                                    style={{ backgroundColor: resolveRobotHex(desc.arm) }}
+                                  />
+
+                                  {isConnected ? (
+                                    <>
+                                      {phoneHostStatus?.readySlots[desc.slot] ? (
+                                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2 py-0.5 font-mono text-[10px] font-extrabold text-slate-950">
+                                          <Check className="h-2.5 w-2.5" />
+                                          READY
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-300">
+                                          <Lock className="h-2.5 w-2.5" />
+                                          POSITIONING
+                                        </span>
+                                      )}
+                                      <button
+                                        type="button"
+                                        title={`Disconnect ${desc.playerName || desc.label} from this slot`}
+                                        onClick={() => phoneHostRef.current?.disconnectSlot(desc.slot)}
+                                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-red-400/40 bg-red-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-red-300 hover:bg-red-500/25"
+                                      >
+                                        <Unplug className="h-3 w-3" />
+                                        Kick
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                                      CPU / Open
+                                    </span>
                                   )}
-                                  onChange={(hex) =>
-                                    handleCustomizeColor(desc, activeColorWheel.part, hex)
-                                  }
-                                />
+                                </div>
+                              </div>
+
+                              {activeColorWheel?.slot === desc.slot && (
+                                <div className="flex flex-col items-center rounded-xl border border-slate-700 bg-slate-900/95 p-3">
+                                  <div className="mb-2 flex w-full items-center justify-between font-mono text-[10px] font-bold uppercase text-slate-200">
+                                    <span>
+                                      Pick {desc.playerName || desc.label}{' '}
+                                      {activeColorWheel.part === 'body' ? 'Body' : 'Arm'} Color
+                                    </span>
+                                    <button
+                                      type="button"
+                                      title="Close color picker"
+                                      onClick={() => setActiveColorWheel(null)}
+                                      className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] text-slate-300 hover:bg-slate-700"
+                                    >
+                                      Done
+                                    </button>
+                                  </div>
+                                  <ColorWheelPicker
+                                    value={resolveRobotHex(
+                                      activeColorWheel.part === 'body' ? desc.body : desc.arm,
+                                    )}
+                                    onChange={(hex) =>
+                                      handleCustomizeColor(desc, activeColorWheel.part, hex)
+                                    }
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          );
+                        };
+
+                        return (
+                          <>
+                            {homeSlots.map(renderRosterSlotCard)}
+                            {awaySlots.length > 0 && (
+                              <div className="my-0.5 flex items-center gap-2.5 px-1">
+                                <div className="h-px flex-1 bg-gradient-to-r from-sky-500/40 to-slate-700" />
+                                <span className="rounded-full border border-amber-400/50 bg-amber-500/15 px-3 py-0.5 font-display text-[11px] font-black tracking-[0.2em] text-amber-300">
+                                  VS
+                                </span>
+                                <div className="h-px flex-1 bg-gradient-to-l from-[#F05A1A]/40 to-slate-700" />
                               </div>
                             )}
-                          </div>
+                            {awaySlots.map(renderRosterSlotCard)}
+                          </>
                         );
-                      })}
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -3940,13 +4029,15 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           {!isMobileDevice && startPromptOpen && (() => {
             const isSoloCpu = hud.mode === '1v1-cpu';
             const modeTag =
-              hud.mode === '3v3-cpu'
-                ? '3v3 Match'
-                : hud.mode === '2v2-cpu'
-                  ? '2v2 Match'
-                  : hud.mode === '2p-1v1'
-                    ? '1v1 · 2 Players'
-                    : 'Player vs CPU';
+              hud.mode === '5v5-cpu'
+                ? '5v5 Match'
+                : hud.mode === '3v3-cpu'
+                  ? '3v3 Match'
+                  : hud.mode === '2v2-cpu'
+                    ? '2v2 Match'
+                    : hud.mode === '2p-1v1'
+                      ? '1v1 · 2 Players'
+                      : 'Player vs CPU';
             return (
               <div
                 role="dialog"

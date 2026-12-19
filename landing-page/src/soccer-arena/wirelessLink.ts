@@ -507,7 +507,7 @@ export function getOrCreateClientReconnectId(): string {
   return fresh;
 }
 
-const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10'];
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 export function isPlayerSlot(v: unknown): v is PlayerSlot {
@@ -572,6 +572,12 @@ export function buildSoccerManagementUrl(): string {
   return url.toString();
 }
 
+function makeSlotMap<T>(init: (slot: PlayerSlot) => T): Record<PlayerSlot, T> {
+  const out = {} as Record<PlayerSlot, T>;
+  for (const s of ALL_SLOTS) out[s] = init(s);
+  return out;
+}
+
 function defaultProfilesForMode(mode: GameMode): Record<PlayerSlot, PlayerProfile> {
   if (mode === '2v2-cpu') {
     return {
@@ -581,6 +587,10 @@ function defaultProfilesForMode(mode: GameMode): Record<PlayerSlot, PlayerProfil
       p4: { slot: 'p4', playerName: '', bodyColor: '#F05A1A', armColor: '#2563EB' },
       p5: { slot: 'p5', playerName: '', bodyColor: '#F05A1A', armColor: '#EF4444' },
       p6: { slot: 'p6', playerName: '', bodyColor: '#F05A1A', armColor: '#2563EB' },
+      p7: { slot: 'p7', playerName: '', bodyColor: '#F05A1A', armColor: '#EF4444' },
+      p8: { slot: 'p8', playerName: '', bodyColor: '#F05A1A', armColor: '#2563EB' },
+      p9: { slot: 'p9', playerName: '', bodyColor: '#F05A1A', armColor: '#22C55E' },
+      p10: { slot: 'p10', playerName: '', bodyColor: '#F05A1A', armColor: '#EAB308' },
     };
   }
   if (mode === '3v3-cpu') {
@@ -591,6 +601,24 @@ function defaultProfilesForMode(mode: GameMode): Record<PlayerSlot, PlayerProfil
       p4: { slot: 'p4', playerName: '', bodyColor: '#F05A1A', armColor: '#F05A1A' },
       p5: { slot: 'p5', playerName: '', bodyColor: '#F05A1A', armColor: '#EF4444' },
       p6: { slot: 'p6', playerName: '', bodyColor: '#F05A1A', armColor: '#2563EB' },
+      p7: { slot: 'p7', playerName: '', bodyColor: '#F05A1A', armColor: '#EF4444' },
+      p8: { slot: 'p8', playerName: '', bodyColor: '#F05A1A', armColor: '#2563EB' },
+      p9: { slot: 'p9', playerName: '', bodyColor: '#F05A1A', armColor: '#22C55E' },
+      p10: { slot: 'p10', playerName: '', bodyColor: '#F05A1A', armColor: '#EAB308' },
+    };
+  }
+  if (mode === '5v5-cpu') {
+    return {
+      p1: { slot: 'p1', playerName: '', bodyColor: '#2563EB', armColor: '#F05A1A' },
+      p2: { slot: 'p2', playerName: '', bodyColor: '#2563EB', armColor: '#EF4444' },
+      p3: { slot: 'p3', playerName: '', bodyColor: '#2563EB', armColor: '#2563EB' },
+      p4: { slot: 'p4', playerName: '', bodyColor: '#2563EB', armColor: '#22C55E' },
+      p5: { slot: 'p5', playerName: '', bodyColor: '#2563EB', armColor: '#EAB308' },
+      p6: { slot: 'p6', playerName: '', bodyColor: '#F05A1A', armColor: '#F05A1A' },
+      p7: { slot: 'p7', playerName: '', bodyColor: '#F05A1A', armColor: '#EF4444' },
+      p8: { slot: 'p8', playerName: '', bodyColor: '#F05A1A', armColor: '#2563EB' },
+      p9: { slot: 'p9', playerName: '', bodyColor: '#F05A1A', armColor: '#22C55E' },
+      p10: { slot: 'p10', playerName: '', bodyColor: '#F05A1A', armColor: '#EAB308' },
     };
   }
   return {
@@ -600,6 +628,10 @@ function defaultProfilesForMode(mode: GameMode): Record<PlayerSlot, PlayerProfil
     p4: { slot: 'p4', playerName: '', bodyColor: '#F05A1A', armColor: '#F05A1A' },
     p5: { slot: 'p5', playerName: '', bodyColor: '#F05A1A', armColor: '#EF4444' },
     p6: { slot: 'p6', playerName: '', bodyColor: '#F05A1A', armColor: '#2563EB' },
+    p7: { slot: 'p7', playerName: '', bodyColor: '#F05A1A', armColor: '#EF4444' },
+    p8: { slot: 'p8', playerName: '', bodyColor: '#F05A1A', armColor: '#2563EB' },
+    p9: { slot: 'p9', playerName: '', bodyColor: '#F05A1A', armColor: '#22C55E' },
+    p10: { slot: 'p10', playerName: '', bodyColor: '#F05A1A', armColor: '#EAB308' },
   };
 }
 
@@ -846,38 +878,10 @@ export function createArenaWirelessHost(callbacks: {
   let lastSpectatorTemplateSig = '';
   let lastPlayerTemplateSig = '';
   let reconnectAttempt = 0;
-  const slotClients: Record<PlayerSlot, string | null> = {
-    p1: null,
-    p2: null,
-    p3: null,
-    p4: null,
-    p5: null,
-    p6: null,
-  };
-  const slotReady: Record<PlayerSlot, boolean> = {
-    p1: false,
-    p2: false,
-    p3: false,
-    p4: false,
-    p5: false,
-    p6: false,
-  };
-  const slotLastSeen: Record<PlayerSlot, number> = {
-    p1: 0,
-    p2: 0,
-    p3: 0,
-    p4: 0,
-    p5: 0,
-    p6: 0,
-  };
-  const slotReconnectIds: Record<PlayerSlot, string | null> = {
-    p1: null,
-    p2: null,
-    p3: null,
-    p4: null,
-    p5: null,
-    p6: null,
-  };
+  const slotClients = makeSlotMap<string | null>(() => null);
+  const slotReady = makeSlotMap<boolean>(() => false);
+  const slotLastSeen = makeSlotMap<number>(() => 0);
+  const slotReconnectIds = makeSlotMap<string | null>(() => null);
 
   let hostReady = false;
   let errorMsg: string | null = null;
@@ -949,26 +953,13 @@ export function createArenaWirelessHost(callbacks: {
 
   const emitStatus = () => {
     if (destroyed) return;
-    const connectedSlots: Record<PlayerSlot, boolean> = {
-      p1: Boolean(slotClients.p1 && allClients.has(slotClients.p1)),
-      p2: Boolean(slotClients.p2 && allClients.has(slotClients.p2)),
-      p3: Boolean(slotClients.p3 && allClients.has(slotClients.p3)),
-      p4: Boolean(slotClients.p4 && allClients.has(slotClients.p4)),
-      p5: Boolean(slotClients.p5 && allClients.has(slotClients.p5)),
-      p6: Boolean(slotClients.p6 && allClients.has(slotClients.p6)),
-    };
+    const connectedSlots = makeSlotMap((s) => Boolean(slotClients[s] && allClients.has(slotClients[s]!)));
+    const readySlots = makeSlotMap((s) => connectedSlots[s] && slotReady[s]);
     callbacks.onStatus({
       roomCode,
       hostReady,
       connectedSlots,
-      readySlots: {
-        p1: connectedSlots.p1 && slotReady.p1,
-        p2: connectedSlots.p2 && slotReady.p2,
-        p3: connectedSlots.p3 && slotReady.p3,
-        p4: connectedSlots.p4 && slotReady.p4,
-        p5: connectedSlots.p5 && slotReady.p5,
-        p6: connectedSlots.p6 && slotReady.p6,
-      },
+      readySlots,
       profiles: { ...profiles },
       error: errorMsg,
     });
@@ -997,11 +988,13 @@ export function createArenaWirelessHost(callbacks: {
     const cleaned = rawTeam?.trim().toUpperCase().slice(0, 14);
     if (!cleaned) return;
     const isHome =
-      currentMode === '3v3-cpu'
-        ? slot === 'p1' || slot === 'p2' || slot === 'p3'
-        : currentMode === '2v2-cpu'
-          ? slot === 'p1' || slot === 'p2'
-          : slot === 'p1';
+      currentMode === '5v5-cpu'
+        ? slot === 'p1' || slot === 'p2' || slot === 'p3' || slot === 'p4' || slot === 'p5'
+        : currentMode === '3v3-cpu'
+          ? slot === 'p1' || slot === 'p2' || slot === 'p3'
+          : currentMode === '2v2-cpu'
+            ? slot === 'p1' || slot === 'p2'
+            : slot === 'p1';
     if (isHome) {
       teamNames = { ...teamNames, home: cleaned };
     } else {
@@ -1527,11 +1520,14 @@ export function createArenaWirelessHost(callbacks: {
           ? ['p1', 'p2']
           : newMode === '2v2-cpu'
             ? ['p1', 'p2', 'p3', 'p4']
-            : ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+            : newMode === '3v3-cpu'
+              ? ['p1', 'p2', 'p3', 'p4', 'p5', 'p6']
+              : ALL_SLOTS;
       // Note: When downgrading from 2v2/3v3 -> 1v1, Home P1 stays as p1 and Away P3 (first away player)
       // becomes Away's lone player while Home P2/P3 and Away P4/P5/P6 are disconnected cleanly!
       const isDownTo1v1 = newMode === '2p-1v1' || newMode === '1v1-cpu';
-      const wasTeamMode = currentMode === '2v2-cpu' || currentMode === '3v3-cpu';
+      const wasTeamMode =
+        currentMode === '2v2-cpu' || currentMode === '3v3-cpu' || currentMode === '5v5-cpu';
       for (const s of ALL_SLOTS) {
         const cid = slotClients[s];
         if (!cid) continue;

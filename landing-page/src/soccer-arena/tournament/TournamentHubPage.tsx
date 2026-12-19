@@ -149,7 +149,7 @@ import {
   type TournamentReportData,
 } from './tournamentExport';
 
-const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10'];
 
 interface RoomRuntime {
   roomId: number;
@@ -2612,6 +2612,10 @@ export function TournamentHubPage() {
           p4: false,
           p5: false,
           p6: false,
+          p7: false,
+          p8: false,
+          p9: false,
+          p10: false,
         },
         relayedReadySlots: {
           p1: false,
@@ -2620,6 +2624,10 @@ export function TournamentHubPage() {
           p4: false,
           p5: false,
           p6: false,
+          p7: false,
+          p8: false,
+          p9: false,
+          p10: false,
         },
         teamNames: initTeams,
         remoteSlots: {
@@ -2629,6 +2637,10 @@ export function TournamentHubPage() {
           p4: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
           p5: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
           p6: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
+          p7: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
+          p8: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
+          p9: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
+          p10: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
         },
         lastLobbyPhase: 'READY',
         autoStartTimer: null,

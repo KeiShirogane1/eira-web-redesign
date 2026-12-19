@@ -176,6 +176,7 @@ function modeMatchesFilter(mode: GameMode, filter: FormatFilter): boolean {
 }
 
 function formatModeBadge(mode: GameMode): string {
+  if (mode === '5v5-cpu') return '5v5';
   if (mode === '3v3-cpu') return '3v3';
   if (mode === '2v2-cpu') return '2v2';
   if (mode === '1v1-cpu') return '1vCPU';
@@ -303,35 +304,51 @@ function StaticPitchPreviewSvg({
   mode: GameMode;
   accentHex: string;
 }) {
-  const isTeamMode = mode === '2v2-cpu' || mode === '3v3-cpu';
+  const isTeamMode = mode === '2v2-cpu' || mode === '3v3-cpu' || mode === '5v5-cpu';
   const leftHex = isTeamMode ? '#0EA5E9' : '#F05A1A';
   const rightHex = isTeamMode ? '#F05A1A' : '#0EA5E9';
   const leftBots =
-    mode === '3v3-cpu'
+    mode === '5v5-cpu'
       ? [
-          [78, 56],
-          [116, 36],
-          [116, 76],
+          [70, 56],
+          [98, 30],
+          [98, 82],
+          [124, 42],
+          [124, 70],
         ]
-      : mode === '2v2-cpu'
+      : mode === '3v3-cpu'
         ? [
-            [86, 40],
-            [114, 72],
+            [78, 56],
+            [116, 36],
+            [116, 76],
           ]
-        : [[102, 56]];
+        : mode === '2v2-cpu'
+          ? [
+              [86, 40],
+              [114, 72],
+            ]
+          : [[102, 56]];
   const rightBots =
-    mode === '3v3-cpu'
+    mode === '5v5-cpu'
       ? [
-          [242, 56],
-          [204, 36],
-          [204, 76],
+          [250, 56],
+          [222, 30],
+          [222, 82],
+          [196, 42],
+          [196, 70],
         ]
-      : mode === '2v2-cpu'
+      : mode === '3v3-cpu'
         ? [
-            [234, 72],
-            [206, 40],
+            [242, 56],
+            [204, 36],
+            [204, 76],
           ]
-        : [[218, 56]];
+        : mode === '2v2-cpu'
+          ? [
+              [234, 72],
+              [206, 40],
+            ]
+          : [[218, 56]];
 
   return (
     <svg
@@ -2271,7 +2288,8 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     frameHud && frameHud.phase === 'GAME_OVER' && frameHud.isGrandFinal && frameHud.championName,
   );
 
-  const is3v3Mode = frameHud?.mode === '3v3-cpu' || frameHud?.mode === '2v2-cpu';
+  const is3v3Mode =
+    frameHud?.mode === '5v5-cpu' || frameHud?.mode === '3v3-cpu' || frameHud?.mode === '2v2-cpu';
   const homeIsBlue = is3v3Mode;
   const flipScoreSides = cameraMode !== 'chase' && flippedOverhead;
 

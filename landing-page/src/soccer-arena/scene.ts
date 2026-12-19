@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { ARENA_DIM, getArenaDimForMode, getArenaScaleForMode } from './physics';
+import { ARENA_DIM, getArenaDimForMode } from './physics';
 import { resolveRobotHex } from './types';
 import type { ArenaDimensions, CameraMode, GameMode, MatchState, PlayerSlot, RobotColor, RobotState } from './types';
 
@@ -313,7 +313,8 @@ function createPitchTexture(): PitchTextureController {
 
   // Helper to paint all pitch markings + official Erovoutika gear emblem & full logo cleanly
   const renderPitch = () => {
-    const is3v3 = currentMode === '3v3-cpu' || currentMode === '2v2-cpu';
+    const is3v3 =
+      currentMode === '3v3-cpu' || currentMode === '2v2-cpu' || currentMode === '5v5-cpu';
     const leftRgb = is3v3 ? '56, 189, 248' : '240, 90, 26';
     const rightRgb = is3v3 ? '240, 90, 26' : '56, 189, 248';
 
@@ -1302,8 +1303,8 @@ export function createSoccerArenaScene(
     isCoarsePointer ||
     Math.min(window.innerWidth, window.innerHeight) < 540 ||
     window.innerWidth < 900;
-  const camera = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 40);
-  const cameraP2 = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 40);
+  const camera = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 65);
+  const cameraP2 = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 65);
   renderer.setSize(initW, initH, false);
 
   const initZSign = flippedOverhead ? -1 : 1;
@@ -1342,7 +1343,7 @@ export function createSoccerArenaScene(
     pitchTexCtrl,
     updateDimensions: updateArenaDimensions,
   } = buildArenaBoard();
-  let currentArenaScale = 1.0;
+  let currentArenaKey = '';
   scene.add(arenaBoard);
   let lastGoalThemeMode: GameMode | null = null;
 
@@ -1350,7 +1351,7 @@ export function createSoccerArenaScene(
     if (lastGoalThemeMode === mode) return;
     lastGoalThemeMode = mode;
     pitchTexCtrl.setGoalGlowMode(mode);
-    if (mode === '3v3-cpu' || mode === '2v2-cpu') {
+    if (mode === '3v3-cpu' || mode === '2v2-cpu' || mode === '5v5-cpu') {
       // 3v3: Blue Body Team (Home/Left) vs Orange Body Team (Away/Right)
       leftGoal.postMat.color.setHex(0x38bdf8);
       leftGoal.netMat.color.setHex(0x38bdf8);
@@ -1698,7 +1699,11 @@ export function createSoccerArenaScene(
         (cachedIsMobileDevice && state.phase !== 'READY' && state.phase !== 'MODE_SELECT');
 
       const zSign = flippedOverhead ? -1 : 1;
-      const arenaScale = getArenaScaleForMode(state.mode);
+      const arenaDim = getArenaDimForMode(state.mode);
+      const arenaScale = Math.max(
+        arenaDim.pitchLength / ARENA_DIM.pitchLength,
+        arenaDim.pitchWidth / ARENA_DIM.pitchWidth,
+      );
       if (usePureTopView) {
         desiredCamPos.set(0, 6.25 * aspectBoost * arenaScale, 0.01 * zSign);
         desiredCamTarget.set(0, 0, 0);
@@ -1854,7 +1859,8 @@ export function createSoccerArenaScene(
 
       // Sync perimeter neon rail & goal glow juice (goal flash -> overtime gold -> default cyan)
       if (state.goalBannerTimer > 1.2 && state.lastScorer) {
-        const is3v3 = state.mode === '3v3-cpu' || state.mode === '2v2-cpu';
+        const is3v3 =
+          state.mode === '3v3-cpu' || state.mode === '2v2-cpu' || state.mode === '5v5-cpu';
         const scorerHex =
           state.lastScorer === 'home'
             ? is3v3
@@ -1894,13 +1900,14 @@ export function createSoccerArenaScene(
         }
       }
 
-      // Sync 3D arena & center barrier scale for 1v1 (1.0x), 2v2 (+10% = 1.1x), 3v3 (+20% = 1.2x)
+      // Sync 3D arena & center barrier scale for 1v1, 2v2, 3v3, and 5v5 (+50% W, +40% H over 3v3)
       // Goals stay exact fixed 1v1 dimensions while only the playable field & walls expand!
-      const nextArenaScale = getArenaScaleForMode(state.mode);
-      if (nextArenaScale !== currentArenaScale) {
-        currentArenaScale = nextArenaScale;
-        updateArenaDimensions(getArenaDimForMode(state.mode));
-        centerBarrierGroup.scale.set(1, 1, nextArenaScale);
+      const nextDim = getArenaDimForMode(state.mode);
+      const nextArenaKey = `${nextDim.pitchLength}x${nextDim.pitchWidth}`;
+      if (nextArenaKey !== currentArenaKey) {
+        currentArenaKey = nextArenaKey;
+        updateArenaDimensions(nextDim);
+        centerBarrierGroup.scale.set(1, 1, nextDim.pitchWidth / ARENA_DIM.pitchWidth);
       }
 
       // Sync active robots and hide any unused robot visuals from previous modes (zero-GC pre-allocated Set)

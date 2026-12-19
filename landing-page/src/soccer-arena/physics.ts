@@ -29,13 +29,13 @@ export const ARENA_DIM: ArenaDimensions = {
   ballRadius: 0.135,
 };
 
-function createScaledArenaDim(scale: number): ArenaDimensions {
+function createScaledArenaDim(scaleX: number, scaleZ: number = scaleX): ArenaDimensions {
   return {
-    pitchLength: ARENA_DIM.pitchLength * scale,
-    pitchWidth: ARENA_DIM.pitchWidth * scale,
-    pitchHalfX: ARENA_DIM.pitchHalfX * scale,
-    pitchHalfZ: ARENA_DIM.pitchHalfZ * scale,
-    cornerRadius: ARENA_DIM.cornerRadius * scale,
+    pitchLength: ARENA_DIM.pitchLength * scaleX,
+    pitchWidth: ARENA_DIM.pitchWidth * scaleZ,
+    pitchHalfX: ARENA_DIM.pitchHalfX * scaleX,
+    pitchHalfZ: ARENA_DIM.pitchHalfZ * scaleZ,
+    cornerRadius: ARENA_DIM.cornerRadius * Math.min(scaleX, scaleZ),
     wallHeight: ARENA_DIM.wallHeight,
     // Keep goal size fixed (same as 1v1) — only expand the playable field area
     goalWidth: ARENA_DIM.goalWidth,
@@ -50,9 +50,11 @@ function createScaledArenaDim(scale: number): ArenaDimensions {
 const ARENA_DIM_1V1: ArenaDimensions = createScaledArenaDim(1.05);
 const ARENA_DIM_2V2: ArenaDimensions = createScaledArenaDim(1.21);
 const ARENA_DIM_3V3: ArenaDimensions = createScaledArenaDim(1.38);
+const ARENA_DIM_5V5: ArenaDimensions = createScaledArenaDim(1.38 * 1.5, 1.38 * 1.4);
 
-/** Returns horizontal field expansion multiplier (goals stay fixed): 1v1 = 1.05x (+5%), 2v2 = 1.21x (+10% over 1.1x), 3v3 = 1.38x (+15% over 1.2x) */
+/** Returns horizontal field expansion multiplier (goals stay fixed): 1v1 = 1.05x, 2v2 = 1.21x, 3v3 = 1.38x, 5v5 = 2.07x */
 export function getArenaScaleForMode(mode?: GameMode): number {
+  if (mode === '5v5-cpu') return 1.38 * 1.5;
   if (mode === '3v3-cpu') return 1.38;
   if (mode === '2v2-cpu') return 1.21;
   return 1.05;
@@ -60,6 +62,7 @@ export function getArenaScaleForMode(mode?: GameMode): number {
 
 /** Pre-allocated mode-specific arena dimensions (zero-GC hot-path lookup) */
 export function getArenaDimForMode(mode?: GameMode): ArenaDimensions {
+  if (mode === '5v5-cpu') return ARENA_DIM_5V5;
   if (mode === '3v3-cpu') return ARENA_DIM_3V3;
   if (mode === '2v2-cpu') return ARENA_DIM_2V2;
   return ARENA_DIM_1V1;
@@ -212,6 +215,22 @@ function createRobotsForMode(mode: GameMode): RobotState[] {
       createRobot('orange-orange-arm', 'p4', 'away', 'orange', 'orange', 'cpu', 'striker', 1.26, 0, Math.PI),
       createRobot('orange-red-arm', 'p5', 'away', 'orange', 'red', 'cpu', 'wing', 2.04, 1.14, Math.PI),
       createRobot('orange-blue-arm', 'p6', 'away', 'orange', 'blue', 'cpu', 'defender', 2.7, -0.66, Math.PI),
+    ];
+  }
+
+  if (mode === '5v5-cpu') {
+    // 5v5 Arena (+50% width, +40% height over 3v3, fixed goals):
+    return [
+      createRobot('blue-orange-arm', 'p1', 'home', 'blue', 'orange', 'player1', 'striker', -1.65, 0, 0),
+      createRobot('blue-red-arm', 'p2', 'home', 'blue', 'red', 'cpu', 'wing', -2.85, -1.75, 0),
+      createRobot('blue-blue-arm', 'p3', 'home', 'blue', 'blue', 'cpu', 'wing', -2.85, 1.75, 0),
+      createRobot('blue-green-arm', 'p4', 'home', 'blue', 'green', 'cpu', 'defender', -4.35, -1.05, 0),
+      createRobot('blue-yellow-arm', 'p5', 'home', 'blue', 'yellow', 'cpu', 'defender', -4.35, 1.05, 0),
+      createRobot('orange-orange-arm', 'p6', 'away', 'orange', 'orange', 'cpu', 'striker', 1.65, 0, Math.PI),
+      createRobot('orange-red-arm', 'p7', 'away', 'orange', 'red', 'cpu', 'wing', 2.85, 1.75, Math.PI),
+      createRobot('orange-blue-arm', 'p8', 'away', 'orange', 'blue', 'cpu', 'wing', 2.85, -1.75, Math.PI),
+      createRobot('orange-green-arm', 'p9', 'away', 'orange', 'green', 'cpu', 'defender', 4.35, 1.05, Math.PI),
+      createRobot('orange-yellow-arm', 'p10', 'away', 'orange', 'yellow', 'cpu', 'defender', 4.35, -1.05, Math.PI),
     ];
   }
 
@@ -835,7 +854,8 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
   const difficulty: CpuDifficulty = state.cpuDifficulty ?? DEFAULT_CPU_DIFFICULTY;
   const tuning = getCpuTuning(
     difficulty,
-    robot.team === 'home' && (state.mode === '3v3-cpu' || state.mode === '2v2-cpu'),
+    robot.team === 'home' &&
+      (state.mode === '3v3-cpu' || state.mode === '2v2-cpu' || state.mode === '5v5-cpu'),
   );
 
   const attackDir = robot.team === 'home' ? 1 : -1; // home attacks +X, away attacks -X
@@ -920,8 +940,11 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
   let holdStation = false;
 
   // 2. Role-Specific Positioning & Attack/Defense Logic
-  const isSweeper = visibleTeammates.length >= 3 && myRank === 2;
-  const isSupport = visibleTeammates.length >= 2 && myRank === 1;
+  const isSweeper = visibleTeammates.length >= 3 && myRank === visibleTeammates.length - 1;
+  const isMidDefender = visibleTeammates.length >= 4 && myRank === visibleTeammates.length - 2;
+  const isSupport =
+    visibleTeammates.length >= 2 &&
+    (myRank === 1 || (visibleTeammates.length >= 5 && myRank === 2));
 
   if (ballInScoop && myRank === 0) {
     // DIRECT POSSESSION ATTACK: Ball is in our C-arm scoop!
@@ -950,8 +973,14 @@ function computeCpuInput(robot: RobotState, state: MatchState, index: number): D
     targetX = defendGoalX + attackDir * guardDepth;
     targetZ = clamp(predBallZ * tuning.defendTrackScale, -0.62, 0.62);
     holdStation = true;
+  } else if (isMidDefender && !ballInDangerBox) {
+    const midDepth = ballInOwnHalf ? 1.55 : 2.35;
+    targetX = defendGoalX + attackDir * midDepth;
+    targetZ = clamp(predBallZ * 0.75, -1.35, 1.35);
+    holdStation = true;
   } else if (isSupport && !ballInDangerBox && rawDistToBall > 1.05) {
-    const oppLaneZ = predBallZ >= 0 ? -0.92 : 0.92;
+    const baseLaneZ = predBallZ >= 0 ? -0.92 : 0.92;
+    const oppLaneZ = myRank === 2 ? -baseLaneZ * 1.45 : baseLaneZ * (visibleTeammates.length >= 5 ? 1.45 : 1);
     const supportX = ballInOwnHalf
       ? clamp(predBallX + attackDir * 0.35, -activeDim.pitchHalfX + 0.85, activeDim.pitchHalfX - 0.85)
       : clamp(predBallX - attackDir * 0.42, -activeDim.pitchHalfX + 0.75, activeDim.pitchHalfX - 0.65);
@@ -2040,9 +2069,17 @@ export function stepMatchPhysics(
 
     if (frameContactPairs.size > 0) {
       const requiredAttackers =
-        state.mode === '3v3-cpu' ? 3 : state.mode === '2v2-cpu' ? 2 : 1;
+        state.mode === '3v3-cpu' || state.mode === '5v5-cpu'
+          ? 3
+          : state.mode === '2v2-cpu'
+            ? 2
+            : 1;
       const defaultChancePct =
-        state.mode === '3v3-cpu' ? 50 : state.mode === '2v2-cpu' ? 40 : 30;
+        state.mode === '3v3-cpu' || state.mode === '5v5-cpu'
+          ? 50
+          : state.mode === '2v2-cpu'
+            ? 40
+            : 30;
       const effChancePct =
         typeof state.breakdownChancePct === 'number' && Number.isFinite(state.breakdownChancePct)
           ? clamp(state.breakdownChancePct, 0, 100)

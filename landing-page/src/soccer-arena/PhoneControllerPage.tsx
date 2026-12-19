@@ -241,7 +241,11 @@ function getInitialQueryParams(): {
   const room = sanitizeRoomCode(params.get('room') || '');
   const rawMode = params.get('mode');
   const mode: GameMode =
-    rawMode === '3v3-cpu' || rawMode === '2v2-cpu' || rawMode === '2p-1v1' || rawMode === '1v1-cpu'
+    rawMode === '5v5-cpu' ||
+    rawMode === '3v3-cpu' ||
+    rawMode === '2v2-cpu' ||
+    rawMode === '2p-1v1' ||
+    rawMode === '1v1-cpu'
       ? rawMode
       : '2p-1v1';
   const rawTeam = params.get('team');
@@ -255,10 +259,14 @@ function getAvailableSlotsForMode(mode: GameMode): PlayerSlot[] {
   if (mode === '1v1-cpu') return ['p1'];
   if (mode === '2p-1v1') return ['p1', 'p2'];
   if (mode === '2v2-cpu') return ['p1', 'p2', 'p3', 'p4'];
+  if (mode === '5v5-cpu') return ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10'];
   return ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
 }
 
 function isHomeSlot(slot: PlayerSlot, mode: GameMode): boolean {
+  if (mode === '5v5-cpu') {
+    return slot === 'p1' || slot === 'p2' || slot === 'p3' || slot === 'p4' || slot === 'p5';
+  }
   if (mode === '3v3-cpu') return slot === 'p1' || slot === 'p2' || slot === 'p3';
   if (mode === '2v2-cpu') return slot === 'p1' || slot === 'p2';
   return slot === 'p1';
@@ -275,7 +283,9 @@ function isSlotTbd(slot: PlayerSlot, snap: LobbySnapshot | null): boolean {
 }
 
 function getTeamAccent(side: TeamSide, mode: GameMode): 'blue' | 'orange' {
-  if (mode === '3v3-cpu' || mode === '2v2-cpu') return side === 'home' ? 'blue' : 'orange';
+  if (mode === '5v5-cpu' || mode === '3v3-cpu' || mode === '2v2-cpu') {
+    return side === 'home' ? 'blue' : 'orange';
+  }
   return side === 'home' ? 'orange' : 'blue';
 }
 
@@ -291,6 +301,10 @@ function getSlotDefaultColors(
       p4: { bodyColor: '#F05A1A', armColor: '#2563EB' },
       p5: { bodyColor: '#F05A1A', armColor: '#EF4444' },
       p6: { bodyColor: '#F05A1A', armColor: '#2563EB' },
+      p7: { bodyColor: '#F05A1A', armColor: '#EF4444' },
+      p8: { bodyColor: '#F05A1A', armColor: '#2563EB' },
+      p9: { bodyColor: '#F05A1A', armColor: '#22C55E' },
+      p10: { bodyColor: '#F05A1A', armColor: '#EAB308' },
     };
     return map[slot];
   }
@@ -302,6 +316,25 @@ function getSlotDefaultColors(
       p4: { bodyColor: '#F05A1A', armColor: '#F05A1A' },
       p5: { bodyColor: '#F05A1A', armColor: '#EF4444' },
       p6: { bodyColor: '#F05A1A', armColor: '#2563EB' },
+      p7: { bodyColor: '#F05A1A', armColor: '#EF4444' },
+      p8: { bodyColor: '#F05A1A', armColor: '#2563EB' },
+      p9: { bodyColor: '#F05A1A', armColor: '#22C55E' },
+      p10: { bodyColor: '#F05A1A', armColor: '#EAB308' },
+    };
+    return map[slot];
+  }
+  if (mode === '5v5-cpu') {
+    const map: Record<PlayerSlot, { bodyColor: string; armColor: string }> = {
+      p1: { bodyColor: '#2563EB', armColor: '#F05A1A' },
+      p2: { bodyColor: '#2563EB', armColor: '#EF4444' },
+      p3: { bodyColor: '#2563EB', armColor: '#2563EB' },
+      p4: { bodyColor: '#2563EB', armColor: '#22C55E' },
+      p5: { bodyColor: '#2563EB', armColor: '#EAB308' },
+      p6: { bodyColor: '#F05A1A', armColor: '#F05A1A' },
+      p7: { bodyColor: '#F05A1A', armColor: '#EF4444' },
+      p8: { bodyColor: '#F05A1A', armColor: '#2563EB' },
+      p9: { bodyColor: '#F05A1A', armColor: '#22C55E' },
+      p10: { bodyColor: '#F05A1A', armColor: '#EAB308' },
     };
     return map[slot];
   }
@@ -734,6 +767,7 @@ export function PhoneControllerPage({
       return savedSession.current.slot;
     }
     if (initial.current.lockedTeam === 'away') {
+      if (initial.current.mode === '5v5-cpu') return 'p6';
       if (initial.current.mode === '3v3-cpu') return 'p4';
       if (initial.current.mode === '2v2-cpu') return 'p3';
       return 'p2';
@@ -990,11 +1024,15 @@ export function PhoneControllerPage({
   const homeTeamLabel =
     lobby?.teamNames.home ||
     frameHud?.teamNames.home ||
-    (activeMode === '3v3-cpu' || activeMode === '2v2-cpu' ? 'BLUE TEAM' : 'ORANGE');
+    (activeMode === '5v5-cpu' || activeMode === '3v3-cpu' || activeMode === '2v2-cpu'
+      ? 'BLUE TEAM'
+      : 'ORANGE');
   const awayTeamLabel =
     lobby?.teamNames.away ||
     frameHud?.teamNames.away ||
-    (activeMode === '3v3-cpu' || activeMode === '2v2-cpu' ? 'ORANGE TEAM' : 'BLUE');
+    (activeMode === '5v5-cpu' || activeMode === '3v3-cpu' || activeMode === '2v2-cpu'
+      ? 'ORANGE TEAM'
+      : 'BLUE');
 
   const bodyHex = resolveRobotHex(bodyColor);
   const armHex = resolveRobotHex(armColor);

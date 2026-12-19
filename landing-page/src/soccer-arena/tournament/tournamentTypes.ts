@@ -1621,6 +1621,7 @@ export function listActiveRejoinableTeams(bracket: BracketMatch[]): RejoinableTe
     '2v2-cpu': 1,
     '2p-1v1': 2,
     '1v1-cpu': 3,
+    '5v5-cpu': 4,
   };
   const statusOrder: Record<RejoinableTeamEntry['status'], number> = {
     LIVE: 0,
