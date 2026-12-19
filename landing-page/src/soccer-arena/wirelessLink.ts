@@ -8,10 +8,28 @@ export const CLOUDFLARE_RELAY_WS_BASE: string =
 
 const LAN_RELAY_STORAGE_KEY = 'eira_lan_relay_ws_v1';
 
+function isLocalLanHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host.endsWith('.local')
+  ) {
+    return true;
+  }
+  if (host.startsWith('192.168.') || host.startsWith('10.')) {
+    return true;
+  }
+  return /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+}
+
 /**
  * Resolve active WebSocket relay base URL.
  * Supports onsite venue LAN mode via `?relay=ws://<venue-ip>:8787` (saved in sessionStorage
- * and automatically propagated into all QR join & spectator URLs for <2ms local LAN ping!).
+ * and automatically propagated into all QR join & spectator URLs for <2ms local LAN ping!),
+ * and automatically defaults to `ws://<lan-host>:8787` when served over plain HTTP on a LAN IP.
  */
 export function getActiveRelayWsBase(): string {
   if (typeof window !== 'undefined') {
@@ -32,6 +50,9 @@ export function getActiveRelayWsBase(): string {
       const saved = window.sessionStorage.getItem(LAN_RELAY_STORAGE_KEY)?.trim();
       if (saved && /^wss?:\/\//i.test(saved)) {
         return saved.replace(/\/+$/, '');
+      }
+      if (window.location.protocol === 'http:' && isLocalLanHostname(window.location.hostname)) {
+        return `ws://${window.location.hostname}:8787`;
       }
     } catch {
       // ignore storage errors

@@ -2295,6 +2295,8 @@ export function TournamentHubPage() {
   spotlightRoomRef.current = spotlightRoomId;
   const cameraModeRef = useRef<CameraMode>(cameraMode);
   cameraModeRef.current = cameraMode;
+  const followTargetRef = useRef<PlayerSlot | 'all'>(followTarget);
+  followTargetRef.current = followTarget;
   const targetScoreRef = useRef<number | null>(targetScoreState);
   targetScoreRef.current = targetScoreState;
   const metaVersionRef = useRef<number>(1);
@@ -2341,7 +2343,7 @@ export function TournamentHubPage() {
   }, []);
 
   const spectatorWrapRef = useRef<HTMLDivElement>(null);
-  const spectatorCanvasRef = useRef<HTMLDivElement>(null);
+  const [spectatorCanvasEl, setSpectatorCanvasEl] = useState<HTMLDivElement | null>(null);
   const sceneRef = useRef<SoccerArenaSceneController | null>(null);
   const povDragRef = useRef<{ pointerId: number | null; lastX: number; lastY: number }>({
     pointerId: null,
@@ -3641,19 +3643,39 @@ export function TournamentHubPage() {
     };
   }, [clearAllTransferTimers]);
 
-  // Mount SINGLE Three.js 3D Spectator Scene + unified multi-room physics loop
+  // Mount SINGLE Three.js 3D Spectator Scene whenever the canvas container mounts (survives onboarding gate!)
   useEffect(() => {
-    const container = spectatorCanvasRef.current;
-    if (!container) return;
+    if (!spectatorCanvasEl) return;
 
-    const scene = createSoccerArenaScene(container, {
+    const scene = createSoccerArenaScene(spectatorCanvasEl, {
       darkMode: true,
-      cameraMode: 'overhead',
+      cameraMode: cameraModeRef.current,
     });
+    scene.setSpectateTarget(followTargetRef.current);
     sceneRef.current = scene;
 
     const ro = new ResizeObserver(() => scene.resize());
-    ro.observe(container);
+    ro.observe(spectatorCanvasEl);
+
+    if (liveCameraOpenRef.current) {
+      const spot = roomsRef.current.get(spotlightRoomRef.current);
+      if (spot) {
+        scene.resize();
+        scene.syncState(spot.match, 0.016);
+      }
+    }
+
+    return () => {
+      ro.disconnect();
+      scene.dispose();
+      if (sceneRef.current === scene) {
+        sceneRef.current = null;
+      }
+    };
+  }, [spectatorCanvasEl]);
+
+  // Unified multi-room physics & live broadcast loop (always active regardless of 3D modal state)
+  useEffect(() => {
 
     let rafId = 0;
     let lastTime = performance.now();
@@ -3851,7 +3873,7 @@ export function TournamentHubPage() {
       const spot = roomsRef.current.get(spotlightRoomRef.current);
       if (spot) {
         if (render3D && liveCameraOpenRef.current) {
-          scene.syncState(spot.match, dt);
+          sceneRef.current?.syncState(spot.match, dt);
         }
         const m = spot.match;
         const cInt =
@@ -3981,9 +4003,6 @@ export function TournamentHubPage() {
       window.clearInterval(bgFallbackTimer);
       bgWorker?.terminate();
       if (bgWorkerUrl) URL.revokeObjectURL(bgWorkerUrl);
-      ro.disconnect();
-      scene.dispose();
-      sceneRef.current = null;
     };
   }, [handleMatchComplete]);
 
@@ -3995,20 +4014,23 @@ export function TournamentHubPage() {
     sceneRef.current?.setSpectateTarget(followTarget);
   }, [followTarget]);
 
-  // Resize 3D spectator canvas cleanly whenever the floating Live Camera modal opens
+  // Resize & render 3D spectator canvas immediately whenever the floating Live Camera modal opens or switches rooms
   useEffect(() => {
     if (!liveCameraOpen) return;
-    const raf = window.requestAnimationFrame(() => {
+    const syncAndResize = () => {
       sceneRef.current?.resize();
-    });
-    const t = window.setTimeout(() => {
-      sceneRef.current?.resize();
-    }, 120);
+      const spot = roomsRef.current.get(spotlightRoomRef.current);
+      if (spot) {
+        sceneRef.current?.syncState(spot.match, 0.016);
+      }
+    };
+    const raf = window.requestAnimationFrame(syncAndResize);
+    const t = window.setTimeout(syncAndResize, 120);
     return () => {
       window.cancelAnimationFrame(raf);
       window.clearTimeout(t);
     };
-  }, [liveCameraOpen, spotlightRoomId]);
+  }, [liveCameraOpen, spotlightRoomId, spectatorCanvasEl]);
 
   useEffect(() => {
     const onFs = () => {
@@ -6213,7 +6235,7 @@ export function TournamentHubPage() {
               onDoubleClick={() => sceneRef.current?.resetChasePov()}
               className="relative min-h-0 w-full flex-1 overflow-hidden"
             >
-              <div ref={spectatorCanvasRef} className="h-full w-full" />
+              <div ref={setSpectatorCanvasEl} className="h-full w-full" />
 
               {spotSummary && (
                 <div className="pointer-events-none absolute inset-x-0 top-2.5 z-20 flex items-center justify-between px-3">

@@ -402,7 +402,7 @@ server.on('upgrade', (req, socket) => {
         },
       );
       hub.host = ws;
-      const online = JSON.stringify({ _event: 'host_online' });
+      const online = JSON.stringify({ kind: 'hub_host_online' });
       for (const c of hub.clients.values()) c.sendText(online);
       return;
     }
@@ -419,9 +419,11 @@ server.on('upgrade', (req, socket) => {
       },
     );
     hub.clients.set(clientId, ws);
+    if (hub.latestStateJson) {
+      ws.sendText(hub.latestStateJson);
+    }
     if (hub.host) {
       ws.sendText(JSON.stringify({ _event: 'host_online', clientId }));
-      if (hub.latestStateJson) ws.sendText(hub.latestStateJson);
     } else {
       ws.sendText(JSON.stringify({ _event: 'host_offline', clientId }));
     }
@@ -485,8 +487,9 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log('\n=== Erovoutika Local Venue LAN Relay (<2ms ping, zero-parse binary) ===');
   console.log(`Listening on port ${PORT}`);
   for (const ip of ips) {
-    console.log(`  LAN Relay URL : ws://${ip}:${PORT}`);
-    console.log(`  Management    : http://${ip}:4173/soccer?view=management&relay=ws://${ip}:${PORT}`);
+    console.log(`  LAN Relay URL    : ws://${ip}:${PORT}`);
+    console.log(`  Management       : http://${ip}:4173/soccer.html?view=management`);
+    console.log(`  Player/Spectator : http://${ip}:4173/soccer.html`);
   }
-  console.log('  (All QR codes automatically carry &relay=ws://<LAN_IP>:8787)\n');
+  console.log('  (LAN clients auto-detect ws://<LAN_IP>:8787 and QR codes carry &relay=...)\n');
 });
