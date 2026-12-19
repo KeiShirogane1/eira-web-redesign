@@ -14,7 +14,7 @@ import { getManagementHubPeerId } from './tournament/tournamentTypes';
 /** Live Cloudflare Workers + Durable Objects WebSocket Relay (global edge, <20ms, 100+ players) */
 export const CLOUDFLARE_RELAY_WS_BASE: string =
   (import.meta.env?.VITE_RELAY_WS_URL as string | undefined)?.replace(/\/+$/, '') ||
-  'wss://erovoutika-relay.erovoutika-soccer.workers.dev';
+  'wss://erovoutika-relay.jrmanaay999.workers.dev';
 
 const LAN_RELAY_STORAGE_KEY = 'eira_lan_relay_ws_v1';
 
