@@ -54,6 +54,7 @@ import { isSoundMuted, setSoundMuted } from '../soundFx';
 import {
   cameraModeLabel,
   nextCameraMode,
+  pickArenaBackdropFromSeed,
   type CameraMode,
   type DriveInput,
   type GameMode,
@@ -2062,6 +2063,7 @@ export function TournamentTeamPortal({
                     ? meta.opponentName
                     : 'TBD',
               },
+              arenaBackdrop: m.arenaBackdrop ?? pickArenaBackdropFromSeed(hostRef.current.roomCode),
               lastScorer: m.lastScorer,
               goalBannerTimer: m.goalBannerTimer,
               countdownTimer: m.countdownTimer,

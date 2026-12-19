@@ -54,6 +54,7 @@ import {
 import {
   cameraModeLabel,
   nextCameraMode,
+  pickArenaBackdropFromSeed,
   resolveRobotHex,
   type CameraMode,
   type ControlMode,
@@ -704,6 +705,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       overtime: m.overtime,
       targetScore: m.targetScore,
       teamNames: { ...hostTeamNamesRef.current },
+      arenaBackdrop: m.arenaBackdrop,
       lastScorer: m.lastScorer,
       goalBannerTimer: m.goalBannerTimer,
       countdownTimer: m.countdownTimer,
@@ -973,7 +975,11 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     if (stage !== 'vs_intro' && stage !== 'arena') return;
     if (hostRef.current && hostRef.current.roomCode === matchInfo.roomCode) return;
 
-    const m = createInitialMatchState('2p-1v1', DEFAULT_SPEED_LEVEL);
+    const m = createInitialMatchState(
+      '2p-1v1',
+      DEFAULT_SPEED_LEVEL,
+      pickArenaBackdropFromSeed(matchInfo.roomCode),
+    );
     setTargetScore(m, QUEUE_TARGET_SCORE);
     m.phase = 'READY';
     setRobotColors(m, 'p1', matchInfo.homeBodyColor, matchInfo.homeArmColor, matchInfo.homeName);

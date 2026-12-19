@@ -49,6 +49,7 @@ import {
 } from '../soundFx';
 import {
   nextCameraMode,
+  pickArenaBackdropFromSeed,
   resolveRobotHex,
   type CameraMode,
   type GameMode,
@@ -701,6 +702,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
         const s = matchRef.current;
         s.mode = nextF.mode;
         s.phase = nextF.phase;
+        s.arenaBackdrop = nextF.arenaBackdrop ?? pickArenaBackdropFromSeed(nextF.roomCode);
         s.overtime = Boolean(nextF.overtime);
         s.scoreHome = nextF.scoreHome;
         s.scoreAway = nextF.scoreAway;

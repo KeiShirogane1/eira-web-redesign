@@ -1,4 +1,4 @@
-import type { MatchState, PlayerSlot } from './types';
+import { pickArenaBackdropFromSeed, type MatchState, type PlayerSlot } from './types';
 import type { SpectatorStateSnapshot } from './wirelessLink';
 
 export interface TimedSnapshot {
@@ -159,6 +159,7 @@ export class SnapshotInterpolator {
 
     target.mode = nextF.mode;
     target.phase = nextF.phase;
+    target.arenaBackdrop = nextF.arenaBackdrop ?? pickArenaBackdropFromSeed(nextF.roomCode);
     target.overtime = Boolean(nextF.overtime);
     target.scoreHome = nextF.scoreHome;
     target.scoreAway = nextF.scoreAway;

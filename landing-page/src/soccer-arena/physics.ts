@@ -1,17 +1,19 @@
-import type {
-  ArenaDimensions,
-  BallState,
-  CpuDifficulty,
-  DriveInput,
-  GameMode,
-  MatchState,
-  PlayerSlot,
-  RepairProgress,
-  RobotColor,
-  RobotController,
-  RobotRole,
-  RobotState,
-  TeamSide,
+import {
+  pickRandomArenaBackdrop,
+  type ArenaBackdropId,
+  type ArenaDimensions,
+  type BallState,
+  type CpuDifficulty,
+  type DriveInput,
+  type GameMode,
+  type MatchState,
+  type PlayerSlot,
+  type RepairProgress,
+  type RobotColor,
+  type RobotController,
+  type RobotRole,
+  type RobotState,
+  type TeamSide,
 } from './types';
 
 export const ARENA_DIM: ArenaDimensions = {
@@ -254,10 +256,12 @@ function createBall(): BallState {
 export function createInitialMatchState(
   mode: GameMode = '1v1-cpu',
   speedLevel = DEFAULT_SPEED_LEVEL,
+  arenaBackdrop?: ArenaBackdropId,
 ): MatchState {
   const speedPwm = speedLevelToPwm(speedLevel);
   return {
     mode,
+    arenaBackdrop: arenaBackdrop ?? pickRandomArenaBackdrop(),
     phase: 'READY',
     scoreHome: 0,
     scoreAway: 0,

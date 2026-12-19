@@ -1,4 +1,14 @@
-import type { CameraMode, ControlMode, GameMode, MatchPhase, PlayerSlot, RepairProgress, RobotColor, TeamSide } from './types';
+import type {
+  ArenaBackdropId,
+  CameraMode,
+  ControlMode,
+  GameMode,
+  MatchPhase,
+  PlayerSlot,
+  RepairProgress,
+  RobotColor,
+  TeamSide,
+} from './types';
 import { getManagementHubPeerId } from './tournament/tournamentTypes';
 
 /** Live Cloudflare Workers + Durable Objects WebSocket Relay (global edge, <20ms, 100+ players) */
@@ -242,6 +252,7 @@ export interface SpectatorStateSnapshot {
   spectatorCount?: number;
   targetScore: number | null;
   teamNames: { home: string; away: string };
+  arenaBackdrop?: ArenaBackdropId;
   lastScorer: TeamSide | null;
   goalBannerTimer: number;
   countdownTimer: number;
@@ -696,7 +707,7 @@ const BIN_PHASES: readonly MatchPhase[] = [
 
 function computeFrameTemplateSig(frame: SpectatorStateSnapshot): string {
   return (
-    `${frame.roomCode}|${frame.mode}|${frame.teamNames.home}|${frame.teamNames.away}|` +
+    `${frame.roomCode}|${frame.mode}|${frame.arenaBackdrop ?? ''}|${frame.teamNames.home}|${frame.teamNames.away}|` +
     `${frame.targetScore ?? ''}|${frame.isGrandFinal ? 1 : 0}|${frame.championName ?? ''}|` +
     frame.robots
       .map((r) => `${r.slot}:${r.id}:${r.team}:${r.color}:${r.armColor}:${r.playerName ?? ''}`)

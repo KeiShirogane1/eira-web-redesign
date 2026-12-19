@@ -16,6 +16,32 @@ export function resolveRobotHex(color: RobotColor): string {
   return ROBOT_COLOR_PRESETS[color.toLowerCase()] ?? '#F05A1A';
 }
 
+export type ArenaBackdropId = 'volcano' | 'summer' | 'winter' | 'galaxy' | 'forest';
+
+export const ARENA_BACKDROPS: readonly ArenaBackdropId[] = [
+  'volcano',
+  'summer',
+  'winter',
+  'galaxy',
+  'forest',
+] as const;
+
+export function pickRandomArenaBackdrop(exclude?: ArenaBackdropId): ArenaBackdropId {
+  const pool = exclude ? ARENA_BACKDROPS.filter((id) => id !== exclude) : ARENA_BACKDROPS;
+  return pool[Math.floor(Math.random() * pool.length)] ?? ARENA_BACKDROPS[0];
+}
+
+export function pickArenaBackdropFromSeed(seed?: string | null): ArenaBackdropId {
+  const clean = seed?.trim().toUpperCase();
+  if (!clean) return pickRandomArenaBackdrop();
+  let hash = 2166136261;
+  for (let i = 0; i < clean.length; i++) {
+    hash ^= clean.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return ARENA_BACKDROPS[(hash >>> 0) % ARENA_BACKDROPS.length] ?? ARENA_BACKDROPS[0];
+}
+
 export type PlayerSlot = 'p1' | 'p2' | 'p3' | 'p4' | 'p5' | 'p6' | 'p7' | 'p8' | 'p9' | 'p10';
 
 export const ALL_PLAYER_SLOTS: readonly PlayerSlot[] = [
@@ -178,6 +204,8 @@ export interface MatchState {
   breakdownEnabled?: boolean;
   /** Optional Management override for breakdown probability percentage (0–100); defaults to 30% 1v1 / 40% 2v2 / 50% 3v3 */
   breakdownChancePct?: number;
+  /** Realistic environmental backdrop theme rendered behind the floating 3D arena */
+  arenaBackdrop?: ArenaBackdropId;
   elapsedTime: number;
   robots: RobotState[];
   ball: BallState;

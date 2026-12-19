@@ -68,7 +68,9 @@ import {
   unlockAudio,
 } from '../soundFx';
 import {
+  ARENA_BACKDROPS,
   resolveRobotHex,
+  type ArenaBackdropId,
   type CameraMode,
   type DriveInput,
   type GameMode,
@@ -382,6 +384,7 @@ function buildSnapshot(
     spectatorCount: rt.host.getSpectatorCount(),
     targetScore: s.targetScore,
     teamNames: { ...rt.teamNames },
+    arenaBackdrop: s.arenaBackdrop,
     lastScorer: s.lastScorer,
     goalBannerTimer: s.goalBannerTimer,
     countdownTimer: s.countdownTimer,
@@ -2286,6 +2289,7 @@ export function TournamentHubPage() {
   } | null>(null);
 
   const roomsRef = useRef<Map<number, RoomRuntime>>(new Map());
+  const backdropBagRef = useRef<ArenaBackdropId[]>([]);
   const lastRoomCodesSigRef = useRef<string>('');
   const stepAllRoomsRef = useRef<((now: number, render3D: boolean) => void) | null>(null);
   const lastBgDriveStepAtRef = useRef<number>(0);
@@ -2572,7 +2576,16 @@ export function TournamentHubPage() {
         return existing;
       }
 
-      const match = createInitialMatchState(m.mode, DEFAULT_SPEED_LEVEL);
+      if (backdropBagRef.current.length === 0) {
+        const bag = [...ARENA_BACKDROPS];
+        for (let i = bag.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [bag[i], bag[j]] = [bag[j], bag[i]];
+        }
+        backdropBagRef.current = bag;
+      }
+      const nextBackdrop = backdropBagRef.current.pop();
+      const match = createInitialMatchState(m.mode, DEFAULT_SPEED_LEVEL, nextBackdrop);
       setTargetScore(match, m.targetScore !== undefined ? m.targetScore : targetScoreRef.current);
       // Semifinals Exclusive AI Hard Mode BYE: fill Away side with Hard-Mode CPU bots!
       const sfAiCpuSlots: Partial<Record<PlayerSlot, boolean>> = {};

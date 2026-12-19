@@ -75,6 +75,7 @@ import {
   ALL_PLAYER_SLOTS,
   cameraModeLabel,
   nextCameraMode,
+  pickRandomArenaBackdrop,
   resolveRobotHex,
   type CameraMode,
   type CpuDifficulty,
@@ -1051,6 +1052,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       setBoardMinimized(false);
       setModePicked(true);
       const s = matchRef.current;
+      s.arenaBackdrop = pickRandomArenaBackdrop(s.arenaBackdrop);
       setMatchMode(s, mode);
       // Do NOT auto-start yet — pause in READY so players can connect controllers / customize colors first!
       s.phase = 'READY';
@@ -1160,6 +1162,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         maxSlots: activeSlotDescs.length,
         targetScore: s.targetScore,
         teamNames: { ...teamNamesRef.current },
+        arenaBackdrop: s.arenaBackdrop,
         lastScorer: s.lastScorer,
         goalBannerTimer: s.goalBannerTimer,
         countdownTimer: s.countdownTimer,
@@ -2126,6 +2129,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           maxSlots: activeSlotDescs.length,
           targetScore: s.targetScore,
           teamNames: { ...teamNamesRef.current },
+          arenaBackdrop: s.arenaBackdrop,
           lastScorer: s.lastScorer,
           goalBannerTimer: s.goalBannerTimer,
           countdownTimer: s.countdownTimer,

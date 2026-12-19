@@ -4,9 +4,68 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ARENA_DIM, getArenaDimForMode } from './physics';
 import { resolveRobotHex } from './types';
-import type { ArenaDimensions, CameraMode, GameMode, MatchState, PlayerSlot, RobotColor, RobotState } from './types';
+import type {
+  ArenaBackdropId,
+  ArenaDimensions,
+  CameraMode,
+  GameMode,
+  MatchState,
+  PlayerSlot,
+  RobotColor,
+  RobotState,
+} from './types';
 
 export type GraphicsQuality = 'high' | 'fast';
+
+const BACKDROP_ASPECT = 16 / 9;
+const arenaBackdropImageCache = new Map<ArenaBackdropId, HTMLImageElement>();
+const arenaBackdropPending = new Map<ArenaBackdropId, Set<(img: HTMLImageElement) => void>>();
+
+function loadArenaBackdropImage(
+  id: ArenaBackdropId,
+  onLoad: (img: HTMLImageElement) => void,
+): void {
+  const cached = arenaBackdropImageCache.get(id);
+  if (cached) {
+    onLoad(cached);
+    return;
+  }
+  let listeners = arenaBackdropPending.get(id);
+  if (listeners) {
+    listeners.add(onLoad);
+    return;
+  }
+  listeners = new Set([onLoad]);
+  arenaBackdropPending.set(id, listeners);
+
+  const img = new Image();
+  img.decoding = 'async';
+  img.onload = () => {
+    arenaBackdropImageCache.set(id, img);
+    const cbs = arenaBackdropPending.get(id);
+    arenaBackdropPending.delete(id);
+    if (cbs) {
+      for (const cb of cbs) cb(img);
+    }
+  };
+  img.onerror = () => {
+    arenaBackdropPending.delete(id);
+  };
+  const base = (import.meta.env?.BASE_URL as string | undefined) || '/';
+  const cleanBase = base.endsWith('/') ? base : `${base}/`;
+  img.src = `${cleanBase}arena-bg/${id}.webp`;
+}
+
+function applyBackdropCoverMapping(tex: THREE.Texture, viewW: number, viewH: number): void {
+  const viewAspect = viewW / Math.max(viewH, 1);
+  tex.center.set(0.5, 0.5);
+  tex.offset.set(0, 0);
+  if (viewAspect > BACKDROP_ASPECT) {
+    tex.repeat.set(1, BACKDROP_ASPECT / viewAspect);
+  } else {
+    tex.repeat.set(viewAspect / BACKDROP_ASPECT, 1);
+  }
+}
 
 const GFX_QUALITY_STORAGE_KEY = 'eira_soccer_gfx_quality_v1';
 
@@ -35,6 +94,7 @@ export interface SoccerArenaSceneOptions {
   cameraMode?: CameraMode;
   flippedOverhead?: boolean;
   graphicsQuality?: GraphicsQuality;
+  arenaBackdrop?: ArenaBackdropId | null;
   onModelLoaded?: (loaded: boolean) => void;
 }
 
@@ -46,6 +106,7 @@ export interface SoccerArenaSceneController {
   rotateChasePov(deltaYaw: number, deltaPitch: number): void;
   resetChasePov(): void;
   setTheme(darkMode: boolean): void;
+  setArenaBackdrop(backdrop: ArenaBackdropId | null): void;
   setFocusMode(focused: boolean): void;
   setGraphicsQuality(quality: GraphicsQuality): void;
   resize(): void;
@@ -1255,7 +1316,10 @@ export function createSoccerArenaScene(
   const scene = new THREE.Scene();
   const darkBg = new THREE.Color(0x070d19);
   const lightBg = new THREE.Color(0xe6edf6);
-  scene.background = options.darkMode ? darkBg : lightBg;
+  let isDarkMode = options.darkMode;
+  let activeBackdropId: ArenaBackdropId | null = options.arenaBackdrop ?? null;
+  const backdropTextures = new Map<ArenaBackdropId, THREE.Texture>();
+  scene.background = isDarkMode ? darkBg : lightBg;
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const roomEnv = new RoomEnvironment();
@@ -1299,6 +1363,46 @@ export function createSoccerArenaScene(
   const initH = Math.max(container.clientHeight, 260);
   let cachedW = initW;
   let cachedH = initH;
+
+  const getOrCreateBackdropTexture = (id: ArenaBackdropId, img: HTMLImageElement): THREE.Texture => {
+    let tex = backdropTextures.get(id);
+    if (!tex) {
+      tex = new THREE.Texture(img);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.generateMipmaps = false;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.needsUpdate = true;
+      backdropTextures.set(id, tex);
+    }
+    return tex;
+  };
+
+  const applyActiveBackground = () => {
+    if (disposed) return;
+    if (!activeBackdropId) {
+      scene.background = isDarkMode ? darkBg : lightBg;
+      return;
+    }
+    const targetId = activeBackdropId;
+    const readyTex = backdropTextures.get(targetId);
+    if (readyTex) {
+      applyBackdropCoverMapping(readyTex, cachedW, cachedH);
+      scene.background = readyTex;
+      return;
+    }
+    scene.background = isDarkMode ? darkBg : lightBg;
+    loadArenaBackdropImage(targetId, (img) => {
+      if (disposed) return;
+      getOrCreateBackdropTexture(targetId, img);
+      if (activeBackdropId === targetId) {
+        applyActiveBackground();
+      }
+    });
+  };
+  applyActiveBackground();
   let cachedIsMobileDevice =
     isCoarsePointer ||
     Math.min(window.innerWidth, window.innerHeight) < 540 ||
@@ -1856,6 +1960,10 @@ export function createSoccerArenaScene(
       }
 
       syncGoalTheme(state.mode);
+      if (state.arenaBackdrop && state.arenaBackdrop !== activeBackdropId) {
+        activeBackdropId = state.arenaBackdrop;
+        applyActiveBackground();
+      }
 
       // Sync perimeter neon rail & goal glow juice (goal flash -> overtime gold -> default cyan)
       if (state.goalBannerTimer > 1.2 && state.lastScorer) {
@@ -2146,7 +2254,14 @@ export function createSoccerArenaScene(
     },
 
     setTheme(darkMode: boolean) {
-      scene.background = darkMode ? darkBg : lightBg;
+      isDarkMode = darkMode;
+      applyActiveBackground();
+    },
+
+    setArenaBackdrop(backdrop: ArenaBackdropId | null) {
+      if (disposed || activeBackdropId === backdrop) return;
+      activeBackdropId = backdrop;
+      applyActiveBackground();
     },
 
     setFocusMode(focused: boolean) {
@@ -2173,6 +2288,7 @@ export function createSoccerArenaScene(
       camera.aspect = cachedW / cachedH;
       camera.updateProjectionMatrix();
       renderer.setSize(cachedW, cachedH, false);
+      applyActiveBackground();
     },
 
     dispose() {
@@ -2180,6 +2296,10 @@ export function createSoccerArenaScene(
       disposed = true;
       dracoLoader.dispose();
       envTarget.dispose();
+      for (const tex of backdropTextures.values()) {
+        tex.dispose();
+      }
+      backdropTextures.clear();
 
       // Dispose per-robot owned resources without touching shared GLB geometries/non-PLA materials
       for (const visual of robotVisuals.values()) {
