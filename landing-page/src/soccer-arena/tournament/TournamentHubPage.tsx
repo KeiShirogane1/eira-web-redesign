@@ -2916,15 +2916,14 @@ export function TournamentHubPage() {
             profile.armColor,
             profile.playerName,
           );
-          const bm = bracketRef.current.find((m) => m.id === rt.matchId);
-          // Push updated robot colors & nameplate immediately (even if Management tab is backgrounded!)
-          if (rt.host.getTotalConnectionCount() > 0) {
-            rt.lastBroadcastAt = performance.now();
-            rt.host.broadcastSpectatorFrame(buildSnapshot(rt, bm));
-          }
+          let stateMutated = false;
 
-          // Keep 2v2 / 3v3 player name rosters synced when a player renames in-game (only if changed!)
-          if ((rt.match.mode === '2v2-cpu' || rt.match.mode === '3v3-cpu') && rt.status) {
+          // Keep 1v1 / 2v2 / 3v3 player name rosters synced when a player joins or renames in-game
+          if (
+            rt.match.mode === '2v2-cpu' ||
+            rt.match.mode === '3v3-cpu' ||
+            rt.match.mode === '2p-1v1'
+          ) {
             const eff = getEffectiveSlotFlags(rt);
             const hSlots = teamSlotsForSide(rt.match.mode, 'home');
             const aSlots = teamSlotsForSide(rt.match.mode, 'away');
@@ -2933,14 +2932,17 @@ export function TournamentHubPage() {
                 ?.trim()
                 .toUpperCase()
                 .slice(0, 12) || `PLAYER ${s.slice(1)}`;
-            const hNames = hSlots.filter((s) => Boolean(eff.connectedSlots[s])).map(resolveName);
-            const aNames = aSlots.filter((s) => Boolean(eff.connectedSlots[s])).map(resolveName);
+            const hNames = hSlots
+              .filter((s) => s === profile.slot || Boolean(eff.connectedSlots[s]))
+              .map(resolveName);
+            const aNames = aSlots
+              .filter((s) => s === profile.slot || Boolean(eff.connectedSlots[s]))
+              .map(resolveName);
             const curSeed = seedRoomsRef.current.find((sr) => sr.roomId === roomId);
-            if (
-              curSeed &&
-              ((curSeed.homePlayers ?? []).join('|') !== hNames.join('|') ||
-                (curSeed.awayPlayers ?? []).join('|') !== aNames.join('|'))
-            ) {
+            const curBm = bracketRef.current.find((m) => m.id === rt.matchId);
+            const prevHomeP = (curBm?.homePlayers ?? curSeed?.homePlayers ?? []).join('|');
+            const prevAwayP = (curBm?.awayPlayers ?? curSeed?.awayPlayers ?? []).join('|');
+            if (prevHomeP !== hNames.join('|') || prevAwayP !== aNames.join('|')) {
               const nextSeeds = seedRoomsRef.current.map((sr) =>
                 sr.roomId === roomId
                   ? {
@@ -2963,52 +2965,84 @@ export function TournamentHubPage() {
               bracketRef.current = nextB;
               setSeedRooms(nextSeeds);
               setBracket(nextB);
+              stateMutated = true;
             }
           }
 
-          const cleanGroup = profile.teamName?.trim().toUpperCase().slice(0, 14);
-          const isGenericPlaceholder =
-            !cleanGroup ||
-            cleanGroup === 'TBD' ||
-            cleanGroup === 'PLAYER 1' ||
-            cleanGroup === 'PLAYER 2';
-          if (cleanGroup && !isGenericPlaceholder) {
+          const rawGroup = profile.teamName?.trim().toUpperCase().slice(0, 14) || '';
+          const rawPlayer = profile.playerName?.trim().toUpperCase().slice(0, 14) || '';
+          const isGenericName = (val: string) =>
+            !val || val === 'TBD' || /^PLAYER\s+\d+$/.test(val);
+          const resolvedTeam = !isGenericName(rawGroup)
+            ? rawGroup
+            : rt.match.mode === '2p-1v1' && !isGenericName(rawPlayer)
+              ? rawPlayer
+              : '';
+
+          if (resolvedTeam) {
             const isHome =
-              rt.match.mode === '3v3-cpu'
-                ? profile.slot === 'p1' || profile.slot === 'p2' || profile.slot === 'p3'
-                : rt.match.mode === '2v2-cpu'
-                  ? profile.slot === 'p1' || profile.slot === 'p2'
-                  : profile.slot === 'p1';
+              rt.match.mode === '5v5-cpu'
+                ? profile.slot === 'p1' ||
+                  profile.slot === 'p2' ||
+                  profile.slot === 'p3' ||
+                  profile.slot === 'p4' ||
+                  profile.slot === 'p5'
+                : rt.match.mode === '3v3-cpu'
+                  ? profile.slot === 'p1' || profile.slot === 'p2' || profile.slot === 'p3'
+                  : rt.match.mode === '2v2-cpu'
+                    ? profile.slot === 'p1' || profile.slot === 'p2'
+                    : profile.slot === 'p1';
             const currentSideTeam = (isHome ? rt.teamNames.home : rt.teamNames.away).trim().toUpperCase();
             const otherSideTeam = (isHome ? rt.teamNames.away : rt.teamNames.home).trim().toUpperCase();
-            // Only mutate bracket/seedRooms when teamName ACTUALLY changed (prevents 60Hz re-render storm during color wheel drag!)
-            if (cleanGroup !== currentSideTeam && cleanGroup !== otherSideTeam) {
+            if (resolvedTeam !== currentSideTeam && resolvedTeam !== otherSideTeam) {
               if (isHome) {
-                rt.teamNames = { ...rt.teamNames, home: cleanGroup };
+                rt.teamNames = { ...rt.teamNames, home: resolvedTeam };
               } else {
-                rt.teamNames = { ...rt.teamNames, away: cleanGroup };
+                rt.teamNames = { ...rt.teamNames, away: resolvedTeam };
               }
-              // Live-sync Group Name into Bracket & Seed Rooms so winners carry this Group Name to the next round!
               const nextBracket = bracketRef.current.map((bmNode) =>
                 bmNode.id === rt.matchId
                   ? isHome
-                    ? { ...bmNode, homeTeam: cleanGroup }
-                    : { ...bmNode, awayTeam: cleanGroup }
+                    ? { ...bmNode, homeTeam: resolvedTeam }
+                    : { ...bmNode, awayTeam: resolvedTeam }
                   : bmNode,
               );
-              bracketRef.current = nextBracket;
-              metaVersionRef.current += 1;
-              setBracket(nextBracket);
-              setSeedRooms((prev) =>
-                prev.map((sr) =>
-                  sr.roomId === roomId
-                    ? isHome
-                      ? { ...sr, homeTeam: cleanGroup }
-                      : { ...sr, awayTeam: cleanGroup }
-                    : sr,
-                ),
+              const nextSeeds = seedRoomsRef.current.map((sr) =>
+                sr.roomId === roomId
+                  ? isHome
+                    ? { ...sr, homeTeam: resolvedTeam }
+                    : { ...sr, awayTeam: resolvedTeam }
+                  : sr,
               );
+              bracketRef.current = nextBracket;
+              seedRoomsRef.current = nextSeeds;
+              setBracket(nextBracket);
+              setSeedRooms(nextSeeds);
+              rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+                waitingForOpponent: rt.waitingForOpponent,
+                roomLabel: rt.label,
+                allowPlayerPause: true,
+                tournamentStarted: tournamentStatusRef.current === 'STARTED',
+                tournamentCountdown: tournamentCountdownRef.current,
+              });
+              stateMutated = true;
             }
+          }
+
+          if (stateMutated) {
+            metaVersionRef.current += 1;
+            const st = buildCurrentSavedState();
+            lastSelfBroadcastAtRef.current = Date.now();
+            upsertTournamentSlot(activeSlotIdRef.current, st);
+            mgmtHubServerRef.current?.broadcastState(st);
+            saveAndBroadcastTournamentState(st, tournamentId);
+          }
+
+          const updatedBm = bracketRef.current.find((m) => m.id === rt.matchId);
+          // Push updated robot colors, team name & nameplate immediately
+          if (rt.host.getTotalConnectionCount() > 0) {
+            rt.lastBroadcastAt = performance.now();
+            rt.host.broadcastSpectatorFrame(buildSnapshot(rt, updatedBm));
           }
         },
         onDrive: (pkt) => {
@@ -5191,6 +5225,10 @@ export function TournamentHubPage() {
       ((dragTeamState?.modalExited && dragTeamState.fromMatchId !== m.id) ||
         (clickMoveSource !== null && clickMoveSource.fromMatchId !== m.id));
     const isDragHover = Boolean(dragTeamState?.modalExited && dragTeamState.hoverMatchId === m.id);
+    const hasHome = !isPlaceholderTeamName(m.homeTeam);
+    const hasAway = !isPlaceholderTeamName(m.awayTeam);
+    const isSingleTeamBye =
+      !m.isBye && m.status !== 'FINISHED' && ((hasHome && !hasAway) || (!hasHome && hasAway));
 
     return (
       <div
@@ -5240,7 +5278,7 @@ export function TournamentHubPage() {
             </span>
             <span
               className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold ${
-                m.isBye
+                m.isBye || isSingleTeamBye
                   ? 'bg-amber-500/20 text-amber-300'
                   : m.status === 'FINISHED'
                     ? 'bg-emerald-500/20 text-emerald-300'
@@ -5251,7 +5289,7 @@ export function TournamentHubPage() {
                         : 'bg-slate-800 text-slate-300'
               }`}
             >
-              {m.isBye
+              {m.isBye || isSingleTeamBye
                 ? 'BYE'
                 : m.status === 'FINISHED'
                   ? 'DONE'
@@ -5280,28 +5318,32 @@ export function TournamentHubPage() {
         {/* Home Team Row (Green = Winner, Red = Loser) */}
         <div
           className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${
-            m.status === 'FINISHED' && m.winner === 'home'
-              ? 'border-emerald-400 bg-emerald-500/25'
-              : m.status === 'FINISHED' && m.winner === 'away'
-                ? 'border-red-500/80 bg-red-500/20'
-                : 'border-slate-800 bg-slate-950/80'
+            isSingleTeamBye && !hasHome
+              ? 'border-dashed border-amber-500/40 bg-amber-500/10'
+              : m.status === 'FINISHED' && m.winner === 'home'
+                ? 'border-emerald-400 bg-emerald-500/25'
+                : m.status === 'FINISHED' && m.winner === 'away'
+                  ? 'border-red-500/80 bg-red-500/20'
+                  : 'border-slate-800 bg-slate-950/80'
           }`}
         >
           <input
             type="text"
-            value={m.homeTeam}
+            value={isSingleTeamBye && !hasHome ? 'BYE' : m.homeTeam}
             disabled={m.status === 'FINISHED' || m.homeTeam === 'TBD'}
             onClick={(e) => e.stopPropagation()}
             onChange={(e) => handleEditTeamName(m.id, 'home', e.target.value)}
             maxLength={14}
             className={`min-w-0 flex-1 bg-transparent font-mono text-[11px] font-bold uppercase outline-none disabled:cursor-default ${
-              m.status === 'FINISHED' && m.winner === 'home'
-                ? 'text-emerald-200'
-                : m.status === 'FINISHED' && m.winner === 'away'
-                  ? 'text-red-200 line-through decoration-red-400/70'
-                  : m.homeTeam === 'TBD'
-                    ? 'text-slate-500'
-                    : 'text-white'
+              isSingleTeamBye && !hasHome
+                ? 'text-amber-300'
+                : m.status === 'FINISHED' && m.winner === 'home'
+                  ? 'text-emerald-200'
+                  : m.status === 'FINISHED' && m.winner === 'away'
+                    ? 'text-red-200 line-through decoration-red-400/70'
+                    : m.homeTeam === 'TBD'
+                      ? 'text-slate-500'
+                      : 'text-white'
             }`}
           />
           <div className="flex shrink-0 items-center gap-1">
@@ -5334,7 +5376,7 @@ export function TournamentHubPage() {
         {/* Away Team Row (Green = Winner, Red = Loser, or BYE badge) */}
         <div
           className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${
-            m.isBye
+            m.isBye || (isSingleTeamBye && !hasAway)
               ? 'border-dashed border-amber-500/40 bg-amber-500/10'
               : m.status === 'FINISHED' && m.winner === 'away'
                 ? 'border-emerald-400 bg-emerald-500/25'
@@ -5351,19 +5393,21 @@ export function TournamentHubPage() {
             <>
               <input
                 type="text"
-                value={m.awayTeam}
+                value={isSingleTeamBye && !hasAway ? 'BYE' : m.awayTeam}
                 disabled={m.status === 'FINISHED' || m.awayTeam === 'TBD'}
                 onClick={(e) => e.stopPropagation()}
                 onChange={(e) => handleEditTeamName(m.id, 'away', e.target.value)}
                 maxLength={14}
                 className={`min-w-0 flex-1 bg-transparent font-mono text-[11px] font-bold uppercase outline-none disabled:cursor-default ${
-                  m.status === 'FINISHED' && m.winner === 'away'
-                    ? 'text-emerald-200'
-                    : m.status === 'FINISHED' && m.winner === 'home'
-                      ? 'text-red-200 line-through decoration-red-400/70'
-                      : m.awayTeam === 'TBD'
-                        ? 'text-slate-500'
-                        : 'text-white'
+                  isSingleTeamBye && !hasAway
+                    ? 'text-amber-300'
+                    : m.status === 'FINISHED' && m.winner === 'away'
+                      ? 'text-emerald-200'
+                      : m.status === 'FINISHED' && m.winner === 'home'
+                        ? 'text-red-200 line-through decoration-red-400/70'
+                        : m.awayTeam === 'TBD'
+                          ? 'text-slate-500'
+                          : 'text-white'
                 }`}
               />
               <div className="flex shrink-0 items-center gap-1">
@@ -5392,6 +5436,11 @@ export function TournamentHubPage() {
             </>
           )}
         </div>
+        {isSingleTeamBye && (
+          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-mono text-[8.5px] font-bold leading-tight text-amber-200">
+            BYE · Distributed to this stage after the next room game · Please standby
+          </div>
+        )}
       </div>
     );
   };
@@ -6496,16 +6545,15 @@ export function TournamentHubPage() {
                 </div>
               )}
 
-              {/* BIG Waiting for the Next Opponents Banner (Built-in Spectator) */}
+              {/* BIG BYE / Standby Banner (Built-in Spectator) */}
               {spotSummary && spotSummary.waitingForOpponent && spotMatchState?.phase === 'READY' && (
                 <div className="pointer-events-none absolute inset-x-0 top-12 z-20 flex justify-center px-3">
                   <div className="rounded-2xl border-2 border-amber-400/70 bg-slate-950/90 px-5 py-2.5 text-center shadow-2xl backdrop-blur-md">
                     <p className="font-display text-base font-extrabold uppercase tracking-wider text-amber-300 sm:text-xl">
-                      Waiting for the Next Opponents
+                      BYE · Standby for Next Room
                     </p>
                     <p className="mt-0.5 font-mono text-[10px] text-slate-300">
-                      {spotSummary.teamHome !== 'TBD' ? spotSummary.teamHome : spotSummary.teamAway}{' '}
-                      is warming up · Please standby
+                      You are distributed to this stage after the game in the next room. Please standby.
                     </p>
                   </div>
                 </div>
@@ -6793,8 +6841,10 @@ export function TournamentHubPage() {
                     </div>
 
                     {summary.waitingForOpponent && (
-                      <div className="rounded-md bg-sky-500/15 px-2 py-0.5 text-center font-mono text-[9px] font-bold uppercase text-sky-300">
-                        Waiting Area · Robots can warm up!
+                      <div className="rounded-md bg-amber-500/15 px-2 py-0.5 text-center font-mono text-[9px] font-bold uppercase text-amber-300">
+                        {summary.teamHome !== 'TBD' || summary.teamAway !== 'TBD'
+                          ? 'BYE · Distributed after next room · Please standby'
+                          : 'Waiting Area · Robots can warm up!'}
                       </div>
                     )}
 

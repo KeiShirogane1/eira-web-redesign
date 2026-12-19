@@ -1849,7 +1849,13 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                               {roundList.map((m) => {
                                 const matchCode =
                                   tournamentSubView === 'live' ? roomCodesByMatchId[m.id] ?? null : null;
-                                const isBothTbd = isTbdTeam(m.homeTeam) && isTbdTeam(m.awayTeam);
+                                const hasHomeTeam = !isTbdTeam(m.homeTeam);
+                                const hasAwayTeam = !isTbdTeam(m.awayTeam);
+                                const isSingleTeamBye =
+                                  !m.isBye &&
+                                  m.status !== 'FINISHED' &&
+                                  ((hasHomeTeam && !hasAwayTeam) || (!hasHomeTeam && hasAwayTeam));
+                                const isBothTbd = !hasHomeTeam && !hasAwayTeam;
                                 const canWatch = Boolean(
                                   tournamentSubView === 'live' && matchCode && !m.isBye && !isBothTbd,
                                 );
@@ -1879,7 +1885,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                                       </span>
                                       <span
                                         className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
-                                          m.isBye
+                                          m.isBye || isSingleTeamBye
                                             ? 'bg-[#F59E0B]/15 text-[#fcd34d]'
                                             : m.status === 'LIVE'
                                               ? 'bg-[#F05A1A]/20 text-[#fb923c]'
@@ -1888,7 +1894,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                                                 : 'bg-white/[0.06] text-[#94a8c4]'
                                         }`}
                                       >
-                                        {m.isBye ? 'BYE' : m.status}
+                                        {m.isBye || isSingleTeamBye ? 'BYE' : m.status}
                                       </span>
                                     </div>
 
@@ -1923,14 +1929,16 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                                               : 'border-white/[0.08] bg-[#080f1d] text-white'
                                       }`}
                                     >
-                                      <span className="truncate uppercase">{m.homeTeam}</span>
+                                      <span className="truncate uppercase">
+                                        {isSingleTeamBye && !hasHomeTeam ? 'BYE' : m.homeTeam}
+                                      </span>
                                       {!m.isBye && <span>{m.scoreHome}</span>}
                                     </div>
 
                                     {/* Away Team */}
                                     <div
                                       className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[12px] font-bold ${
-                                        m.isBye
+                                        m.isBye || (isSingleTeamBye && !hasAwayTeam)
                                           ? 'border-dashed border-[#F59E0B]/35 bg-[#F59E0B]/[0.06] text-[#fcd34d]'
                                           : m.status === 'FINISHED' && m.winner === 'away'
                                             ? 'border-[#10B981]/60 bg-[#10B981]/15 text-[#a7f3d0]'
@@ -1942,10 +1950,15 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                                       }`}
                                     >
                                       <span className="truncate uppercase">
-                                        {m.isBye ? 'BYE' : m.awayTeam}
+                                        {m.isBye || (isSingleTeamBye && !hasAwayTeam) ? 'BYE' : m.awayTeam}
                                       </span>
                                       {!m.isBye && <span>{m.scoreAway}</span>}
                                     </div>
+                                    {isSingleTeamBye && (
+                                      <div className="rounded-md border border-[#F59E0B]/30 bg-[#F59E0B]/[0.08] px-2 py-0.5 font-mono text-[9px] font-bold text-[#fcd34d]">
+                                        BYE · Distributed after next room · Please standby
+                                      </div>
+                                    )}
                                   </button>
                                 );
                               })}
@@ -2724,15 +2737,10 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                   {frameHud.roomLabel || 'WAITING ROOM'}
                 </p>
                 <h2 className="mt-1 font-display text-2xl font-extrabold uppercase tracking-wide text-amber-300 sm:text-4xl">
-                  Waiting for the Next Opponents
+                  BYE · Standby for Next Room
                 </h2>
                 <p className="mt-1 font-mono text-xs text-slate-200 sm:text-sm">
-                  {!isTbdTeam(frameHud.teamNames.home)
-                    ? frameHud.teamNames.home
-                    : !isTbdTeam(frameHud.teamNames.away)
-                      ? frameHud.teamNames.away
-                      : 'Winning Team'}{' '}
-                  is warming up on the pitch · Please standby
+                  You are distributed to this stage after the game in the next room. Please standby.
                 </p>
               </div>
             </div>

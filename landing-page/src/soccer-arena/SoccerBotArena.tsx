@@ -1517,7 +1517,16 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         const cleanGroup = profile.teamName?.trim().toUpperCase().slice(0, 14);
         if (cleanGroup) {
           const isHome = isHomeSlotForMode(profile.slot, matchRef.current.mode);
-          setTeamNames((prev) => (isHome ? { ...prev, home: cleanGroup } : { ...prev, away: cleanGroup }));
+          const nextTeams = isHome
+            ? { ...teamNamesRef.current, home: cleanGroup }
+            : { ...teamNamesRef.current, away: cleanGroup };
+          teamNamesRef.current = nextTeams;
+          setTeamNames(nextTeams);
+          phoneHostRef.current?.updateLobbyMeta(
+            matchRef.current.mode,
+            nextTeams,
+            matchRef.current.phase,
+          );
         }
       },
       onDrive: (pkt) => {

@@ -1172,15 +1172,10 @@ function InlineSpectatorViewer({
                 {frameHud.roomLabel || 'WAITING ROOM'}
               </p>
               <h2 className="mt-0.5 font-display text-lg font-extrabold uppercase tracking-wide text-amber-300 sm:text-3xl">
-                Waiting for Next Opponents
+                BYE · Standby for Next Room
               </h2>
               <p className="mt-1 font-mono text-[11px] text-slate-200 sm:text-xs">
-                {!isTbdTeam(frameHud.teamNames.home)
-                  ? frameHud.teamNames.home
-                  : !isTbdTeam(frameHud.teamNames.away)
-                    ? frameHud.teamNames.away
-                    : 'Advancing Team'}{' '}
-                is warming up on the pitch
+                You are distributed to this stage after the game in the next room. Please standby.
               </p>
             </div>
           </div>

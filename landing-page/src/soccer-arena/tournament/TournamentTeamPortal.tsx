@@ -4564,10 +4564,10 @@ export function TournamentTeamPortal({
                   <div className="pointer-events-none absolute inset-x-0 top-5 z-20 flex justify-center px-4">
                     <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-amber-400/70 bg-slate-950/95 px-6 py-3 text-center shadow-2xl">
                       <span className="animate-pulse font-display text-xl font-extrabold tracking-wider text-amber-300 sm:text-2xl">
-                        BYE · WAITING FOR OPPONENT
+                        BYE · STANDBY FOR NEXT ROOM
                       </span>
                       <span className="font-mono text-[11px] text-slate-300">
-                        You keep your BYE automatically — or warm up against AI while waiting.
+                        You are distributed to this stage after the game in the next room. Please standby.
                       </span>
                       <button
                         type="button"
@@ -4583,11 +4583,10 @@ export function TournamentTeamPortal({
                 <div className="pointer-events-none absolute inset-x-0 top-5 z-20 flex justify-center px-4">
                   <div className="flex flex-col items-center gap-1 rounded-2xl border-2 border-amber-400/70 bg-slate-950/95 px-6 py-3 text-center shadow-2xl">
                     <span className="animate-pulse font-display text-xl font-extrabold tracking-wider text-amber-300 sm:text-2xl">
-                      WAITING FOR OPPONENT
+                      BYE · STANDBY FOR NEXT ROOM
                     </span>
                     <span className="font-mono text-[11px] text-slate-300">
-                      Drive &amp; warm up with your phone — your match starts as soon as an opponent
-                      joins!
+                      You are distributed to this stage after the game in the next room. Please standby.
                     </span>
                   </div>
                 </div>
@@ -4710,7 +4709,7 @@ export function TournamentTeamPortal({
                         : 'Waiting Area'}
                   </div>
                   <h1 className="animate-pulse font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
-                    {needsControllers ? 'CONNECTING CONTROLLERS' : 'WAITING FOR NEXT OPPONENT'}
+                    {needsControllers ? 'CONNECTING CONTROLLERS' : 'BYE · STANDBY FOR NEXT ROOM'}
                   </h1>
                   <p className="max-w-2xl font-mono text-[11px] leading-snug text-slate-300">
                     {needsControllers ? (
