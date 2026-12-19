@@ -16,18 +16,25 @@ export function resolveRobotHex(color: RobotColor): string {
   return ROBOT_COLOR_PRESETS[color.toLowerCase()] ?? '#F05A1A';
 }
 
-export type ArenaBackdropId = 'volcano' | 'summer' | 'winter' | 'forest';
+export type ArenaBackdropId = 'volcano' | 'summer' | 'winter' | 'galaxy' | 'forest';
 
 export const ARENA_BACKDROPS: readonly ArenaBackdropId[] = [
   'volcano',
   'summer',
   'winter',
+  'galaxy',
   'forest',
 ] as const;
 
 export function normalizeArenaBackdrop(id?: string | null): ArenaBackdropId | null {
   if (!id) return null;
-  if (id === 'volcano' || id === 'summer' || id === 'winter' || id === 'forest') {
+  if (
+    id === 'volcano' ||
+    id === 'summer' ||
+    id === 'winter' ||
+    id === 'galaxy' ||
+    id === 'forest'
+  ) {
     return id;
   }
   return 'winter';

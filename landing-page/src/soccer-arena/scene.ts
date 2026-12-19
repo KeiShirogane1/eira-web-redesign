@@ -54,7 +54,7 @@ function loadArenaBackdropImage(
   };
   const base = (import.meta.env?.BASE_URL as string | undefined) || '/';
   const cleanBase = base.endsWith('/') ? base : `${base}/`;
-  img.src = `${cleanBase}arena-bg/${safeId}.webp?v=2`;
+  img.src = `${cleanBase}arena-bg/${safeId}.webp?v=3`;
 }
 
 function applyBackdropCoverMapping(tex: THREE.Texture, viewW: number, viewH: number): void {
@@ -246,6 +246,20 @@ const ARENA_THEME_VISUALS: Record<ArenaBackdropId, ArenaThemeVisual> = {
     railColor: 0x22d3ee,
     railEmissive: 0x06b6d4,
     rimLightColor: 0xfbbf24,
+  },
+  galaxy: {
+    floorInner: '#0e1d3b',
+    floorOuter: '#040a18',
+    lineColor: 'rgba(226, 244, 255, 0.9)',
+    creaseLeftColor: 'rgba(56, 189, 248, 0.95)',
+    creaseRightColor: 'rgba(251, 191, 36, 0.94)',
+    wallColor: 0x26354d,
+    wallRoughness: 0.34,
+    wallMetalness: 0.56,
+    baseColor: 0x091326,
+    railColor: 0x38bdf8,
+    railEmissive: 0x0ea5e9,
+    rimLightColor: 0x7dd3fc,
   },
 };
 
@@ -616,6 +630,39 @@ function createPitchTexture(): PitchTextureController {
       ctx.fillStyle = rightSun;
       ctx.fillRect(w / 2, 0, w / 2, h);
       ctx.restore();
+    } else if (theme === 'galaxy') {
+      // Deep-space sapphire & solar-gold corner nebula glows + orbital telemetry rings + starlight specks
+      ctx.save();
+      const leftNebula = ctx.createRadialGradient(90, 90, 12, 90, 90, 235);
+      leftNebula.addColorStop(0, 'rgba(56, 189, 248, 0.24)');
+      leftNebula.addColorStop(0.55, 'rgba(14, 165, 233, 0.08)');
+      leftNebula.addColorStop(1, 'rgba(14, 165, 233, 0)');
+      ctx.fillStyle = leftNebula;
+      ctx.fillRect(0, 0, w / 2, h);
+
+      const rightNebula = ctx.createRadialGradient(w - 90, h - 90, 12, w - 90, h - 90, 235);
+      rightNebula.addColorStop(0, 'rgba(251, 191, 36, 0.22)');
+      rightNebula.addColorStop(0.55, 'rgba(245, 158, 11, 0.08)');
+      rightNebula.addColorStop(1, 'rgba(245, 158, 11, 0)');
+      ctx.fillStyle = rightNebula;
+      ctx.fillRect(w / 2, 0, w / 2, h);
+
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.11)';
+      ctx.lineWidth = 1.25;
+      for (const r of [195, 310, 435]) {
+        ctx.beginPath();
+        ctx.arc(w / 2, h / 2, r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      for (let i = 0; i < 44; i++) {
+        const sx = 36 + ((i * 239) % (w - 72));
+        const sy = i % 2 === 0 ? 18 + ((i * 29) % 58) : h - 18 - ((i * 31) % 58);
+        ctx.fillStyle = i % 4 === 0 ? 'rgba(253, 224, 71, 0.72)' : 'rgba(224, 242, 254, 0.65)';
+        ctx.beginPath();
+        ctx.arc(sx, sy, 1.1 + (i % 3) * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
   };
 
@@ -640,7 +687,9 @@ function createPitchTexture(): PitchTextureController {
         ? 'rgba(251, 146, 60, 0.09)'
         : currentTheme === 'forest'
           ? 'rgba(52, 211, 153, 0.09)'
-          : 'rgba(148, 197, 255, 0.11)';
+          : currentTheme === 'galaxy'
+            ? 'rgba(96, 165, 250, 0.11)'
+            : 'rgba(148, 197, 255, 0.11)';
     ctx.lineWidth = 1;
     const step = 40;
     for (let x = 0; x <= w; x += step) {
@@ -762,10 +811,14 @@ function createPitchTexture(): PitchTextureController {
       const drawX = w / 2 - targetW / 2;
       const drawY = h - pad - targetH - 6;
       ctx.save();
-      // Subtle bright stadium-paint halo so royal-blue letters & silver arm stay razor-readable on dark navy floor
-      ctx.shadowColor = 'rgba(248, 250, 252, 0.72)';
-      ctx.shadowBlur = 12;
-      ctx.globalAlpha = 0.96;
+      // Subtle dark frosted pill backing so the official logo stays razor-sharp on all 5 arena floors
+      ctx.fillStyle = 'rgba(6, 12, 24, 0.42)';
+      ctx.beginPath();
+      ctx.roundRect(drawX - 16, drawY + 6, targetW + 32, targetH - 12, 20);
+      ctx.fill();
+      ctx.shadowColor = 'rgba(248, 250, 252, 0.38)';
+      ctx.shadowBlur = 6;
+      ctx.globalAlpha = 0.98;
       ctx.drawImage(officialFullLogo, drawX, drawY, targetW, targetH);
       ctx.restore();
     } else {
