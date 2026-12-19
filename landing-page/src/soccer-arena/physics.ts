@@ -2078,7 +2078,7 @@ export function stepMatchPhysics(
 
     if (frameContactPairs.size > 0) {
       const requiredAttackers =
-        state.mode === '3v3-cpu' || state.mode === '5v5-cpu'
+        state.mode === '3v3-cpu'
           ? 3
           : state.mode === '2v2-cpu'
             ? 2

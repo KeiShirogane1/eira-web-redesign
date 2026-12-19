@@ -396,7 +396,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const [joystickBoosting, setJoystickBoosting] = useState(false);
   const [modePicked, setModePicked] = useState(false);
   const [cpuDifficulty, setCpuDifficultyState] = useState<CpuDifficulty>(DEFAULT_CPU_DIFFICULTY);
+  const cpuDifficultyRef = useRef<CpuDifficulty>(cpuDifficulty);
+  cpuDifficultyRef.current = cpuDifficulty;
   const [targetScoreState, setTargetScoreState] = useState<number | null>(DEFAULT_TARGET_SCORE);
+  const targetScoreStateRef = useRef<number | null>(targetScoreState);
+  targetScoreStateRef.current = targetScoreState;
   const [customScoreInput, setCustomScoreInput] = useState<string>(
     DEFAULT_TARGET_SCORE !== null ? String(DEFAULT_TARGET_SCORE) : '5',
   );
@@ -1124,13 +1128,30 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   }, [clearRestartVote, handleOpenModeSelect]);
 
   const handleStartOver = useCallback(() => {
-    clearRestartVote();
+    if (restartVoteTimerRef.current !== null) {
+      window.clearInterval(restartVoteTimerRef.current);
+      restartVoteTimerRef.current = null;
+    }
+    restartVoteSlotsRef.current.clear();
+    restartVoteSecondsRef.current = null;
+    setRestartVoteUi(null);
+
+    keysRef.current.clear();
+    clearTouchDriveInputs();
+    smoothInputRef.current = { throttle: 0, turn: 0 };
+    smoothP2InputRef.current = { throttle: 0, turn: 0 };
+
     const s = matchRef.current;
     resetFullMatch(s);
-    // Preserve all connected phones' custom colors, names, and CPU-fallback state across restarts (zero disconnect!)
+    setTargetScore(s, targetScoreStateRef.current);
+    setCpuDifficulty(s, cpuDifficultyRef.current);
+    // Preserve all connected phones' custom colors, names, and CPU-fallback state across rematches (zero disconnect!)
     const overrides = customColorsRef.current;
     for (const r of s.robots) {
       r.boostEnergy = 100;
+      r.isReady = false;
+      r.broken = false;
+      r.repairProgress = undefined;
       const ov = overrides[r.slot];
       if (ov) {
         setRobotColors(s, r.slot, ov.body, ov.arm, ov.name);
@@ -1141,11 +1162,15 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       }
     }
     startKickoffCountdown(s);
+    phoneHostRef.current?.resetReadyStates();
+    brokenSigRef.current = '{}';
+    setBrokenSlotsState({});
     setArenaFocused(true);
     syncHudFromState();
     sceneRef.current?.syncState(s, 0.016);
     phoneHostRef.current?.updateLobbyMeta(s.mode, teamNamesRef.current, s.phase, {
       restartVote: null,
+      brokenSlots: {},
     });
     // Push an immediate COUNTDOWN frame so connected phone controllers dismiss GAME_OVER instantly in the same room
     if (phoneHostRef.current && phoneHostRef.current.getTotalConnectionCount() > 0) {
@@ -1189,6 +1214,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           playerName: r.playerName,
           isReady: Boolean(r.isReady),
           hidden: Boolean(r.hidden),
+          broken: false,
           x: Number(r.x.toFixed(3)),
           z: Number(r.z.toFixed(3)),
           heading: Number(r.heading.toFixed(3)),
@@ -1199,7 +1225,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         })),
       });
     }
-  }, [clearRestartVote, syncHudFromState]);
+  }, [clearTouchDriveInputs, syncHudFromState]);
 
   const handleStartOverRef = useRef(handleStartOver);
   handleStartOverRef.current = handleStartOver;
@@ -1211,7 +1237,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       const connectedSlots = activeSlots.filter((s) =>
         connectedMap ? Boolean(connectedMap[s]) : remoteSlotsRef.current[s].connected,
       );
-      // Prune anyone who left so 6/6 becomes 5/5 automatically!
+      // Prune anyone who left so vote count stays accurate
       for (const voted of Array.from(restartVoteSlotsRef.current)) {
         if (!connectedSlots.includes(voted)) {
           restartVoteSlotsRef.current.delete(voted);
@@ -1224,13 +1250,15 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         clearRestartVote();
         return;
       }
-      if (agreed >= total) {
+      const requiredVotes =
+        matchRef.current.mode === '5v5-cpu' || total >= 4 ? Math.ceil(total / 2) : total;
+      if (agreed >= requiredVotes) {
         handleStartOverRef.current();
         return;
       }
       const info: RestartVoteInfo = {
         agreed,
-        total,
+        total: requiredVotes,
         secondsLeft: restartVoteSecondsRef.current,
         votedSlots,
       };
@@ -1244,6 +1272,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     },
     [clearRestartVote],
   );
+  const evaluateRestartVoteRef = useRef(evaluateRestartVote);
+  evaluateRestartVoteRef.current = evaluateRestartVote;
 
   const registerPhoneRestartVote = useCallback(
     (slot: PlayerSlot) => {
@@ -1257,7 +1287,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       }
       restartVoteSlotsRef.current.add(slot);
       if (restartVoteSecondsRef.current === null) {
-        restartVoteSecondsRef.current = 10;
+        restartVoteSecondsRef.current = 25;
         if (restartVoteTimerRef.current !== null) {
           window.clearInterval(restartVoteTimerRef.current);
         }
@@ -1269,13 +1299,15 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             return;
           }
           restartVoteSecondsRef.current = next;
-          evaluateRestartVote();
+          evaluateRestartVoteRef.current();
         }, 1000);
       }
-      evaluateRestartVote();
+      evaluateRestartVoteRef.current();
     },
-    [clearRestartVote, evaluateRestartVote],
+    [clearRestartVote],
   );
+  const registerPhoneRestartVoteRef = useRef(registerPhoneRestartVote);
+  registerPhoneRestartVoteRef.current = registerPhoneRestartVote;
 
   const handleStopNow = useCallback(() => {
     keysRef.current.clear();
@@ -1463,8 +1495,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             }
           }
         });
-        // Re-check any active 10s restart vote (e.g. 6/6 -> 5/5 if someone leaves!)
-        evaluateRestartVote(status.connectedSlots);
+        // Re-check any active rematch vote if someone leaves!
+        evaluateRestartVoteRef.current(status.connectedSlots);
       },
       onProfileChange: (profile) => {
         setCustomColors((prev) => ({
@@ -1521,7 +1553,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             handleTogglePlay();
           }
         } else if (pkt.action === 'restart') {
-          registerPhoneRestartVote(pkt.slot);
+          registerPhoneRestartVoteRef.current(pkt.slot);
         } else if (pkt.action === 'repair_progress' && pkt.payload) {
           try {
             const parsed = JSON.parse(pkt.payload) as {
@@ -3607,7 +3639,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 {restartVoteUi && (
                   <div className="flex items-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/15 px-4 py-2 font-mono text-xs font-extrabold text-amber-200">
                     <span>
-                      PHONE RESTART VOTE · {restartVoteUi.agreed}/{restartVoteUi.total} AGREED
+                      PHONE REMATCH VOTE · {restartVoteUi.agreed}/{restartVoteUi.total} AGREED
                     </span>
                     <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[10px] text-slate-950">
                       {restartVoteUi.secondsLeft}s
@@ -3617,7 +3649,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 <div className="flex flex-wrap items-center justify-center gap-3">
                   <button
                     type="button"
-                    title="Play another match in the same mode"
+                    title="Play a rematch in the same mode"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleStartOver();
@@ -3625,7 +3657,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#F05A1A] px-5 py-2.5 font-display text-sm font-bold text-white shadow-lg transition-transform hover:scale-[1.03] active:scale-[0.98]"
                   >
                     <RotateCcw className="h-4 w-4" />
-                    Restart
+                    Rematch
                   </button>
                   <button
                     type="button"

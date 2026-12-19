@@ -5391,7 +5391,7 @@ export function PhoneControllerPage({
                     )}
                     {vote && (
                       <div className="rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 font-mono text-[11px] font-extrabold text-amber-200">
-                        RESTART VOTE · {vote.agreed}/{vote.total} AGREED · {vote.secondsLeft}s
+                        REMATCH VOTE · {vote.agreed}/{vote.total} · {vote.secondsLeft}s
                       </div>
                     )}
                     <button
@@ -5411,8 +5411,8 @@ export function PhoneControllerPage({
                       {alreadyVoted
                         ? `Agreed (${vote?.agreed}/${vote?.total}) · Waiting ${vote?.secondsLeft}s…`
                         : vote
-                          ? `Confirm Restart (${vote.agreed}/${vote.total} · ${vote.secondsLeft}s)`
-                          : 'Restart Match'}
+                          ? `Confirm Rematch (${vote.agreed}/${vote.total} · ${vote.secondsLeft}s)`
+                          : 'Rematch'}
                     </button>
                     <button
                       type="button"
