@@ -395,6 +395,10 @@ function buildSlotFromState(id: string, state: SavedTournamentState): SavedTourn
       awayPlayers: m.awayPlayers ? [...m.awayPlayers] : undefined,
     })),
     targetScore: state.targetScore,
+    topPlacersCount: state.topPlacersCount,
+    breakdownEnabled: state.breakdownEnabled,
+    breakdownChancePct: state.breakdownChancePct,
+    breakdownRequiredAttackers: state.breakdownRequiredAttackers,
     tournamentStatus: state.tournamentStatus ?? 'STANDBY',
     tournamentLocked: Boolean(state.tournamentLocked),
     visibility: state.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
@@ -506,6 +510,9 @@ export function createNewTournamentSlot(
     targetScore?: number | null;
     topPlacersCount?: number;
     initialRoomCount?: number;
+    breakdownEnabled?: boolean;
+    breakdownChancePct?: number;
+    breakdownRequiredAttackers?: number;
   },
 ): {
   activeTournamentId: string;
@@ -551,6 +558,9 @@ export function createNewTournamentSlot(
     bracket: buildDynamicBracket(initialSeeds, chosenPlacers),
     targetScore: chosenTarget,
     topPlacersCount: chosenPlacers,
+    breakdownEnabled: options?.breakdownEnabled ?? true,
+    breakdownChancePct: options?.breakdownChancePct,
+    breakdownRequiredAttackers: options?.breakdownRequiredAttackers,
     roomCodesByMatchId: {},
     archivedTournaments: archivedCurrent.archivedTournaments ?? [],
     visibility: currentState.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },

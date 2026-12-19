@@ -2077,12 +2077,17 @@ export function stepMatchPhysics(
     }
 
     if (frameContactPairs.size > 0) {
-      const requiredAttackers =
+      const defaultRequiredAttackers =
         state.mode === '3v3-cpu'
           ? 3
           : state.mode === '2v2-cpu'
             ? 2
             : 1;
+      const requiredAttackers =
+        typeof state.breakdownRequiredAttackers === 'number' &&
+        Number.isFinite(state.breakdownRequiredAttackers)
+          ? Math.max(1, Math.min(5, Math.round(state.breakdownRequiredAttackers)))
+          : defaultRequiredAttackers;
       const defaultChancePct =
         state.mode === '3v3-cpu' || state.mode === '5v5-cpu'
           ? 50

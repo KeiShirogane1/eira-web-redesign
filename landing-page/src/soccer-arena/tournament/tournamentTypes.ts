@@ -737,6 +737,9 @@ export interface SavedTournamentSlot {
   bracket: BracketMatch[];
   targetScore: number | null;
   topPlacersCount?: number;
+  breakdownEnabled?: boolean;
+  breakdownChancePct?: number;
+  breakdownRequiredAttackers?: number;
   tournamentStatus: TournamentStartStatus;
   tournamentLocked: boolean;
   visibility: TournamentVisibilitySettings;
@@ -770,6 +773,12 @@ export interface SavedTournamentState {
   targetScore: number | null;
   /** Management-only setting: how many official placers to award (e.g. 3 = Top 3, 5 = Top 5) */
   topPlacersCount?: number;
+  /** Management-controlled sidewall repair toggle */
+  breakdownEnabled?: boolean;
+  /** Management-controlled sidewall repair trigger probability (0–100%) */
+  breakdownChancePct?: number;
+  /** Management-controlled number of boosting opponents required to push a victim into the sidewall for repair (1–3) */
+  breakdownRequiredAttackers?: number;
   /** Live Management WebRTC room codes keyed by BracketMatch.id so Team Screens auto-link to the exact room! */
   roomCodesByMatchId?: Record<string, string>;
   /** Archived snapshots of completed tournaments (persisted across resets) */
@@ -840,6 +849,9 @@ export function loadSavedTournamentState(
           bracket,
           targetScore: parsed.targetScore !== undefined ? parsed.targetScore : defaultTargetScore,
           topPlacersCount: topPlacers,
+          breakdownEnabled: parsed.breakdownEnabled,
+          breakdownChancePct: parsed.breakdownChancePct,
+          breakdownRequiredAttackers: parsed.breakdownRequiredAttackers,
           roomCodesByMatchId: allLegacyTeamPlaceholders ? {} : parsed.roomCodesByMatchId,
           archivedTournaments: Array.isArray(parsed.archivedTournaments)
             ? parsed.archivedTournaments

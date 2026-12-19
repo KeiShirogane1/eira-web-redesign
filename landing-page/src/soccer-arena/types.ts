@@ -218,6 +218,8 @@ export interface MatchState {
   breakdownEnabled?: boolean;
   /** Optional Management override for breakdown probability percentage (0–100); defaults to 30% 1v1 / 40% 2v2 / 50% 3v3 */
   breakdownChancePct?: number;
+  /** Optional Management override for how many boosting opponents must push a victim into the sidewall to trigger repair (1–3) */
+  breakdownRequiredAttackers?: number;
   /** Realistic environmental backdrop theme rendered behind the floating 3D arena */
   arenaBackdrop?: ArenaBackdropId;
   elapsedTime: number;

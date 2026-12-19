@@ -457,30 +457,40 @@ export function TournamentHubPage() {
   );
   const topPlacersCountRef = useRef<number>(topPlacersCount);
   topPlacersCountRef.current = topPlacersCount;
-  const [breakdownEnabled, setBreakdownEnabled] = useState<boolean>(true);
-  const breakdownEnabledRef = useRef<boolean>(true);
+  const [breakdownEnabled, setBreakdownEnabled] = useState<boolean>(
+    initialSaved.current.breakdownEnabled !== false,
+  );
+  const breakdownEnabledRef = useRef<boolean>(breakdownEnabled);
   breakdownEnabledRef.current = breakdownEnabled;
   const defaultBreakdownPctForMode = (m: GameMode): number =>
     m === '3v3-cpu' ? 50 : m === '2v2-cpu' ? 40 : 30;
-  const primarySeedMode: GameMode = seedRooms[0]?.mode ?? '2v2-cpu';
+  const maxBreakdownAttackersForMode = (m: GameMode): number =>
+    m === '3v3-cpu' ? 3 : m === '2v2-cpu' ? 2 : 1;
+  const defaultBreakdownAttackersForMode = (m: GameMode): number =>
+    m === '3v3-cpu' ? 3 : m === '2v2-cpu' ? 2 : 1;
+  const initialPrimaryMode: GameMode =
+    initialSaved.current.eventMeta?.format ?? initialSaved.current.seedRooms[0]?.mode ?? '2v2-cpu';
   const [breakdownChancePct, setBreakdownChancePct] = useState<number>(() =>
-    defaultBreakdownPctForMode(initialSaved.current.seedRooms[0]?.mode ?? '2v2-cpu'),
+    initialSaved.current.breakdownChancePct ??
+    defaultBreakdownPctForMode(initialPrimaryMode),
   );
   const [breakdownChanceInput, setBreakdownChanceInput] = useState<string>(() =>
-    String(defaultBreakdownPctForMode(initialSaved.current.seedRooms[0]?.mode ?? '2v2-cpu')),
+    String(
+      initialSaved.current.breakdownChancePct ??
+        defaultBreakdownPctForMode(initialPrimaryMode),
+    ),
   );
   const breakdownChancePctRef = useRef<number>(breakdownChancePct);
   breakdownChancePctRef.current = breakdownChancePct;
-  const lastModeForBreakdownRef = useRef<GameMode>(primarySeedMode);
-  useEffect(() => {
-    if (lastModeForBreakdownRef.current !== primarySeedMode) {
-      lastModeForBreakdownRef.current = primarySeedMode;
-      const defPct = defaultBreakdownPctForMode(primarySeedMode);
-      breakdownChancePctRef.current = defPct;
-      setBreakdownChancePct(defPct);
-      setBreakdownChanceInput(String(defPct));
-    }
-  }, [primarySeedMode]);
+  const [breakdownRequiredAttackers, setBreakdownRequiredAttackers] = useState<number>(() => {
+    const raw =
+      initialSaved.current.breakdownRequiredAttackers ??
+      defaultBreakdownAttackersForMode(initialPrimaryMode);
+    return Math.max(1, Math.min(maxBreakdownAttackersForMode(initialPrimaryMode), raw));
+  });
+  const breakdownRequiredAttackersRef = useRef<number>(breakdownRequiredAttackers);
+  breakdownRequiredAttackersRef.current = breakdownRequiredAttackers;
+  const lastModeForBreakdownRef = useRef<GameMode>(initialPrimaryMode);
   const [tournamentStatus, setTournamentStatus] = useState<TournamentStartStatus>(
     initialSaved.current.tournamentStatus ?? 'STANDBY',
   );
@@ -496,6 +506,21 @@ export function TournamentHubPage() {
   const [eventMeta, setEventMeta] = useState<TournamentEventSchedule>(
     initialSaved.current.eventMeta ?? getDefaultTournamentEventMeta(),
   );
+  const primarySeedMode: GameMode = eventMeta.format ?? seedRooms[0]?.mode ?? '2v2-cpu';
+  useEffect(() => {
+    if (lastModeForBreakdownRef.current !== primarySeedMode) {
+      lastModeForBreakdownRef.current = primarySeedMode;
+      const defPct = defaultBreakdownPctForMode(primarySeedMode);
+      breakdownChancePctRef.current = defPct;
+      setBreakdownChancePct(defPct);
+      setBreakdownChanceInput(String(defPct));
+      const maxAtk = maxBreakdownAttackersForMode(primarySeedMode);
+      if (breakdownRequiredAttackersRef.current > maxAtk) {
+        breakdownRequiredAttackersRef.current = maxAtk;
+        setBreakdownRequiredAttackers(maxAtk);
+      }
+    }
+  }, [primarySeedMode]);
   const [tournamentLocked, setTournamentLocked] = useState<boolean>(
     Boolean(initialSaved.current.tournamentLocked),
   );
@@ -516,6 +541,11 @@ export function TournamentHubPage() {
   );
   const [draftPlacersInput, setDraftPlacersInput] = useState<string>(
     () => String(initialSaved.current.topPlacersCount ?? DEFAULT_TOP_PLACERS),
+  );
+  const [draftBreakdownAttackers, setDraftBreakdownAttackers] = useState<number>(
+    () =>
+      initialSaved.current.breakdownRequiredAttackers ??
+      defaultBreakdownAttackersForMode(primarySeedMode),
   );
 
   // Multi-Tournament Switcher & + New Tournament Creator state
@@ -564,6 +594,9 @@ export function TournamentHubPage() {
   );
   const [newTournamentRooms, setNewTournamentRooms] = useState<number>(4);
   const [newTournamentRoomsInput, setNewTournamentRoomsInput] = useState<string>('4');
+  const [newTournamentBreakdownAttackers, setNewTournamentBreakdownAttackers] = useState<number>(
+    () => defaultBreakdownAttackersForMode('2v2-cpu'),
+  );
   const [roomsFullNotice, setRoomsFullNotice] = useState<string | null>(null);
 
   // Management Bracket Team vs Team Modal + Drag-and-Drop Team Switcher
@@ -771,6 +804,9 @@ export function TournamentHubPage() {
       bracket: bracketRef.current,
       targetScore: targetScoreRef.current,
       topPlacersCount: topPlacersCountRef.current,
+      breakdownEnabled: breakdownEnabledRef.current,
+      breakdownChancePct: breakdownChancePctRef.current,
+      breakdownRequiredAttackers: breakdownRequiredAttackersRef.current,
       roomCodesByMatchId,
       archivedTournaments: archivedTournamentsRef.current,
       visibility: visibilityRef.current,
@@ -843,6 +879,15 @@ export function TournamentHubPage() {
       setDraftScore(String(targetSc ?? defaultRaceTargetForMode(targetFormat)));
       setDraftRoomCount(String(targetRooms));
       setDraftPlacersInput(String(slot?.topPlacersCount ?? topPlacersCountRef.current));
+      setDraftBreakdownAttackers(
+        Math.max(
+          1,
+          Math.min(
+            maxBreakdownAttackersForMode(targetFormat),
+            slot?.breakdownRequiredAttackers ?? breakdownRequiredAttackersRef.current,
+          ),
+        ),
+      );
       setEventModalOpen(true);
     },
     [],
@@ -882,6 +927,15 @@ export function TournamentHubPage() {
       topPlacersCountRef.current = nextPlacers;
       setTopPlacersCount(nextPlacers);
       setTopPlacersInput(String(nextPlacers));
+      const nextAtk = Math.max(
+        1,
+        Math.min(maxBreakdownAttackersForMode(nextFormat), draftBreakdownAttackers),
+      );
+      breakdownRequiredAttackersRef.current = nextAtk;
+      setBreakdownRequiredAttackers(nextAtk);
+      for (const rt of roomsRef.current.values()) {
+        rt.match.breakdownRequiredAttackers = nextAtk;
+      }
 
       const prevSeeds = seedRoomsRef.current;
       const hasProgress = hasTournamentStartedOrProgressed({
@@ -974,6 +1028,7 @@ export function TournamentHubPage() {
       st.eventMeta = cleaned;
       st.targetScore = nextTarget;
       st.topPlacersCount = nextPlacers;
+      st.breakdownRequiredAttackers = nextAtk;
       st.seedRooms = seedRoomsRef.current;
       st.bracket = bracketRef.current;
       lastSelfBroadcastAtRef.current = Date.now();
@@ -989,7 +1044,7 @@ export function TournamentHubPage() {
       setRoomsFullNotice(null);
       setEventModalOpen(false);
     },
-    [buildCurrentSavedState, draftPlacersInput, draftRoomCount, draftRule, draftScore, topPlacersCount, tournamentId],
+    [buildCurrentSavedState, draftBreakdownAttackers, draftPlacersInput, draftRoomCount, draftRule, draftScore, topPlacersCount, tournamentId],
   );
 
   const handleSaveEventMeta = useCallback(
@@ -1063,6 +1118,24 @@ export function TournamentHubPage() {
       topPlacersCountRef.current = nextPlacers;
       setTopPlacersCount(nextPlacers);
       setTopPlacersInput(String(nextPlacers));
+      const nextFormat = nextMeta.format ?? nextState.seedRooms[0]?.mode ?? '2v2-cpu';
+      const nextBrkEnabled = nextState.breakdownEnabled !== false;
+      const nextBrkPct = nextState.breakdownChancePct ?? defaultBreakdownPctForMode(nextFormat);
+      const nextBrkAtk = Math.max(
+        1,
+        Math.min(
+          maxBreakdownAttackersForMode(nextFormat),
+          nextState.breakdownRequiredAttackers ?? defaultBreakdownAttackersForMode(nextFormat),
+        ),
+      );
+      breakdownEnabledRef.current = nextBrkEnabled;
+      setBreakdownEnabled(nextBrkEnabled);
+      breakdownChancePctRef.current = nextBrkPct;
+      setBreakdownChancePct(nextBrkPct);
+      setBreakdownChanceInput(String(nextBrkPct));
+      breakdownRequiredAttackersRef.current = nextBrkAtk;
+      setBreakdownRequiredAttackers(nextBrkAtk);
+      lastModeForBreakdownRef.current = nextFormat;
       eventMetaRef.current = nextMeta;
       tournamentLockedRef.current = nextLocked;
       visibilityRef.current = nextVis;
@@ -1109,6 +1182,7 @@ export function TournamentHubPage() {
     setNewTournamentScore(String(defaultRaceTargetForMode(defaultFmt)));
     setNewTournamentRooms(4);
     setNewTournamentRoomsInput('4');
+    setNewTournamentBreakdownAttackers(defaultBreakdownAttackersForMode(defaultFmt));
     setSwitcherTab('create');
     setSwitcherModalOpen(true);
   }, [tournamentSlots.length]);
@@ -1130,6 +1204,12 @@ export function TournamentHubPage() {
         targetScore: chosenTarget,
         topPlacersCount: topPlacersCountRef.current,
         initialRoomCount: newTournamentRooms,
+        breakdownEnabled: true,
+        breakdownChancePct: defaultBreakdownPctForMode(fmt),
+        breakdownRequiredAttackers: Math.max(
+          1,
+          Math.min(maxBreakdownAttackersForMode(fmt), newTournamentBreakdownAttackers),
+        ),
       },
     );
     applySwitchedTournamentState(res.activeTournamentId, res.slots, res.nextState);
@@ -1139,6 +1219,7 @@ export function TournamentHubPage() {
   }, [
     applySwitchedTournamentState,
     buildCurrentSavedState,
+    newTournamentBreakdownAttackers,
     newTournamentDraft,
     newTournamentRooms,
     newTournamentRule,
@@ -3800,6 +3881,7 @@ export function TournamentHubPage() {
 
         rt.match.breakdownEnabled = breakdownEnabledRef.current;
         rt.match.breakdownChancePct = breakdownChancePctRef.current;
+        rt.match.breakdownRequiredAttackers = breakdownRequiredAttackersRef.current;
         for (let k = 0; k < subStepCount; k++) {
           stepMatchPhysics(rt.match, p1Fallback, p2Fallback, stepDt, remoteInputs, {
             allowUnconnectedCpuFallback: rt.byeAiActive,
@@ -4443,6 +4525,42 @@ export function TournamentHubPage() {
       },
     });
   }, []);
+
+  const requestBreakdownAttackersChange = useCallback(
+    (nextCount: number) => {
+      const maxAtk = maxBreakdownAttackersForMode(primarySeedMode);
+      const clamped = Math.max(1, Math.min(maxAtk, Math.round(nextCount)));
+      if (clamped === breakdownRequiredAttackersRef.current) return;
+      const unit = clamped === 1 ? 'Player' : 'Players';
+      setConfirmDialog({
+        eyebrow: 'Repair Push Rule',
+        title: `Set Wall Push Requirement to ${clamped} ${unit}?`,
+        message: `All active and upcoming tournament rooms will immediately require ${clamped} boosting ${unit.toLowerCase()} pushing an opponent against the sidewall to trigger car repair.`,
+        confirmLabel: `Proceed · Set ${clamped}P Push`,
+        tone: 'amber',
+        onConfirm: () => {
+          breakdownRequiredAttackersRef.current = clamped;
+          setBreakdownRequiredAttackers(clamped);
+          for (const rt of roomsRef.current.values()) {
+            rt.match.breakdownRequiredAttackers = clamped;
+          }
+          const st = buildCurrentSavedState();
+          st.breakdownRequiredAttackers = clamped;
+          lastSelfBroadcastAtRef.current = Date.now();
+          const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, st);
+          tournamentSlotsRef.current = updatedBundle.slots;
+          setTournamentSlots(updatedBundle.slots);
+          st.availableTournaments = buildPublicTournamentSummaries(
+            updatedBundle.slots,
+            activeSlotIdRef.current,
+          );
+          mgmtHubServerRef.current?.broadcastState(st);
+          saveAndBroadcastTournamentState(st, tournamentId);
+        },
+      });
+    },
+    [buildCurrentSavedState, primarySeedMode, tournamentId],
+  );
 
   const requestTopPlacersChange = useCallback(
     (nextCount: number) => {
@@ -5725,6 +5843,30 @@ export function TournamentHubPage() {
                   className="h-6 w-10 rounded border border-amber-400/50 bg-[#0b1324] text-center font-mono text-[11px] font-extrabold text-white outline-none focus:border-amber-300 disabled:opacity-45"
                 />
                 <span className="font-mono text-[10.5px] font-extrabold text-amber-300">%</span>
+              </div>
+              <span className="h-3.5 w-px bg-white/15" aria-hidden="true" />
+              <div className="inline-flex items-center gap-0.5" title="How many boosting players must push an opponent against the sidewall to trigger repair">
+                <span className="mr-0.5 font-mono text-[9.5px] font-bold uppercase text-amber-200/80">
+                  Push:
+                </span>
+                {[1, 2, 3]
+                  .filter((n) => n <= maxBreakdownAttackersForMode(primarySeedMode))
+                  .map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      disabled={!breakdownEnabled}
+                      onClick={() => requestBreakdownAttackersChange(n)}
+                      title={`Require ${n} boosting ${n === 1 ? 'player' : 'players'} pushing to wall for repair`}
+                      className={`h-6 cursor-pointer rounded px-1.5 font-mono text-[10px] font-extrabold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                        breakdownRequiredAttackers === n
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-[#0b1324] text-amber-200/80 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {n}P
+                    </button>
+                  ))}
               </div>
             </div>
 
@@ -7760,6 +7902,9 @@ export function TournamentHubPage() {
                           onClick={() => {
                             setDraftEventMeta((prev) => ({ ...prev, format: opt.id }));
                             setDraftScore(String(defaultRaceTargetForMode(opt.id)));
+                            setDraftBreakdownAttackers((prev) =>
+                              Math.min(prev, maxBreakdownAttackersForMode(opt.id)),
+                            );
                           }}
                           className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl border-2 px-2 py-2.5 text-center transition-colors ${
                             selected
@@ -7869,6 +8014,41 @@ export function TournamentHubPage() {
                     />
                   </label>
 
+                  {/* REPAIR PUSH RULE (PLAYERS PUSHING TO WALL) */}
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Repair Push Rule (Players Pushing to Wall)
+                    </span>
+                    <div className="grid grid-cols-3 gap-2">
+                      {[1, 2, 3].map((cnt) => {
+                        const chosenFmt = newTournamentDraft.format ?? '2v2-cpu';
+                        const maxAllowed = maxBreakdownAttackersForMode(chosenFmt);
+                        const disabled = cnt > maxAllowed;
+                        const active = !disabled && Math.min(newTournamentBreakdownAttackers, maxAllowed) === cnt;
+                        return (
+                          <button
+                            key={cnt}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => setNewTournamentBreakdownAttackers(cnt)}
+                            title={
+                              disabled
+                                ? `Not available in ${modeShortLabel(chosenFmt)} (max ${maxAllowed}P)`
+                                : `Require ${cnt} boosting ${cnt === 1 ? 'player' : 'players'} pushing to wall for repair`
+                            }
+                            className={`cursor-pointer rounded-xl border py-2 text-[11px] font-extrabold transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                              active
+                                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                                : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {cnt} {cnt === 1 ? 'Player' : 'Players'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <label className="flex flex-col gap-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                       Event Date
@@ -7913,13 +8093,48 @@ export function TournamentHubPage() {
                   </label>
                 </div>
 
+                {/* Repair Push Rule (Players Pushing to Wall) */}
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Repair Push Rule (Players Pushing to Wall)
+                  </span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[1, 2, 3].map((cnt) => {
+                      const maxAllowed = maxBreakdownAttackersForMode(editFmt);
+                      const disabled = cnt > maxAllowed;
+                      const active = !disabled && Math.min(draftBreakdownAttackers, maxAllowed) === cnt;
+                      return (
+                        <button
+                          key={cnt}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => setDraftBreakdownAttackers(cnt)}
+                          title={
+                            disabled
+                              ? `Not available in ${modeShortLabel(editFmt)} (max ${maxAllowed}P)`
+                              : `Require ${cnt} boosting ${cnt === 1 ? 'player' : 'players'} pushing to wall`
+                          }
+                          className={`cursor-pointer rounded-xl border py-2 text-[11px] font-extrabold transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                            active
+                              ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                              : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {cnt} {cnt === 1 ? 'Player' : 'Players'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 text-[11px] text-amber-300">
                   Preview: <strong className="text-white">{draftEventMeta.eventName || 'Tournament 1'}</strong> ·{' '}
                   <strong>{modeShortLabel(editFmt)}</strong> ·{' '}
                   {draftRule === 'deathmatch'
                     ? 'Deathmatch 3:00'
                     : `Race to ${draftScore || defaultRaceTargetForMode(editFmt)}`}{' '}
-                  · {editRoomNum} Rooms ({editRoomNum * 2} Teams) ·{' '}
+                  · Repair: {Math.min(draftBreakdownAttackers, maxBreakdownAttackersForMode(editFmt))}P Push ·{' '}
+                  {editRoomNum} Rooms ({editRoomNum * 2} Teams) ·{' '}
                   {formatEventDate(draftEventMeta.eventDate)} ·{' '}
                   {formatScheduleWindow(draftEventMeta.startTime, draftEventMeta.endTime)}
                 </div>
@@ -8054,6 +8269,7 @@ export function TournamentHubPage() {
                             onClick={() => {
                               setNewTournamentDraft((prev) => ({ ...prev, format: opt.id }));
                               setNewTournamentScore(String(defaultRaceTargetForMode(opt.id)));
+                              setNewTournamentBreakdownAttackers(defaultBreakdownAttackersForMode(opt.id));
                             }}
                             className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl border-2 px-2 py-2.5 text-center transition-colors ${
                               selected
@@ -8154,6 +8370,41 @@ export function TournamentHubPage() {
                     </div>
                   </div>
 
+                  {/* REPAIR PUSH RULE (PLAYERS PUSHING TO WALL) */}
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Repair Push Rule (Players Pushing to Wall)
+                    </span>
+                    <div className="grid grid-cols-3 gap-2">
+                      {[1, 2, 3].map((cnt) => {
+                        const chosenFmt = newTournamentDraft.format ?? '2v2-cpu';
+                        const maxAllowed = maxBreakdownAttackersForMode(chosenFmt);
+                        const disabled = cnt > maxAllowed;
+                        const active = !disabled && Math.min(newTournamentBreakdownAttackers, maxAllowed) === cnt;
+                        return (
+                          <button
+                            key={cnt}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => setNewTournamentBreakdownAttackers(cnt)}
+                            title={
+                              disabled
+                                ? `Not available in ${modeShortLabel(chosenFmt)} (max ${maxAllowed}P)`
+                                : `Require ${cnt} boosting ${cnt === 1 ? 'player' : 'players'} pushing to wall for repair`
+                            }
+                            className={`cursor-pointer rounded-xl border py-2 text-[11px] font-extrabold transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                              active
+                                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                                : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {cnt} {cnt === 1 ? 'Player' : 'Players'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <label className="flex flex-col gap-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                       Event Date
@@ -8204,6 +8455,7 @@ export function TournamentHubPage() {
                     </strong>{' '}
                     · <strong className="text-amber-300">{modeShortLabel(newTournamentDraft.format ?? '2v2-cpu')}</strong>{' '}
                     · {newTournamentRule === 'deathmatch' ? 'Deathmatch 3:00' : `Race to ${newTournamentScore || defaultRaceTargetForMode(newTournamentDraft.format ?? '2v2-cpu')}`}{' '}
+                    · Repair: {Math.min(newTournamentBreakdownAttackers, maxBreakdownAttackersForMode(newTournamentDraft.format ?? '2v2-cpu'))}P Push{' '}
                     · {newTournamentRooms} Rooms ({newTournamentRooms * 2} Teams) ·{' '}
                     {formatEventDate(newTournamentDraft.eventDate)} ·{' '}
                     {formatScheduleWindow(newTournamentDraft.startTime, newTournamentDraft.endTime)}
