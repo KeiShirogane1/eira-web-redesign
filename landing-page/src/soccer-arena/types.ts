@@ -16,15 +16,22 @@ export function resolveRobotHex(color: RobotColor): string {
   return ROBOT_COLOR_PRESETS[color.toLowerCase()] ?? '#F05A1A';
 }
 
-export type ArenaBackdropId = 'volcano' | 'summer' | 'winter' | 'galaxy' | 'forest';
+export type ArenaBackdropId = 'volcano' | 'summer' | 'winter' | 'forest';
 
 export const ARENA_BACKDROPS: readonly ArenaBackdropId[] = [
   'volcano',
   'summer',
   'winter',
-  'galaxy',
   'forest',
 ] as const;
+
+export function normalizeArenaBackdrop(id?: string | null): ArenaBackdropId | null {
+  if (!id) return null;
+  if (id === 'volcano' || id === 'summer' || id === 'winter' || id === 'forest') {
+    return id;
+  }
+  return 'winter';
+}
 
 export function pickRandomArenaBackdrop(exclude?: ArenaBackdropId): ArenaBackdropId {
   const pool = exclude ? ARENA_BACKDROPS.filter((id) => id !== exclude) : ARENA_BACKDROPS;

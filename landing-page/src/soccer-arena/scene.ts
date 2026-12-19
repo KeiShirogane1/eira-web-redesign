@@ -3,7 +3,7 @@ import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ARENA_DIM, getArenaDimForMode } from './physics';
-import { resolveRobotHex } from './types';
+import { normalizeArenaBackdrop, resolveRobotHex } from './types';
 import type {
   ArenaBackdropId,
   ArenaDimensions,
@@ -17,7 +17,7 @@ import type {
 
 export type GraphicsQuality = 'high' | 'fast';
 
-const BACKDROP_ASPECT = 16 / 9;
+const BACKDROP_ASPECT = 1000 / 524;
 const arenaBackdropImageCache = new Map<ArenaBackdropId, HTMLImageElement>();
 const arenaBackdropPending = new Map<ArenaBackdropId, Set<(img: HTMLImageElement) => void>>();
 
@@ -25,45 +25,51 @@ function loadArenaBackdropImage(
   id: ArenaBackdropId,
   onLoad: (img: HTMLImageElement) => void,
 ): void {
-  const cached = arenaBackdropImageCache.get(id);
+  const safeId = normalizeArenaBackdrop(id) ?? 'winter';
+  const cached = arenaBackdropImageCache.get(safeId);
   if (cached) {
     onLoad(cached);
     return;
   }
-  let listeners = arenaBackdropPending.get(id);
+  let listeners = arenaBackdropPending.get(safeId);
   if (listeners) {
     listeners.add(onLoad);
     return;
   }
   listeners = new Set([onLoad]);
-  arenaBackdropPending.set(id, listeners);
+  arenaBackdropPending.set(safeId, listeners);
 
   const img = new Image();
   img.decoding = 'async';
   img.onload = () => {
-    arenaBackdropImageCache.set(id, img);
-    const cbs = arenaBackdropPending.get(id);
-    arenaBackdropPending.delete(id);
+    arenaBackdropImageCache.set(safeId, img);
+    const cbs = arenaBackdropPending.get(safeId);
+    arenaBackdropPending.delete(safeId);
     if (cbs) {
       for (const cb of cbs) cb(img);
     }
   };
   img.onerror = () => {
-    arenaBackdropPending.delete(id);
+    arenaBackdropPending.delete(safeId);
   };
   const base = (import.meta.env?.BASE_URL as string | undefined) || '/';
   const cleanBase = base.endsWith('/') ? base : `${base}/`;
-  img.src = `${cleanBase}arena-bg/${id}.webp`;
+  img.src = `${cleanBase}arena-bg/${safeId}.webp?v=2`;
 }
 
 function applyBackdropCoverMapping(tex: THREE.Texture, viewW: number, viewH: number): void {
+  const img = tex.image as HTMLImageElement | undefined;
+  const imgAspect =
+    img && img.naturalWidth > 0 && img.naturalHeight > 0
+      ? img.naturalWidth / img.naturalHeight
+      : BACKDROP_ASPECT;
   const viewAspect = viewW / Math.max(viewH, 1);
   tex.center.set(0.5, 0.5);
   tex.offset.set(0, 0);
-  if (viewAspect > BACKDROP_ASPECT) {
-    tex.repeat.set(1, BACKDROP_ASPECT / viewAspect);
+  if (viewAspect > imgAspect) {
+    tex.repeat.set(1, imgAspect / viewAspect);
   } else {
-    tex.repeat.set(viewAspect / BACKDROP_ASPECT, 1);
+    tex.repeat.set(viewAspect / imgAspect, 1);
   }
 }
 
@@ -241,24 +247,11 @@ const ARENA_THEME_VISUALS: Record<ArenaBackdropId, ArenaThemeVisual> = {
     railEmissive: 0x06b6d4,
     rimLightColor: 0xfbbf24,
   },
-  galaxy: {
-    floorInner: '#0d1b36',
-    floorOuter: '#050b18',
-    lineColor: 'rgba(224, 242, 254, 0.88)',
-    creaseLeftColor: 'rgba(56, 189, 248, 0.92)',
-    creaseRightColor: 'rgba(251, 191, 36, 0.9)',
-    wallColor: 0x1b2740,
-    wallRoughness: 0.36,
-    wallMetalness: 0.55,
-    baseColor: 0x091022,
-    railColor: 0x38bdf8,
-    railEmissive: 0x0ea5e9,
-    rimLightColor: 0x60a5fa,
-  },
 };
 
 function getArenaThemeVisual(theme: ArenaBackdropId | null): ArenaThemeVisual {
-  return theme ? ARENA_THEME_VISUALS[theme] : DEFAULT_ARENA_THEME_VISUAL;
+  const safeTheme = normalizeArenaBackdrop(theme);
+  return safeTheme ? ARENA_THEME_VISUALS[safeTheme] : DEFAULT_ARENA_THEME_VISUAL;
 }
 
 function normalizeAngle(rad: number): number {
@@ -482,7 +475,7 @@ function createPitchTexture(): PitchTextureController {
   let officialFullLogo: HTMLImageElement | null = null;
   let officialGearEmblem: HTMLImageElement | null = null;
 
-  const paintThemeBackdropDetails = (theme: ArenaBackdropId | null, pad: number) => {
+  const paintThemeBackdropDetails = (theme: ArenaBackdropId | null) => {
     if (theme === 'winter') {
       // Frosted snow-drift & icy rim crust along perimeter + subtle rink scuff lines
       ctx.save();
@@ -623,25 +616,6 @@ function createPitchTexture(): PitchTextureController {
       ctx.fillStyle = rightSun;
       ctx.fillRect(w / 2, 0, w / 2, h);
       ctx.restore();
-    } else if (theme === 'galaxy') {
-      // Concentric orbital rings & starlight specks around outer frame
-      ctx.save();
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.1)';
-      ctx.lineWidth = 1.2;
-      for (const r of [210, 320, 440]) {
-        ctx.beginPath();
-        ctx.arc(w / 2, h / 2, r, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.fillStyle = 'rgba(224, 242, 254, 0.55)';
-      for (let i = 0; i < 48; i++) {
-        const sx = pad + ((i * 239) % (w - pad * 2));
-        const sy = pad + ((i * 173) % (h - pad * 2));
-        ctx.beginPath();
-        ctx.arc(sx, sy, 1.1 + (i % 3) * 0.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
     }
   };
 
@@ -683,7 +657,7 @@ function createPitchTexture(): PitchTextureController {
     }
 
     const pad = 22;
-    paintThemeBackdropDetails(currentTheme, pad);
+    paintThemeBackdropDetails(currentTheme);
 
     // Dynamic team-side floor glow accents near goals (matches 1v1 Orange/Blue and 3v3 Blue/Orange)
     const leftGlow = ctx.createRadialGradient(40, h / 2, 10, 40, h / 2, 230);
@@ -1624,7 +1598,7 @@ export function createSoccerArenaScene(
   const darkBg = new THREE.Color(0x070d19);
   const lightBg = new THREE.Color(0xe6edf6);
   let isDarkMode = options.darkMode;
-  let activeBackdropId: ArenaBackdropId | null = options.arenaBackdrop ?? null;
+  let activeBackdropId: ArenaBackdropId | null = normalizeArenaBackdrop(options.arenaBackdrop);
   const backdropTextures = new Map<ArenaBackdropId, THREE.Texture>();
   scene.background = isDarkMode ? darkBg : lightBg;
 
@@ -2277,8 +2251,9 @@ export function createSoccerArenaScene(
       }
 
       syncGoalTheme(state.mode);
-      if (state.arenaBackdrop && state.arenaBackdrop !== activeBackdropId) {
-        activeBackdropId = state.arenaBackdrop;
+      const nextBackdrop = normalizeArenaBackdrop(state.arenaBackdrop);
+      if (nextBackdrop && nextBackdrop !== activeBackdropId) {
+        activeBackdropId = nextBackdrop;
         applyActiveBackground();
       }
       syncArenaTheme(activeBackdropId);
@@ -2577,10 +2552,11 @@ export function createSoccerArenaScene(
     },
 
     setArenaBackdrop(backdrop: ArenaBackdropId | null) {
-      if (disposed || activeBackdropId === backdrop) return;
-      activeBackdropId = backdrop;
+      const nextBackdrop = normalizeArenaBackdrop(backdrop);
+      if (disposed || activeBackdropId === nextBackdrop) return;
+      activeBackdropId = nextBackdrop;
       applyActiveBackground();
-      syncArenaTheme(backdrop);
+      syncArenaTheme(nextBackdrop);
     },
 
     setFocusMode(focused: boolean) {
