@@ -36,6 +36,8 @@ import { MobileJoystick, type JoystickOutput } from './MobileJoystick';
 import {
   buildRoomJoinUrl,
   createArenaWirelessHost,
+  publishLiveRoomToRelay,
+  removeLiveRoomFromRelay,
   type ArenaWirelessHost,
   type RestartVoteInfo,
   type WirelessHostStatus,
@@ -1745,31 +1747,27 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       const s = matchRef.current;
       if (s.phase === 'MODE_SELECT') return;
       const defaults = defaultTeamNamesForMode(s.mode);
-      upsertPracticeLiveRoom(
-        {
-          roomCode,
-          category: 'practice',
-          mode: s.mode,
-          homeName: teamNamesRef.current.home.trim() || defaults.home,
-          awayName: teamNamesRef.current.away.trim() || defaults.away,
-          scoreHome: s.scoreHome,
-          scoreAway: s.scoreAway,
-          phase: s.phase,
-          updatedAt: Date.now(),
-        },
-        channel,
-      );
+      const entry = {
+        roomCode,
+        category: 'practice' as const,
+        mode: s.mode,
+        homeName: teamNamesRef.current.home.trim() || defaults.home,
+        awayName: teamNamesRef.current.away.trim() || defaults.away,
+        scoreHome: s.scoreHome,
+        scoreAway: s.scoreAway,
+        phase: s.phase,
+        updatedAt: Date.now(),
+      };
+      upsertPracticeLiveRoom(entry, channel);
+      publishLiveRoomToRelay(entry);
     };
 
     publish();
-    const id = window.setInterval(() => {
-      // Pause non-essential localStorage polling during Fullscreen Focus Mode so 100% CPU/GPU focuses on live 3D game
-      if (fullscreenRef.current) return;
-      publish();
-    }, 1500);
+    const id = window.setInterval(publish, 2000);
     return () => {
       window.clearInterval(id);
       removePracticeLiveRoom(roomCode, channel);
+      removeLiveRoomFromRelay(roomCode);
       channel?.close();
     };
   }, [nearViewport, hud.phase, ensureWirelessHost]);

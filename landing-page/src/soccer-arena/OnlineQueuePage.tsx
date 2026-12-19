@@ -70,6 +70,8 @@ import {
   connectPhoneController,
   connectSpectatorClient,
   createArenaWirelessHost,
+  publishLiveRoomToRelay,
+  removeLiveRoomFromRelay,
   type ArenaWirelessHost,
   type LobbySnapshot,
   type MatchmakingQueueClient,
@@ -1742,31 +1744,27 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     const publish = () => {
       const m = hostMatchRef.current;
       if (!m) return;
-      upsertLiveRoomEntry(
-        {
-          roomCode,
-          category: 'pvp',
-          mode: '2p-1v1',
-          homeName: hostTeamNamesRef.current.home || matchInfo.homeName,
-          awayName: hostTeamNamesRef.current.away || matchInfo.awayName,
-          scoreHome: m.scoreHome,
-          scoreAway: m.scoreAway,
-          phase: m.phase,
-          updatedAt: Date.now(),
-        },
-        channel,
-      );
+      const entry = {
+        roomCode,
+        category: 'pvp' as const,
+        mode: '2p-1v1' as const,
+        homeName: hostTeamNamesRef.current.home || matchInfo.homeName,
+        awayName: hostTeamNamesRef.current.away || matchInfo.awayName,
+        scoreHome: m.scoreHome,
+        scoreAway: m.scoreAway,
+        phase: m.phase,
+        updatedAt: Date.now(),
+      };
+      upsertLiveRoomEntry(entry, channel);
+      publishLiveRoomToRelay(entry);
     };
 
     publish();
-    const id = window.setInterval(() => {
-      // Pause non-essential localStorage polling in Fullscreen Focus Mode so 100% CPU/GPU focuses on live 3D game
-      if (isFullscreenRef.current) return;
-      publish();
-    }, 1500);
+    const id = window.setInterval(publish, 2000);
     return () => {
       window.clearInterval(id);
       removeLiveRoomEntry(roomCode, channel);
+      removeLiveRoomFromRelay(roomCode);
       channel?.close();
     };
   }, [stage, matchInfo]);

@@ -75,6 +75,68 @@ export function isLanRelayActive(): boolean {
   return getActiveRelayWsBase() !== CLOUDFLARE_RELAY_WS_BASE;
 }
 
+export function getActiveRelayHttpBase(): string {
+  const wsBase = getActiveRelayWsBase();
+  if (wsBase.startsWith('wss://')) return `https://${wsBase.slice(6)}`;
+  if (wsBase.startsWith('ws://')) return `http://${wsBase.slice(5)}`;
+  return wsBase;
+}
+
+export interface RelayLiveRoomEntry {
+  roomCode: string;
+  category: 'pvp' | 'practice';
+  mode: GameMode;
+  homeName: string;
+  awayName: string;
+  scoreHome: number;
+  scoreAway: number;
+  phase: MatchPhase;
+  updatedAt: number;
+}
+
+export function publishLiveRoomToRelay(entry: RelayLiveRoomEntry): void {
+  if (typeof window === 'undefined' || !isLanRelayActive()) return;
+  try {
+    void fetch(`${getActiveRelayHttpBase()}/api/live-rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // ignore
+  }
+}
+
+export function removeLiveRoomFromRelay(roomCode: string): void {
+  if (typeof window === 'undefined' || !isLanRelayActive()) return;
+  const clean = sanitizeRoomCode(roomCode);
+  if (clean.length < 4) return;
+  try {
+    void fetch(`${getActiveRelayHttpBase()}/api/live-rooms/${encodeURIComponent(clean)}`, {
+      method: 'DELETE',
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // ignore
+  }
+}
+
+export async function fetchLiveRoomsFromRelay(): Promise<RelayLiveRoomEntry[]> {
+  if (typeof window === 'undefined' || !isLanRelayActive()) return [];
+  try {
+    const res = await fetch(`${getActiveRelayHttpBase()}/api/live-rooms`, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { rooms?: RelayLiveRoomEntry[] };
+    return Array.isArray(data?.rooms) ? data.rooms : [];
+  } catch {
+    return [];
+  }
+}
+
 export type { PlayerSlot };
 export type ControllerAction =
   | 'pause'
@@ -723,7 +785,7 @@ function encodeBinaryFrameEnvelope(
   targetCode: 1 | 2 | 3,
   frame: SpectatorStateSnapshot,
 ): ArrayBuffer {
-  const n = Math.min(6, frame.robots.length);
+  const n = Math.min(10, frame.robots.length);
   const buf = new ArrayBuffer(2 + 44 + n * 22);
   const u8 = new Uint8Array(buf);
   const view = new DataView(buf);

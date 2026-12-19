@@ -174,11 +174,26 @@ class LanSocket {
   }
 }
 
-// In-memory rooms, hubs, and matchmaking queue
+// In-memory rooms, hubs, live room directory, and matchmaking queue
 const rooms = new Map();
 const hubs = new Map();
+const liveRooms = new Map();
+const LIVE_ROOM_TTL_MS = 20000;
 const queueClients = new Set();
 let seq = 1;
+
+function getActiveLiveRooms() {
+  const now = Date.now();
+  const list = [];
+  for (const [code, entry] of liveRooms.entries()) {
+    if (!entry || now - entry.updatedAt > LIVE_ROOM_TTL_MS) {
+      liveRooms.delete(code);
+      continue;
+    }
+    list.push(entry);
+  }
+  return list.sort((a, b) => b.updatedAt - a.updatedAt);
+}
 
 function getRoom(code) {
   let r = rooms.get(code);
@@ -242,9 +257,82 @@ function tryMatchQueue() {
 }
 
 const server = http.createServer((req, res) => {
-  res.writeHead(200, {
-    'Content-Type': 'application/json',
+  const corsHeaders = {
     'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  };
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, corsHeaders);
+    res.end();
+    return;
+  }
+
+  const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  if (reqUrl.pathname === '/api/live-rooms' && req.method === 'GET') {
+    res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ rooms: getActiveLiveRooms() }));
+    return;
+  }
+
+  if (reqUrl.pathname === '/api/live-rooms' && req.method === 'POST') {
+    let body = '';
+    let aborted = false;
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      body += chunk.toString('utf8');
+      if (body.length > 4096) {
+        aborted = true;
+        res.writeHead(413, { ...corsHeaders, 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Payload too large' }));
+      }
+    });
+    req.on('end', () => {
+      if (aborted) return;
+      try {
+        const parsed = JSON.parse(body || '{}');
+        const roomCode = String(parsed.roomCode || '')
+          .toUpperCase()
+          .replace(/[^A-Z0-9]/g, '')
+          .slice(0, 8);
+        if (roomCode.length < 4) {
+          res.writeHead(400, { ...corsHeaders, 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Invalid roomCode' }));
+          return;
+        }
+        const entry = {
+          roomCode,
+          category: parsed.category === 'pvp' ? 'pvp' : 'practice',
+          mode: String(parsed.mode || '2p-1v1'),
+          homeName: String(parsed.homeName || 'HOME').slice(0, 18),
+          awayName: String(parsed.awayName || 'AWAY').slice(0, 18),
+          scoreHome: Number.isFinite(Number(parsed.scoreHome)) ? Number(parsed.scoreHome) : 0,
+          scoreAway: Number.isFinite(Number(parsed.scoreAway)) ? Number(parsed.scoreAway) : 0,
+          phase: String(parsed.phase || 'READY'),
+          updatedAt: Date.now(),
+        };
+        liveRooms.set(roomCode, entry);
+        res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      } catch {
+        res.writeHead(400, { ...corsHeaders, 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Invalid JSON' }));
+      }
+    });
+    return;
+  }
+
+  const delMatch = reqUrl.pathname.match(/^\/api\/live-rooms\/([A-Za-z0-9]{4,8})$/);
+  if (delMatch && req.method === 'DELETE') {
+    liveRooms.delete(delMatch[1].toUpperCase());
+    res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+
+  res.writeHead(200, {
+    ...corsHeaders,
+    'Content-Type': 'application/json',
   });
   res.end(
     JSON.stringify({
@@ -253,6 +341,7 @@ const server = http.createServer((req, res) => {
       binary: true,
       rooms: rooms.size,
       hubs: hubs.size,
+      liveRooms: getActiveLiveRooms().length,
     }),
   );
 });

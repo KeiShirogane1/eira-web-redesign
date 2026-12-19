@@ -60,6 +60,7 @@ import {
 import {
   connectSpectatorClient,
   connectToManagementHub,
+  fetchLiveRoomsFromRelay,
   sanitizeRoomCode,
   type SpectatorBracketItem,
   type SpectatorClient,
@@ -86,7 +87,7 @@ export interface SpectatorPageProps {
 }
 
 type HubCategory = 'tournament' | 'pvp' | 'practice';
-type FormatFilter = 'all' | '1v1' | '2v2' | '3v3';
+type FormatFilter = 'all' | '1v1' | '2v2' | '3v3' | '5v5';
 
 export interface LiveRoomDirectoryEntry {
   roomCode: string;
@@ -173,6 +174,7 @@ function modeMatchesFilter(mode: GameMode, filter: FormatFilter): boolean {
   if (filter === 'all') return true;
   if (filter === '1v1') return mode === '1v1-cpu' || mode === '2p-1v1';
   if (filter === '2v2') return mode === '2v2-cpu';
+  if (filter === '5v5') return mode === '5v5-cpu';
   return mode === '3v3-cpu';
 }
 
@@ -236,6 +238,7 @@ function formatFilterToGameMode(filter: FormatFilter): GameMode | 'all' {
   if (filter === '1v1') return '2p-1v1';
   if (filter === '2v2') return '2v2-cpu';
   if (filter === '3v3') return '3v3-cpu';
+  if (filter === '5v5') return '5v5-cpu';
   return 'all';
 }
 
@@ -483,7 +486,31 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   // SPECTATOR HUB DATA SYNC (Live Rooms + Tournament Bracket/Leaderboard)
   // ============================================================================
   useEffect(() => {
-    const refreshRooms = () => setLiveRooms(readLiveRoomsFromStorage());
+    let disposed = false;
+    const mergeWithRelay = (relayList: LiveRoomDirectoryEntry[]) => {
+      if (disposed) return;
+      const localList = readLiveRoomsFromStorage();
+      const merged = new Map<string, LiveRoomDirectoryEntry>();
+      for (const item of localList) {
+        merged.set(item.roomCode, item);
+      }
+      for (const item of relayList) {
+        const cleanCode = sanitizeRoomCode(item.roomCode);
+        if (cleanCode.length < 4) continue;
+        const prev = merged.get(cleanCode);
+        if (!prev || item.updatedAt >= prev.updatedAt) {
+          merged.set(cleanCode, { ...item, roomCode: cleanCode });
+        }
+      }
+      setLiveRooms(Array.from(merged.values()).sort((a, b) => b.updatedAt - a.updatedAt));
+    };
+
+    const refreshRooms = () => {
+      mergeWithRelay([]);
+      void fetchLiveRoomsFromRelay().then((relayList) => {
+        if (relayList.length > 0) mergeWithRelay(relayList);
+      });
+    };
     refreshRooms();
 
     const onStorage = (e: StorageEvent) => {
@@ -529,9 +556,10 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
       },
     });
 
-    const pollTimer = window.setInterval(refreshRooms, 1500);
+    const pollTimer = window.setInterval(refreshRooms, 2000);
 
     return () => {
+      disposed = true;
       window.removeEventListener('storage', onStorage);
       window.clearInterval(pollTimer);
       try {
@@ -1530,7 +1558,10 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                 type="button"
                 role="tab"
                 aria-selected={hubCategory === 'tournament'}
-                onClick={() => setHubCategory('tournament')}
+                onClick={() => {
+                  setHubCategory('tournament');
+                  if (formatFilter === '5v5') setFormatFilter('all');
+                }}
                 title="View Interactive Tournament Bracket, Leaderboard & Previous Tournaments"
                 className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-lg border px-4 text-[13.5px] font-semibold transition-colors ${
                   hubCategory === 'tournament'
@@ -1566,7 +1597,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                 role="tab"
                 aria-selected={hubCategory === 'practice'}
                 onClick={() => setHubCategory('practice')}
-                title="Browse live Practice rooms (1vCPU, 1v1, 2v2, 3v3)"
+                title="Browse live Practice rooms (1vCPU, 1v1, 2v2, 3v3, 5v5)"
                 className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-lg border px-4 text-[13.5px] font-semibold transition-colors ${
                   hubCategory === 'practice'
                     ? 'border-[#10B981]/70 bg-[#10B981]/15 text-[#a7f3d0]'
@@ -1581,11 +1612,15 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
               </button>
             </div>
 
-            {/* Right Controls: 1v1 / 2v2 / 3v3 filter + Previous Tournaments toggle */}
+            {/* Right Controls: 1v1 / 2v2 / 3v3 / 5v5 filter + Previous Tournaments toggle */}
             <div className="flex flex-wrap items-center gap-2">
               {(hubCategory === 'tournament' || hubCategory === 'practice') && (
                 <div className="flex items-center rounded-lg border border-white/[0.1] bg-[#0c1526] p-1">
-                  {(['all', '1v1', '2v2', '3v3'] as const).map((fmt) => (
+                  {(
+                    hubCategory === 'practice'
+                      ? (['all', '1v1', '2v2', '3v3', '5v5'] as const)
+                      : (['all', '1v1', '2v2', '3v3'] as const)
+                  ).map((fmt) => (
                     <button
                       key={fmt}
                       type="button"
@@ -2633,7 +2668,9 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                   ? 'Sudden Death · Next Goal Wins'
                   : frameHud.targetScore !== null
                     ? `First to ${frameHud.targetScore}`
-                    : 'Deathmatch · 3:00'}
+                    : frameHud.mode === '5v5-cpu'
+                      ? 'Deathmatch · 5:00'
+                      : 'Deathmatch · 3:00'}
               </span>
             </div>
 
