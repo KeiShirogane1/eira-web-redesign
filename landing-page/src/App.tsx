@@ -20,6 +20,9 @@ const PhoneControllerPage = lazy(() =>
 const ERobotSoccerPage = lazy(() =>
   import('./pages/ERobotSoccerPage').then((m) => ({ default: m.ERobotSoccerPage })),
 );
+const MazeBotGame = lazy(() =>
+  import('./maze-arena/MazeBotGame').then((m) => ({ default: m.MazeBotGame })),
+);
 const SpectatorPage = lazy(() =>
   import('./soccer-arena/tournament/SpectatorPage').then((m) => ({ default: m.SpectatorPage })),
 );
@@ -52,7 +55,7 @@ const LANDING_SECTIONS = [
   { id: 'contact', label: 'Contact' },
 ] as const;
 
-type AppStage = 'story' | 'landing' | 'controller' | 'soccer' | 'management' | 'spectator';
+type AppStage = 'story' | 'landing' | 'controller' | 'soccer' | 'management' | 'spectator' | 'maze';
 
 function getInitialStage(): AppStage {
   if (typeof window === 'undefined') return 'story';
@@ -66,6 +69,9 @@ function getInitialStage(): AppStage {
   }
   if (view === 'management' || view === 'tournament') {
     return 'management';
+  }
+  if (view === 'maze' || /\/maze(?:\.html)?\/?$/i.test(window.location.pathname)) {
+    return 'maze';
   }
   if (view === 'soccer' || /\/soccer(?:\.html)?\/?$/i.test(window.location.pathname)) {
     return 'soccer';
@@ -412,6 +418,10 @@ export default function App() {
         ) : stage === 'management' ? (
           <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
             <ERobotSoccerPage access="management" />
+          </Suspense>
+        ) : stage === 'maze' ? (
+          <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
+            <MazeBotGame />
           </Suspense>
         ) : stage === 'soccer' ? (
           <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
