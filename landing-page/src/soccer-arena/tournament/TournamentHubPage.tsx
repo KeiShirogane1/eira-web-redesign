@@ -4868,23 +4868,6 @@ export function TournamentHubPage() {
     });
   }, [toggleTournamentLock]);
 
-  const requestToggleGlobalVisibility = useCallback(
-    (key: keyof TournamentVisibilitySettings, fullLabel: string) => {
-      const currentlyOn = visibilityRef.current[key];
-      setConfirmDialog({
-        eyebrow: 'Public Visibility',
-        title: currentlyOn ? `Hide ${fullLabel} from Public?` : `Show ${fullLabel} to Public?`,
-        message: currentlyOn
-          ? `Players and spectators will immediately stop seeing ${fullLabel} on their screens.`
-          : `Players and spectators will immediately see ${fullLabel} live on their screens.`,
-        confirmLabel: 'Proceed',
-        tone: currentlyOn ? 'amber' : 'emerald',
-        onConfirm: () => toggleGlobalVisibility(key),
-      });
-    },
-    [toggleGlobalVisibility],
-  );
-
   const getStartControllerReadiness = useCallback(() => {
     const missing: Array<{ roomLabel: string; teamName: string; filled: number; required: number }> = [];
     let joinedTeams = 0;
@@ -6775,6 +6758,16 @@ export function TournamentHubPage() {
                   }`}
                 />
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHistoryModalOpen(true)}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/12 px-3 font-mono text-[10.5px] font-bold text-amber-200 transition-colors hover:bg-amber-500/22"
+              title="Open Tournament Rankings, Leaderboard, History & Public Visibility"
+            >
+              <History className="h-3.5 w-3.5 shrink-0" />
+              <span>Rankings &amp; History ({archivedTournaments.length})</span>
             </button>
 
             {tournamentStatus === 'FINISHED' ? (
@@ -10460,91 +10453,46 @@ export function TournamentHubPage() {
                   </div>
                 </section>
 
-                {/* Section 3 — Public Visibility & Security */}
+                {/* Section 3 — Security · Management PIN Lock */}
                 <section className="space-y-2.5 rounded-xl border border-white/[0.08] bg-[#070d19] p-3.5 font-mono text-xs">
                   <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Public Visibility &amp; Security
+                    Security · Management PIN Lock
                   </span>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(
-                      [
-                        { key: 'showBracket', label: 'Public Bracket', full: 'Live Bracket' },
-                        { key: 'showLeaderboard', label: 'Public Board', full: 'Overall Leaderboard' },
-                        { key: 'showHistory', label: 'Public History', full: 'Previous Tournaments' },
-                      ] as const
-                    ).map((item) => {
-                      const on = visibility[item.key];
-                      return (
-                        <button
-                          key={item.key}
-                          type="button"
-                          onClick={() => requestToggleGlobalVisibility(item.key, item.full)}
-                          className={`inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-2 text-[11px] font-bold transition-colors ${
-                            on
-                              ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/20'
-                              : 'border-rose-500/45 bg-rose-500/12 text-rose-300 line-through hover:bg-rose-500/20'
-                          }`}
-                        >
-                          {on ? (
-                            <Eye className="h-3.5 w-3.5 shrink-0" />
-                          ) : (
-                            <EyeOff className="h-3.5 w-3.5 shrink-0" />
-                          )}
-                          <span className="truncate">{item.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-2.5 border-t border-white/[0.06] pt-3 sm:grid-cols-2">
+                  <div className="flex items-center gap-2">
+                    <Shield className="h-4 w-4 shrink-0 text-sky-400" />
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={mgmtPinDraft}
+                      onChange={(e) =>
+                        setMgmtPinDraft(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))
+                      }
+                      placeholder="PIN (4-6 digits)"
+                      className="h-9 min-w-0 flex-1 rounded-xl border border-white/[0.12] bg-[#0b1324] px-3 font-mono text-xs text-white placeholder:text-slate-500 outline-none focus:border-sky-400"
+                    />
                     <button
                       type="button"
                       onClick={() => {
-                        setGameSettingsOpen(false);
-                        setHistoryModalOpen(true);
-                      }}
-                      className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-amber-400/40 bg-amber-500/12 px-3 text-[11px] font-bold text-amber-200 transition-colors hover:bg-amber-500/22"
-                    >
-                      <History className="h-3.5 w-3.5 shrink-0" />
-                      <span>Rankings &amp; History ({archivedTournaments.length})</span>
-                    </button>
-
-                    <div className="flex items-center gap-1.5">
-                      <Shield className="h-4 w-4 shrink-0 text-sky-400" />
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        maxLength={6}
-                        value={mgmtPinDraft}
-                        onChange={(e) =>
-                          setMgmtPinDraft(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))
-                        }
-                        placeholder="PIN (4-6 digits)"
-                        className="h-9 min-w-0 flex-1 rounded-xl border border-white/[0.12] bg-[#0b1324] px-3 font-mono text-xs text-white placeholder:text-slate-500 outline-none focus:border-sky-400"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const clean = mgmtPinDraft.trim();
-                          try {
-                            if (clean) {
-                              localStorage.setItem('eira_mgmt_pin_v1', clean);
-                              sessionStorage.setItem('eira_mgmt_unlocked_v1', clean);
-                            } else {
-                              localStorage.removeItem('eira_mgmt_pin_v1');
-                              sessionStorage.removeItem('eira_mgmt_unlocked_v1');
-                            }
-                          } catch {
-                            // ignore
+                        const clean = mgmtPinDraft.trim();
+                        try {
+                          if (clean) {
+                            localStorage.setItem('eira_mgmt_pin_v1', clean);
+                            sessionStorage.setItem('eira_mgmt_unlocked_v1', clean);
+                          } else {
+                            localStorage.removeItem('eira_mgmt_pin_v1');
+                            sessionStorage.removeItem('eira_mgmt_unlocked_v1');
                           }
-                          setMgmtPin(clean);
-                          setMgmtPinUnlocked(true);
-                        }}
-                        className="h-9 shrink-0 cursor-pointer whitespace-nowrap rounded-xl bg-sky-500 px-3 text-[11px] font-extrabold text-slate-950 transition-colors hover:bg-sky-400"
-                      >
-                        {mgmtPinDraft.trim() ? 'Save' : 'Clear'}
-                      </button>
-                    </div>
+                        } catch {
+                          // ignore
+                        }
+                        setMgmtPin(clean);
+                        setMgmtPinUnlocked(true);
+                      }}
+                      className="h-9 shrink-0 cursor-pointer whitespace-nowrap rounded-xl bg-sky-500 px-3.5 text-[11px] font-extrabold text-slate-950 transition-colors hover:bg-sky-400"
+                    >
+                      {mgmtPinDraft.trim() ? 'Save' : 'Clear'}
+                    </button>
                   </div>
                 </section>
 
