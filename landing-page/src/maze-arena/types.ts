@@ -3,7 +3,7 @@ export type MazeAlgorithm = 'dfs-corridor' | 'prim-branching' | 'braided-loops';
 export type FinishPlacement = 'corner-end' | 'center-core';
 export type MazeRobotModel = 'v2' | 'v1';
 export type MazeMode = 'practice' | 'pvp-queue' | 'spectator' | 'management';
-export type MazeCameraMode = 'overhead' | 'top';
+export type MazeCameraMode = 'chase' | 'overhead' | 'top';
 export type MazeControlMode = 'car' | 'arcade';
 
 export interface WallSegment {

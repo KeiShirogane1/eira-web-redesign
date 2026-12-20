@@ -1170,6 +1170,16 @@ export interface TournamentLeaderboardEntry {
   placementLabel?: string;
 }
 
+export type TournamentGameType = 'soccer' | 'mazebot' | 'sumo';
+
+export interface MazeTournamentConfig {
+  difficulty: 'easy' | 'medium' | 'hard';
+  algorithm: 'dfs-corridor' | 'prim-branching' | 'braided-loops';
+  finishPlacement: 'corner-end' | 'center-core';
+  seed: string;
+  sensorRangeCm: number;
+}
+
 export interface TournamentEventSchedule {
   eventName: string;
   eventDate: string; // YYYY-MM-DD
@@ -1177,6 +1187,10 @@ export interface TournamentEventSchedule {
   endTime: string; // HH:mm (24h)
   /** Locked tournament match format chosen by Management (1v1 / 2v2 / 3v3) */
   format?: GameMode;
+  /** Game discipline for this event (defaults to 'soccer' when undefined) */
+  gameType?: TournamentGameType;
+  /** MazeBot configuration when gameType === 'mazebot' */
+  mazeConfig?: MazeTournamentConfig;
 }
 
 export function getTodayIsoDate(): string {
@@ -1233,6 +1247,8 @@ export interface PublicTournamentSummary {
   eventMeta: TournamentEventSchedule;
   format?: GameMode;
   targetScore?: number | null;
+  gameType?: TournamentGameType;
+  mazeConfig?: MazeTournamentConfig;
   tournamentLocked: boolean;
   tournamentStatus: TournamentStartStatus;
   roomCount: number;
@@ -1243,6 +1259,8 @@ export interface PublicTournamentSummary {
 export interface SavedTournamentSlot {
   id: string;
   eventMeta: TournamentEventSchedule;
+  gameType?: TournamentGameType;
+  mazeConfig?: MazeTournamentConfig;
   seedRooms: SeedRoomConfig[];
   bracket: BracketMatch[];
   targetScore: number | null;
@@ -1459,6 +1477,8 @@ export function loadSavedTournamentState(
                 startTime: parsed.eventMeta.startTime || '09:00',
                 endTime: parsed.eventMeta.endTime || '11:00',
                 format: inferredFormat,
+                ...(parsed.eventMeta.gameType ? { gameType: parsed.eventMeta.gameType } : {}),
+                ...(parsed.eventMeta.mazeConfig ? { mazeConfig: parsed.eventMeta.mazeConfig } : {}),
               }
             : getDefaultTournamentEventMeta(),
           tournamentCreated:
