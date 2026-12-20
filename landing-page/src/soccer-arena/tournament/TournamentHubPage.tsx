@@ -10923,37 +10923,51 @@ export function TournamentHubPage() {
                       {(
                         [
                           {
-                            id: 'soccer',
+                            id: 'soccer' as const,
                             label: 'E-Robot Soccer',
                             sub: '1v1 / 2v2 / 3v3 · Brackets',
                             active: 'border-[#F05A1A] bg-[#F05A1A]/20 text-white',
+                            comingSoon: false,
                           },
                           {
-                            id: 'mazebot',
+                            id: 'mazebot' as const,
                             label: 'Ero-MazeBot',
-                            sub: 'Ultrasonic Blind Heats',
+                            sub: 'Blind Time-Trial Table',
                             active: 'border-cyan-400 bg-cyan-500/20 text-white',
+                            comingSoon: false,
                           },
                           {
-                            id: 'sumo',
+                            id: 'sumo' as const,
                             label: 'E-Sumo',
                             sub: '120 cm Dohyo · 1v1',
                             active: 'border-amber-400 bg-amber-500/20 text-white',
+                            comingSoon: true,
                           },
-                        ] as const
+                        ]
                       ).map((g) => {
-                        const selected = newTournamentGameType === g.id;
+                        const selected = !g.comingSoon && newTournamentGameType === g.id;
                         return (
                           <button
                             key={g.id}
                             type="button"
-                            onClick={() => setNewTournamentGameType(g.id)}
-                            className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl border-2 px-2 py-2.5 text-center transition-colors ${
-                              selected
-                                ? g.active
-                                : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-white'
+                            disabled={g.comingSoon}
+                            onClick={() => {
+                              if (!g.comingSoon) setNewTournamentGameType(g.id);
+                            }}
+                            title={g.comingSoon ? 'E-Sumo is coming soon' : undefined}
+                            className={`relative flex flex-col items-center gap-0.5 rounded-xl border-2 px-2 py-2.5 text-center transition-colors ${
+                              g.comingSoon
+                                ? 'cursor-not-allowed border-slate-800 bg-slate-950/70 text-slate-500 opacity-65'
+                                : selected
+                                  ? `cursor-pointer ${g.active}`
+                                  : 'cursor-pointer border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-white'
                             }`}
                           >
+                            {g.comingSoon && (
+                              <span className="absolute -top-2 right-1.5 rounded-full border border-amber-400/40 bg-[#0b1324] px-1.5 py-px font-mono text-[8px] font-bold uppercase tracking-wider text-amber-300">
+                                Coming Soon
+                              </span>
+                            )}
                             <span className="font-display text-xs font-extrabold sm:text-sm">
                               {g.label}
                             </span>
