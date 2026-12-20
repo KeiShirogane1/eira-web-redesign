@@ -2147,8 +2147,6 @@ export function MazeBotGame() {
         style={vignetteStyle}
       />
 
-      {screen === 'menu' && <div className="pointer-events-none absolute inset-0 z-10 bg-[#070d19]/82" />}
-
       {screen === 'menu' && (
         <MenuScreen
           menuView={menuView}
@@ -2943,9 +2941,43 @@ function MenuScreen(p: MenuProps) {
   const openSlotCount = Math.max(0, tournCounts.totalCount - sortedTournPlayers.length);
 
   return (
-    <div className="fixed inset-0 z-30 flex flex-col overflow-y-auto bg-[#070d19]/92">
-      {/* Top Header Bar (matches E-Robot Soccer pixel-for-pixel, zero backdrop-blur) */}
-      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#070d19]/95 px-3 sm:px-6">
+    <div className="fixed inset-0 z-30 flex flex-col overflow-y-auto bg-[#020408]/88">
+      {/* Signature Ero-MazeBot background: cyan ultrasonic sonar radial + radar rings + maze blueprint */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0"
+        style={{
+          backgroundImage:
+            'radial-gradient(circle at 26% 52%, rgba(6, 182, 212, 0.13) 0%, rgba(6, 182, 212, 0.04) 36%, transparent 66%), radial-gradient(ellipse at 86% 88%, rgba(8, 145, 178, 0.07) 0%, transparent 55%)',
+        }}
+      />
+      <svg
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0 h-full w-full opacity-[0.09]"
+        viewBox="0 0 1440 900"
+        preserveAspectRatio="xMidYMid slice"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        {/* Concentric ultrasonic radar rings centered on the showcase side */}
+        <circle cx="380" cy="468" r="140" stroke="#22d3ee" strokeWidth="1" />
+        <circle cx="380" cy="468" r="240" stroke="#22d3ee" strokeWidth="1" strokeDasharray="6 8" />
+        <circle cx="380" cy="468" r="350" stroke="#22d3ee" strokeWidth="1" />
+        <circle cx="380" cy="468" r="470" stroke="#22d3ee" strokeWidth="0.75" strokeDasharray="10 12" />
+        {/* Orthogonal maze-corridor blueprint lines */}
+        <path
+          d="M0 160H180V260H300V160H520V80 M120 0V160 M640 0V220H820V140H1020V260H1200V140H1440 M820 220V380H680V520H840V680H620V900 M980 260V460H1160V380H1340V540H1440 M1160 460V720H1000V820H1440 M0 420H140V600H260V740H120V900 M260 600H480V780H360V900 M480 600V420H620 M0 740H120 M1280 0V140 M1280 720V900"
+          stroke="#22d3ee"
+          strokeWidth="1.25"
+          strokeLinecap="square"
+        />
+        <rect x="372" y="460" width="16" height="16" stroke="#22d3ee" strokeWidth="1" />
+        <rect x="972" y="252" width="16" height="16" stroke="#22d3ee" strokeWidth="1" />
+        <rect x="832" y="672" width="16" height="16" stroke="#22d3ee" strokeWidth="1" />
+      </svg>
+
+      {/* Readable Top Header Bar (zero backdrop-blur over WebGL) */}
+      <header className="relative z-20 flex h-16 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#020408]/95 px-3 sm:px-6">
         {isRoles ? (
           <a
             href={`${import.meta.env.BASE_URL}?entered=1`}
@@ -2953,11 +2985,11 @@ function MenuScreen(p: MenuProps) {
               e.preventDefault();
               p.onExit();
             }}
-            className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:gap-2 sm:px-3"
+            className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408] sm:gap-2 sm:px-3"
           >
             <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="hidden min-[380px]:inline">Back to EIRA</span>
-            <span className="min-[380px]:hidden">Back</span>
+            <span className="hidden md:inline">Back to EIRA</span>
+            <span className="md:hidden">Back</span>
           </a>
         ) : (
           <button
@@ -2966,26 +2998,50 @@ function MenuScreen(p: MenuProps) {
               if (p.menuView === 'tournament') p.tourn.onLeaveBack();
               else p.setMenuView('roles');
             }}
-            className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:gap-2 sm:px-3"
+            className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408] sm:gap-2 sm:px-3"
           >
             <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Back to roles</span>
+            <span className="hidden sm:inline">Back to roles</span>
+            <span className="sm:hidden">Roles</span>
           </button>
         )}
 
-        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
-          <span className="h-2 w-2 shrink-0 rounded-full bg-[#F05A1A]" aria-hidden="true" />
-          <span className="shrink-0 font-display text-sm font-semibold tracking-[-0.01em] text-[#f1f5fb]">
-            Erovoutika
-          </span>
-          <span className="h-3.5 w-px shrink-0 bg-white/[0.16]" aria-hidden="true" />
-          <span className="truncate text-[13px] font-medium text-[#9eb0c9]">E-MazeBot</span>
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+          <div className="hidden shrink-0 items-center gap-2 sm:flex">
+            <img
+              src={`${import.meta.env.BASE_URL}erovoutika-gear-emblem.png`}
+              alt=""
+              className="h-6 w-6 shrink-0 object-contain"
+            />
+            <span className="hidden font-display text-[15px] font-bold tracking-[-0.01em] text-white md:inline">
+              Erovoutika
+            </span>
+          </div>
+          <nav
+            aria-label="Arena game switcher"
+            className="flex shrink-0 items-center gap-0.5 rounded-xl border border-white/[0.1] bg-[#060d19] p-1"
+          >
+            <a
+              href={`${import.meta.env.BASE_URL}soccer`}
+              className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] sm:px-3 sm:text-[13px]"
+            >
+              E-Robot Soccer
+            </a>
+            <a
+              href={`${import.meta.env.BASE_URL}maze`}
+              aria-current="page"
+              className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg bg-[#06B6D4] px-2 py-1 text-[11px] font-bold text-slate-950 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:px-3 sm:text-[13px]"
+            >
+              Ero-MazeBot
+            </a>
+          </nav>
         </div>
 
         <button
           type="button"
           onClick={p.onOptions}
-          className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:px-3"
+          aria-label="Options"
+          className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408] sm:px-3"
         >
           <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="hidden sm:inline">Options</span>
@@ -2994,149 +3050,180 @@ function MenuScreen(p: MenuProps) {
 
       <main
         id="main-content"
-        className="relative z-10 flex flex-1 flex-col items-center justify-center px-4 py-6 sm:px-6"
+        className="relative z-10 flex flex-1 flex-col items-center justify-center px-4 py-6 sm:px-6 lg:py-8"
       >
         {isRoles ? (
-          <div className="w-full max-w-[780px]">
-            <div className="mb-5 flex items-end justify-between gap-4 text-left">
-              <div>
-                <h1 className="font-display text-[28px] font-semibold leading-[1.12] tracking-[-0.025em] text-[#f1f5fb] sm:text-[34px]">
-                  Choose your role
-                </h1>
-                <p className="mt-1.5 text-[14px] leading-relaxed text-[#9eb0c9] sm:text-[15px]">
-                  Select a mode to enter the E-MazeBot arena.
-                </p>
+          <div className="mx-auto grid w-full max-w-[1160px] grid-cols-1 items-center gap-6 lg:grid-cols-12 lg:gap-10">
+            {/* Left Column: Ero-MazeBot identity + real 3D robot video showcase */}
+            <div className="lg:col-span-5">
+              <div className="inline-flex items-center gap-2 rounded-full border border-cyan-400/35 bg-cyan-500/10 px-3 py-1 text-[12px] font-semibold uppercase tracking-wider text-cyan-300">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-cyan-400" aria-hidden="true" />
+                <span>ARENA 02 · BLIND LABYRINTH</span>
               </div>
-              <span className="hidden shrink-0 text-[13px] font-medium text-[#7e93b0] sm:inline">
-                4 arena modes
-              </span>
+
+              <h1 className="mt-3 font-display text-[34px] font-bold leading-[1.03] tracking-[-0.03em] text-white sm:text-[44px] lg:text-[50px]">
+                Ero-MazeBot
+              </h1>
+
+              <p className="mt-3 max-w-[44ch] text-[15px] leading-relaxed text-[#a4b6cf]">
+                Drive blind through pitch-black corridors with five ultrasonic sensors, 1.5 m aura light, and turbo boost.
+              </p>
+
+              {/* Real 3D Robot Showcase Frame (no caption below visual) */}
+              <div className="mt-5 overflow-hidden rounded-2xl border border-cyan-400/35 bg-[#02050b] shadow-[0_24px_56px_-24px_rgba(0,0,0,0.95)]">
+                <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] bg-[#060d19]/95 px-3.5 py-2 font-mono text-[11px] text-[#9eb0c9]">
+                  <span className="shrink-0 font-semibold text-white">Ero-MazeBot V2</span>
+                  <span className="truncate text-right text-cyan-300">5× Ultrasonic · 10×10–21×21</span>
+                </div>
+                <video
+                  src={`${import.meta.env.BASE_URL}videos/fleet-mazebot.mp4`}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="aspect-[16/10] max-h-[250px] w-full bg-[#02050b] object-cover"
+                />
+              </div>
             </div>
 
-            <div className="flex flex-col gap-3">
-              {/* Primary competitive modes */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => p.setMenuView('pvp-queue')}
-                  className="group relative flex min-h-[212px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-[#F05A1A]/35 bg-[#0c1629] p-6 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F05A1A]/80 hover:bg-[#101e36] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
-                >
-                  <span
-                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F05A1A]"
-                    aria-hidden="true"
-                  />
-                  <div>
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#F05A1A]/30 bg-[#F05A1A]/12 text-[#F05A1A]">
-                        <Zap className="h-5 w-5" aria-hidden="true" />
-                      </span>
-                      <span className="text-[13px] font-medium text-[#f6a57f]">Online 1v1</span>
-                    </div>
-                    <h2 className="mt-4 font-display text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]">
-                      PVP Online
-                    </h2>
-                    <p className="mt-1.5 text-[14px] leading-[1.55] text-[#a4b6cf]">
-                      Race another pilot head-to-head on a shared maze seed with live telemetry.
-                    </p>
-                  </div>
-                  <div className="mt-5">
-                    <span className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-[background-color,transform] duration-150 ease-out group-hover:bg-[#F05A1A] group-active:scale-[0.985]">
-                      <span>Find PVP match</span>
-                      <ArrowRight
-                        className="h-4 w-4 transition-transform duration-150 ease-out group-hover:translate-x-[3px]"
-                        aria-hidden="true"
-                      />
-                    </span>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => p.setMenuView('tournament')}
-                  className="group relative flex min-h-[212px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-[#F59E0B]/30 bg-[#0c1526] p-6 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F59E0B]/75 hover:bg-[#111e35] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
-                >
-                  <span
-                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
-                    aria-hidden="true"
-                  />
-                  <div>
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/12 text-[#F59E0B] transition-colors duration-150 group-hover:border-[#F59E0B]/55 group-hover:bg-[#F59E0B]/18">
-                        <Trophy className="h-5 w-5" aria-hidden="true" />
-                      </span>
-                      <span className="text-[13px] font-medium text-[#fcd34d]/90">Time-Trial Table</span>
-                    </div>
-                    <h2 className="mt-4 font-display text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]">
-                      Tournament
-                    </h2>
-                    <p className="mt-1.5 text-[14px] leading-[1.55] text-[#a4b6cf]">
-                      Join the live ready-up lobby, wait for the countdown, and race for the fastest clear time.
-                    </p>
-                  </div>
-                  <div className="mt-5">
-                    <span className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/12 px-4 text-[14px] font-semibold text-[#fef3c7] transition-[background-color,border-color,transform] duration-150 ease-out group-hover:border-[#F59E0B]/75 group-hover:bg-[#F59E0B]/22 group-active:scale-[0.985]">
-                      <span>Enter tournament</span>
-                      <ArrowRight
-                        className="h-4 w-4 text-[#F59E0B] transition-transform duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-[#fde68a]"
-                        aria-hidden="true"
-                      />
-                    </span>
-                  </div>
-                </button>
+            {/* Right Column: Role Chooser Cards */}
+            <div className="lg:col-span-7">
+              <div className="mb-4 flex items-end justify-between gap-4 text-left">
+                <h2 className="font-display text-[20px] font-semibold leading-tight tracking-[-0.015em] text-white">
+                  Choose your role
+                </h2>
+                <span className="shrink-0 text-[13px] font-medium text-[#8ba0be]">
+                  4 arena modes
+                </span>
               </div>
 
-              {/* Secondary watch and practice modes */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => p.setMenuView('spectator')}
-                  className="group relative flex min-h-[88px] cursor-pointer items-center gap-4 overflow-hidden rounded-xl border border-[#0EA5E9]/25 bg-[#0a1222] px-5 py-4 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#0EA5E9]/70 hover:bg-[#101c32] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
-                >
-                  <span
-                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#0EA5E9]/85"
-                    aria-hidden="true"
-                  />
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#0EA5E9]/30 bg-[#0EA5E9]/12 text-[#38bdf8] transition-colors duration-150 group-hover:border-[#0EA5E9]/55 group-hover:bg-[#0EA5E9]/18">
-                    <Eye className="h-5 w-5" aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <h2 className="font-display text-[17px] font-semibold leading-snug tracking-[-0.015em] text-[#f1f5fb]">
-                      Spectator
-                    </h2>
-                    <p className="mt-0.5 text-[13.5px] leading-[1.45] text-[#94a8c4]">
-                      Browse live MazeBot heats and rankings in 3D.
-                    </p>
-                  </div>
-                  <ArrowRight
-                    className="h-4 w-4 shrink-0 text-[#38bdf8]/75 transition-[transform,color] duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-[#38bdf8]"
-                    aria-hidden="true"
-                  />
-                </button>
+              <div className="flex flex-col gap-3">
+                {/* Primary competitive modes */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => p.setMenuView('pvp-queue')}
+                    className="group relative flex min-h-[212px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-cyan-400/35 bg-[#081322] p-5 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-cyan-400/80 hover:bg-[#0c1d33] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408] sm:p-6"
+                  >
+                    <span
+                      className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-cyan-400"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-cyan-400/35 bg-cyan-500/12 text-cyan-300 transition-colors duration-150 group-hover:border-cyan-400/60 group-hover:bg-cyan-500/20">
+                          <Zap className="h-5 w-5" aria-hidden="true" />
+                        </span>
+                        <span className="text-[13px] font-medium text-cyan-300">Online 1v1</span>
+                      </div>
+                      <h3 className="mt-4 font-display text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]">
+                        PVP Online
+                      </h3>
+                      <p className="mt-1.5 text-[14px] leading-[1.55] text-[#a4b6cf]">
+                        Race another pilot head-to-head on a shared maze seed with live telemetry.
+                      </p>
+                    </div>
+                    <div className="mt-5">
+                      <span className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#0891B2] px-4 text-[14px] font-bold text-slate-950 transition-[background-color,transform] duration-150 ease-out group-hover:bg-[#06B6D4] group-active:scale-[0.985]">
+                        <span>Find PVP match</span>
+                        <ArrowRight
+                          className="h-4 w-4 transition-transform duration-150 ease-out group-hover:translate-x-[3px]"
+                          aria-hidden="true"
+                        />
+                      </span>
+                    </div>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => p.setMenuView('practice')}
-                  className="group relative flex min-h-[88px] cursor-pointer items-center gap-4 overflow-hidden rounded-xl border border-[#10B981]/25 bg-[#0a1222] px-5 py-4 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#10B981]/70 hover:bg-[#101c32] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
-                >
-                  <span
-                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#10B981]/85"
-                    aria-hidden="true"
-                  />
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#10B981]/30 bg-[#10B981]/12 text-[#34d399] transition-colors duration-150 group-hover:border-[#10B981]/55 group-hover:bg-[#10B981]/18">
-                    <Swords className="h-5 w-5" aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <h2 className="font-display text-[17px] font-semibold leading-snug tracking-[-0.015em] text-[#f1f5fb]">
-                      Practice
-                    </h2>
-                    <p className="mt-0.5 text-[13.5px] leading-[1.45] text-[#94a8c4]">
-                      Drive blind on Easy 10×10, Medium 15×15, or Hard 21×21 with keyboard or QR phones.
-                    </p>
-                  </div>
-                  <ArrowRight
-                    className="h-4 w-4 shrink-0 text-[#34d399]/75 transition-[transform,color] duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-[#34d399]"
-                    aria-hidden="true"
-                  />
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => p.setMenuView('tournament')}
+                    className="group relative flex min-h-[212px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-[#F59E0B]/30 bg-[#0c1526] p-5 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F59E0B]/75 hover:bg-[#111e35] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408] sm:p-6"
+                  >
+                    <span
+                      className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/12 text-[#F59E0B] transition-colors duration-150 group-hover:border-[#F59E0B]/55 group-hover:bg-[#F59E0B]/18">
+                          <Trophy className="h-5 w-5" aria-hidden="true" />
+                        </span>
+                        <span className="text-[13px] font-medium text-[#fcd34d]/90">Time-Trial Table</span>
+                      </div>
+                      <h3 className="mt-4 font-display text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]">
+                        Tournament
+                      </h3>
+                      <p className="mt-1.5 text-[14px] leading-[1.55] text-[#a4b6cf]">
+                        Join the live ready-up lobby, wait for the countdown, and race for the fastest clear time.
+                      </p>
+                    </div>
+                    <div className="mt-5">
+                      <span className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/12 px-4 text-[14px] font-semibold text-[#fef3c7] transition-[background-color,border-color,transform] duration-150 ease-out group-hover:border-[#F59E0B]/75 group-hover:bg-[#F59E0B]/22 group-active:scale-[0.985]">
+                        <span>Enter tournament</span>
+                        <ArrowRight
+                          className="h-4 w-4 text-[#F59E0B] transition-transform duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-[#fde68a]"
+                          aria-hidden="true"
+                        />
+                      </span>
+                    </div>
+                  </button>
+                </div>
+
+                {/* Secondary watch and practice modes */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => p.setMenuView('spectator')}
+                    className="group relative flex min-h-[88px] cursor-pointer items-center gap-4 overflow-hidden rounded-xl border border-[#0EA5E9]/25 bg-[#0a1222] px-5 py-4 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#0EA5E9]/70 hover:bg-[#101c32] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408]"
+                  >
+                    <span
+                      className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#0EA5E9]/85"
+                      aria-hidden="true"
+                    />
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#0EA5E9]/30 bg-[#0EA5E9]/12 text-[#38bdf8] transition-colors duration-150 group-hover:border-[#0EA5E9]/55 group-hover:bg-[#0EA5E9]/18">
+                      <Eye className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="font-display text-[17px] font-semibold leading-snug tracking-[-0.015em] text-[#f1f5fb]">
+                        Spectator
+                      </h3>
+                      <p className="mt-0.5 text-[13.5px] leading-[1.45] text-[#94a8c4]">
+                        Browse live MazeBot heats and rankings in 3D.
+                      </p>
+                    </div>
+                    <ArrowRight
+                      className="h-4 w-4 shrink-0 text-[#38bdf8]/75 transition-[transform,color] duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-[#38bdf8]"
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => p.setMenuView('practice')}
+                    className="group relative flex min-h-[88px] cursor-pointer items-center gap-4 overflow-hidden rounded-xl border border-[#10B981]/25 bg-[#0a1222] px-5 py-4 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#10B981]/70 hover:bg-[#101c32] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408]"
+                  >
+                    <span
+                      className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#10B981]/85"
+                      aria-hidden="true"
+                    />
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#10B981]/30 bg-[#10B981]/12 text-[#34d399] transition-colors duration-150 group-hover:border-[#10B981]/55 group-hover:bg-[#10B981]/18">
+                      <Swords className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="font-display text-[17px] font-semibold leading-snug tracking-[-0.015em] text-[#f1f5fb]">
+                        Practice
+                      </h3>
+                      <p className="mt-0.5 text-[13.5px] leading-[1.45] text-[#94a8c4]">
+                        Drive blind on Easy 10×10, Medium 15×15, or Hard 21×21 with keyboard or QR phones.
+                      </p>
+                    </div>
+                    <ArrowRight
+                      className="h-4 w-4 shrink-0 text-[#34d399]/75 transition-[transform,color] duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-[#34d399]"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
               </div>
             </div>
           </div>
