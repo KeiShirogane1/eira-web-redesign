@@ -2081,6 +2081,7 @@ export function TournamentHubPage() {
     useState<TournamentControlPolicy>('any');
   const [newTournamentGameType, setNewTournamentGameType] =
     useState<TournamentGameType>('soccer');
+  const [createModalStep, setCreateModalStep] = useState<'choose' | 'setup'>('choose');
   const [newMazeConfig, setNewMazeConfig] = useState<MazeTournamentConfig>(() =>
     createDefaultMazeConfig(),
   );
@@ -2804,6 +2805,7 @@ export function TournamentHubPage() {
     setNewTournamentRoomsInput('4');
     setNewTournamentBreakdownAttackers(defaultBreakdownAttackersForMode(defaultFmt));
     setNewTournamentControlPolicy('any');
+    setCreateModalStep('choose');
     setSwitcherTab('create');
     setSwitcherModalOpen(true);
   }, [tournamentSlots.length]);
@@ -10844,11 +10846,38 @@ export function TournamentHubPage() {
             className="flex max-h-[90dvh] w-full max-w-3xl flex-col gap-3.5 overflow-hidden rounded-3xl border border-amber-400/45 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <Trophy className="h-5 w-5 text-amber-400" />
-                <h2 className="font-display text-lg font-extrabold text-white">
-                  Tournaments Switcher &amp; Creator
-                </h2>
+              <div className="flex items-center gap-2.5">
+                {switcherTab === 'create' && createModalStep === 'setup' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setCreateModalStep('choose')}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2.5 py-1.5 font-mono text-[11px] font-bold text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.09] hover:text-white"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      Back
+                    </button>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider ${
+                        newTournamentGameType === 'mazebot'
+                          ? 'border-cyan-400/45 bg-cyan-500/15 text-cyan-300'
+                          : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#fb923c]'
+                      }`}
+                    >
+                      {newTournamentGameType === 'mazebot' ? 'Ero-MazeBot' : 'E-Robot Soccer'}
+                    </span>
+                    <h2 className="font-display text-lg font-extrabold text-white">
+                      Setup Tournament
+                    </h2>
+                  </>
+                ) : (
+                  <>
+                    <Trophy className="h-5 w-5 text-amber-400" />
+                    <h2 className="font-display text-lg font-extrabold text-white">
+                      Tournaments Switcher &amp; Creator
+                    </h2>
+                  </>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5 font-mono text-[11px]">
@@ -10892,7 +10921,104 @@ export function TournamentHubPage() {
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
-              {switcherTab === 'create' ? (
+              {switcherTab === 'create' && createModalStep === 'choose' ? (
+                <div className="flex flex-col gap-4 py-1">
+                  <div className="flex flex-col gap-1">
+                    <h3 className="font-display text-base font-extrabold text-white sm:text-lg">
+                      Choose a game discipline
+                    </h3>
+                    <p className="font-mono text-xs text-slate-400">
+                      Your current tournament (<strong className="text-amber-300">{eventMeta.eventName}</strong>) is automatically saved. Pick a game to open its setup.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    {/* E-Robot Soccer */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewTournamentGameType('soccer');
+                        setCreateModalStep('setup');
+                      }}
+                      className="group relative flex min-h-[196px] cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border border-[#F05A1A]/35 bg-[#0c1629] p-4 text-left transition-[transform,background-color,border-color] duration-150 hover:-translate-y-[2px] hover:border-[#F05A1A]/80 hover:bg-[#101e36]"
+                    >
+                      <span
+                        className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F05A1A]"
+                        aria-hidden="true"
+                      />
+                      <div>
+                        <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#F05A1A]/30 bg-[#F05A1A]/15 text-[#F05A1A]">
+                          <Trophy className="h-5 w-5" />
+                        </span>
+                        <h4 className="mt-3.5 font-display text-lg font-extrabold leading-tight text-white">
+                          E-Robot Soccer
+                        </h4>
+                        <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                          1v1, 2v2, or 3v3 knockout &amp; placement brackets.
+                        </p>
+                      </div>
+                      <span className="mt-4 inline-flex items-center justify-center rounded-xl bg-[#D94A10] px-3 py-2 font-mono text-[11px] font-extrabold text-white transition-colors group-hover:bg-[#F05A1A]">
+                        Configure Soccer →
+                      </span>
+                    </button>
+
+                    {/* Ero-MazeBot */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewTournamentGameType('mazebot');
+                        setCreateModalStep('setup');
+                      }}
+                      className="group relative flex min-h-[196px] cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border border-cyan-400/35 bg-[#0b1526] p-4 text-left transition-[transform,background-color,border-color] duration-150 hover:-translate-y-[2px] hover:border-cyan-400/80 hover:bg-[#0f1d33]"
+                    >
+                      <span
+                        className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-cyan-400"
+                        aria-hidden="true"
+                      />
+                      <div>
+                        <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-400/30 bg-cyan-500/15 text-cyan-300">
+                          <Compass className="h-5 w-5" />
+                        </span>
+                        <h4 className="mt-3.5 font-display text-lg font-extrabold leading-tight text-white">
+                          Ero-MazeBot
+                        </h4>
+                        <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                          Blind ultrasonic labyrinth with ready-all time-trial table.
+                        </p>
+                      </div>
+                      <span className="mt-4 inline-flex items-center justify-center rounded-xl border border-cyan-400/45 bg-cyan-500/15 px-3 py-2 font-mono text-[11px] font-extrabold text-cyan-200 transition-colors group-hover:bg-cyan-500/25 group-hover:text-white">
+                        Configure MazeBot →
+                      </span>
+                    </button>
+
+                    {/* E-Sumo (Coming Soon) */}
+                    <button
+                      type="button"
+                      disabled
+                      title="E-Sumo is coming soon"
+                      className="relative flex min-h-[196px] cursor-not-allowed flex-col justify-between overflow-hidden rounded-2xl border border-slate-800 bg-slate-950/70 p-4 text-left opacity-70"
+                    >
+                      <span className="absolute right-3 top-3 rounded-full border border-amber-400/40 bg-[#0b1324] px-2 py-0.5 font-mono text-[9px] font-extrabold uppercase tracking-wider text-amber-300">
+                        Coming Soon
+                      </span>
+                      <div>
+                        <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700/80 bg-slate-900 text-slate-500">
+                          <Shield className="h-5 w-5" />
+                        </span>
+                        <h4 className="mt-3.5 font-display text-lg font-extrabold leading-tight text-slate-400">
+                          E-Sumo
+                        </h4>
+                        <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                          120 cm Dohyo · 1v1 Autonomous &amp; RC sumo arena.
+                        </p>
+                      </div>
+                      <span className="mt-4 inline-flex items-center justify-center rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 font-mono text-[11px] font-bold text-slate-500">
+                        Coming Soon
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              ) : switcherTab === 'create' ? (
                 <div className="flex flex-col gap-3.5 font-mono text-xs">
                   <p className="text-slate-300">
                     Your current tournament (<strong className="text-amber-300">{eventMeta.eventName}</strong>) is automatically saved before opening the new tournament.
@@ -10913,70 +11039,6 @@ export function TournamentHubPage() {
                       className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold text-white outline-none focus:border-emerald-400"
                     />
                   </label>
-
-                  {/* 3-OPTION GAME SELECTOR (UNIFIED MULTI-GAME HUB) */}
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Select Game Discipline
-                    </span>
-                    <div className="grid grid-cols-3 gap-2">
-                      {(
-                        [
-                          {
-                            id: 'soccer' as const,
-                            label: 'E-Robot Soccer',
-                            sub: '1v1 / 2v2 / 3v3 · Brackets',
-                            active: 'border-[#F05A1A] bg-[#F05A1A]/20 text-white',
-                            comingSoon: false,
-                          },
-                          {
-                            id: 'mazebot' as const,
-                            label: 'Ero-MazeBot',
-                            sub: 'Blind Time-Trial Table',
-                            active: 'border-cyan-400 bg-cyan-500/20 text-white',
-                            comingSoon: false,
-                          },
-                          {
-                            id: 'sumo' as const,
-                            label: 'E-Sumo',
-                            sub: '120 cm Dohyo · 1v1',
-                            active: 'border-amber-400 bg-amber-500/20 text-white',
-                            comingSoon: true,
-                          },
-                        ]
-                      ).map((g) => {
-                        const selected = !g.comingSoon && newTournamentGameType === g.id;
-                        return (
-                          <button
-                            key={g.id}
-                            type="button"
-                            disabled={g.comingSoon}
-                            onClick={() => {
-                              if (!g.comingSoon) setNewTournamentGameType(g.id);
-                            }}
-                            title={g.comingSoon ? 'E-Sumo is coming soon' : undefined}
-                            className={`relative flex flex-col items-center gap-0.5 rounded-xl border-2 px-2 py-2.5 text-center transition-colors ${
-                              g.comingSoon
-                                ? 'cursor-not-allowed border-slate-800 bg-slate-950/70 text-slate-500 opacity-65'
-                                : selected
-                                  ? `cursor-pointer ${g.active}`
-                                  : 'cursor-pointer border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-white'
-                            }`}
-                          >
-                            {g.comingSoon && (
-                              <span className="absolute -top-2 right-1.5 rounded-full border border-amber-400/40 bg-[#0b1324] px-1.5 py-px font-mono text-[8px] font-bold uppercase tracking-wider text-amber-300">
-                                Coming Soon
-                              </span>
-                            )}
-                            <span className="font-display text-xs font-extrabold sm:text-sm">
-                              {g.label}
-                            </span>
-                            <span className="text-[9px] leading-tight opacity-85">{g.sub}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
 
                   {newTournamentGameType === 'soccer' && (
                     <>
