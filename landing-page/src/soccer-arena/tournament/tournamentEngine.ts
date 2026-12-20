@@ -550,11 +550,6 @@ export function createNewTournamentSlot(
     options?.targetScore !== undefined
       ? options.targetScore
       : defaultRaceTargetForMode(chosenFormat);
-  const chosenPlacers = Math.max(
-    2,
-    Math.min(32, Math.round(options?.topPlacersCount ?? currentState.topPlacersCount ?? DEFAULT_TOP_PLACERS)),
-  );
-  const chosenPlacersAutoMode = options?.placersAutoMode ?? currentState.placersAutoMode ?? true;
   const roomCount = Math.max(0, Math.min(32, Math.floor(options?.initialRoomCount ?? 4)));
 
   const initialSeeds = Array.from({ length: roomCount }, (_, idx) => ({
@@ -564,6 +559,21 @@ export function createNewTournamentSlot(
     homeTeam: 'TBD',
     awayTeam: 'TBD',
   }));
+
+  const chosenPlacersAutoMode =
+    options?.placersAutoMode ?? (options?.topPlacersCount === undefined ? true : false);
+  const chosenPlacers = Math.max(
+    2,
+    Math.min(
+      32,
+      Math.round(
+        options?.topPlacersCount ??
+          (chosenPlacersAutoMode
+            ? computeAutoTopPlacers(initialSeeds)
+            : (currentState.topPlacersCount ?? DEFAULT_TOP_PLACERS)),
+      ),
+    ),
+  );
 
   const newId = `slot-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
   const cleanedMeta: TournamentEventSchedule = {

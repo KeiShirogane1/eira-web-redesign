@@ -55,6 +55,8 @@ export interface BracketMatch {
   placementGroup?: string;
   /** True exclusively on a Semifinals BYE slot where Hard-Mode AI challenges the lone human semifinalist */
   isSfAiBye?: boolean;
+  /** Structural: this match has only one real feeder (BYE / SF-vs-CPU), even if CPU is later cancelled. */
+  hasSingleFeeder?: boolean;
 }
 
 export const SF_AI_HARD_NAME = 'CPU';
@@ -372,6 +374,7 @@ export function buildDynamicBracket(
         scoreAway: 0,
         isBye,
         isSfAiBye: isSfAiBye || undefined,
+        hasSingleFeeder: !rightSrc ? true : undefined,
         status: 'WAITING',
         winner: null,
         nextMatchId: null,

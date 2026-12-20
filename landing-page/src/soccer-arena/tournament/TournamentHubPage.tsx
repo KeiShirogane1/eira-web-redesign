@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
+  ArrowLeft,
   ArrowLeftRight,
   Award,
   Bot,
@@ -296,6 +297,13 @@ function shouldHostRoom(
   if (m.homeTeam !== 'TBD' || m.awayTeam !== 'TBD') return true;
   if (m.roomId === spotlightRoomId || m.roomId === qrModalRoomId) return true;
   return false;
+}
+
+function isSingleFeederMatch(m: BracketMatch, bracket: BracketMatch[]): boolean {
+  return Boolean(
+    m.hasSingleFeeder ||
+      (m.roundIndex > 0 && bracket.filter((x) => x.nextMatchId === m.id).length === 1),
+  );
 }
 
 function modeShortLabel(mode: GameMode): string {
@@ -1299,7 +1307,6 @@ export function TournamentHubPage() {
       tournamentId,
       {
         targetScore: chosenTarget,
-        topPlacersCount: topPlacersCountRef.current,
         placersAutoMode: true,
         initialRoomCount: newTournamentRooms,
         breakdownEnabled: true,
@@ -2278,7 +2285,7 @@ export function TournamentHubPage() {
               targetScore: targetScoreRef.current,
               clientId: cmd.clientId,
               currentState: { ...currentAuthState, deletedRoomNotice: undefined },
-              allowAutoCreateRoom: false,
+              allowAutoCreateRoom: !tournamentLockedRef.current && !startedOrProgressed,
             });
             if (regRes.fullOrNoRooms) {
               setRoomsFullNotice(
@@ -2324,7 +2331,7 @@ export function TournamentHubPage() {
               pickRandomOpponent: cmd.pickRandomOpponent,
               clientId: cmd.clientId,
               currentState: { ...currentAuthState, deletedRoomNotice: undefined },
-              allowAutoCreateRoom: false,
+              allowAutoCreateRoom: !tournamentLockedRef.current && !startedOrProgressed,
             });
             if (reg1v1.fullOrNoRooms) {
               setRoomsFullNotice(
@@ -2383,6 +2390,7 @@ export function TournamentHubPage() {
               nextState.placersAutoMode = true;
             }
           }
+          const roomCountChanged = nextState.seedRooms.length !== seedRoomsRef.current.length;
           bracketRef.current = nextState.bracket;
           seedRoomsRef.current = nextState.seedRooms;
           metaVersionRef.current += 1;
@@ -2390,6 +2398,20 @@ export function TournamentHubPage() {
           setBracket(nextState.bracket);
           if (nextState.targetScore !== undefined) {
             setTargetScoreState(nextState.targetScore);
+          }
+          if (roomCountChanged) {
+            // An overflow team auto-created a room: keep Settings modal drafts + persisted slot in sync live.
+            setDraftRoomCount(String(nextState.seedRooms.length));
+            if (placersAutoModeRef.current) {
+              setDraftPlacersInput(String(nextState.topPlacersCount ?? topPlacersCountRef.current));
+            }
+            const syncedBundle = upsertTournamentSlot(activeSlotIdRef.current, nextState);
+            tournamentSlotsRef.current = syncedBundle.slots;
+            setTournamentSlots(syncedBundle.slots);
+            nextState.availableTournaments = buildPublicTournamentSummaries(
+              syncedBundle.slots,
+              activeSlotIdRef.current,
+            );
           }
           server.broadcastState(nextState);
           window.setTimeout(() => {
@@ -2780,8 +2802,8 @@ export function TournamentHubPage() {
             ? false
             : existing.byeAiActive && waitingForOpponent
               ? false
-              : (r.team === 'home' && m.homeTeam === 'TBD') ||
-                (r.team === 'away' && m.awayTeam === 'TBD');
+              : (r.team === 'home' && (m.homeTeam === 'TBD' || m.homeTeam === 'BYE')) ||
+                (r.team === 'away' && (m.awayTeam === 'TBD' || m.awayTeam === 'BYE'));
           if (r.hidden !== nextHidden) hiddenChanged = true;
           r.hidden = nextHidden;
           if (sideIsAi) {
@@ -2880,8 +2902,8 @@ export function TournamentHubPage() {
       // Empty any TBD side on initial Waiting Room creation
       for (const r of match.robots) {
         r.hidden =
-          (!homeIsAi && r.team === 'home' && m.homeTeam === 'TBD') ||
-          (!awayIsAi && !m.isSfAiBye && r.team === 'away' && m.awayTeam === 'TBD');
+          (!homeIsAi && r.team === 'home' && (m.homeTeam === 'TBD' || m.homeTeam === 'BYE')) ||
+          (!awayIsAi && !m.isSfAiBye && r.team === 'away' && (m.awayTeam === 'TBD' || m.awayTeam === 'BYE'));
       }
 
       const initTeams = { home: m.homeTeam, away: m.awayTeam };
@@ -5550,17 +5572,48 @@ export function TournamentHubPage() {
 
   const handleAddCpuToSlot = useCallback(
     (m: BracketMatch, side: 'home' | 'away') => {
-      if (m.status === 'FINISHED' || m.isBye) return;
+      const restoringSingleFeederBye = m.isBye && isSingleFeederMatch(m, bracketRef.current);
+      if (m.status === 'FINISHED' || (m.isBye && !restoringSingleFeederBye)) return;
+
+      let restoredRoomId = m.roomId;
+      let restoredLabel = m.label;
+      if (restoringSingleFeederBye && restoredRoomId === null) {
+        const maxRoomId = Math.max(
+          0,
+          ...bracketRef.current.map((bm) => bm.roomId ?? 0),
+          ...seedRoomsRef.current.map((sr) => sr.roomId),
+        );
+        const nextFreeRoomId = maxRoomId + 1;
+        restoredRoomId = nextFreeRoomId;
+      }
+      const isSemifinal =
+        m.roundTitle.toLowerCase().includes('semi') ||
+        m.roundIndex === Math.max(...bracketRef.current.map((bm) => bm.roundIndex)) - 1;
+      if (restoringSingleFeederBye && isSemifinal && side === 'away' && !/VS\s+CPU/i.test(restoredLabel)) {
+        restoredLabel = `${restoredLabel.replace(/\s*·\s*BYE\b/i, '')} · VS CPU`;
+      }
+      const otherSideKey = side === 'home' ? 'awayTeam' : 'homeTeam';
+      const restoredBase: BracketMatch = restoringSingleFeederBye
+        ? {
+            ...m,
+            isBye: false,
+            isSfAiBye: isSemifinal && side === 'away' ? true : undefined,
+            hasSingleFeeder: true,
+            roomId: restoredRoomId,
+            label: restoredLabel,
+            [otherSideKey]: m[otherSideKey] === 'BYE' ? 'TBD' : m[otherSideKey],
+          }
+        : m;
       const updatedMatch: BracketMatch =
         side === 'home'
           ? {
-              ...m,
+              ...restoredBase,
               homeTeam: SF_AI_HARD_NAME,
               homeClientId: undefined,
               homePlayers: undefined,
             }
           : {
-              ...m,
+              ...restoredBase,
               awayTeam: SF_AI_HARD_NAME,
               awayClientId: undefined,
               awayPlayers: undefined,
@@ -5579,9 +5632,10 @@ export function TournamentHubPage() {
       setBracket(nextBracket);
       setSeedRooms(nextSeeds);
 
-      const rt =
-        (m.roomId !== null ? roomsRef.current.get(m.roomId) : undefined) ??
-        ensureRoomRuntime(updatedMatch);
+      const rt = restoringSingleFeederBye
+        ? ensureRoomRuntime(updatedMatch)
+        : ((m.roomId !== null ? roomsRef.current.get(m.roomId) : undefined) ??
+          ensureRoomRuntime(updatedMatch));
       if (rt) {
         const sideSlots = teamSlotsForSide(rt.match.mode, side);
         for (const s of sideSlots) {
@@ -5633,22 +5687,26 @@ export function TournamentHubPage() {
       const cleanedLabel = m.label
         .replace(/\s*·\s*VS\s+CPU\b/gi, '')
         .replace(/\s*·\s*VS\s+AI\s+HARD\b/gi, '');
+      const isSingleFeeder = isSingleFeederMatch(m, bracketRef.current);
+      const emptyName = isSingleFeeder ? 'BYE' : 'TBD';
       const updatedMatch: BracketMatch =
         side === 'home'
           ? {
               ...m,
-              homeTeam: 'TBD',
+              homeTeam: emptyName,
               homeClientId: undefined,
               homePlayers: undefined,
               isSfAiBye: undefined,
+              ...(isSingleFeeder ? { isBye: true, hasSingleFeeder: true } : {}),
               label: cleanedLabel,
             }
           : {
               ...m,
-              awayTeam: 'TBD',
+              awayTeam: emptyName,
               awayClientId: undefined,
               awayPlayers: undefined,
               isSfAiBye: undefined,
+              ...(isSingleFeeder ? { isBye: true, hasSingleFeeder: true } : {}),
               label: cleanedLabel,
             };
 
@@ -5682,7 +5740,11 @@ export function TournamentHubPage() {
           rt.teamNames = { home: updatedMatch.homeTeam, away: updatedMatch.awayTeam };
           const homeOcc = isAiOpponentName(updatedMatch.homeTeam) || !isPlaceholderTeamName(updatedMatch.homeTeam);
           const awayOcc = isAiOpponentName(updatedMatch.awayTeam) || !isPlaceholderTeamName(updatedMatch.awayTeam);
-          rt.waitingForOpponent = !homeOcc || !awayOcc;
+          rt.waitingForOpponent = isSingleFeeder
+            ? side === 'away'
+              ? !homeOcc
+              : !awayOcc
+            : !homeOcc || !awayOcc;
           rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
             waitingForOpponent: rt.waitingForOpponent,
             roomLabel: rt.label,
@@ -5899,7 +5961,10 @@ export function TournamentHubPage() {
 
   // Show Round-1 rooms + any Waiting Stage rooms that already have at least 1 advancing team
   const visibleRooms = roomSummaries.filter(
-    (r) => !r.isWaitingStage || r.teamHome !== 'TBD' || r.teamAway !== 'TBD',
+    (r) =>
+      !r.isWaitingStage ||
+      (r.teamHome !== 'TBD' && r.teamHome !== 'BYE') ||
+      (r.teamAway !== 'TBD' && r.teamAway !== 'BYE'),
   );
   const lockedTournamentFormat: GameMode =
     eventMeta.format ?? seedRooms[0]?.mode ?? '2v2-cpu';
@@ -5920,7 +5985,16 @@ export function TournamentHubPage() {
     const awayIsAi = isAiOpponentName(m.awayTeam);
     const hasOneTeamOnly =
       !m.isBye && m.status !== 'FINISHED' && ((hasHome && !hasAway) || (!hasHome && hasAway));
-    const isSingleTeamBye = hasOneTeamOnly;
+    const tournamentHasStarted =
+      tournamentStatus !== 'STANDBY' || m.status === 'LIVE' || m.status === 'FINISHED';
+    const showSingleTeamBye = tournamentHasStarted && hasOneTeamOnly;
+    const showStructuralBye = tournamentHasStarted && m.isBye;
+    const showAnyBye = showStructuralBye || showSingleTeamBye;
+    const isSingleTeamBye = showSingleTeamBye;
+    const homeDisplay =
+      isSingleTeamBye && !hasHome ? 'BYE' : !tournamentHasStarted && m.homeTeam === 'BYE' ? 'TBD' : m.homeTeam;
+    const awayDisplay =
+      isSingleTeamBye && !hasAway ? 'BYE' : !tournamentHasStarted && m.awayTeam === 'BYE' ? 'TBD' : m.awayTeam;
     const isPreMatchStandby =
       tournamentStatus === 'STANDBY' &&
       m.status !== 'FINISHED' &&
@@ -5938,7 +6012,7 @@ export function TournamentHubPage() {
         data-bracket-match-id={m.id}
         onClick={(e) => {
           e.stopPropagation();
-          if (m.isBye) return;
+          if (m.isBye && tournamentHasStarted) return;
           if (clickMoveSource && clickMoveSource.fromMatchId !== m.id) {
             setPickSwitchTarget({
               fromMatchId: clickMoveSource.fromMatchId,
@@ -5953,14 +6027,14 @@ export function TournamentHubPage() {
           setBracketMatchModalId(m.id);
         }}
         title={
-          m.isBye
+          showStructuralBye
             ? 'BYE auto-advance slot'
             : isDragTargetEligible
               ? `Drop or click to switch team into ${m.label}`
               : `Click to view ${m.label} Team vs Team & switch bracket teams`
         }
         className={`flex flex-col gap-1.5 rounded-xl border p-2.5 transition-all ${
-          m.isBye
+          showStructuralBye
             ? 'border-amber-500/40 bg-amber-500/5'
             : isDragHover
               ? 'scale-[1.03] cursor-pointer border-2 border-amber-400 bg-amber-500/20 shadow-[0_0_24px_rgba(245,158,11,0.45)]'
@@ -5982,7 +6056,7 @@ export function TournamentHubPage() {
             </span>
             <span
               className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold ${
-                m.isBye || isSingleTeamBye
+                showAnyBye
                   ? 'bg-amber-500/20 text-amber-300'
                   : m.status === 'FINISHED'
                     ? 'bg-emerald-500/20 text-emerald-300'
@@ -5993,9 +6067,11 @@ export function TournamentHubPage() {
                         : 'bg-slate-800 text-slate-300'
               }`}
             >
-              {m.isBye || isSingleTeamBye
+              {showAnyBye
                 ? 'BYE'
-                : m.status === 'FINISHED'
+                : !tournamentHasStarted && m.isBye
+                  ? 'WAITING'
+                  : m.status === 'FINISHED'
                   ? 'DONE'
                   : liveRoom?.phase === 'PLAYING'
                     ? 'LIVE'
@@ -6007,7 +6083,7 @@ export function TournamentHubPage() {
             </span>
           </div>
 
-          {!m.isBye && (
+          {!showStructuralBye && (
             <div className="flex items-center gap-1">
               <span className="whitespace-nowrap rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#F05A1A]">
                 {modeShortLabel(m.mode)}
@@ -6022,7 +6098,7 @@ export function TournamentHubPage() {
         {/* Home Team Row (Green/Red readiness border pre-match; Win/Lose once finished) */}
         <div
           className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${
-            isSingleTeamBye && !hasHome
+            (isSingleTeamBye && !hasHome) || (showStructuralBye && m.homeTeam === 'BYE')
               ? 'border-dashed border-amber-500/40 bg-amber-500/10'
               : m.status === 'FINISHED' && m.winner === 'home'
                 ? 'border-emerald-400 bg-emerald-500/25'
@@ -6037,19 +6113,19 @@ export function TournamentHubPage() {
         >
           <input
             type="text"
-            value={isSingleTeamBye && !hasHome ? 'BYE' : m.homeTeam}
-            disabled={m.status === 'FINISHED' || m.homeTeam === 'TBD' || homeIsAi}
+            value={homeDisplay}
+            disabled={m.status === 'FINISHED' || m.homeTeam === 'TBD' || m.homeTeam === 'BYE' || homeIsAi}
             onClick={(e) => e.stopPropagation()}
             onChange={(e) => handleEditTeamName(m.id, 'home', e.target.value)}
             maxLength={14}
             className={`min-w-0 flex-1 bg-transparent font-mono text-[11px] font-bold uppercase outline-none disabled:cursor-default ${
-              isSingleTeamBye && !hasHome
+              homeDisplay === 'BYE'
                 ? 'text-amber-300'
                 : m.status === 'FINISHED' && m.winner === 'home'
                   ? 'text-emerald-200'
                   : m.status === 'FINISHED' && m.winner === 'away'
                     ? 'text-red-200 line-through decoration-red-400/70'
-                    : m.homeTeam === 'TBD'
+                    : homeDisplay === 'TBD'
                       ? 'text-slate-500'
                       : 'text-white'
             }`}
@@ -6065,7 +6141,7 @@ export function TournamentHubPage() {
                 LOSE
               </span>
             )}
-            {!m.isBye && (
+            {!showStructuralBye && (
               <span
                 className={`font-mono text-xs font-extrabold ${
                   m.status === 'FINISHED' && m.winner === 'home'
@@ -6084,7 +6160,7 @@ export function TournamentHubPage() {
         {/* Away Team Row (Green/Red readiness border pre-match; Win/Lose once finished; or BYE badge) */}
         <div
           className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${
-            m.isBye || (isSingleTeamBye && !hasAway)
+            (showStructuralBye && m.homeTeam !== 'BYE') || (isSingleTeamBye && !hasAway) || (showStructuralBye && m.awayTeam === 'BYE')
               ? 'border-dashed border-amber-500/40 bg-amber-500/10'
               : m.status === 'FINISHED' && m.winner === 'away'
                 ? 'border-emerald-400 bg-emerald-500/25'
@@ -6097,7 +6173,7 @@ export function TournamentHubPage() {
                     : 'border-slate-800 bg-slate-950/80'
           }`}
         >
-          {m.isBye ? (
+          {showStructuralBye && m.homeTeam !== 'BYE' ? (
             <span className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
               BYE · Auto-Advances to Waiting Area
             </span>
@@ -6105,19 +6181,19 @@ export function TournamentHubPage() {
             <>
               <input
                 type="text"
-                value={isSingleTeamBye && !hasAway ? 'BYE' : m.awayTeam}
-                disabled={m.status === 'FINISHED' || m.awayTeam === 'TBD' || awayIsAi}
+                value={awayDisplay}
+                disabled={m.status === 'FINISHED' || m.awayTeam === 'TBD' || m.awayTeam === 'BYE' || awayIsAi}
                 onClick={(e) => e.stopPropagation()}
                 onChange={(e) => handleEditTeamName(m.id, 'away', e.target.value)}
                 maxLength={14}
                 className={`min-w-0 flex-1 bg-transparent font-mono text-[11px] font-bold uppercase outline-none disabled:cursor-default ${
-                  isSingleTeamBye && !hasAway
+                  awayDisplay === 'BYE'
                     ? 'text-amber-300'
                     : m.status === 'FINISHED' && m.winner === 'away'
                       ? 'text-emerald-200'
                       : m.status === 'FINISHED' && m.winner === 'home'
                         ? 'text-red-200 line-through decoration-red-400/70'
-                        : m.awayTeam === 'TBD'
+                        : awayDisplay === 'TBD'
                           ? 'text-slate-500'
                           : 'text-white'
                 }`}
@@ -6148,7 +6224,7 @@ export function TournamentHubPage() {
             </>
           )}
         </div>
-        {isSingleTeamBye && (
+        {showAnyBye && (
           <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-mono text-[8.5px] font-bold leading-tight text-amber-200">
             BYE · Distributed to this stage after the next room game · Please standby
           </div>
@@ -7230,7 +7306,9 @@ export function TournamentHubPage() {
                     {summary.waitingForOpponent && (
                       <div className="rounded-md bg-amber-500/15 px-2 py-0.5 text-center font-mono text-[9px] font-bold uppercase text-amber-300">
                         {summary.teamHome !== 'TBD' || summary.teamAway !== 'TBD'
-                          ? 'BYE · Distributed after next room · Please standby'
+                          ? tournamentStatus !== 'STANDBY'
+                            ? 'BYE · Distributed after next room · Please standby'
+                            : 'Waiting for Opponent · Robots can warm up!'
                           : 'Waiting Area · Robots can warm up!'}
                       </div>
                     )}
@@ -8287,6 +8365,18 @@ export function TournamentHubPage() {
             >
               <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                 <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEventModalOpen(false);
+                      setGameSettingsOpen(true);
+                    }}
+                    aria-label="Back to Game Settings"
+                    title="Back to Game Settings"
+                    className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                  </button>
                   <Pencil className="h-5 w-5 text-amber-400" />
                   <h2 className="font-display text-base font-extrabold text-white">
                     Edit Tournament Settings &amp; Schedule
@@ -8437,83 +8527,25 @@ export function TournamentHubPage() {
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <label className="flex flex-col gap-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Official Placers (Top 2 – Top 16)
+                      Official Placers (Top 2 – Top 32)
                     </span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={draftPlacersInput}
-                      onChange={(e) =>
-                        setDraftPlacersInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
-                      }
-                      placeholder="3"
-                      className="rounded-xl border border-amber-400/50 bg-slate-950 px-3 py-2 text-sm font-bold text-amber-200 outline-none focus:border-amber-300"
-                    />
+                    <div className="flex items-stretch overflow-hidden rounded-xl border border-amber-400/50 bg-slate-950 focus-within:border-amber-300">
+                      <span className="flex items-center border-r border-amber-400/25 bg-amber-500/10 px-3 text-xs font-extrabold text-amber-300">
+                        Top:
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={draftPlacersInput}
+                        onChange={(e) =>
+                          setDraftPlacersInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
+                        }
+                        placeholder="3"
+                        aria-label="Official placers count"
+                        className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm font-bold text-amber-200 outline-none"
+                      />
+                    </div>
                   </label>
-
-                  {/* REPAIR PUSH RULE (PLAYERS PUSHING TO WALL) */}
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Repair Push Rule (Players Pushing to Wall)
-                    </span>
-                    <div className="grid grid-cols-3 gap-2">
-                      {[1, 2, 3].map((cnt) => {
-                        const chosenFmt = newTournamentDraft.format ?? '2v2-cpu';
-                        const maxAllowed = maxBreakdownAttackersForMode(chosenFmt);
-                        const disabled = cnt > maxAllowed;
-                        const active = !disabled && Math.min(newTournamentBreakdownAttackers, maxAllowed) === cnt;
-                        return (
-                          <button
-                            key={cnt}
-                            type="button"
-                            disabled={disabled}
-                            onClick={() => setNewTournamentBreakdownAttackers(cnt)}
-                            title={
-                              disabled
-                                ? `Not available in ${modeShortLabel(chosenFmt)} (max ${maxAllowed}P)`
-                                : `Require ${cnt} boosting ${cnt === 1 ? 'player' : 'players'} pushing to wall for repair`
-                            }
-                            className={`cursor-pointer rounded-xl border py-2 text-[11px] font-extrabold transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
-                              active
-                                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                                : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            {cnt} {cnt === 1 ? 'Player' : 'Players'}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* PHONE CONTROLS POLICY (Edit Modal) */}
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Phone Controls Policy (No PC Keyboard)
-                    </span>
-                    <div className="grid grid-cols-3 gap-2">
-                      {(
-                        [
-                          { id: 'any', label: 'Can Change' },
-                          { id: 'joystick', label: 'Joystick Only' },
-                          { id: 'erovoutika', label: 'Erovoutika Only' },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setDraftControlPolicy(opt.id)}
-                          className={`cursor-pointer rounded-xl border py-2 text-[10.5px] font-extrabold transition-colors ${
-                            draftControlPolicy === opt.id
-                              ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                              : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
 
                   <label className="flex flex-col gap-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -8557,6 +8589,34 @@ export function TournamentHubPage() {
                       className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold text-white outline-none [color-scheme:dark] focus:border-amber-400"
                     />
                   </label>
+                </div>
+                {/* PHONE CONTROLS POLICY (Edit Modal) */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Phone Controls Policy (No PC Keyboard)
+                  </span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'any', label: 'Can Change' },
+                        { id: 'joystick', label: 'Joystick Only' },
+                        { id: 'erovoutika', label: 'Erovoutika Only' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setDraftControlPolicy(opt.id)}
+                        className={`cursor-pointer rounded-xl border py-2 text-[10.5px] font-extrabold transition-colors ${
+                          draftControlPolicy === opt.id
+                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                            : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 {/* Repair Push Rule (Players Pushing to Wall) */}
@@ -10294,8 +10354,10 @@ export function TournamentHubPage() {
         const scoreA = m.status === 'FINISHED' ? m.scoreAway : (liveRoom?.scoreAway ?? m.scoreAway);
         const homeIsAi = isAiOpponentName(m.homeTeam);
         const awayIsAi = isAiOpponentName(m.awayTeam);
-        const homeReal = !isPlaceholderTeamName(m.homeTeam) && !homeIsAi;
-        const awayReal = !isPlaceholderTeamName(m.awayTeam) && !awayIsAi;
+        const homeIsEmpty = isPlaceholderTeamName(m.homeTeam) || m.homeTeam.trim().toUpperCase() === 'BYE';
+        const awayIsEmpty = isPlaceholderTeamName(m.awayTeam) || m.awayTeam.trim().toUpperCase() === 'BYE';
+        const homeReal = !homeIsEmpty && !homeIsAi;
+        const awayReal = !awayIsEmpty && !awayIsAi;
 
         return (
           <div
@@ -10523,7 +10585,8 @@ export function TournamentHubPage() {
         const activeSide = slotActionModal.side;
         const activeTeamName = activeSide === 'home' ? m.homeTeam : m.awayTeam;
         const isAiSlot = isAiOpponentName(activeTeamName);
-        const isEmptySlot = isPlaceholderTeamName(activeTeamName);
+        const isEmptySlot =
+          isPlaceholderTeamName(activeTeamName) || activeTeamName.trim().toUpperCase() === 'BYE';
         const isRealTeam = !isAiSlot && !isEmptySlot;
         const sideLabel = activeSide === 'home' ? 'Blue' : 'Orange';
         const rt = m.roomId !== null ? roomsRef.current.get(m.roomId) : undefined;
@@ -10777,7 +10840,11 @@ export function TournamentHubPage() {
                   </div>
                   <button
                     type="button"
-                    disabled={m.status === 'FINISHED' || m.isBye}
+                    disabled={
+                      m.status === 'FINISHED' ||
+                      (m.isBye && !isSingleFeederMatch(m, bracket)) ||
+                      (m.isBye && tournamentStatus !== 'STANDBY')
+                    }
                     onClick={() => handleAddCpuToSlot(m, activeSide)}
                     className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
                   >

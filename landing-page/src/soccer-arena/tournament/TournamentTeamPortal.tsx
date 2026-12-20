@@ -1351,6 +1351,9 @@ export function TournamentTeamPortal({
                   homeName: rawTeam,
                   targetScore,
                   clientId: portalClientIdRef.current,
+                  allowAutoCreateRoom:
+                    !latestTournamentStateRef.current.tournamentLocked &&
+                    !hasTournamentStartedOrProgressed(latestTournamentStateRef.current),
                 });
                 setTournamentState(res.state);
               }
@@ -2457,7 +2460,13 @@ export function TournamentTeamPortal({
         ? tournamentState.targetScore
         : ruleToTargetScore(selectedRule, lockedMode);
 
-    if (!alreadySeated && openRoomSlotCount === 0) {
+    const canAutoCreateRoom =
+      !tournamentState.tournamentLocked && !hasTournamentStartedOrProgressed(tournamentState);
+    if (
+      !alreadySeated &&
+      openRoomSlotCount === 0 &&
+      !(tournamentState.seedRooms.length > 0 && canAutoCreateRoom)
+    ) {
       setFormError(
         tournamentState.seedRooms.length === 0
           ? 'No match rooms have been opened by Management yet. Please wait for Management to add rooms.'
@@ -2475,7 +2484,7 @@ export function TournamentTeamPortal({
         targetScore,
         clientId: portalClientIdRef.current,
         currentState: tournamentState,
-        allowAutoCreateRoom: false,
+        allowAutoCreateRoom: canAutoCreateRoom,
       });
       if (reg.fullOrNoRooms) {
         setFormError(
@@ -3499,7 +3508,10 @@ export function TournamentTeamPortal({
                 <strong className={openRoomSlotCount > 0 ? 'text-emerald-300' : 'text-amber-300'}>
                   {openRoomSlotCount > 0
                     ? `${openRoomSlotCount} open team ${openRoomSlotCount === 1 ? 'seat' : 'seats'} available in Management rooms.`
-                    : 'All current rooms are full — ask Management to add a room or rejoin an existing team.'}
+                    : !tournamentState.tournamentLocked &&
+                        !hasTournamentStartedOrProgressed(tournamentState)
+                      ? 'All current rooms are full — joining will automatically open a new match room.'
+                      : 'All current rooms are full — ask Management to add a room or rejoin an existing team.'}
                 </strong>
               </p>
             </div>
