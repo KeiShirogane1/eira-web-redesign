@@ -14,9 +14,9 @@ export const MAZE_GRID: Record<MazeDifficulty, { cols: number; rows: number; cel
 };
 
 export const BLIND_MAZE_GRID: Record<MazeDifficulty, { cols: number; rows: number; cellSize: number }> = {
-  easy: { cols: 6, rows: 6, cellSize: 0.88 },
-  medium: { cols: 8, rows: 8, cellSize: 0.84 },
-  hard: { cols: 11, rows: 11, cellSize: 0.80 },
+  easy: { cols: 9, rows: 9, cellSize: 0.80 },
+  medium: { cols: 12, rows: 12, cellSize: 0.76 },
+  hard: { cols: 16, rows: 16, cellSize: 0.72 },
 };
 
 export function getMazeGrid(

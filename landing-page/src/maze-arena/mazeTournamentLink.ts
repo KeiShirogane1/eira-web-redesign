@@ -15,6 +15,8 @@ export interface MazeTournamentPlayerRow {
   elapsedMs: number;
   clearTimeMs: number | null;
   lastSeenAt: number;
+  isAi?: boolean;
+  aiDifficulty?: 'easy' | 'normal' | 'hard';
 }
 
 export interface MazeTournamentSnapshot {
@@ -40,6 +42,7 @@ export const MAZE_TOURNAMENT_CHANNEL = 'erovoutika-maze-tournaments-v1';
 
 export type MazeTournamentMessage =
   | { kind: 'mz_tourn_snapshot'; snapshot: MazeTournamentSnapshot }
+  | { kind: 'mz_tourn_discover' }
   | { kind: 'mz_tourn_request_snapshot'; tournamentId: string }
   | { kind: 'mz_tourn_join'; tournamentId: string; playerId: string; name: string }
   | { kind: 'mz_tourn_ready'; tournamentId: string; playerId: string; name?: string; ready: boolean }
@@ -62,6 +65,10 @@ export function sanitizeMazeTournamentId(raw: string | null | undefined): string
     .replace(/[^A-Z0-9_-]/g, '')
     .slice(0, 28);
   return cleaned || 'DEFAULT';
+}
+
+export function mazeRoomBroadcastChannel(roomCode: string): string {
+  return `erovoutika-maze-room-${roomCode.trim().toUpperCase()}`;
 }
 
 export function mazeTournamentChannelName(tournamentId: string): string {
@@ -165,6 +172,7 @@ export function isMazeTournamentMessage(v: unknown): v is MazeTournamentMessage 
   const o = v as Record<string, unknown>;
   return (
     o.kind === 'mz_tourn_snapshot' ||
+    o.kind === 'mz_tourn_discover' ||
     o.kind === 'mz_tourn_request_snapshot' ||
     o.kind === 'mz_tourn_join' ||
     o.kind === 'mz_tourn_ready' ||
@@ -204,6 +212,10 @@ export function connectMazeTournamentTransport(
         if (closed) return;
         const data: unknown = ev.data;
         if (isMazeTournamentMessage(data)) {
+          if (data.kind === 'mz_tourn_discover') {
+            if (role === 'host') onMessage(data);
+            return;
+          }
           const msgTid =
             data.kind === 'mz_tourn_snapshot' ? data.snapshot.tournamentId : data.tournamentId;
           if (sanitizeMazeTournamentId(msgTid) === id) {

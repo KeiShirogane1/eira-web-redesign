@@ -38,15 +38,18 @@ import {
   ErovoutikaThrottleWing,
 } from '../soccer-arena/ErovoutikaSideDock';
 import { MobileJoystick, type JoystickOutput } from '../soccer-arena/MobileJoystick';
-import { BlindMinimap, FullMapModal, type MinimapData } from './BlindMinimap';
+import { BlindMinimap, FullMapModal, TrailHistoryMap, type MinimapData } from './BlindMinimap';
 import { generateMaze, getMazeGrid, randomSeed } from './mazeGenerator';
 import { createMazeScene, type MazeSceneController } from './mazeScene';
 import {
   connectMazeTournamentTransport,
   getMazeTournamentReadyCounts,
   getOrCreateMazePlayerId,
+  isMazeTournamentMessage,
   listMazeTournamentSnapshots,
   loadMazeTournamentSnapshot,
+  MAZE_TOURNAMENT_CHANNEL,
+  mazeRoomBroadcastChannel,
   sanitizeMazeTournamentId,
   saveMazeTournamentSnapshot,
   sortMazeTournamentPlayers,
@@ -71,9 +74,9 @@ import type {
 /* ───────────────────────── constants & small helpers ───────────────────────── */
 
 const DIFFICULTIES: Array<{ id: MazeDifficulty; label: string; size: string; blindSize: string }> = [
-  { id: 'easy', label: 'Easy', size: '10×10', blindSize: '6×6' },
-  { id: 'medium', label: 'Medium', size: '15×15', blindSize: '8×8' },
-  { id: 'hard', label: 'Hard', size: '21×21', blindSize: '11×11' },
+  { id: 'easy', label: 'Easy', size: '10×10', blindSize: '9×9' },
+  { id: 'medium', label: 'Medium', size: '15×15', blindSize: '12×12' },
+  { id: 'hard', label: 'Hard', size: '21×21', blindSize: '16×16' },
 ];
 function difficultySizeLabel(id: MazeDifficulty, visionMode: MazeVisionMode): string {
   const g = getMazeGrid(id, visionMode);
@@ -241,7 +244,7 @@ function loadOptions(): MazeOptions {
 
 function sanitizeRoomParam(raw: string | null | undefined): string {
   if (!raw) return '';
-  return raw.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
+  return raw.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 48);
 }
 
 function mazeRelayChannel(roomCode: string): string {
@@ -651,6 +654,7 @@ interface MazeStatePacket {
   wallIds?: string[];
   trail?: Array<{ x: number; z: number }>;
   viewers?: number;
+  visionMode?: MazeVisionMode;
 }
 
 interface MazeRelayHandle {
@@ -685,6 +689,23 @@ function createMazeRelayHost(
   let retryAttempt = 0;
   let lastPkt: MazeStatePacket | null = null;
   const viewers = new Set<string>();
+  let bc: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel(mazeRoomBroadcastChannel(roomCode));
+      bc.onmessage = (ev: MessageEvent) => {
+        if (closed) return;
+        const data = ev.data as unknown;
+        if (data && typeof data === 'object' && (data as { kind?: string }).kind === 'maze_spectate') {
+          if (lastPkt) bc?.postMessage({ ...lastPkt, viewers: viewers.size });
+        } else if (isMazeStatePacket(data)) {
+          callbacks.onRemoteState?.(data);
+        }
+      };
+    }
+  } catch {
+    bc = null;
+  }
 
   const notify = (status: 'connecting' | 'online' | 'offline') => {
     if (!closed) callbacks.onStatus?.(status, viewers.size);
@@ -783,7 +804,13 @@ function createMazeRelayHost(
   return {
     sendState(pkt) {
       lastPkt = pkt;
-      if (closed || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (closed) return;
+      try {
+        bc?.postMessage({ ...pkt, viewers: viewers.size });
+      } catch {
+        /* ignore */
+      }
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
       if (ws.bufferedAmount > 16384) return;
       try {
         ws.send(JSON.stringify({ _broadcast: 'all', pkt: { ...pkt, viewers: viewers.size } }));
@@ -804,6 +831,12 @@ function createMazeRelayHost(
         /* ignore */
       }
       ws = null;
+      try {
+        bc?.close();
+      } catch {
+        /* ignore */
+      }
+      bc = null;
     },
   };
 }
@@ -821,6 +854,22 @@ function createMazeRelayClient(
   let ws: WebSocket | null = null;
   let retryTimer: number | null = null;
   let retryAttempt = 0;
+  let bc: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel(mazeRoomBroadcastChannel(roomCode));
+      bc.onmessage = (ev: MessageEvent) => {
+        if (closed) return;
+        if (isMazeStatePacket(ev.data)) {
+          callbacks.onStatus?.('online');
+          callbacks.onRemoteState?.(ev.data);
+        }
+      };
+      if (spectator) bc.postMessage({ kind: 'maze_spectate' });
+    }
+  } catch {
+    bc = null;
+  }
 
   const notify = (status: 'connecting' | 'online' | 'offline') => {
     if (!closed) callbacks.onStatus?.(status);
@@ -900,7 +949,13 @@ function createMazeRelayClient(
 
   return {
     sendState(pkt) {
-      if (closed || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (closed) return;
+      try {
+        bc?.postMessage(pkt);
+      } catch {
+        /* ignore */
+      }
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
       if (ws.bufferedAmount > 16384) return;
       try {
         ws.send(JSON.stringify(pkt));
@@ -921,6 +976,12 @@ function createMazeRelayClient(
         /* ignore */
       }
       ws = null;
+      try {
+        bc?.close();
+      } catch {
+        /* ignore */
+      }
+      bc = null;
     },
   };
 }
@@ -950,6 +1011,13 @@ function autopilot(sim: MazeSim, speedLevel: number): MazeDriveInput {
 /* ───────────────────────── types for local state ───────────────────────── */
 
 type RunKind = 'practice' | 'pvp' | 'spectator' | 'tournament';
+type RunOutcomeStatus = 'win' | 'lose' | 'ended';
+interface RunOutcome {
+  status: RunOutcomeStatus;
+  title: string;
+  subtitle?: string;
+  stats: MazeRunStats;
+}
 type ReadyStage = 'standby' | 'countdown' | 'live';
 type TouchControlMode = 'erovoutika' | 'joystick';
 type BoostMode = 'hold' | 'toggle';
@@ -1011,6 +1079,9 @@ function initialParams() {
   const room = sanitizeRoomParam(p.get('room'));
   const viewRaw = p.get('view')?.toLowerCase();
   const view: 'blind' | 'god' | null = viewRaw === 'blind' || viewRaw === 'god' ? viewRaw : null;
+  const visionRaw = p.get('vision')?.toLowerCase();
+  const visionMode: MazeVisionMode | null =
+    visionRaw === 'blind' || visionRaw === 'open-eyes' ? visionRaw : null;
   const autoRaw = p.get('autostart')?.toLowerCase();
   const autostart = autoRaw === '1' || autoRaw === 'true' || autoRaw === 'yes';
 
@@ -1032,6 +1103,7 @@ function initialParams() {
     tourn,
     room: room || null,
     view,
+    visionMode,
     autostart,
   };
 }
@@ -1116,7 +1188,7 @@ export function MazeBotGame() {
   const [sensors, setSensors] = useState<MazeStepResult['sensors']>([]);
   const [, setRemoteMinCm] = useState<number | null>(null);
   const [paused, setPaused] = useState(false);
-  const [victory, setVictory] = useState<MazeRunStats | null>(null);
+  const [runOutcome, setRunOutcome] = useState<RunOutcome | null>(null);
   const [showOptions, setShowOptions] = useState(false);
   const [showQr, setShowQr] = useState(false);
   const [showMap, setShowMap] = useState(false);
@@ -1145,6 +1217,13 @@ export function MazeBotGame() {
   const [discoveredTournaments, setDiscoveredTournaments] = useState<DiscoveredMazeTournament[]>(() =>
     discoverMazeTournaments(),
   );
+  const [liveSnapshots, setLiveSnapshots] = useState<Record<string, MazeTournamentSnapshot>>(() => {
+    const out: Record<string, MazeTournamentSnapshot> = {};
+    for (const snap of listMazeTournamentSnapshots()) {
+      out[sanitizeMazeTournamentId(snap.tournamentId)] = snap;
+    }
+    return out;
+  });
   const [activeTournId, setActiveTournId] = useState<string>(() => {
     if (urlInit.tourn) return urlInit.tourn;
     const found = discoverMazeTournaments();
@@ -1177,7 +1256,7 @@ export function MazeBotGame() {
     paused,
     run,
     opts,
-    victory,
+    runOutcome,
     showOptions,
     showQr,
     showMap,
@@ -1191,7 +1270,7 @@ export function MazeBotGame() {
     paused,
     run,
     opts,
-    victory,
+    runOutcome,
     showOptions,
     showQr,
     showMap,
@@ -1203,7 +1282,9 @@ export function MazeBotGame() {
   const speedLevelRef = useRef(opts.speedLevel);
   speedLevelRef.current = opts.speedLevel;
   const activeVisionMode: MazeVisionMode =
-    run?.kind === 'tournament' && run.visionMode ? run.visionMode : opts.visionMode;
+    (run?.kind === 'tournament' || run?.kind === 'spectator') && run.visionMode
+      ? run.visionMode
+      : opts.visionMode;
   const activeSensorRangeCm =
     run?.kind === 'tournament' && run.sensorRangeCm ? run.sensorRangeCm : opts.sensorRangeCm;
   const effectivePlayerName = sanitizePlayerName(name, 'Player 1');
@@ -1327,7 +1408,7 @@ export function MazeBotGame() {
     setMazeMeta(maze);
     setRun({ ...cfg, visionMode: effectiveVision });
     setPaused(false);
-    setVictory(null);
+    setRunOutcome(null);
     setShowMap(false);
     setSensors([]);
     setStats(null);
@@ -1346,7 +1427,8 @@ export function MazeBotGame() {
           onStatus: (st) => setRelayStatus(st),
           onRemoteState: (pkt) => {
             const rs = remoteSpecRef.current;
-            const seedKey = `${pkt.seed}|${pkt.difficulty}|${pkt.algorithm}|${pkt.finishPlacement}`;
+            const pktVision: MazeVisionMode = pkt.visionMode ?? live.current.opts.visionMode;
+            const seedKey = `${pkt.seed}|${pkt.difficulty}|${pkt.algorithm}|${pkt.finishPlacement}|${pktVision}`;
             const isFirst = !rs.pkt || rs.seedKey !== seedKey;
             rs.pkt = pkt;
             rs.receivedAt = performance.now();
@@ -1362,10 +1444,13 @@ export function MazeBotGame() {
                 difficulty: pkt.difficulty,
                 algorithm: pkt.algorithm,
                 finishPlacement: pkt.finishPlacement,
+                visionMode: pktVision,
               });
               mazeRef.current = remoteMaze;
+              sceneRef.current?.setOptions({ ...live.current.opts, visionMode: pktVision });
               sceneRef.current?.loadMaze(remoteMaze);
               setMazeMeta(remoteMaze);
+              setRun((r) => (r && r.visionMode !== pktVision ? { ...r, visionMode: pktVision } : r));
             }
             if (Array.isArray(pkt.wallIds)) {
               const nowT = performance.now();
@@ -1441,7 +1526,7 @@ export function MazeBotGame() {
     sfx.current?.setBoost(false);
     simRef.current?.reset();
     lastRes.current = null;
-    setVictory(null);
+    setRunOutcome(null);
     setPaused(false);
     const nextStage: ReadyStage = live.current.run?.kind === 'practice' ? 'standby' : 'live';
     setReadyStage(nextStage);
@@ -1477,7 +1562,7 @@ export function MazeBotGame() {
     setScreen('menu');
     setMenuView('roles');
     setPaused(false);
-    setVictory(null);
+    setRunOutcome(null);
     setReadyStage('live');
     live.current.readyStage = 'live';
     setReadyCountdown(null);
@@ -1489,6 +1574,41 @@ export function MazeBotGame() {
     stopRelay();
     window.location.href = `${import.meta.env.BASE_URL}?entered=1`;
   };
+
+  /** Freeze the final run: snapshot the full trail + robot pose into the HUD, silence boost, open the outcome modal. */
+  const finishRunWithOutcome = useCallback(
+    (status: RunOutcomeStatus, title: string, subtitle: string | undefined, stats: MazeRunStats) => {
+      if (live.current.runOutcome) return;
+      const sim = simRef.current;
+      const maze = mazeRef.current;
+      if (sim && maze) {
+        const snap = sim.snapshot();
+        setHud({
+          maze,
+          state: { ...snap.state },
+          discoveredWallIds: snap.discoveredWallIds,
+          trail: snap.trail.slice(),
+          finishDiscovered: snap.finishDiscovered,
+          wallBumps: snap.stats.wallBumps,
+          mappedPct: mappedPct(snap.stats),
+        });
+        setStats(snap.stats);
+      }
+      hudForceRef.current = true;
+      sfx.current?.setBoost(false);
+      touchDriveRef.current = { ...touchDriveRef.current, throttle: 0, turn: 0, boost: false, active: false };
+      eroDriveRef.current = { throttle: 0, turn: 0, throttleActive: false, turnActive: false };
+      boostRef.current = false;
+      boostCodes.current.clear();
+      keys.current.clear();
+      lastUiBoostingRef.current = false;
+      setBoostingUi(false);
+      const outcome: RunOutcome = { status, title, subtitle, stats };
+      live.current.runOutcome = outcome;
+      setRunOutcome(outcome);
+    },
+    [],
+  );
 
   /* ── scene + main loop ── */
   useEffect(() => {
@@ -1588,7 +1708,7 @@ export function MazeBotGame() {
       const sim = simRef.current;
       if (!sim) return;
       const auto = !playing || L.run?.kind === 'spectator';
-      const running = !L.paused && !L.victory && L.readyStage === 'live' && (!playing || !sim.finished || auto);
+      const running = !L.paused && !L.runOutcome && L.readyStage === 'live' && (!playing || !sim.finished || auto);
 
       if (auto && sim.finished && running) {
         if (!playing) loadPreview();
@@ -1686,11 +1806,16 @@ export function MazeBotGame() {
         });
       }
 
-      if (playing && !auto && res.stats.finished && !L.victory) {
+      if (playing && !auto && res.stats.finished && !L.runOutcome) {
         hudForceRef.current = true;
         sfx.current?.setBoost(false);
-        setVictory(res.stats);
         if (L.opts.soundFx) sfx.current?.win();
+        finishRunWithOutcome(
+          'win',
+          L.run?.kind === 'pvp' ? 'You Won!' : 'Finish Reached!',
+          undefined,
+          res.stats,
+        );
         const maze = mazeRef.current;
         if (maze) {
           const heat: Heat = {
@@ -1730,6 +1855,7 @@ export function MazeBotGame() {
             difficulty: maze.difficulty,
             algorithm: maze.algorithm,
             finishPlacement: maze.finishPlacement,
+            visionMode: activeStepVision,
             x: Number(res.state.x.toFixed(3)),
             z: Number(res.state.z.toFixed(3)),
             yaw: Number(res.state.yaw.toFixed(3)),
@@ -1791,7 +1917,7 @@ export function MazeBotGame() {
       relayRef.current?.close();
       relayRef.current = null;
     };
-  }, [loadPreview]);
+  }, [loadPreview, finishRunWithOutcome]);
 
   /* ── auto-launch from Management Hub URL params ── */
   useEffect(() => {
@@ -1805,6 +1931,7 @@ export function MazeBotGame() {
         algorithm: urlInit.algorithm ?? undefined,
         finishPlacement: urlInit.finishPlacement ?? undefined,
         roomCode: urlInit.room ?? undefined,
+        visionMode: urlInit.visionMode ?? undefined,
         reveal: urlInit.view === 'god',
       });
     } else if (urlInit.autostart && urlInit.menuView === 'practice') {
@@ -1820,10 +1947,21 @@ export function MazeBotGame() {
     }
   }, [urlInit, difficulty, startRun]);
 
-  /* ── refresh discovered active MazeBot tournaments when opening lobby ── */
+  /* ── refresh discovered active MazeBot tournaments when opening lobby / spectator ── */
   useEffect(() => {
-    if (screen !== 'menu' || menuView !== 'tournament') return;
+    if (screen !== 'menu' || (menuView !== 'tournament' && menuView !== 'spectator')) return;
     const refresh = () => {
+      const snaps = listMazeTournamentSnapshots();
+      setLiveSnapshots((prev) => {
+        const next: Record<string, MazeTournamentSnapshot> = { ...prev };
+        for (const snap of snaps) {
+          const id = sanitizeMazeTournamentId(snap.tournamentId);
+          if (!next[id] || (snap.updatedAt ?? 0) >= (next[id].updatedAt ?? 0)) {
+            next[id] = snap;
+          }
+        }
+        return next;
+      });
       const list = discoverMazeTournaments();
       setDiscoveredTournaments(list);
       setActiveTournId((cur) => cur || list[0]?.tournamentId || '');
@@ -1836,10 +1974,45 @@ export function MazeBotGame() {
       }
     };
     window.addEventListener('storage', onStorage);
-    const iv = window.setInterval(refresh, 4000);
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel(MAZE_TOURNAMENT_CHANNEL);
+        bc.onmessage = (ev) => {
+          const data: unknown = ev.data;
+          if (!isMazeTournamentMessage(data) || data.kind !== 'mz_tourn_snapshot') return;
+          const snap = data.snapshot;
+          const id = sanitizeMazeTournamentId(snap.tournamentId);
+          saveMazeTournamentSnapshot(snap);
+          setLiveSnapshots((prev) => ({
+            ...prev,
+            [id]: { ...snap, visionMode: snap.visionMode ?? 'blind' },
+          }));
+          setDiscoveredTournaments(discoverMazeTournaments());
+        };
+        bc.postMessage({ kind: 'mz_tourn_discover' });
+      }
+    } catch {
+      bc = null;
+    }
+
+    const iv = window.setInterval(() => {
+      refresh();
+      try {
+        bc?.postMessage({ kind: 'mz_tourn_discover' });
+      } catch {
+        /* ignore closed channel */
+      }
+    }, 2000);
     return () => {
       window.removeEventListener('storage', onStorage);
       window.clearInterval(iv);
+      try {
+        bc?.close();
+      } catch {
+        /* ignore */
+      }
     };
   }, [screen, menuView]);
 
@@ -1914,8 +2087,38 @@ export function MazeBotGame() {
       finishPlacement: tournSnapshot.finishPlacement,
       sensorRangeCm: tournSnapshot.sensorRangeCm,
       visionMode: tournSnapshot.visionMode ?? 'blind',
+      roomCode: `${tournSnapshot.tournamentId}-${playerId}`,
     });
   }, [tournSnapshot, screen, menuView, playerId, startRun]);
+
+  /* ── PVP: opponent crossed the finish first → local run becomes a defeat with full trail review ── */
+  useEffect(() => {
+    if (screen !== 'play' || run?.kind !== 'pvp' || runOutcome || readyStage !== 'live') return;
+    if (!opponentLive?.finished) return;
+    const sim = simRef.current;
+    if (!sim || sim.finished) return;
+    finishRunWithOutcome(
+      'lose',
+      'Opponent Finished First',
+      `${opponentLive.name} cleared the maze in ${fmtTime(opponentLive.elapsedMs)}. Inspect your full path below.`,
+      sim.stats(),
+    );
+  }, [screen, run?.kind, runOutcome, readyStage, opponentLive, finishRunWithOutcome]);
+
+  /* ── Tournament: Management marked this player DQ mid-run ── */
+  useEffect(() => {
+    if (screen !== 'play' || run?.kind !== 'tournament' || runOutcome || !tournSnapshot) return;
+    const me = tournSnapshot.players.find((pl) => pl.playerId === playerId);
+    if (me?.runStatus !== 'DQ') return;
+    const sim = simRef.current;
+    if (!sim) return;
+    finishRunWithOutcome(
+      'lose',
+      'Disqualified',
+      'Marked DQ by Management. Inspect your explored path below.',
+      sim.stats(),
+    );
+  }, [screen, run?.kind, runOutcome, tournSnapshot, playerId, finishRunWithOutcome]);
 
   /* ── keyboard ── */
   useEffect(() => {
@@ -1931,7 +2134,7 @@ export function MazeBotGame() {
         if (L.showMap) return;
         if (L.showOptions) setShowOptions(false);
         else if (L.showQr) setShowQr(false);
-        else if (L.screen === 'play' && !L.victory) setPaused((p) => !p);
+        else if (L.screen === 'play' && !L.runOutcome) setPaused((p) => !p);
         return;
       }
       if (L.screen !== 'play') return;
@@ -1961,7 +2164,7 @@ export function MazeBotGame() {
       if (k === 'm') setShowMap((v) => !v);
       else if (k === 'c') setOpts((o) => ({ ...o, cameraMode: nextCamera(o.cameraMode) }));
       else if (k === 'p') {
-        if (!L.victory) setPaused((p) => !p);
+        if (!L.runOutcome) setPaused((p) => !p);
       } else if (k === 'r' && L.run?.kind !== 'spectator') resetSame();
       else keys.current.add(k);
     };
@@ -1989,9 +2192,9 @@ export function MazeBotGame() {
     };
   }, [resetSame, triggerPracticeReady]);
 
-  /* ── clear stuck touch input on pause / victory / ready gate / mode switch ── */
+  /* ── clear stuck touch input on pause / runOutcome / ready gate / mode switch ── */
   useEffect(() => {
-    if (paused || victory || screen !== 'play' || readyStage !== 'live') {
+    if (paused || runOutcome || screen !== 'play' || readyStage !== 'live') {
       touchDriveRef.current = { ...touchDriveRef.current, throttle: 0, turn: 0, boost: false, active: false };
       eroDriveRef.current = { throttle: 0, turn: 0, throttleActive: false, turnActive: false };
       boostRef.current = false;
@@ -2000,7 +2203,7 @@ export function MazeBotGame() {
       setBoostingUi(false);
       sfx.current?.setBoost(false);
     }
-  }, [paused, victory, screen, readyStage, touchMode]);
+  }, [paused, runOutcome, screen, readyStage, touchMode]);
 
   /* ── phone controller link ── */
   useEffect(() => {
@@ -2212,7 +2415,7 @@ export function MazeBotGame() {
     setScreen('menu');
     setMenuView('tournament');
     setPaused(false);
-    setVictory(null);
+    setRunOutcome(null);
     setReadyStage('live');
     live.current.readyStage = 'live';
     setReadyCountdown(null);
@@ -2317,6 +2520,44 @@ export function MazeBotGame() {
   };
   const cycleCamera = () => setOpts((o) => ({ ...o, cameraMode: nextCamera(o.cameraMode) }));
   const closeMap = useCallback(() => setShowMap(false), []);
+  const spectatorTournaments = useMemo(
+    () =>
+      screen === 'menu' && menuView === 'spectator'
+        ? Object.values(liveSnapshots)
+            .filter((s) => s.players.length > 0)
+            .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+        : [],
+    [screen, menuView, liveSnapshots],
+  );
+  const watchTournamentPlayer = (
+    snap: MazeTournamentSnapshot,
+    player: MazeTournamentPlayerRow,
+    god: boolean,
+  ) => {
+    const room = sanitizeRoomParam(`${snap.tournamentId}-${player.playerId}`);
+    setSpecCode(room);
+    startRun({
+      kind: 'spectator',
+      seed: snap.seed,
+      difficulty: snap.difficulty,
+      algorithm: snap.algorithm,
+      finishPlacement: snap.finishPlacement,
+      visionMode: snap.visionMode ?? 'blind',
+      roomCode: room,
+      reveal: god,
+    });
+  };
+  const endRunAndViewPath = () => {
+    const sim = simRef.current;
+    if (!sim || live.current.run?.kind === 'spectator') return;
+    setPaused(false);
+    finishRunWithOutcome(
+      'ended',
+      'Run Summary',
+      'Your full maze layout and robot trail up to where you stopped.',
+      sim.stats(),
+    );
+  };
   const diffLabel = DIFFICULTIES.find((d) => d.id === (mazeMeta?.difficulty ?? difficulty));
   const activeCam = cameraMeta(opts.cameraMode);
   const opponentFresh = opponentLive && performance.now() - opponentLive.updatedAt < 12000;
@@ -2369,7 +2610,7 @@ export function MazeBotGame() {
               const maybeRoom = sanitizeRoomParam(trimmed);
               startRun({
                 kind: 'spectator',
-                seed: urlInit.seed ?? (trimmed || undefined),
+                seed: urlInit.seed ?? (trimmed.slice(0, 24) || undefined),
                 difficulty: urlInit.difficulty ?? difficulty,
                 algorithm: urlInit.algorithm ?? undefined,
                 finishPlacement: urlInit.finishPlacement ?? undefined,
@@ -2395,7 +2636,14 @@ export function MazeBotGame() {
             join: joinQueue,
             cancel: cancelQueue,
           }}
-          spec={{ code: specCode, setCode: setSpecCode, god: godView, setGod: setGodView }}
+          spec={{
+            code: specCode,
+            setCode: setSpecCode,
+            god: godView,
+            setGod: setGodView,
+            live: spectatorTournaments,
+            watch: watchTournamentPlayer,
+          }}
           tourn={{
             playerId,
             activeId: activeTournId,
@@ -2437,7 +2685,7 @@ export function MazeBotGame() {
       {screen === 'play' && run && mazeMeta && (
         <>
           {/* 5 Screen-Space Circular `!` Sensor Indicators — BLIND MODE ONLY */}
-          {activeVisionMode === 'blind' && !revealAllNow && readyStage === 'live' && !paused && !victory && (
+          {activeVisionMode === 'blind' && !revealAllNow && readyStage === 'live' && !paused && !runOutcome && (
             <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-20">
               {BLIND_ALERT_ORDER.map((id) => {
                 const s = sensors.find((x) => x.id === id);
@@ -2471,7 +2719,7 @@ export function MazeBotGame() {
           )}
 
           {/* Practice Pre-Start Ready Gate Overlay */}
-          {run.kind === 'practice' && readyStage === 'standby' && !paused && !victory && (
+          {run.kind === 'practice' && readyStage === 'standby' && !paused && !runOutcome && (
             <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center px-4 pb-16">
               <div className="pointer-events-auto flex w-full max-w-xs flex-col items-center gap-3 rounded-2xl border border-white/15 bg-[#070d19]/92 px-5 py-5 text-center shadow-2xl">
                 <span
@@ -2512,7 +2760,7 @@ export function MazeBotGame() {
             </div>
           )}
 
-          {run.kind === 'practice' && readyStage === 'countdown' && readyCountdown !== null && !paused && !victory && (
+          {run.kind === 'practice' && readyStage === 'countdown' && readyCountdown !== null && !paused && !runOutcome && (
             <div
               className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center pb-10"
               role="status"
@@ -2531,7 +2779,7 @@ export function MazeBotGame() {
           {/* compact 2-row top-left HUD */}
           <div
             className={`${card} absolute top-[max(0.5rem,env(safe-area-inset-top))] z-30 w-auto min-w-[15.5rem] max-w-[21rem] px-2.5 py-2 sm:top-4 ${
-              touchMode === 'erovoutika' && run.kind !== 'spectator' && !paused && !victory
+              touchMode === 'erovoutika' && run.kind !== 'spectator' && !paused && !runOutcome
                 ? 'left-[108px] sm:left-[142px] [@media(pointer:fine)]:left-4'
                 : 'left-[max(0.5rem,env(safe-area-inset-left))] sm:left-4'
             }`}
@@ -2614,9 +2862,13 @@ export function MazeBotGame() {
                       ? 'border-[#F05A1A] bg-[#F05A1A] text-white'
                       : 'border-white/15 bg-white/5 text-slate-200 hover:bg-white/10'
                   }`}
-                  title="Toggle Blind / God view"
+                  title={
+                    godView
+                      ? "Reveal all maze walls & full lighting (referee/broadcast view)"
+                      : "Watch from the player's actual Sonar Blackout / Spotlight visibility"
+                  }
                 >
-                  {godView ? 'God' : 'Blind'}
+                  {godView ? 'God View' : 'Player POV'}
                 </button>
               )}
               <button
@@ -2669,7 +2921,7 @@ export function MazeBotGame() {
           {/* top-right minimap + mobile control-style & boost-mode pills */}
           <div
             className={`absolute top-[max(0.5rem,env(safe-area-inset-top))] z-30 flex flex-col items-end gap-1.5 sm:top-4 ${
-              touchMode === 'erovoutika' && run.kind !== 'spectator' && !paused && !victory
+              touchMode === 'erovoutika' && run.kind !== 'spectator' && !paused && !runOutcome
                 ? 'right-[108px] sm:right-[142px] [@media(pointer:fine)]:right-4'
                 : 'right-[max(0.5rem,env(safe-area-inset-right))] sm:right-4'
             }`}
@@ -2728,7 +2980,7 @@ export function MazeBotGame() {
           {/* unified bottom telemetry & boost cockpit deck */}
           <div
             className={`pointer-events-none fixed z-20 flex justify-center [@media(pointer:fine)]:inset-x-4 [@media(pointer:fine)]:bottom-3 ${
-              touchMode === 'erovoutika' && run.kind !== 'spectator' && !paused && !victory
+              touchMode === 'erovoutika' && run.kind !== 'spectator' && !paused && !runOutcome
                 ? 'inset-x-[108px] bottom-[calc(env(safe-area-inset-bottom)+0.5rem)] sm:inset-x-[142px] sm:bottom-[calc(env(safe-area-inset-bottom)+0.75rem)]'
                 : 'inset-x-2 bottom-[calc(env(safe-area-inset-bottom)+10.5rem)] sm:inset-x-[172px] sm:bottom-[calc(env(safe-area-inset-bottom)+0.75rem)]'
             }`}
@@ -2820,7 +3072,7 @@ export function MazeBotGame() {
           </div>
 
           {/* mobile controls (coarse pointer / touch viewports only) */}
-          {run.kind !== 'spectator' && !paused && !victory && (
+          {run.kind !== 'spectator' && !paused && !runOutcome && (
             <div
               className="pointer-events-none fixed inset-0 z-20 [@media(pointer:fine)]:hidden"
               style={{
@@ -2871,7 +3123,7 @@ export function MazeBotGame() {
         <FullMapModal data={hud} revealAll={revealAllNow} open={showMap && screen === 'play'} onClose={closeMap} />
       )}
 
-      {paused && screen === 'play' && !victory && (
+      {paused && screen === 'play' && !runOutcome && (
         <Overlay title="Paused">
           <button type="button" className={btnPrimary} onClick={() => setPaused(false)}>Resume</button>
           <button type="button" className={btnGhost} onClick={resetSame}>Restart Maze</button>
@@ -2882,51 +3134,81 @@ export function MazeBotGame() {
           {run?.kind === 'tournament' && (
             <button type="button" className={btnGhost} onClick={backToTournamentLobby}>Back to Tournament Lobby</button>
           )}
+          {run?.kind !== 'spectator' && (
+            <button type="button" className={btnGhost} onClick={endRunAndViewPath}>End Run &amp; View Path</button>
+          )}
           <button type="button" className={btnGhost} onClick={toMenu}>Exit to Menu</button>
         </Overlay>
       )}
 
-      {victory && screen === 'play' && (
-        <Overlay title="Finish reached">
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-2 font-mono text-sm">
-            <Stat k="Time" v={fmtTime(victory.elapsedMs)} />
-            <Stat k="Walls mapped" v={`${mappedPct(victory)}%`} />
-            <Stat k="Wall bumps" v={String(victory.wallBumps)} />
-            <Stat k="Distance" v={`${victory.distanceTraveledM.toFixed(1)} m`} />
-            {run?.kind === 'tournament' && run.tournamentId && (
-              <Stat k="Tournament" v={run.tournamentId} />
+      {runOutcome && screen === 'play' && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#020408]/85 p-3" role="dialog" aria-modal="true" aria-label={runOutcome.title}>
+          <div className="flex max-h-[92dvh] w-full max-w-lg flex-col gap-3 overflow-y-auto rounded-xl border border-white/10 bg-[#060D19] p-4 shadow-2xl sm:p-5">
+            <div>
+              <span
+                className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold tracking-widest ${
+                  runOutcome.status === 'win'
+                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                    : runOutcome.status === 'lose'
+                      ? 'border-rose-400/40 bg-rose-500/15 text-rose-300'
+                      : 'border-amber-400/40 bg-amber-500/15 text-amber-300'
+                }`}
+              >
+                {runOutcome.status === 'win' ? 'VICTORY' : runOutcome.status === 'lose' ? 'DEFEAT' : 'RUN ENDED'}
+              </span>
+              <h2 className="mt-2 font-['Space_Grotesk'] text-xl font-semibold text-white">{runOutcome.title}</h2>
+              {runOutcome.subtitle && <p className="mt-1 text-xs leading-relaxed text-slate-400">{runOutcome.subtitle}</p>}
+            </div>
+            {hud && (
+              <div className="overflow-hidden rounded-lg border border-white/10 bg-[#020408]">
+                <TrailHistoryMap data={hud} finished={runOutcome.status === 'win'} />
+              </div>
             )}
-            {run?.kind === 'pvp' && <Stat k="Opponent" v={opponentLive?.name ?? run.opponent ?? ''} />}
-            {run?.kind === 'pvp' && opponentLive && (
-              <Stat
-                k="Result"
-                v={
-                  opponentLive.finished
-                    ? opponentLive.elapsedMs < victory.elapsedMs
-                      ? `Opp ${fmtTime(opponentLive.elapsedMs)}`
-                      : `YOU WIN (${fmtTime(opponentLive.elapsedMs)})`
-                    : `Leading (${opponentLive.mappedPct}%)`
-                }
-              />
+            <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5 font-mono text-sm">
+              <Stat k="Time" v={fmtTime(runOutcome.stats.elapsedMs)} />
+              <Stat k="Walls Mapped" v={`${mappedPct(runOutcome.stats)}%`} />
+              <Stat k="Wall Bumps" v={String(runOutcome.stats.wallBumps)} />
+              <Stat k="Distance" v={`${runOutcome.stats.distanceTraveledM.toFixed(1)} m`} />
+              {run?.kind === 'tournament' && run.tournamentId && <Stat k="Tournament" v={run.tournamentId} />}
+              {run?.kind === 'pvp' && <Stat k="Opponent" v={opponentLive?.name ?? run.opponent ?? ''} />}
+              {run?.kind === 'pvp' && opponentLive && (
+                <Stat
+                  k="Result"
+                  v={
+                    opponentLive.finished
+                      ? runOutcome.status !== 'win' || opponentLive.elapsedMs < runOutcome.stats.elapsedMs
+                        ? `Opp ${fmtTime(opponentLive.elapsedMs)}`
+                        : `YOU WIN (${fmtTime(opponentLive.elapsedMs)})`
+                      : `Leading (${opponentLive.mappedPct}%)`
+                  }
+                />
+              )}
+            </dl>
+            {run?.kind === 'pvp' && !opponentLive && runOutcome.status === 'win' && (
+              <p className="text-xs text-slate-400">Share your clear time with your opponent.</p>
             )}
-          </dl>
-          {run?.kind === 'pvp' && !opponentLive && (
-            <p className="text-xs text-slate-400">Share your clear time with your opponent.</p>
-          )}
-          {run?.kind === 'tournament' ? (
-            <>
+            {run?.kind === 'tournament' && runOutcome.status === 'win' && (
               <p className="text-xs text-emerald-300">Your clear time has been submitted to the live standings table.</p>
-              <button type="button" className={btnPrimary} onClick={backToTournamentLobby}>View Tournament Standings</button>
-              <button type="button" className={btnGhost} onClick={toMenu}>Choose Role</button>
-            </>
-          ) : (
-            <>
-              <button type="button" className={btnPrimary} onClick={newMaze}>New Random Maze</button>
-              <button type="button" className={btnGhost} onClick={replaySeed}>Replay Same Maze</button>
-              <button type="button" className={btnGhost} onClick={toMenu}>Menu</button>
-            </>
-          )}
-        </Overlay>
+            )}
+            <div className="flex flex-col gap-2">
+              {run?.kind === 'tournament' ? (
+                <>
+                  <button type="button" className={btnPrimary} onClick={backToTournamentLobby}>View Tournament Standings</button>
+                  {runOutcome.status === 'ended' && (
+                    <button type="button" className={btnGhost} onClick={resetSame}>Replay Same Maze</button>
+                  )}
+                  <button type="button" className={btnGhost} onClick={toMenu}>Menu</button>
+                </>
+              ) : (
+                <>
+                  <button type="button" className={btnPrimary} onClick={newMaze}>New Random Maze</button>
+                  <button type="button" className={btnGhost} onClick={replaySeed}>Replay Same Maze</button>
+                  <button type="button" className={btnGhost} onClick={toMenu}>Menu</button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {showOptions && (
@@ -3099,7 +3381,7 @@ function VisionModeField({
       />
       <p className="mt-1 text-xs text-slate-400">
         {value === 'blind'
-          ? 'Compact 6×6–11×11 maze, 0.3 m under-car glow, sonar ! alerts & smooth steering.'
+          ? 'Compact 9×9–16×16 maze, 0.3 m under-car glow, sonar ! alerts & smooth steering.'
           : 'Full 10×10–21×21 maze with 1.5 m radial corridor lighting at full speed.'}
       </p>
     </div>
@@ -3218,7 +3500,14 @@ interface MenuProps {
     join: () => void;
     cancel: () => void;
   };
-  spec: { code: string; setCode: (s: string) => void; god: boolean; setGod: (b: boolean) => void };
+  spec: {
+    code: string;
+    setCode: (s: string) => void;
+    god: boolean;
+    setGod: (b: boolean) => void;
+    live: MazeTournamentSnapshot[];
+    watch: (snap: MazeTournamentSnapshot, player: MazeTournamentPlayerRow, god: boolean) => void;
+  };
   tourn: {
     playerId: string;
     activeId: string;
@@ -3280,7 +3569,7 @@ function MenuScreen(p: MenuProps) {
           </div>
           <div className="truncate font-mono text-[10px] text-slate-300">
             {p.visionMode === 'blind'
-              ? 'Compact 6×6–11×11 · 0.3 m glow · smooth steering'
+              ? 'Compact 9×9–16×16 · 0.3 m glow · smooth steering'
               : 'Full 10×10–21×21 · 1.5 m lit corridors'}
           </div>
         </div>
@@ -3445,7 +3734,7 @@ function MenuScreen(p: MenuProps) {
               <div className="mt-5 overflow-hidden rounded-2xl border border-cyan-400/35 bg-[#02050b] shadow-[0_24px_56px_-24px_rgba(0,0,0,0.95)]">
                 <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] bg-[#060d19]/95 px-3.5 py-2 font-mono text-[11px] text-[#9eb0c9]">
                   <span className="shrink-0 font-semibold text-white">Ero-MazeBot V2</span>
-                  <span className="truncate text-right text-cyan-300">5× Ultrasonic · 6×6–21×21</span>
+                  <span className="truncate text-right text-cyan-300">5× Ultrasonic · 9×9–21×21</span>
                 </div>
                 <video
                   src={`${import.meta.env.BASE_URL}videos/fleet-mazebot.mp4`}
@@ -3587,7 +3876,7 @@ function MenuScreen(p: MenuProps) {
                         Practice
                       </h3>
                       <p className="mt-0.5 text-[13.5px] leading-[1.45] text-[#94a8c4]">
-                        Drive blind on Easy 10×10, Medium 15×15, or Hard 21×21 with keyboard or QR phones.
+                        Choose Sonar Blackout (9×9–16×16) or Open Spotlight (10×10–21×21), then drive with keyboard or QR phones.
                       </p>
                     </div>
                     <ArrowRight
@@ -3648,11 +3937,11 @@ function MenuScreen(p: MenuProps) {
                     Sonar Blackout
                   </h2>
                   <p className="mt-2 text-[14px] leading-[1.6] text-[#a4b6cf]">
-                    Pitch-black corridors with 0.3 m under-car glow, conditional <strong className="text-white">!</strong> sonar alerts, wider lanes (6×6–11×11), and smooth precision steering.
+                    Pitch-black corridors with 0.3 m under-car glow, conditional <strong className="text-white">!</strong> sonar alerts, wider lanes (9×9–16×16), and smooth precision steering.
                   </p>
                 </div>
                 <div className="mt-6 flex items-center justify-between gap-3">
-                  <span className="font-mono text-[11px] font-medium text-slate-400">6×6 · 8×8 · 11×11</span>
+                  <span className="font-mono text-[11px] font-medium text-slate-400">9×9 · 12×12 · 16×16</span>
                   <span className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#F05A1A] px-4 text-[13.5px] font-bold text-white transition-colors group-hover:bg-[#fb6a2a]">
                     <span>Play Blackout</span>
                     <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-[3px]" aria-hidden="true" />
@@ -3715,7 +4004,7 @@ function MenuScreen(p: MenuProps) {
                 <p className="mt-1 text-sm text-[#9eb0c9]">
                   {p.menuView === 'pvp-queue' && 'Match head-to-head against another online player with live progress.'}
                   {p.menuView === 'tournament' && 'Ready up with every player to unlock the live countdown.'}
-                  {p.menuView === 'spectator' && 'Watch live MazeBot rooms in Blind or God View.'}
+                  {p.menuView === 'spectator' && 'Watch live MazeBot rooms in Player POV or God View.'}
                   {p.menuView === 'practice' && 'Fine-tune your maze size and press Start to enter the ready gate.'}
                 </p>
               </div>
@@ -3782,7 +4071,7 @@ function MenuScreen(p: MenuProps) {
                     id="spec-code"
                     className={`${field} font-mono`}
                     value={p.spec.code}
-                    maxLength={16}
+                    maxLength={48}
                     placeholder="e.g. MZ4K"
                     onChange={(e) => p.spec.setCode(e.target.value)}
                   />
@@ -3793,11 +4082,82 @@ function MenuScreen(p: MenuProps) {
                     value={p.spec.god ? 'god' : 'blind'}
                     onChange={(v) => p.spec.setGod(v === 'god')}
                     items={[
-                      { id: 'blind', label: 'Blind Horror View' },
-                      { id: 'god', label: 'God View (Full Maze)' },
+                      { id: 'blind', label: 'Player POV (Live)' },
+                      { id: 'god', label: 'God View (All Walls Lit)' },
                     ]}
                   />
+                  <p className="mt-1.5 text-[11px] leading-snug text-slate-500">
+                    God View lights every wall and corridor so you can follow the whole maze like a referee; Player POV shows only what the robot sees.
+                  </p>
                 </div>
+                {p.spec.live.length > 0 && (
+                  <div>
+                    <span className={label}>Live Tournament Players</span>
+                    <div className="max-h-56 space-y-2 overflow-y-auto rounded-lg border border-white/10 bg-[#020408] p-2">
+                      {p.spec.live.map((snap) => (
+                        <div key={snap.tournamentId}>
+                          <p className="truncate px-1 pb-1 font-mono text-[10px] uppercase tracking-wider text-slate-500">
+                            {snap.eventName || snap.tournamentId} · {snap.phase}
+                          </p>
+                          <ul className="space-y-1">
+                            {snap.players.map((pl) => (
+                              <li
+                                key={pl.playerId}
+                                className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.03] px-2 py-1.5"
+                              >
+                                <div className="min-w-0">
+                                  <p className="truncate text-[13px] font-semibold text-white">
+                                    {pl.name}
+                                    {pl.isAi && (
+                                      <span className="ml-1.5 font-mono text-[10px] font-bold text-cyan-300">AI</span>
+                                    )}
+                                  </p>
+                                  <p
+                                    className={`font-mono text-[10px] ${
+                                      pl.runStatus === 'RACING'
+                                        ? 'text-emerald-300'
+                                        : pl.runStatus === 'FINISHED'
+                                          ? 'text-amber-300'
+                                          : pl.runStatus === 'DQ'
+                                            ? 'text-rose-300'
+                                            : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {pl.runStatus === 'RACING'
+                                      ? `RACING · ${pl.mappedPct}% mapped`
+                                      : pl.runStatus === 'FINISHED'
+                                        ? `FINISHED · ${fmtTime(pl.clearTimeMs ?? pl.elapsedMs)}`
+                                        : pl.runStatus === 'DQ'
+                                          ? 'DQ'
+                                          : pl.ready
+                                            ? 'JOINED · READY'
+                                            : 'JOINED'}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  className={`${btnGhost} ${btnSm} whitespace-nowrap`}
+                                  onClick={() => p.spec.watch(snap, pl, false)}
+                                  title="Watch from the player's actual Sonar Blackout / Spotlight visibility"
+                                >
+                                  Watch POV
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`${btnGhost} ${btnSm} whitespace-nowrap`}
+                                  onClick={() => p.spec.watch(snap, pl, true)}
+                                  title="Reveal all maze walls & full lighting (referee/broadcast view)"
+                                >
+                                  God View
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <button type="button" className={`${btnPrimary} w-full`} onClick={p.onStart}>
                   Watch heat
                 </button>
