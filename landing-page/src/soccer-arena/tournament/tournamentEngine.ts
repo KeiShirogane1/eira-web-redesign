@@ -9,13 +9,18 @@ import {
   computeAutoTopPlacers,
   countJoinedTournamentTeams,
   defaultRaceTargetForMode,
+  formatNamedCpuTeam,
   formatOrdinalPlacement,
   getDefaultTournamentEventMeta,
+  getNextNamedCpuIndex,
   getPlacementVisualStyle,
   getTodayIsoDate,
   isAiOpponentName,
+  isNamedAddedCpu,
   isPlaceholderTeamName,
+  isSfAutoByeAiName,
   loadSavedTournamentState,
+  parseNamedCpuTeam,
   resolveDestinationAfterLoss,
   saveAndBroadcastTournamentState,
   syncPlacementMatchesLive,
@@ -39,13 +44,18 @@ export {
   computeAutoTopPlacers,
   countJoinedTournamentTeams,
   defaultRaceTargetForMode,
+  formatNamedCpuTeam,
   formatOrdinalPlacement,
   getDefaultTournamentEventMeta,
+  getNextNamedCpuIndex,
   getPlacementVisualStyle,
   getTodayIsoDate,
   isAiOpponentName,
+  isNamedAddedCpu,
   isPlaceholderTeamName,
+  isSfAutoByeAiName,
   loadSavedTournamentState,
+  parseNamedCpuTeam,
   resolveDestinationAfterLoss,
   saveAndBroadcastTournamentState,
   syncPlacementMatchesLive,
@@ -99,7 +109,8 @@ export function formatEventDate(eventDate?: string): string {
 function isRealCompetitor(name: string | undefined | null): boolean {
   if (!name) return false;
   const upper = name.trim().toUpperCase();
-  if (!upper || upper === 'BYE' || isAiOpponentName(upper)) return false;
+  if (!upper || upper === 'BYE') return false;
+  if (isSfAutoByeAiName(upper)) return false;
   return !isPlaceholderTeamName(upper);
 }
 

@@ -77,6 +77,7 @@ import {
   resolveRobotHex,
   type ArenaBackdropId,
   type CameraMode,
+  type CpuDifficulty,
   type DriveInput,
   type GameMode,
   type MatchPhase,
@@ -107,14 +108,19 @@ import {
   computeAutoTopPlacers,
   countJoinedTournamentTeams,
   DEFAULT_TOP_PLACERS,
+  formatNamedCpuTeam,
+  getNextNamedCpuIndex,
   getPlacementVisualStyle,
   getTournamentIdFromUrl,
   getTournamentStorageKey,
   getTournamentSyncChannel,
   hasTournamentStartedOrProgressed,
   isAiOpponentName,
+  isNamedAddedCpu,
   isPlaceholderTeamName,
+  isSfAutoByeAiName,
   loadSavedTournamentState,
+  parseNamedCpuTeam,
   reclaimTournamentTeamInManagement,
   register1v1InstantMatch,
   registerTournamentTeamToManagement,
@@ -202,6 +208,8 @@ interface RoomRuntime {
   prePausePhase: MatchPhase | null;
   /** Manually added CPU bot slots by Management (replaces missing players on chosen team) */
   cpuFilledSlots: Partial<Record<PlayerSlot, boolean>>;
+  /** Per-side AI difficulty when a side is CPU-controlled */
+  cpuDifficultyBySide: { home?: CpuDifficulty; away?: CpuDifficulty };
   /** Per-slot 180° Flipped Overhead POV flags (from player portal view) */
   flippedSlots: Partial<Record<PlayerSlot, boolean>>;
   /** Per-slot 3rd-person Chase camera flags (from player portal view) */
@@ -1639,11 +1647,14 @@ export function TournamentHubPage() {
       setTournamentLocked(true);
     }
 
-    // Clear any stale ready flags so players explicitly tap READY after tournament starts
+    // Clear stale ready flags on human slots; keep CPU-filled slots auto-ready!
     for (const rt of roomsRef.current.values()) {
       rt.host.resetReadyStates();
       for (const s of ALL_SLOTS) rt.relayedReadySlots[s] = false;
-      for (const r of rt.match.robots) r.isReady = false;
+      for (const r of rt.match.robots) {
+        const isHuman = Boolean(rt.status?.connectedSlots[r.slot] || rt.relayedConnectedSlots[r.slot]);
+        r.isReady = !isHuman && Boolean(rt.cpuFilledSlots[r.slot]);
+      }
     }
 
     const pushTick = (
@@ -1687,6 +1698,9 @@ export function TournamentHubPage() {
       window.setTimeout(() => {
         pushTick('STARTED', 0);
         playWhistleStart();
+        for (const rt of roomsRef.current.values()) {
+          scheduleAutoStartIfReadyRef.current(rt);
+        }
       }, 3000),
       window.setTimeout(() => {
         pushTick('STARTED', null);
@@ -2557,6 +2571,7 @@ export function TournamentHubPage() {
   const lastBgDriveStepAtRef = useRef<number>(0);
   const bracketRef = useRef<BracketMatch[]>(bracket);
   bracketRef.current = bracket;
+  const scheduleAutoStartIfReadyRef = useRef<(rt: RoomRuntime) => void>(() => {});
   const spotlightRoomRef = useRef<number>(spotlightRoomId);
   spotlightRoomRef.current = spotlightRoomId;
   const cameraModeRef = useRef<CameraMode>(cameraMode);
@@ -2627,8 +2642,12 @@ export function TournamentHubPage() {
     }
     const homeSlots = teamSlotsForSide(rt.match.mode, 'home');
     const awaySlots = teamSlotsForSide(rt.match.mode, 'away');
-    rt.countdownHomeHadPlayers = homeSlots.some((s) => Boolean(rt.status?.connectedSlots[s]));
-    rt.countdownAwayHadPlayers = awaySlots.some((s) => Boolean(rt.status?.connectedSlots[s]));
+    rt.countdownHomeHadPlayers = homeSlots.some(
+      (s) => Boolean(rt.status?.connectedSlots[s] || rt.relayedConnectedSlots[s] || rt.cpuFilledSlots[s]),
+    );
+    rt.countdownAwayHadPlayers = awaySlots.some(
+      (s) => Boolean(rt.status?.connectedSlots[s] || rt.relayedConnectedSlots[s] || rt.cpuFilledSlots[s]),
+    );
     rt.finishedReported = false;
     for (const r of rt.match.robots) {
       r.isReady = false;
@@ -2738,6 +2757,51 @@ export function TournamentHubPage() {
     [clearTransferTimer],
   );
 
+  const scheduleAutoStartIfReady = useCallback(
+    (rt: RoomRuntime) => {
+      for (const r of rt.match.robots) {
+        const isHumanConn = Boolean(
+          rt.status?.connectedSlots[r.slot] || rt.relayedConnectedSlots[r.slot],
+        );
+        if (!isHumanConn && Boolean(rt.cpuFilledSlots[r.slot])) {
+          r.isReady = true;
+        }
+      }
+      if (
+        tournamentStatusRef.current === 'STARTED' &&
+        rt.match.phase === 'READY' &&
+        !rt.waitingForOpponent
+      ) {
+        const eff = getEffectiveSlotFlags(rt);
+        if (areBothSidesReady(rt.match.mode, eff.connectedSlots, eff.readySlots)) {
+          if (rt.autoStartTimer === null) {
+            const avail = activeSlotsForMode(rt.match.mode);
+            const allCpu = avail.every((s) => {
+              const isHuman = Boolean(rt.status?.connectedSlots[s] || rt.relayedConnectedSlots[s]);
+              return !isHuman && Boolean(rt.cpuFilledSlots[s]);
+            });
+            const delayMs = allCpu ? 450 : AUTO_START_DELAY_MS;
+            const rid = rt.roomId;
+            rt.autoStartTimer = window.setTimeout(() => {
+              rt.autoStartTimer = null;
+              const effNow = getEffectiveSlotFlags(rt);
+              if (
+                tournamentStatusRef.current === 'STARTED' &&
+                rt.match.phase === 'READY' &&
+                !rt.waitingForOpponent &&
+                areBothSidesReady(rt.match.mode, effNow.connectedSlots, effNow.readySlots)
+              ) {
+                startRoomMatch(rid);
+              }
+            }, delayMs);
+          }
+        }
+      }
+    },
+    [startRoomMatch],
+  );
+  scheduleAutoStartIfReadyRef.current = scheduleAutoStartIfReady;
+
   const ensureRoomRuntime = useCallback(
     (m: BracketMatch): RoomRuntime | null => {
       if (m.roomId === null) return null;
@@ -2783,7 +2847,16 @@ export function TournamentHubPage() {
           }
         }
         if (homeIsAi || awayIsAi || m.isSfAiBye) {
-          setCpuDifficulty(existing.match, 'hard');
+          const homeDiff: CpuDifficulty | undefined = homeIsAi
+            ? m.homeCpuDifficulty ?? parseNamedCpuTeam(m.homeTeam)?.difficulty ?? 'hard'
+            : undefined;
+          const awayDiff: CpuDifficulty | undefined =
+            awayIsAi || m.isSfAiBye
+              ? m.awayCpuDifficulty ?? parseNamedCpuTeam(m.awayTeam)?.difficulty ?? 'hard'
+              : undefined;
+          if (homeDiff) existing.cpuDifficultyBySide.home = homeDiff;
+          if (awayDiff) existing.cpuDifficultyBySide.away = awayDiff;
+          setCpuDifficulty(existing.match, awayDiff ?? homeDiff ?? 'hard');
         }
         if (homeIsAi) {
           for (const s of teamSlotsForSide(existing.match.mode, 'home')) {
@@ -2807,7 +2880,8 @@ export function TournamentHubPage() {
           if (r.hidden !== nextHidden) hiddenChanged = true;
           r.hidden = nextHidden;
           if (sideIsAi) {
-            r.playerName = SF_AI_HARD_NAME;
+            r.playerName = r.team === 'home' ? m.homeTeam : m.awayTeam || SF_AI_HARD_NAME;
+            r.isReady = true;
           }
         }
         // Keep 1v1 robot nameplates in sync with team names until a phone provides a custom playerName
@@ -2859,6 +2933,7 @@ export function TournamentHubPage() {
         if (enemyJustArrived || hiddenChanged) {
           existing.host.broadcastSpectatorFrame(buildSnapshot(existing, m));
         }
+        scheduleAutoStartIfReady(existing);
         return existing;
       }
 
@@ -2875,8 +2950,18 @@ export function TournamentHubPage() {
       setTargetScore(match, m.targetScore !== undefined ? m.targetScore : targetScoreRef.current);
       // Fill CPU bots on any AI side (home or away, including Semifinals AI BYE)
       const sfAiCpuSlots: Partial<Record<PlayerSlot, boolean>> = {};
+      const initCpuDifficultyBySide: { home?: CpuDifficulty; away?: CpuDifficulty } = {};
       if (homeIsAi || awayIsAi || m.isSfAiBye) {
-        setCpuDifficulty(match, 'hard');
+        const homeDiff: CpuDifficulty | undefined = homeIsAi
+          ? m.homeCpuDifficulty ?? parseNamedCpuTeam(m.homeTeam)?.difficulty ?? 'hard'
+          : undefined;
+        const awayDiff: CpuDifficulty | undefined =
+          awayIsAi || m.isSfAiBye
+            ? m.awayCpuDifficulty ?? parseNamedCpuTeam(m.awayTeam)?.difficulty ?? 'hard'
+            : undefined;
+        if (homeDiff) initCpuDifficultyBySide.home = homeDiff;
+        if (awayDiff) initCpuDifficultyBySide.away = awayDiff;
+        setCpuDifficulty(match, awayDiff ?? homeDiff ?? 'hard');
       }
       if (homeIsAi) {
         for (const s of teamSlotsForSide(m.mode, 'home')) {
@@ -2884,7 +2969,8 @@ export function TournamentHubPage() {
         }
         for (const r of match.robots) {
           if (r.team === 'home') {
-            r.playerName = SF_AI_HARD_NAME;
+            r.playerName = m.homeTeam;
+            r.isReady = true;
           }
         }
       }
@@ -2894,7 +2980,8 @@ export function TournamentHubPage() {
         }
         for (const r of match.robots) {
           if (r.team === 'away') {
-            r.playerName = SF_AI_HARD_NAME;
+            r.playerName = m.awayTeam || SF_AI_HARD_NAME;
+            r.isReady = true;
           }
         }
       }
@@ -2965,6 +3052,7 @@ export function TournamentHubPage() {
         byeAiActive: false,
         prePausePhase: null,
         cpuFilledSlots: sfAiCpuSlots,
+        cpuDifficultyBySide: initCpuDifficultyBySide,
         flippedSlots: {},
         chaseSlots: {},
       };
@@ -3066,8 +3154,8 @@ export function TournamentHubPage() {
           if (rt.match.phase === 'COUNTDOWN') {
             const homeSlots = teamSlotsForSide(rt.match.mode, 'home');
             const awaySlots = teamSlotsForSide(rt.match.mode, 'away');
-            const homeNow = homeSlots.some((s) => status.connectedSlots[s]);
-            const awayNow = awaySlots.some((s) => status.connectedSlots[s]);
+            const homeNow = homeSlots.some((s) => Boolean(eff.connectedSlots[s]));
+            const awayNow = awaySlots.some((s) => Boolean(eff.connectedSlots[s]));
             if (
               (rt.countdownHomeHadPlayers && !homeNow) ||
               (rt.countdownAwayHadPlayers && !awayNow)
@@ -3393,9 +3481,10 @@ export function TournamentHubPage() {
 
       roomsRef.current.set(roomId, rt);
       metaVersionRef.current += 1;
+      scheduleAutoStartIfReady(rt);
       return rt;
     },
-    [startRoomMatch],
+    [scheduleAutoStartIfReady, startRoomMatch],
   );
 
   // Advance winner, handle BYE pass-through, Grand Final Champion celebration, and AUTO-TRANSFER winning players!
@@ -3442,16 +3531,24 @@ export function TournamentHubPage() {
       // - If Human wins SF vs AI HARD, Human advances to Grand Final normally and AI does NOT enter 3rd Place Match.
       const isSfAiMatch = Boolean(
         finishedMatch.isSfAiBye ||
-          isAiOpponentName(finishedMatch.awayTeam) ||
-          isAiOpponentName(finishedMatch.homeTeam),
+          isSfAutoByeAiName(finishedMatch.awayTeam) ||
+          isSfAutoByeAiName(finishedMatch.homeTeam),
       );
-      const aiSide: 'home' | 'away' | null = isAiOpponentName(finishedMatch.awayTeam)
+      const aiSide: 'home' | 'away' | null = isSfAutoByeAiName(finishedMatch.awayTeam)
         ? 'away'
-        : isAiOpponentName(finishedMatch.homeTeam)
+        : isSfAutoByeAiName(finishedMatch.homeTeam)
           ? 'home'
           : null;
       const aiWonSemifinal = Boolean(isSfAiMatch && aiSide && winner === aiSide);
       const humanBeatSfAi = Boolean(isSfAiMatch && aiSide && winner !== aiSide);
+      const winnerCpuDiff: CpuDifficulty | undefined = isNamedAddedCpu(winnerName)
+        ? (winner === 'home' ? finishedMatch.homeCpuDifficulty : finishedMatch.awayCpuDifficulty) ??
+          parseNamedCpuTeam(winnerName)?.difficulty
+        : undefined;
+      const loserCpuDiff: CpuDifficulty | undefined = isNamedAddedCpu(loserNameForBracket)
+        ? (loser === 'home' ? finishedMatch.homeCpuDifficulty : finishedMatch.awayCpuDifficulty) ??
+          parseNamedCpuTeam(loserNameForBracket)?.difficulty
+        : undefined;
 
       // Synchronously compute and commit nextBracket to bracketRef BEFORE calling setBracket / ensureRoomRuntime
       // so two rooms finishing in the same rAF tick never overwrite each other back to 'TBD'!
@@ -3502,12 +3599,14 @@ export function TournamentHubPage() {
                   homeTeam: winnerName,
                   homeClientId: winnerClientId,
                   homePlayers: winnerPlayers,
+                  homeCpuDifficulty: winnerCpuDiff,
                 }
               : {
                   ...m,
                   awayTeam: winnerName,
                   awayClientId: winnerClientId,
                   awayPlayers: winnerPlayers,
+                  awayCpuDifficulty: winnerCpuDiff,
                 };
           // If the other SF was already won by EIRA AI (HARD) so the opposite Grand Final side is 'BYE',
           // this human SF winner automatically wins 1st Place (Champion)!
@@ -3538,6 +3637,7 @@ export function TournamentHubPage() {
                 homeTeam: loserNameForBracket,
                 homeClientId: loserClientId,
                 homePlayers: loserPlayers,
+                homeCpuDifficulty: loserCpuDiff,
               }
             : {
                 ...m,
@@ -3547,6 +3647,7 @@ export function TournamentHubPage() {
                 awayTeam: loserNameForBracket,
                 awayClientId: loserClientId,
                 awayPlayers: loserPlayers,
+                awayCpuDifficulty: loserCpuDiff,
               };
         }
         return m;
@@ -4086,15 +4187,21 @@ export function TournamentHubPage() {
         const totalConns = rt.host.getTotalConnectionCount();
         const hasAnyConnectedPlayer =
           totalConns > 0 ||
-          ALL_SLOTS.some((s) => rt.remoteSlots[s].connected || rt.relayedConnectedSlots[s]);
+          ALL_SLOTS.some(
+            (s) =>
+              Boolean(rt.status?.connectedSlots[s] || rt.relayedConnectedSlots[s]),
+          );
+        const hasAnyCpuSlot = ALL_SLOTS.some((s) => Boolean(rt.cpuFilledSlots[s]));
         // Skip stepping & broadcasting completely empty idle READY rooms (saves massive CPU with 6+ rooms!)
-        if (rt.match.phase === 'READY' && !rt.byeAiActive && !hasAnyConnectedPlayer) {
+        if (rt.match.phase === 'READY' && !rt.byeAiActive && !hasAnyConnectedPlayer && !hasAnyCpuSlot) {
           continue;
         }
         const freezeForCountdown =
           tournamentStatusRef.current === 'COUNTDOWN' || rt.match.phase === 'COUNTDOWN';
         const remoteInputs: Partial<Record<PlayerSlot, DriveInput>> = {};
         for (const s of ALL_SLOTS) {
+          const isHumanConn = Boolean(rt.status?.connectedSlots[s] || rt.relayedConnectedSlots[s]);
+          if (!isHumanConn) continue;
           const rs = rt.remoteSlots[s];
           if (rs.connected) {
             remoteInputs[s] = freezeForCountdown
@@ -4151,6 +4258,7 @@ export function TournamentHubPage() {
               allowUnconnectedCpuFallback: rt.byeAiActive,
               manualCpuOnly: !rt.byeAiActive,
               cpuControlledSlots: rt.cpuFilledSlots,
+              cpuDifficultyBySide: rt.cpuDifficultyBySide,
               flippedOverheadSlots: rt.flippedSlots,
               chaseSlots: rt.chaseSlots,
             });
@@ -4329,7 +4437,7 @@ export function TournamentHubPage() {
           const connectedCount = avail.filter((s) => eff.connectedSlots[s]).length;
           const readyCount = avail.filter((s) => eff.connectedSlots[s] && eff.readySlots[s]).length;
           const sec = Math.floor(rt.match.matchTimeRemaining);
-          sig += `${rt.roomId}:${rt.match.phase}:${rt.match.scoreHome}-${rt.match.scoreAway}:${sec}:${connectedCount}/${readyCount}:${homeAllConnected ? 1 : 0}${awayAllConnected ? 1 : 0}:${rt.host.getSpectatorCount()}|`;
+          sig += `${rt.roomId}:${rt.match.phase}:${rt.match.scoreHome}-${rt.match.scoreAway}:${sec}:${connectedCount}/${readyCount}:${homeAllConnected ? 1 : 0}${awayAllConnected ? 1 : 0}:${rt.teamNames.home}:${rt.teamNames.away}:${rt.host.getSpectatorCount()}|`;
           summaries.push({
             roomId: rt.roomId,
             roomCode: rt.host.roomCode,
@@ -5505,6 +5613,8 @@ export function TournamentHubPage() {
               awayClientId: bm.homeClientId,
               homePlayers: bm.awayPlayers,
               awayPlayers: bm.homePlayers,
+              homeCpuDifficulty: bm.awayCpuDifficulty,
+              awayCpuDifficulty: bm.homeCpuDifficulty,
             }
           : bm,
       );
@@ -5539,10 +5649,16 @@ export function TournamentHubPage() {
             nextCpu[aSlots[i]] = hWasCpu;
           }
           rt.cpuFilledSlots = nextCpu;
+          rt.cpuDifficultyBySide = {
+            home: rt.cpuDifficultyBySide.away,
+            away: rt.cpuDifficultyBySide.home,
+          };
           for (const r of rt.match.robots) {
             if (nextCpu[r.slot]) {
               r.hidden = false;
-              r.playerName = SF_AI_HARD_NAME;
+              r.playerName =
+                r.team === 'home' ? rt.teamNames.home || SF_AI_HARD_NAME : rt.teamNames.away || SF_AI_HARD_NAME;
+              r.isReady = true;
             }
           }
           rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
@@ -5571,7 +5687,7 @@ export function TournamentHubPage() {
   );
 
   const handleAddCpuToSlot = useCallback(
-    (m: BracketMatch, side: 'home' | 'away') => {
+    (m: BracketMatch, side: 'home' | 'away', difficulty: CpuDifficulty = 'hard') => {
       const restoringSingleFeederBye = m.isBye && isSingleFeederMatch(m, bracketRef.current);
       if (m.status === 'FINISHED' || (m.isBye && !restoringSingleFeederBye)) return;
 
@@ -5589,15 +5705,22 @@ export function TournamentHubPage() {
       const isSemifinal =
         m.roundTitle.toLowerCase().includes('semi') ||
         m.roundIndex === Math.max(...bracketRef.current.map((bm) => bm.roundIndex)) - 1;
-      if (restoringSingleFeederBye && isSemifinal && side === 'away' && !/VS\s+CPU/i.test(restoredLabel)) {
+      const isSfByeChallenge = Boolean(restoringSingleFeederBye && isSemifinal && side === 'away');
+      if (isSfByeChallenge && !/VS\s+CPU/i.test(restoredLabel)) {
         restoredLabel = `${restoredLabel.replace(/\s*·\s*BYE\b/i, '')} · VS CPU`;
       }
+      const cpuName = isSfByeChallenge
+        ? SF_AI_HARD_NAME
+        : formatNamedCpuTeam(
+            difficulty,
+            getNextNamedCpuIndex(bracketRef.current, seedRoomsRef.current),
+          );
       const otherSideKey = side === 'home' ? 'awayTeam' : 'homeTeam';
       const restoredBase: BracketMatch = restoringSingleFeederBye
         ? {
             ...m,
             isBye: false,
-            isSfAiBye: isSemifinal && side === 'away' ? true : undefined,
+            isSfAiBye: isSfByeChallenge ? true : undefined,
             hasSingleFeeder: true,
             roomId: restoredRoomId,
             label: restoredLabel,
@@ -5608,13 +5731,15 @@ export function TournamentHubPage() {
         side === 'home'
           ? {
               ...restoredBase,
-              homeTeam: SF_AI_HARD_NAME,
+              homeTeam: cpuName,
+              homeCpuDifficulty: difficulty,
               homeClientId: undefined,
               homePlayers: undefined,
             }
           : {
               ...restoredBase,
-              awayTeam: SF_AI_HARD_NAME,
+              awayTeam: cpuName,
+              awayCpuDifficulty: difficulty,
               awayClientId: undefined,
               awayPlayers: undefined,
             };
@@ -5623,8 +5748,8 @@ export function TournamentHubPage() {
       const nextSeeds = seedRoomsRef.current.map((sr) =>
         m.roundIndex === 0 && m.roomId === sr.roomId
           ? side === 'home'
-            ? { ...sr, homeTeam: SF_AI_HARD_NAME, homeClientId: undefined, homePlayers: undefined }
-            : { ...sr, awayTeam: SF_AI_HARD_NAME, awayClientId: undefined, awayPlayers: undefined }
+            ? { ...sr, homeTeam: cpuName, homeClientId: undefined, homePlayers: undefined }
+            : { ...sr, awayTeam: cpuName, awayClientId: undefined, awayPlayers: undefined }
           : sr,
       );
       bracketRef.current = nextBracket;
@@ -5641,11 +5766,13 @@ export function TournamentHubPage() {
         for (const s of sideSlots) {
           rt.cpuFilledSlots[s] = true;
         }
-        setCpuDifficulty(rt.match, 'hard');
+        rt.cpuDifficultyBySide[side] = difficulty;
+        setCpuDifficulty(rt.match, difficulty);
         for (const r of rt.match.robots) {
           if (r.team === side) {
             r.hidden = false;
-            r.playerName = SF_AI_HARD_NAME;
+            r.playerName = cpuName;
+            r.isReady = true;
           }
         }
         rt.teamNames = { home: updatedMatch.homeTeam, away: updatedMatch.awayTeam };
@@ -5661,6 +5788,7 @@ export function TournamentHubPage() {
           controlPolicy: controlPolicyRef.current,
         });
         rt.host.broadcastSpectatorFrame(buildSnapshot(rt, updatedMatch));
+        scheduleAutoStartIfReady(rt);
       }
 
       const st = buildCurrentSavedState();
@@ -5679,7 +5807,73 @@ export function TournamentHubPage() {
       saveAndBroadcastTournamentState(st, tournamentId);
       setSlotActionModal(null);
     },
-    [buildCurrentSavedState, ensureRoomRuntime, tournamentId],
+    [buildCurrentSavedState, ensureRoomRuntime, scheduleAutoStartIfReady, tournamentId],
+  );
+
+  const handleSetCpuDifficulty = useCallback(
+    (m: BracketMatch, side: 'home' | 'away', difficulty: CpuDifficulty) => {
+      const curName = side === 'home' ? m.homeTeam : m.awayTeam;
+      const parsed = parseNamedCpuTeam(curName);
+      const nextName = parsed ? formatNamedCpuTeam(difficulty, parsed.index) : curName;
+      const updatedMatch: BracketMatch =
+        side === 'home'
+          ? { ...m, homeTeam: nextName, homeCpuDifficulty: difficulty }
+          : { ...m, awayTeam: nextName, awayCpuDifficulty: difficulty };
+
+      const nextBracket = bracketRef.current.map((bm) => (bm.id === m.id ? updatedMatch : bm));
+      const nextSeeds = seedRoomsRef.current.map((sr) =>
+        m.roundIndex === 0 && m.roomId === sr.roomId
+          ? side === 'home'
+            ? { ...sr, homeTeam: nextName }
+            : { ...sr, awayTeam: nextName }
+          : sr,
+      );
+      bracketRef.current = nextBracket;
+      seedRoomsRef.current = nextSeeds;
+      setBracket(nextBracket);
+      setSeedRooms(nextSeeds);
+
+      if (m.roomId !== null) {
+        const rt = roomsRef.current.get(m.roomId);
+        if (rt) {
+          rt.cpuDifficultyBySide[side] = difficulty;
+          if (!parsed) {
+            setCpuDifficulty(rt.match, difficulty);
+          }
+          rt.teamNames = { home: updatedMatch.homeTeam, away: updatedMatch.awayTeam };
+          for (const r of rt.match.robots) {
+            if (r.team === side) {
+              r.playerName = nextName;
+            }
+          }
+          rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+            waitingForOpponent: rt.waitingForOpponent,
+            roomLabel: rt.label,
+            allowPlayerPause: true,
+            tournamentStarted: tournamentStatusRef.current === 'STARTED',
+            tournamentCountdown: tournamentCountdownRef.current,
+            controlPolicy: controlPolicyRef.current,
+          });
+          rt.host.broadcastSpectatorFrame(buildSnapshot(rt, updatedMatch));
+        }
+      }
+
+      const st = buildCurrentSavedState();
+      st.bracket = nextBracket;
+      st.seedRooms = nextSeeds;
+      metaVersionRef.current += 1;
+      lastSelfBroadcastAtRef.current = Date.now();
+      const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, st);
+      tournamentSlotsRef.current = updatedBundle.slots;
+      setTournamentSlots(updatedBundle.slots);
+      st.availableTournaments = buildPublicTournamentSummaries(
+        updatedBundle.slots,
+        activeSlotIdRef.current,
+      );
+      mgmtHubServerRef.current?.broadcastState(st);
+      saveAndBroadcastTournamentState(st, tournamentId);
+    },
+    [buildCurrentSavedState, tournamentId],
   );
 
   const handleCancelCpuFromSlot = useCallback(
@@ -5987,7 +6181,15 @@ export function TournamentHubPage() {
       !m.isBye && m.status !== 'FINISHED' && ((hasHome && !hasAway) || (!hasHome && hasAway));
     const tournamentHasStarted =
       tournamentStatus !== 'STANDBY' || m.status === 'LIVE' || m.status === 'FINISHED';
-    const showSingleTeamBye = tournamentHasStarted && hasOneTeamOnly;
+    const emptySide: 'home' | 'away' = hasHome ? 'away' : 'home';
+    const emptySideHasFeeder =
+      m.roundIndex > 0 &&
+      bracket.some(
+        (bm) =>
+          (bm.nextMatchId === m.id && bm.nextSide === emptySide) ||
+          (bm.loserNextMatchId === m.id && bm.loserNextSide === emptySide),
+      );
+    const showSingleTeamBye = tournamentHasStarted && hasOneTeamOnly && !emptySideHasFeeder;
     const showStructuralBye = tournamentHasStarted && m.isBye;
     const showAnyBye = showStructuralBye || showSingleTeamBye;
     const isSingleTeamBye = showSingleTeamBye;
@@ -6117,7 +6319,7 @@ export function TournamentHubPage() {
             disabled={m.status === 'FINISHED' || m.homeTeam === 'TBD' || m.homeTeam === 'BYE' || homeIsAi}
             onClick={(e) => e.stopPropagation()}
             onChange={(e) => handleEditTeamName(m.id, 'home', e.target.value)}
-            maxLength={14}
+            maxLength={28}
             className={`min-w-0 flex-1 bg-transparent font-mono text-[11px] font-bold uppercase outline-none disabled:cursor-default ${
               homeDisplay === 'BYE'
                 ? 'text-amber-300'
@@ -6185,7 +6387,7 @@ export function TournamentHubPage() {
                 disabled={m.status === 'FINISHED' || m.awayTeam === 'TBD' || m.awayTeam === 'BYE' || awayIsAi}
                 onClick={(e) => e.stopPropagation()}
                 onChange={(e) => handleEditTeamName(m.id, 'away', e.target.value)}
-                maxLength={14}
+                maxLength={28}
                 className={`min-w-0 flex-1 bg-transparent font-mono text-[11px] font-bold uppercase outline-none disabled:cursor-default ${
                   awayDisplay === 'BYE'
                     ? 'text-amber-300'
@@ -10502,9 +10704,9 @@ export function TournamentHubPage() {
                                 : 'text-slate-500'
                           }`}
                         >
-                          {slot.isReal ? slot.team : slot.isAi ? SF_AI_HARD_NAME : 'Open Slot'}
+                          {slot.isReal ? slot.team : slot.isAi ? slot.team : 'Open Slot'}
                         </span>
-                        {slot.isAi && (
+                        {slot.isAi && !isNamedAddedCpu(slot.team) && (
                           <span className="shrink-0 rounded-md border border-amber-400/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-amber-300">
                             CPU
                           </span>
@@ -10528,11 +10730,18 @@ export function TournamentHubPage() {
                       </div>
                     )}
 
-                    {slot.isAi && (
-                      <div className="font-mono text-[10px] text-amber-200/75">
-                        AI Controlled · Hard Mode
-                      </div>
-                    )}
+                    {slot.isAi && (() => {
+                      const d =
+                        (slot.side === 'home' ? m.homeCpuDifficulty : m.awayCpuDifficulty) ??
+                        parseNamedCpuTeam(slot.team)?.difficulty ??
+                        'hard';
+                      const dLabel = d === 'easy' ? 'Easy' : d === 'medium' ? 'Medium' : 'Hard';
+                      return (
+                        <div className="font-mono text-[10px] text-amber-200/75">
+                          AI Controlled · {dLabel} Mode
+                        </div>
+                      );
+                    })()}
 
                     {!slot.isReal && !slot.isAi && (
                       <div className="font-mono text-[10px] text-slate-500">
@@ -10632,7 +10841,7 @@ export function TournamentHubPage() {
                     className="mt-1 truncate font-display text-lg font-bold text-white"
                   >
                     {isAiSlot
-                      ? 'CPU Opponent'
+                      ? activeTeamName
                       : isEmptySlot
                         ? 'Empty Slot'
                         : `Team Options · ${activeTeamName}`}
@@ -10795,42 +11004,80 @@ export function TournamentHubPage() {
               )}
 
               {/* CPU SLOT VIEW */}
-              {isAiSlot && (
-                <div className="flex flex-col gap-3 font-mono text-xs">
-                  <div className="rounded-xl border border-white/[0.08] bg-[#070d19] p-3 text-[12px] leading-relaxed text-slate-300">
-                    This slot is controlled automatically by CPU (Hard). It cannot be renamed or edited as a player team.
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConfirmDialog({
-                          eyebrow: 'Cancel CPU Opponent',
-                          title: `Remove CPU from ${m.label}?`,
-                          message: `This will clear the CPU opponent on the ${sideLabel} side and convert the slot back to an open / BYE slot.`,
-                          confirmLabel: 'Cancel CPU',
-                          tone: 'amber',
-                          onConfirm: () => handleCancelCpuFromSlot(m, activeSide),
-                        });
-                      }}
-                      className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/12 px-3 text-xs font-bold text-rose-200 transition-colors hover:bg-rose-500/22"
-                    >
-                      <Trash2 className="h-3.5 w-3.5 shrink-0" />
-                      <span>Cancel CPU (Convert to BYE / Open)</span>
-                    </button>
-                    {m.status !== 'FINISHED' && (
+              {isAiSlot && (() => {
+                const activeCpuDiff: CpuDifficulty =
+                  (activeSide === 'home' ? m.homeCpuDifficulty : m.awayCpuDifficulty) ??
+                  parseNamedCpuTeam(activeTeamName)?.difficulty ??
+                  'hard';
+                const diffLabel =
+                  activeCpuDiff === 'easy' ? 'Easy' : activeCpuDiff === 'medium' ? 'Medium' : 'Hard';
+                return (
+                  <div className="flex flex-col gap-3 font-mono text-xs">
+                    <div className="rounded-xl border border-white/[0.08] bg-[#070d19] p-3 text-[12px] leading-relaxed text-slate-300">
+                      Controlled automatically by <strong className="text-amber-300">{activeTeamName}</strong> ({diffLabel} Mode). Auto-readies and starts fighting when the tournament starts.
+                    </div>
+                    <div className="space-y-1.5">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        CPU Difficulty
+                      </span>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(
+                          [
+                            { id: 'easy', label: 'Easy', active: 'border-emerald-400 bg-emerald-500/20 text-emerald-200' },
+                            { id: 'medium', label: 'Medium', active: 'border-amber-400 bg-amber-500/20 text-amber-200' },
+                            { id: 'hard', label: 'Hard', active: 'border-rose-400 bg-rose-500/20 text-rose-200' },
+                          ] as const
+                        ).map((opt) => {
+                          const selected = activeCpuDiff === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => handleSetCpuDifficulty(m, activeSide, opt.id)}
+                              className={`inline-flex h-9 w-full cursor-pointer items-center justify-center rounded-xl border text-xs font-extrabold transition-colors ${
+                                selected
+                                  ? opt.active
+                                  : 'border-white/[0.12] bg-[#070d19] text-slate-400 hover:border-white/[0.25] hover:text-white'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-2">
                       <button
                         type="button"
-                        onClick={() => handleSwapRoomSides(m)}
-                        className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/12 px-3 text-xs font-bold text-sky-200 transition-colors hover:bg-sky-500/22"
+                        onClick={() => {
+                          setConfirmDialog({
+                            eyebrow: 'Cancel CPU Opponent',
+                            title: `Remove ${activeTeamName} from ${m.label}?`,
+                            message: `This will clear the CPU opponent on the ${sideLabel} side and convert the slot back to an open / BYE slot.`,
+                            confirmLabel: 'Cancel CPU',
+                            tone: 'amber',
+                            onConfirm: () => handleCancelCpuFromSlot(m, activeSide),
+                          });
+                        }}
+                        className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/12 px-3 text-xs font-bold text-rose-200 transition-colors hover:bg-rose-500/22"
                       >
-                        <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
-                        <span>Swap Blue ↔ Orange</span>
+                        <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>Cancel CPU (Convert to BYE / Open)</span>
                       </button>
-                    )}
+                      {m.status !== 'FINISHED' && (
+                        <button
+                          type="button"
+                          onClick={() => handleSwapRoomSides(m)}
+                          className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/12 px-3 text-xs font-bold text-sky-200 transition-colors hover:bg-sky-500/22"
+                        >
+                          <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
+                          <span>Swap Blue ↔ Orange</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* EMPTY SLOT VIEW */}
               {isEmptySlot && (

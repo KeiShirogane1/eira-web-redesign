@@ -1,4 +1,4 @@
-import type { GameMode, MatchPhase, TournamentControlPolicy } from '../types';
+import type { CpuDifficulty, GameMode, MatchPhase, TournamentControlPolicy } from '../types';
 
 export interface SeedRoomConfig {
   roomId: number;
@@ -57,11 +57,35 @@ export interface BracketMatch {
   isSfAiBye?: boolean;
   /** Structural: this match has only one real feeder (BYE / SF-vs-CPU), even if CPU is later cancelled. */
   hasSingleFeeder?: boolean;
+  /** Per-side AI difficulty when a side is controlled by CPU (e.g. Erovoutika AI Hard 1) */
+  homeCpuDifficulty?: CpuDifficulty;
+  awayCpuDifficulty?: CpuDifficulty;
 }
 
 export const SF_AI_HARD_NAME = 'CPU';
 
-export function isAiOpponentName(name?: string | null): boolean {
+export function formatNamedCpuTeam(difficulty: CpuDifficulty, index: number): string {
+  const label = difficulty === 'easy' ? 'Easy' : difficulty === 'medium' ? 'Medium' : 'Hard';
+  return `Erovoutika AI ${label} ${Math.max(1, Math.floor(index))}`;
+}
+
+export function parseNamedCpuTeam(
+  name?: string | null,
+): { difficulty: CpuDifficulty; index: number } | null {
+  if (!name) return null;
+  const m = name.trim().match(/^EROVOUTIKA\s+AI\s+(EASY|MEDIUM|HARD)\s+(\d+)$/i);
+  if (!m) return null;
+  const diffRaw = m[1].toLowerCase();
+  const difficulty: CpuDifficulty =
+    diffRaw === 'easy' ? 'easy' : diffRaw === 'medium' ? 'medium' : 'hard';
+  return { difficulty, index: parseInt(m[2], 10) };
+}
+
+export function isNamedAddedCpu(name?: string | null): boolean {
+  return Boolean(parseNamedCpuTeam(name));
+}
+
+export function isSfAutoByeAiName(name?: string | null): boolean {
   if (!name) return false;
   const u = name.trim().toUpperCase();
   return (
@@ -73,6 +97,32 @@ export function isAiOpponentName(name?: string | null): boolean {
     u.startsWith('EIRA AI') ||
     u.startsWith('CPU ')
   );
+}
+
+export function isAiOpponentName(name?: string | null): boolean {
+  return isSfAutoByeAiName(name) || isNamedAddedCpu(name);
+}
+
+export function getNextNamedCpuIndex(
+  bracket: BracketMatch[],
+  seedRooms: SeedRoomConfig[],
+): number {
+  const used = new Set<number>();
+  for (const m of bracket) {
+    const h = parseNamedCpuTeam(m.homeTeam);
+    if (h) used.add(h.index);
+    const a = parseNamedCpuTeam(m.awayTeam);
+    if (a) used.add(a.index);
+  }
+  for (const sr of seedRooms) {
+    const h = parseNamedCpuTeam(sr.homeTeam);
+    if (h) used.add(h.index);
+    const a = parseNamedCpuTeam(sr.awayTeam);
+    if (a) used.add(a.index);
+  }
+  let idx = 1;
+  while (used.has(idx)) idx++;
+  return idx;
 }
 
 export interface RoomRuntimeSummary {

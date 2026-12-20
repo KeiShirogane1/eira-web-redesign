@@ -858,9 +858,14 @@ function getCpuTuning(difficulty: CpuDifficulty, isHomeTeammate: boolean): CpuTu
  * direct C-arm scoop attacking (never drags ball to own side), open-corner shot aiming,
  * corner centering, goal-line saves, and calibrated Easy (~70%) / Medium (~50%) / Hard (~30%) player win rates.
  */
-function computeCpuInput(robot: RobotState, state: MatchState, index: number): DriveInput {
+function computeCpuInput(
+  robot: RobotState,
+  state: MatchState,
+  index: number,
+  overrideDifficulty?: CpuDifficulty,
+): DriveInput {
   const ball = state.ball;
-  const difficulty: CpuDifficulty = state.cpuDifficulty ?? DEFAULT_CPU_DIFFICULTY;
+  const difficulty: CpuDifficulty = overrideDifficulty ?? state.cpuDifficulty ?? DEFAULT_CPU_DIFFICULTY;
   const tuning = getCpuTuning(
     difficulty,
     robot.team === 'home' &&
@@ -1669,6 +1674,8 @@ export interface StepMatchPhysicsOptions {
   manualCpuOnly?: boolean;
   /** Slots explicitly assigned to CPU AI (e.g. Management manual Add CPU Bot or BYE vs AI) */
   cpuControlledSlots?: Partial<Record<PlayerSlot, boolean>>;
+  /** Optional per-side CPU AI difficulty overrides (home vs away can fight at different levels) */
+  cpuDifficultyBySide?: { home?: CpuDifficulty; away?: CpuDifficulty };
   /** Per-slot Chase View flag: enables smooth Chase-Camera-relative steering (fixes Joystick Left/Right in Chase POV!) */
   chaseSlots?: Partial<Record<PlayerSlot, boolean>>;
   /** Per-slot 180° Flipped Overhead POV flag: rotates 360° Arcade/Joystick screen directions so Blue/Away plays Left -> Right! */
@@ -1919,7 +1926,12 @@ export function stepMatchPhysics(
       if (!options.cpuControlledSlots?.[robot.slot]) {
         return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
       }
-      const cpuIn = computeCpuInput(robot, state, idx);
+      const cpuIn = computeCpuInput(
+        robot,
+        state,
+        idx,
+        options.cpuDifficultyBySide?.[robot.team],
+      );
       const cpuPwm = computeDifferentialPwm(cpuIn.throttle, cpuIn.turn, cpuIn.speedLevel, false);
       if (Math.max(Math.abs(cpuPwm.pwmLeft), Math.abs(cpuPwm.pwmRight)) >= 230) {
         robot.boostSpentInBurst = Math.min(100, (robot.boostSpentInBurst ?? 0) + BOOST_DRAIN_PER_SEC * dt);
@@ -1937,7 +1949,12 @@ export function stepMatchPhysics(
       }
     }
     robot.boostEnergy = Math.min(100, (robot.boostEnergy ?? 100) + BOOST_RECHARGE_PER_SEC * dt);
-    const cpuIn = computeCpuInput(robot, state, idx);
+    const cpuIn = computeCpuInput(
+      robot,
+      state,
+      idx,
+      options?.cpuDifficultyBySide?.[robot.team],
+    );
     const cpuPwm = computeDifferentialPwm(cpuIn.throttle, cpuIn.turn, cpuIn.speedLevel, false);
     if (Math.max(Math.abs(cpuPwm.pwmLeft), Math.abs(cpuPwm.pwmRight)) >= 230) {
       robot.boostSpentInBurst = Math.min(100, (robot.boostSpentInBurst ?? 0) + BOOST_DRAIN_PER_SEC * dt);
