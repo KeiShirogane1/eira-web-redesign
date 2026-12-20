@@ -397,7 +397,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
 
         <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#070d19]/90 px-3 backdrop-blur-md sm:px-6">
           <a
-            href={`${import.meta.env.BASE_URL}?view=landing`}
+            href={`${import.meta.env.BASE_URL}?entered=1`}
             className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:gap-2 sm:px-3"
           >
             <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -1132,7 +1132,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
       <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.09] bg-[#070d19]/95 px-3 py-2 backdrop-blur-md sm:px-4">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <a
-            href={`${import.meta.env.BASE_URL}?view=landing`}
+            href={`${import.meta.env.BASE_URL}?entered=1`}
             className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#0b1324] px-2.5 font-mono text-[11px] font-bold text-slate-300 transition-colors hover:border-white/[0.24] hover:text-white"
           >
             <ArrowLeft className="h-3.5 w-3.5" />

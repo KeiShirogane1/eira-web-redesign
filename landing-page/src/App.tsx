@@ -76,7 +76,7 @@ function getInitialStage(): AppStage {
   if (view === 'soccer' || /\/soccer(?:\.html)?\/?$/i.test(window.location.pathname)) {
     return 'soccer';
   }
-  if (params.get('entered') === '1' || view === 'landing') {
+  if (params.get('entered') === '1') {
     return 'landing';
   }
   if (
