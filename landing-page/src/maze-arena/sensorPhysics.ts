@@ -204,7 +204,13 @@ export class MazeSim {
   }
 
   /** nowMs: monotonic clock (e.g. performance.now()); dt in seconds. */
-  step(input: MazeDriveInput, dt: number, nowMs: number, sensorRangeCm?: number): MazeStepResult {
+  step(
+    input: MazeDriveInput,
+    dt: number,
+    nowMs: number,
+    sensorRangeCm?: number,
+    blindAssist = false,
+  ): MazeStepResult {
     if (sensorRangeCm !== undefined) this.sensorRangeCm = sensorRangeCm;
     dt = Math.min(Math.max(dt, 0), 0.05);
     const s = this.state;
@@ -241,8 +247,12 @@ export class MazeSim {
         }
       }
 
-      const maxV = (0.22 + baseSpeedLevel * 0.065) * (s.boosting ? 1.72 : 1.0);
-      const maxW = (1.7 + baseSpeedLevel * 0.25) * (s.boosting ? 1.15 : 1.0);
+      const maxV = blindAssist
+        ? (0.19 + baseSpeedLevel * 0.052) * (s.boosting ? 1.52 : 1.0)
+        : (0.22 + baseSpeedLevel * 0.065) * (s.boosting ? 1.72 : 1.0);
+      const maxW = blindAssist
+        ? (1.30 + baseSpeedLevel * 0.17) * (s.boosting ? 1.08 : 1.0)
+        : (1.7 + baseSpeedLevel * 0.25) * (s.boosting ? 1.15 : 1.0);
       const throttle = clamp(input.throttle, -1, 1);
       const turn = clamp(input.turn, -1, 1);
       const mode = input.controlMode ?? 'car';
@@ -269,8 +279,10 @@ export class MazeSim {
       // Smooth acceleration (differential-drive feel)
       const curV = s.vx * Math.sin(s.yaw) + s.vz * Math.cos(s.yaw);
       const accel = (2.3 + baseSpeedLevel * 0.45) * (s.boosting ? 1.45 : 1.0);
-      const nextV = approach(curV, wantV, accel * dt * (wantV === 0 ? 1.6 : 1));
-      s.omega = approach(s.omega, wantW, 14 * dt);
+      const brakeMult = wantV === 0 ? (blindAssist ? 2.3 : 1.6) : 1;
+      const nextV = approach(curV, wantV, accel * dt * brakeMult);
+      const omegaRate = blindAssist ? (wantW === 0 ? 22 : 16) : 14;
+      s.omega = approach(s.omega, wantW, omegaRate * dt);
       s.yaw = normAngle(s.yaw + s.omega * dt);
       s.vx = Math.sin(s.yaw) * nextV;
       s.vz = Math.cos(s.yaw) * nextV;

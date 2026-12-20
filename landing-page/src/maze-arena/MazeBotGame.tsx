@@ -10,6 +10,7 @@ import {
   Menu,
   Pause,
   QrCode,
+  Radar,
   Radio,
   RotateCcw,
   Settings,
@@ -38,7 +39,7 @@ import {
 } from '../soccer-arena/ErovoutikaSideDock';
 import { MobileJoystick, type JoystickOutput } from '../soccer-arena/MobileJoystick';
 import { BlindMinimap, FullMapModal, type MinimapData } from './BlindMinimap';
-import { generateMaze, randomSeed } from './mazeGenerator';
+import { generateMaze, getMazeGrid, randomSeed } from './mazeGenerator';
 import { createMazeScene, type MazeSceneController } from './mazeScene';
 import {
   connectMazeTournamentTransport,
@@ -69,11 +70,15 @@ import type {
 
 /* ───────────────────────── constants & small helpers ───────────────────────── */
 
-const DIFFICULTIES: Array<{ id: MazeDifficulty; label: string; size: string }> = [
-  { id: 'easy', label: 'Easy', size: '10×10' },
-  { id: 'medium', label: 'Medium', size: '15×15' },
-  { id: 'hard', label: 'Hard', size: '21×21' },
+const DIFFICULTIES: Array<{ id: MazeDifficulty; label: string; size: string; blindSize: string }> = [
+  { id: 'easy', label: 'Easy', size: '10×10', blindSize: '6×6' },
+  { id: 'medium', label: 'Medium', size: '15×15', blindSize: '8×8' },
+  { id: 'hard', label: 'Hard', size: '21×21', blindSize: '11×11' },
 ];
+function difficultySizeLabel(id: MazeDifficulty, visionMode: MazeVisionMode): string {
+  const g = getMazeGrid(id, visionMode);
+  return `${g.cols}×${g.rows}`;
+}
 const QUICK_SPEED_TIERS = [
   { id: 'lo', label: 'LO', level: 3 },
   { id: 'md', label: 'MD', level: 6 },
@@ -1100,6 +1105,9 @@ export function MazeBotGame() {
   const [boostingUi, setBoostingUi] = useState(false);
   const [boostEnergyUi, setBoostEnergyUi] = useState(100);
   const [menuView, setMenuView] = useState<MenuView>(urlInit.menuView);
+  const [visionPicked, setVisionPicked] = useState<boolean>(
+    () => Boolean(urlInit.seed || urlInit.room || urlInit.autostart),
+  );
   const [screen, setScreen] = useState<'menu' | 'play'>('menu');
   const [run, setRun] = useState<RunConfig | null>(null);
   const [mazeMeta, setMazeMeta] = useState<MazeData | null>(null);
@@ -1298,25 +1306,26 @@ export function MazeBotGame() {
     hudForceRef.current = true;
     sfx.current?.setBoost(false);
 
+    const effectiveVision: MazeVisionMode =
+      cfg.visionMode ?? live.current.opts.visionMode;
     const maze = generateMaze({
       seed: cfg.seed,
       difficulty: cfg.difficulty,
       algorithm: cfg.algorithm,
       finishPlacement: cfg.finishPlacement,
+      visionMode: effectiveVision,
     });
     const sim = new MazeSim(maze, live.current.opts.speedLevel);
     mazeRef.current = maze;
     simRef.current = sim;
     lastRes.current = null;
-    const effectiveVision: MazeVisionMode =
-      cfg.kind === 'tournament' && cfg.visionMode ? cfg.visionMode : live.current.opts.visionMode;
     sceneRef.current?.setOptions({ ...live.current.opts, visionMode: effectiveVision });
     sceneRef.current?.loadMaze(maze);
     const rev = cfg.kind === 'spectator' ? !!cfg.reveal : false;
     sceneRef.current?.setRevealAll(rev);
     setGodView(rev);
     setMazeMeta(maze);
-    setRun(cfg);
+    setRun({ ...cfg, visionMode: effectiveVision });
     setPaused(false);
     setVictory(null);
     setShowMap(false);
@@ -1602,11 +1611,14 @@ export function MazeBotGame() {
         playing && L.run?.kind === 'tournament' && L.run.sensorRangeCm
           ? L.run.sensorRangeCm
           : L.opts.sensorRangeCm;
+      const activeStepVision: MazeVisionMode =
+        playing && L.run?.visionMode ? L.run.visionMode : L.opts.visionMode;
       const res = sim.step(
         running ? input : { ...input, throttle: 0, turn: 0, boost: false },
         running ? dt : 0,
         t,
         effectiveSensorRange,
+        playing && activeStepVision === 'blind',
       );
       lastRes.current = res;
       scene.updateFrame(
@@ -2230,6 +2242,7 @@ export function MazeBotGame() {
           roomCode: m.roomCode,
           pvpRole: m.role,
           opponent,
+          visionMode: live.current.opts.visionMode,
         });
       },
       onDisconnected: (reason) => {
@@ -2337,8 +2350,11 @@ export function MazeBotGame() {
           menuView={menuView}
           setMenuView={(v) => {
             cancelQueue();
+            if (v === 'practice' || v === 'pvp-queue') setVisionPicked(false);
             setMenuView(v);
           }}
+          visionPicked={visionPicked}
+          setVisionPicked={setVisionPicked}
           name={name}
           setName={(raw) => setName(sanitizePlayerName(raw, ''))}
           difficulty={difficulty}
@@ -2465,7 +2481,7 @@ export function MazeBotGame() {
                       : 'border-amber-400/35 bg-amber-500/12 text-amber-300'
                   }`}
                 >
-                  {activeVisionMode === 'blind' ? 'Blind Mode' : 'Open Eyes'} · {diffLabel?.label} {diffLabel?.size}
+                  {activeVisionMode === 'blind' ? 'Sonar Blackout' : 'Open Spotlight'} · {diffLabel?.label} {mazeMeta.cols}×{mazeMeta.rows}
                 </span>
                 <button
                   type="button"
@@ -2535,7 +2551,7 @@ export function MazeBotGame() {
                       : 'bg-amber-500/15 text-amber-300'
                   }`}
                 >
-                  {revealAllNow ? 'GOD' : activeVisionMode === 'blind' ? 'BLIND' : 'OPEN'} · {diffLabel?.size}
+                  {revealAllNow ? 'GOD' : activeVisionMode === 'blind' ? 'BLACKOUT' : 'SPOTLIGHT'} · {mazeMeta.cols}×{mazeMeta.rows}
                 </span>
               </div>
               <span className="shrink-0 font-mono text-base font-bold leading-none tabular-nums text-[#F05A1A]">
@@ -3072,19 +3088,19 @@ function VisionModeField({
 }) {
   return (
     <div>
-      <span className={label}>Vision Mode</span>
+      <span className={label}>Arena Mode</span>
       <Seg
         value={value}
         onChange={onChange}
         items={[
-          { id: 'blind', label: 'Blind Mode' },
-          { id: 'open-eyes', label: 'Open Eyes Mode' },
+          { id: 'blind', label: 'Sonar Blackout' },
+          { id: 'open-eyes', label: 'Open Spotlight' },
         ]}
       />
       <p className="mt-1 text-xs text-slate-400">
         {value === 'blind'
-          ? '0.3 m under-car glow with screen-space sonar alert markers.'
-          : '1.5 m corridor lighting for clearer navigation and practice.'}
+          ? 'Compact 6×6–11×11 maze, 0.3 m under-car glow, sonar ! alerts & smooth steering.'
+          : 'Full 10×10–21×21 maze with 1.5 m radial corridor lighting at full speed.'}
       </p>
     </div>
   );
@@ -3183,6 +3199,8 @@ function OptionsModal({
 interface MenuProps {
   menuView: MenuView;
   setMenuView: (v: MenuView) => void;
+  visionPicked: boolean;
+  setVisionPicked: (b: boolean) => void;
   name: string;
   setName: (n: string) => void;
   difficulty: MazeDifficulty;
@@ -3216,7 +3234,13 @@ interface MenuProps {
 }
 
 function MenuScreen(p: MenuProps) {
-  const diffItems = DIFFICULTIES.map((d) => ({ id: d.id, label: `${d.label} ${d.size}` }));
+  const needsVisionChoice = (p.menuView === 'practice' || p.menuView === 'pvp-queue') && !p.visionPicked;
+  const activeDiffMode: MazeVisionMode =
+    p.menuView === 'spectator' ? 'open-eyes' : p.visionMode;
+  const diffItems = DIFFICULTIES.map((d) => ({
+    id: d.id,
+    label: `${d.label} ${difficultySizeLabel(d.id, activeDiffMode)}`,
+  }));
   const nameField = (
     <div>
       <label className={label} htmlFor="player-name">Player Name</label>
@@ -3236,8 +3260,39 @@ function MenuScreen(p: MenuProps) {
       <Seg value={p.difficulty} items={diffItems} onChange={p.setDifficulty} />
     </div>
   );
-  const visionField = (
-    <VisionModeField value={p.visionMode} onChange={p.setVisionMode} />
+  const selectedModeBanner = (
+    <div
+      className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 ${
+        p.visionMode === 'blind'
+          ? 'border-[#F05A1A]/40 bg-[#F05A1A]/10'
+          : 'border-cyan-400/35 bg-cyan-500/10'
+      }`}
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        {p.visionMode === 'blind' ? (
+          <Radar className="h-4 w-4 shrink-0 text-[#fb923c]" aria-hidden="true" />
+        ) : (
+          <Eye className="h-4 w-4 shrink-0 text-cyan-300" aria-hidden="true" />
+        )}
+        <div className="min-w-0">
+          <div className="truncate font-display text-sm font-semibold text-white">
+            {p.visionMode === 'blind' ? 'Sonar Blackout' : 'Open Spotlight'}
+          </div>
+          <div className="truncate font-mono text-[10px] text-slate-300">
+            {p.visionMode === 'blind'
+              ? 'Compact 6×6–11×11 · 0.3 m glow · smooth steering'
+              : 'Full 10×10–21×21 · 1.5 m lit corridors'}
+          </div>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={() => p.setVisionPicked(false)}
+        className="shrink-0 cursor-pointer rounded-md border border-white/15 bg-white/[0.04] px-2.5 py-1 text-[11px] font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/[0.09] hover:text-white"
+      >
+        Switch
+      </button>
+    </div>
   );
 
   const isRoles = p.menuView === 'roles';
@@ -3304,13 +3359,22 @@ function MenuScreen(p: MenuProps) {
             type="button"
             onClick={() => {
               if (p.menuView === 'tournament') p.tourn.onLeaveBack();
+              else if ((p.menuView === 'practice' || p.menuView === 'pvp-queue') && p.visionPicked) p.setVisionPicked(false);
               else p.setMenuView('roles');
             }}
             className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408] sm:gap-2 sm:px-3"
           >
             <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="hidden sm:inline">Back to roles</span>
-            <span className="sm:hidden">Roles</span>
+            <span className="hidden sm:inline">
+              {(p.menuView === 'practice' || p.menuView === 'pvp-queue') && p.visionPicked
+                ? 'Change mode'
+                : 'Back to roles'}
+            </span>
+            <span className="sm:hidden">
+              {(p.menuView === 'practice' || p.menuView === 'pvp-queue') && p.visionPicked
+                ? 'Modes'
+                : 'Roles'}
+            </span>
           </button>
         )}
 
@@ -3374,14 +3438,14 @@ function MenuScreen(p: MenuProps) {
               </h1>
 
               <p className="mt-3 max-w-[44ch] text-[15px] leading-relaxed text-[#a4b6cf]">
-                Choose Blind Mode (0.3 m under-car glow + sonar alerts) or Open Eyes Mode (1.5 m corridor lighting) with five ultrasonic sensors and turbo boost.
+                Choose Sonar Blackout (0.3 m under-car glow, sonar alerts &amp; compact lanes) or Open Spotlight (1.5 m lit corridors at full speed).
               </p>
 
               {/* Real 3D Robot Showcase Frame (no caption below visual) */}
               <div className="mt-5 overflow-hidden rounded-2xl border border-cyan-400/35 bg-[#02050b] shadow-[0_24px_56px_-24px_rgba(0,0,0,0.95)]">
                 <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] bg-[#060d19]/95 px-3.5 py-2 font-mono text-[11px] text-[#9eb0c9]">
                   <span className="shrink-0 font-semibold text-white">Ero-MazeBot V2</span>
-                  <span className="truncate text-right text-cyan-300">5× Ultrasonic · 10×10–21×21</span>
+                  <span className="truncate text-right text-cyan-300">5× Ultrasonic · 6×6–21×21</span>
                 </div>
                 <video
                   src={`${import.meta.env.BASE_URL}videos/fleet-mazebot.mp4`}
@@ -3535,6 +3599,102 @@ function MenuScreen(p: MenuProps) {
               </div>
             </div>
           </div>
+        ) : needsVisionChoice ? (
+          <div className="w-full max-w-[780px] space-y-5">
+            <div className="flex flex-wrap items-end justify-between gap-3 px-1">
+              <div>
+                <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-[#0c1526] px-2.5 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                  {p.menuView === 'pvp-queue' ? (
+                    <>
+                      <Zap className="h-3 w-3 text-[#F05A1A]" aria-hidden="true" />
+                      <span>PVP Online · Step 1 of 2</span>
+                    </>
+                  ) : (
+                    <>
+                      <Compass className="h-3 w-3 text-[#34d399]" aria-hidden="true" />
+                      <span>Practice · Step 1 of 2</span>
+                    </>
+                  )}
+                </div>
+                <h1 className="mt-2 font-display text-[28px] font-bold leading-tight tracking-[-0.025em] text-white sm:text-[34px]">
+                  Choose Arena Mode
+                </h1>
+                <p className="mt-1 text-sm text-[#9eb0c9]">
+                  Pick your visibility style and maze size before starting.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => {
+                  p.setVisionMode('blind');
+                  p.setVisionPicked(true);
+                }}
+                className="group relative flex min-h-[250px] cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border border-[#F05A1A]/40 bg-[#080f1d] p-6 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F05A1A] hover:bg-[#0e1729] hover:shadow-[0_24px_48px_-22px_rgba(0,0,0,0.9)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408]"
+              >
+                <span className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-[#F05A1A]" aria-hidden="true" />
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#F05A1A]/40 bg-[#F05A1A]/15 text-[#fb923c] transition-colors group-hover:bg-[#F05A1A]/25">
+                      <Radar className="h-6 w-6" aria-hidden="true" />
+                    </span>
+                    <span className="rounded-full border border-[#F05A1A]/35 bg-[#F05A1A]/12 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-[#fdba74]">
+                      Blind · Compact
+                    </span>
+                  </div>
+                  <h2 className="mt-5 font-display text-[24px] font-bold leading-tight tracking-[-0.02em] text-white">
+                    Sonar Blackout
+                  </h2>
+                  <p className="mt-2 text-[14px] leading-[1.6] text-[#a4b6cf]">
+                    Pitch-black corridors with 0.3 m under-car glow, conditional <strong className="text-white">!</strong> sonar alerts, wider lanes (6×6–11×11), and smooth precision steering.
+                  </p>
+                </div>
+                <div className="mt-6 flex items-center justify-between gap-3">
+                  <span className="font-mono text-[11px] font-medium text-slate-400">6×6 · 8×8 · 11×11</span>
+                  <span className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#F05A1A] px-4 text-[13.5px] font-bold text-white transition-colors group-hover:bg-[#fb6a2a]">
+                    <span>Play Blackout</span>
+                    <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-[3px]" aria-hidden="true" />
+                  </span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  p.setVisionMode('open-eyes');
+                  p.setVisionPicked(true);
+                }}
+                className="group relative flex min-h-[250px] cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border border-cyan-400/40 bg-[#081322] p-6 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-cyan-400 hover:bg-[#0c1d33] hover:shadow-[0_24px_48px_-22px_rgba(0,0,0,0.9)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408]"
+              >
+                <span className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-cyan-400" aria-hidden="true" />
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="flex h-12 w-12 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300 transition-colors group-hover:bg-cyan-500/25">
+                      <Eye className="h-6 w-6" aria-hidden="true" />
+                    </span>
+                    <span className="rounded-full border border-cyan-400/35 bg-cyan-500/12 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-cyan-200">
+                      Lit Arena · Full
+                    </span>
+                  </div>
+                  <h2 className="mt-5 font-display text-[24px] font-bold leading-tight tracking-[-0.02em] text-white">
+                    Open Spotlight
+                  </h2>
+                  <p className="mt-2 text-[14px] leading-[1.6] text-[#a4b6cf]">
+                    1.5 m radial atmosphere lighting reveals every tall matte corridor across full mazes (10×10–21×21) at full turbo speed.
+                  </p>
+                </div>
+                <div className="mt-6 flex items-center justify-between gap-3">
+                  <span className="font-mono text-[11px] font-medium text-slate-400">10×10 · 15×15 · 21×21</span>
+                  <span className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#0891B2] px-4 text-[13.5px] font-bold text-slate-950 transition-colors group-hover:bg-[#06B6D4]">
+                    <span>Play Spotlight</span>
+                    <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-[3px]" aria-hidden="true" />
+                  </span>
+                </div>
+              </button>
+            </div>
+          </div>
         ) : (
           <div className={`w-full ${p.menuView === 'tournament' ? 'max-w-[680px]' : 'max-w-lg'} space-y-4 rounded-xl border border-white/[0.1] bg-[#0c1526] p-5 shadow-2xl sm:p-6`}>
             {/* Focused Panel Header */}
@@ -3556,7 +3716,7 @@ function MenuScreen(p: MenuProps) {
                   {p.menuView === 'pvp-queue' && 'Match head-to-head against another online player with live progress.'}
                   {p.menuView === 'tournament' && 'Ready up with every player to unlock the live countdown.'}
                   {p.menuView === 'spectator' && 'Watch live MazeBot rooms in Blind or God View.'}
-                  {p.menuView === 'practice' && 'Choose Blind Mode or Open Eyes Mode and test your ultrasonic navigation.'}
+                  {p.menuView === 'practice' && 'Fine-tune your maze size and press Start to enter the ready gate.'}
                 </p>
               </div>
               {p.menuView === 'tournament' && p.tourn.activeId && (
@@ -3578,9 +3738,9 @@ function MenuScreen(p: MenuProps) {
             {/* PRACTICE */}
             {p.menuView === 'practice' && (
               <div className="space-y-3">
+                {selectedModeBanner}
                 {nameField}
                 {diffField}
-                {visionField}
                 {(p.urlSeed || p.urlRoom) && (
                   <p className="font-mono text-xs text-cyan-300">
                     Room link loaded{p.urlRoom ? ` · room ${p.urlRoom}` : ''}
@@ -3595,9 +3755,9 @@ function MenuScreen(p: MenuProps) {
             {/* PVP ONLINE */}
             {p.menuView === 'pvp-queue' && (
               <div className="space-y-3">
+                {selectedModeBanner}
                 {nameField}
                 {diffField}
-                {visionField}
                 <div className="flex gap-2">
                   {p.pvp.queueState === 'searching' ? (
                     <button type="button" className={`${btnGhost} flex-1`} onClick={p.pvp.cancel}>Cancel search</button>
@@ -3721,7 +3881,7 @@ function MenuScreen(p: MenuProps) {
                           {algoLabel(p.tourn.snapshot.algorithm)}
                         </span>
                         <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
-                          {p.tourn.snapshot.visionMode === 'open-eyes' ? 'Open Eyes' : 'Blind Mode'}
+                          {p.tourn.snapshot.visionMode === 'open-eyes' ? 'Open Spotlight' : 'Sonar Blackout'}
                         </span>
                         <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
                           {p.tourn.snapshot.sensorRangeCm} cm

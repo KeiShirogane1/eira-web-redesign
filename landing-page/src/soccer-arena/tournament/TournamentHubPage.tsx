@@ -482,11 +482,21 @@ const MAZE_DIFFICULTY_OPTIONS: Array<{
   id: MazeTournamentConfig['difficulty'];
   label: string;
   size: string;
+  blindSize: string;
 }> = [
-  { id: 'easy', label: 'Easy', size: '10×10' },
-  { id: 'medium', label: 'Medium', size: '15×15' },
-  { id: 'hard', label: 'Hard', size: '21×21' },
+  { id: 'easy', label: 'Easy', size: '10×10', blindSize: '6×6' },
+  { id: 'medium', label: 'Medium', size: '15×15', blindSize: '8×8' },
+  { id: 'hard', label: 'Hard', size: '21×21', blindSize: '11×11' },
 ];
+
+function getMazeDifficultySize(
+  diff: MazeTournamentConfig['difficulty'],
+  visionMode?: MazeTournamentConfig['visionMode'],
+): string {
+  const opt = MAZE_DIFFICULTY_OPTIONS.find((d) => d.id === diff);
+  if (!opt) return '';
+  return resolveMazeVisionMode({ visionMode }) === 'blind' ? opt.blindSize : opt.size;
+}
 
 const MAZE_ALGORITHM_OPTIONS: Array<{
   id: MazeTournamentConfig['algorithm'];
@@ -509,8 +519,8 @@ const MAZE_VISION_OPTIONS: Array<{
   id: NonNullable<MazeTournamentConfig['visionMode']>;
   label: string;
 }> = [
-  { id: 'blind', label: 'Blind Mode' },
-  { id: 'open-eyes', label: 'Open Eyes Mode' },
+  { id: 'blind', label: 'Sonar Blackout' },
+  { id: 'open-eyes', label: 'Open Spotlight' },
 ];
 
 function resolveMazeVisionMode(
@@ -520,7 +530,7 @@ function resolveMazeVisionMode(
 }
 
 function getMazeVisionLabel(mode?: MazeTournamentConfig['visionMode']): string {
-  return mode === 'open-eyes' ? 'Open Eyes Mode' : 'Blind Mode';
+  return mode === 'open-eyes' ? 'Open Spotlight' : 'Sonar Blackout';
 }
 
 function resolveMazeTargetPlayers(cfg?: MazeTournamentConfig | null): number {
@@ -573,9 +583,13 @@ function getGameTypeBadgeMeta(gt: TournamentGameType | undefined): {
   };
 }
 
-function getMazeDifficultyLabel(diff: MazeTournamentConfig['difficulty']): string {
+function getMazeDifficultyLabel(
+  diff: MazeTournamentConfig['difficulty'],
+  visionMode?: MazeTournamentConfig['visionMode'],
+): string {
   const opt = MAZE_DIFFICULTY_OPTIONS.find((d) => d.id === diff);
-  return opt ? `${opt.label} ${opt.size}` : diff;
+  if (!opt) return diff;
+  return `${opt.label} ${getMazeDifficultySize(diff, visionMode)}`;
 }
 
 function getMazeAlgorithmLabel(algo: MazeTournamentConfig['algorithm']): string {
@@ -1325,7 +1339,7 @@ function MazeBotTournamentOpsPanel({
 
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
               <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
-                Difficulty: <strong className="text-cyan-300">{getMazeDifficultyLabel(activeConfig.difficulty)}</strong>
+                Difficulty: <strong className="text-cyan-300">{getMazeDifficultyLabel(activeConfig.difficulty, activeConfig.visionMode)}</strong>
               </span>
               <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
                 Algorithm: <strong className="text-white">{getMazeAlgorithmLabel(activeConfig.algorithm)}</strong>
@@ -1501,7 +1515,7 @@ function MazeBotTournamentOpsPanel({
               >
                 {MAZE_DIFFICULTY_OPTIONS.map((o) => (
                   <option key={o.id} value={o.id}>
-                    {o.label} ({o.size})
+                    {o.label} ({getMazeDifficultySize(o.id, draft.visionMode)})
                   </option>
                 ))}
               </select>
@@ -11323,7 +11337,7 @@ export function TournamentHubPage() {
                               }`}
                             >
                               <span className="font-display text-sm font-extrabold">{opt.label}</span>
-                              <span className="text-[9px] opacity-85">{opt.size}</span>
+                              <span className="text-[9px] opacity-85">{getMazeDifficultySize(opt.id, newMazeConfig.visionMode)}</span>
                             </button>
                           ))}
                         </div>
@@ -11595,7 +11609,7 @@ export function TournamentHubPage() {
                       </>
                     ) : newTournamentGameType === 'mazebot' ? (
                       <>
-                        · <strong className="text-cyan-300">{getMazeDifficultyLabel(newMazeConfig.difficulty)}</strong>{' '}
+                        · <strong className="text-cyan-300">{getMazeDifficultyLabel(newMazeConfig.difficulty, newMazeConfig.visionMode)}</strong>{' '}
                         · {getMazeAlgorithmLabel(newMazeConfig.algorithm)}{' '}
                         · {getMazeVisionLabel(newMazeConfig.visionMode)}{' '}
                         · Seed {newMazeConfig.seed || 'AUTO'}{' '}
@@ -11736,7 +11750,7 @@ export function TournamentHubPage() {
                               <span>
                                 ·{' '}
                                 {slotGameType === 'mazebot'
-                                  ? `${getMazeDifficultyLabel((slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.difficulty ?? 'medium')} · Seed ${(slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.seed ?? 'AUTO'} · ${resolveMazeTargetPlayers(slot.mazeConfig ?? slot.eventMeta.mazeConfig)} Slots`
+                                  ? `${getMazeDifficultyLabel((slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.difficulty ?? 'medium', (slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.visionMode)} · Seed ${(slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.seed ?? 'AUTO'} · ${resolveMazeTargetPlayers(slot.mazeConfig ?? slot.eventMeta.mazeConfig)} Slots`
                                   : slotGameType === 'sumo'
                                     ? '120 cm Dohyo · 1v1'
                                     : `${slot.seedRooms.length} Room${slot.seedRooms.length === 1 ? '' : 's'}`}

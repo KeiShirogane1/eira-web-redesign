@@ -3,6 +3,7 @@ import type {
   MazeAlgorithm,
   MazeData,
   MazeDifficulty,
+  MazeVisionMode,
   WallSegment,
 } from './types';
 
@@ -11,6 +12,19 @@ export const MAZE_GRID: Record<MazeDifficulty, { cols: number; rows: number; cel
   medium: { cols: 15, rows: 15, cellSize: 0.68 },
   hard: { cols: 21, rows: 21, cellSize: 0.64 },
 };
+
+export const BLIND_MAZE_GRID: Record<MazeDifficulty, { cols: number; rows: number; cellSize: number }> = {
+  easy: { cols: 6, rows: 6, cellSize: 0.88 },
+  medium: { cols: 8, rows: 8, cellSize: 0.84 },
+  hard: { cols: 11, rows: 11, cellSize: 0.80 },
+};
+
+export function getMazeGrid(
+  difficulty: MazeDifficulty,
+  visionMode: MazeVisionMode = 'open-eyes',
+): { cols: number; rows: number; cellSize: number } {
+  return visionMode === 'blind' ? BLIND_MAZE_GRID[difficulty] : MAZE_GRID[difficulty];
+}
 
 const ALGORITHMS: MazeAlgorithm[] = ['dfs-corridor', 'prim-branching', 'braided-loops'];
 const PLACEMENTS: FinishPlacement[] = ['corner-end', 'center-core'];
@@ -55,13 +69,17 @@ export interface GenerateMazeOptions {
   difficulty?: MazeDifficulty;
   algorithm?: MazeAlgorithm;
   finishPlacement?: FinishPlacement;
+  visionMode?: MazeVisionMode;
 }
 
 export function generateMaze(opts: GenerateMazeOptions = {}): MazeData {
   const seed = opts.seed && opts.seed.length > 0 ? opts.seed : randomSeed();
   const difficulty = opts.difficulty ?? 'easy';
-  const { cols, rows, cellSize } = MAZE_GRID[difficulty];
-  const rng = makeRng(`${seed}|${difficulty}`);
+  const visionMode = opts.visionMode ?? 'open-eyes';
+  const { cols, rows, cellSize } = getMazeGrid(difficulty, visionMode);
+  const rng = makeRng(
+    visionMode === 'blind' ? `${seed}|${difficulty}|blind` : `${seed}|${difficulty}`,
+  );
   // Always consume the choices so identical seeds stay deterministic.
   const algoPick = ALGORITHMS[Math.floor(rng() * ALGORITHMS.length)];
   const placePick = PLACEMENTS[Math.floor(rng() * PLACEMENTS.length)];
