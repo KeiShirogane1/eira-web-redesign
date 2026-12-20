@@ -1178,6 +1178,8 @@ export interface MazeTournamentConfig {
   finishPlacement: 'corner-end' | 'center-core';
   seed: string;
   sensorRangeCm: number;
+  /** Number of pilot slots required to READY up before the tournament can start (default 10). */
+  targetPlayers?: number;
 }
 
 export interface TournamentEventSchedule {

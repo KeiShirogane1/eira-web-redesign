@@ -1,15 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Zap } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Compass,
+  Copy,
+  Eye,
+  Radio,
+  RefreshCw,
+  Settings,
+  Swords,
+  Trophy,
+  Users,
+  X,
+  Zap,
+} from 'lucide-react';
 import QRCode from 'qrcode';
 import {
   buildRoomJoinUrl,
   connectMatchmakingQueue,
   createArenaWirelessHost,
-  generateRoomCode,
   getActiveRelayWsBase,
   type ArenaWirelessHost,
   type MatchmakingQueueClient,
 } from '../soccer-arena/wirelessLink';
+import {
+  TOURNAMENTS_LIST_STORAGE_KEY,
+  type SavedTournamentSlot,
+} from '../soccer-arena/tournament/tournamentTypes';
 import {
   ErovoutikaSteerWing,
   ErovoutikaThrottleWing,
@@ -18,6 +36,19 @@ import { MobileJoystick, type JoystickOutput } from '../soccer-arena/MobileJoyst
 import { BlindMinimap, FullMapModal, type MinimapData } from './BlindMinimap';
 import { generateMaze, randomSeed } from './mazeGenerator';
 import { createMazeScene, type MazeSceneController } from './mazeScene';
+import {
+  connectMazeTournamentTransport,
+  getMazeTournamentReadyCounts,
+  getOrCreateMazePlayerId,
+  listMazeTournamentSnapshots,
+  loadMazeTournamentSnapshot,
+  sanitizeMazeTournamentId,
+  saveMazeTournamentSnapshot,
+  sortMazeTournamentPlayers,
+  type MazeTournamentPlayerRow,
+  type MazeTournamentSnapshot,
+  type MazeTournamentTransport,
+} from './mazeTournamentLink';
 import { DEFAULT_SENSOR_RANGE_CM, MazeSim, type MazeStepResult } from './sensorPhysics';
 import type {
   FinishPlacement,
@@ -27,7 +58,6 @@ import type {
   MazeData,
   MazeDifficulty,
   MazeDriveInput,
-  MazeMode,
   MazeOptions,
   MazeRunStats,
 } from './types';
@@ -60,12 +90,8 @@ const CAMERAS: Array<{ id: MazeCameraMode; label: string; short: string }> = [
   { id: 'overhead', label: 'Overhead', short: 'Overhead' },
   { id: 'top', label: 'Top View', short: 'Top' },
 ];
-const MODES: Array<{ id: MazeMode; label: string }> = [
-  { id: 'practice', label: 'Practice' },
-  { id: 'pvp-queue', label: 'PVP Queue' },
-  { id: 'spectator', label: 'Spectator' },
-  { id: 'management', label: 'Management' },
-];
+const MENU_VIEW_IDS = ['practice', 'pvp-queue', 'tournament', 'spectator'] as const;
+type MenuView = 'roles' | (typeof MENU_VIEW_IDS)[number];
 const SENSOR_LABELS: Record<string, string> = {
   L: 'L -90°',
   FL: 'FL -48°',
@@ -97,7 +123,7 @@ const btn =
 const btnPrimary = `${btn} bg-[#F05A1A] text-white hover:bg-[#d94e12]`;
 const btnGhost = `${btn} border border-white/15 bg-white/5 text-slate-200 hover:bg-white/10`;
 const btnSm = 'px-2.5 py-1 text-[11px] sm:px-3 sm:py-1.5 sm:text-xs';
-const card = 'rounded-xl border border-white/10 bg-[#060D19]/92 shadow-2xl backdrop-blur-md';
+const card = 'rounded-xl border border-white/10 bg-[#070d19]/90 shadow-2xl';
 const field =
   'w-full rounded-lg border border-white/15 bg-[#020408] px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none';
 const label = 'mb-1 block font-mono text-[11px] uppercase tracking-wider text-slate-400';
@@ -244,39 +270,216 @@ function copyText(text: string) {
   void navigator.clipboard?.writeText(text).catch(() => undefined);
 }
 
+function sanitizePilotName(raw: string, fallback = ''): string {
+  const cleaned = raw.replace(/\\"/g, '').replace(/"/g, '').replace(/[\r\n\t]+/g, ' ').slice(0, 14);
+  return cleaned || fallback;
+}
+
+interface DiscoveredMazeTournament {
+  tournamentId: string;
+  eventName: string;
+  seed: string;
+  difficulty: MazeDifficulty;
+  targetPlayers: number;
+  phase: MazeTournamentSnapshot['phase'];
+  readyCount: number;
+  totalCount: number;
+}
+
+function discoverMazeTournaments(): DiscoveredMazeTournament[] {
+  const byId = new Map<string, DiscoveredMazeTournament>();
+
+  for (const snap of listMazeTournamentSnapshots()) {
+    const id = sanitizeMazeTournamentId(snap.tournamentId);
+    const counts = getMazeTournamentReadyCounts(snap);
+    byId.set(id, {
+      tournamentId: id,
+      eventName: snap.eventName || `Tournament ${id}`,
+      seed: snap.seed,
+      difficulty: snap.difficulty,
+      targetPlayers: counts.totalCount,
+      phase: snap.phase,
+      readyCount: counts.readyCount,
+      totalCount: counts.totalCount,
+    });
+  }
+
+  try {
+    const raw = window.localStorage.getItem(TOURNAMENTS_LIST_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { slots?: SavedTournamentSlot[] };
+      if (Array.isArray(parsed.slots)) {
+        for (const slot of parsed.slots) {
+          if (slot?.gameType !== 'mazebot') continue;
+          const id = sanitizeMazeTournamentId(slot.id);
+          if (byId.has(id)) continue;
+          const target = Math.max(1, Math.round(slot.mazeConfig?.targetPlayers ?? 10));
+          byId.set(id, {
+            tournamentId: id,
+            eventName: slot.eventMeta?.eventName || `MazeBot ${id}`,
+            seed: slot.mazeConfig?.seed || 'MAZE',
+            difficulty: slot.mazeConfig?.difficulty || 'medium',
+            targetPlayers: target,
+            phase:
+              slot.tournamentStatus === 'STARTED'
+                ? 'LIVE'
+                : slot.tournamentStatus === 'FINISHED'
+                  ? 'FINISHED'
+                  : 'LOBBY',
+            readyCount: 0,
+            totalCount: target,
+          });
+        }
+      }
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+
+  return Array.from(byId.values());
+}
+
 /* ───────────────────────── sound (Web Audio, no assets) ───────────────────────── */
+
+function createPinkNoiseBuffer(ctx: AudioContext, seconds = 2): AudioBuffer {
+  const length = Math.max(1, Math.floor(ctx.sampleRate * seconds));
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  // Paul Kellet pink noise approximation (smooth, airy, zero harsh hiss)
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  let b3 = 0;
+  let b4 = 0;
+  let b5 = 0;
+  let b6 = 0;
+  for (let i = 0; i < length; i++) {
+    const white = Math.random() * 2 - 1;
+    b0 = 0.99886 * b0 + white * 0.0555179;
+    b1 = 0.99332 * b1 + white * 0.0750759;
+    b2 = 0.969 * b2 + white * 0.153852;
+    b3 = 0.8665 * b3 + white * 0.3104856;
+    b4 = 0.55 * b4 + white * 0.5329522;
+    b5 = -0.7616 * b5 - white * 0.016898;
+    data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.045;
+    b6 = white * 0.115926;
+  }
+  return buffer;
+}
 
 function createSfx() {
   let ctx: AudioContext | null = null;
-  let boostOsc: OscillatorNode | null = null;
-  let boostFilter: BiquadFilterNode | null = null;
-  let boostGain: GainNode | null = null;
+  let boostNoiseSrc: AudioBufferSourceNode | null = null;
+  let boostNoiseFilter: BiquadFilterNode | null = null;
+  let boostNoiseGain: GainNode | null = null;
+  let boostSineOsc: OscillatorNode | null = null;
+  let boostTriOsc: OscillatorNode | null = null;
+  let boostTriGain: GainNode | null = null;
+  let boostToneFilter: BiquadFilterNode | null = null;
+  let boostToneGain: GainNode | null = null;
   let boostActive = false;
 
   const ensureBoostNodes = () => {
     try {
       ctx ??= new AudioContext();
       if (ctx.state === 'suspended') void ctx.resume();
-      if (!boostOsc) {
-        const osc = ctx.createOscillator();
-        const filter = ctx.createBiquadFilter();
-        const g = ctx.createGain();
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(92, ctx.currentTime);
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(280, ctx.currentTime);
-        filter.Q.setValueAtTime(3.2, ctx.currentTime);
-        g.gain.setValueAtTime(0.0001, ctx.currentTime);
-        osc.connect(filter).connect(g).connect(ctx.destination);
-        osc.start();
-        boostOsc = osc;
-        boostFilter = filter;
-        boostGain = g;
+      if (!boostNoiseSrc || !boostSineOsc || !boostTriOsc) {
+        const now = ctx.currentTime;
+
+        // 1) Pre-generated looping pink-noise rush -> sweeping bandpass filter (320 -> 1350 -> 820 Hz)
+        const noiseBuf = createPinkNoiseBuffer(ctx, 2.0);
+        const noiseSrc = ctx.createBufferSource();
+        noiseSrc.buffer = noiseBuf;
+        noiseSrc.loop = true;
+
+        const noiseFilter = ctx.createBiquadFilter();
+        noiseFilter.type = 'bandpass';
+        noiseFilter.frequency.setValueAtTime(320, now);
+        noiseFilter.Q.setValueAtTime(1.25, now);
+
+        const noiseGain = ctx.createGain();
+        noiseGain.gain.setValueAtTime(0.0001, now);
+        noiseSrc.connect(noiseFilter).connect(noiseGain).connect(ctx.destination);
+        noiseSrc.start(now);
+
+        // 2) Layered warm sine + soft triangle turbine spool (165 -> 510 Hz) -> 900 Hz lowpass
+        const sineOsc = ctx.createOscillator();
+        sineOsc.type = 'sine';
+        sineOsc.frequency.setValueAtTime(165, now);
+
+        const triOsc = ctx.createOscillator();
+        triOsc.type = 'triangle';
+        triOsc.frequency.setValueAtTime(330, now);
+
+        const triGain = ctx.createGain();
+        triGain.gain.setValueAtTime(0.32, now);
+
+        const toneFilter = ctx.createBiquadFilter();
+        toneFilter.type = 'lowpass';
+        toneFilter.frequency.setValueAtTime(900, now);
+        toneFilter.Q.setValueAtTime(0.9, now);
+
+        const toneGain = ctx.createGain();
+        toneGain.gain.setValueAtTime(0.0001, now);
+
+        sineOsc.connect(toneFilter);
+        triOsc.connect(triGain).connect(toneFilter);
+        toneFilter.connect(toneGain).connect(ctx.destination);
+
+        sineOsc.start(now);
+        triOsc.start(now);
+
+        boostNoiseSrc = noiseSrc;
+        boostNoiseFilter = noiseFilter;
+        boostNoiseGain = noiseGain;
+        boostSineOsc = sineOsc;
+        boostTriOsc = triOsc;
+        boostTriGain = triGain;
+        boostToneFilter = toneFilter;
+        boostToneGain = toneGain;
       }
       return true;
     } catch {
       return false;
     }
+  };
+
+  const stopBoostNodes = () => {
+    try {
+      boostNoiseSrc?.stop();
+    } catch {
+      /* ignore */
+    }
+    try {
+      boostSineOsc?.stop();
+    } catch {
+      /* ignore */
+    }
+    try {
+      boostTriOsc?.stop();
+    } catch {
+      /* ignore */
+    }
+    try {
+      boostNoiseSrc?.disconnect();
+      boostNoiseFilter?.disconnect();
+      boostNoiseGain?.disconnect();
+      boostSineOsc?.disconnect();
+      boostTriOsc?.disconnect();
+      boostTriGain?.disconnect();
+      boostToneFilter?.disconnect();
+      boostToneGain?.disconnect();
+    } catch {
+      /* ignore */
+    }
+    boostNoiseSrc = null;
+    boostNoiseFilter = null;
+    boostNoiseGain = null;
+    boostSineOsc = null;
+    boostTriOsc = null;
+    boostTriGain = null;
+    boostToneFilter = null;
+    boostToneGain = null;
   };
 
   const tone = (freq: number, dur: number, type: OscillatorType, gain: number, when = 0, slideTo?: number) => {
@@ -302,40 +505,84 @@ function createSfx() {
   return {
     ping: () => tone(1250, 0.22, 'sine', 0.032, 0, 900),
     bump: () => tone(110, 0.16, 'square', 0.07, 0, 60),
-    heartbeat: (intensity: number) => {
-      const lvl = Math.min(1, Math.max(0, intensity));
-      const g1 = 0.03 + lvl * 0.065;
-      const g2 = 0.02 + lvl * 0.045;
-      tone(62, 0.14, 'sine', g1, 0, 38);
-      tone(52, 0.16, 'triangle', g2, 0.16, 34);
-    },
     setBoost: (on: boolean, energyPct = 100) => {
       if (!on && !boostActive) return;
       if (on && !ensureBoostNodes()) return;
-      if (!ctx || !boostGain || !boostOsc || !boostFilter) return;
+      if (
+        !ctx ||
+        !boostNoiseFilter ||
+        !boostNoiseGain ||
+        !boostSineOsc ||
+        !boostTriOsc ||
+        !boostToneGain
+      ) {
+        return;
+      }
       const now = ctx.currentTime;
+      const lvl = Math.max(0.2, Math.min(1, energyPct / 100));
+
       if (on) {
-        const lvl = Math.max(0.25, Math.min(1, energyPct / 100));
-        boostOsc.frequency.setTargetAtTime(102 + lvl * 46, now, 0.06);
-        boostFilter.frequency.setTargetAtTime(340 + lvl * 280, now, 0.06);
-        boostGain.gain.setTargetAtTime(0.026, now, 0.05);
-        boostActive = true;
+        if (!boostActive) {
+          // Smooth ignition whoosh: 0.07s attack + bandpass sweep 320 -> 1350 -> 820 Hz
+          boostNoiseFilter.frequency.cancelScheduledValues(now);
+          boostNoiseFilter.frequency.setValueAtTime(320, now);
+          boostNoiseFilter.frequency.exponentialRampToValueAtTime(1350, now + 0.11);
+          boostNoiseFilter.frequency.exponentialRampToValueAtTime(820, now + 0.34);
+
+          boostNoiseGain.gain.cancelScheduledValues(now);
+          boostNoiseGain.gain.setValueAtTime(Math.max(0.0001, boostNoiseGain.gain.value), now);
+          boostNoiseGain.gain.exponentialRampToValueAtTime(0.085, now + 0.07);
+
+          boostToneGain.gain.cancelScheduledValues(now);
+          boostToneGain.gain.setValueAtTime(Math.max(0.0001, boostToneGain.gain.value), now);
+          boostToneGain.gain.exponentialRampToValueAtTime(0.032, now + 0.07);
+
+          boostSineOsc.frequency.cancelScheduledValues(now);
+          boostSineOsc.frequency.setValueAtTime(165, now);
+          boostSineOsc.frequency.exponentialRampToValueAtTime(280 + lvl * 230, now + 0.24);
+
+          boostTriOsc.frequency.cancelScheduledValues(now);
+          boostTriOsc.frequency.setValueAtTime(250, now);
+          boostTriOsc.frequency.exponentialRampToValueAtTime(360 + lvl * 150, now + 0.24);
+
+          boostActive = true;
+        } else {
+          // Steady silky rush following boost energy gently
+          const targetSpool = 270 + lvl * 240;
+          boostSineOsc.frequency.setTargetAtTime(targetSpool, now, 0.08);
+          boostTriOsc.frequency.setTargetAtTime(Math.min(510, targetSpool * 1.18), now, 0.08);
+          boostNoiseGain.gain.setTargetAtTime(0.068 + lvl * 0.022, now, 0.09);
+          boostToneGain.gain.setTargetAtTime(0.024 + lvl * 0.01, now, 0.09);
+        }
       } else {
-        boostGain.gain.setTargetAtTime(0.0001, now, 0.08);
+        // Airy 0.16s blow-off release with zero clicks
+        boostNoiseFilter.frequency.cancelScheduledValues(now);
+        boostNoiseFilter.frequency.setValueAtTime(Math.max(220, boostNoiseFilter.frequency.value), now);
+        boostNoiseFilter.frequency.exponentialRampToValueAtTime(360, now + 0.16);
+
+        boostNoiseGain.gain.cancelScheduledValues(now);
+        boostNoiseGain.gain.setValueAtTime(Math.max(0.0001, boostNoiseGain.gain.value), now);
+        boostNoiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+        boostToneGain.gain.cancelScheduledValues(now);
+        boostToneGain.gain.setValueAtTime(Math.max(0.0001, boostToneGain.gain.value), now);
+        boostToneGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+        boostSineOsc.frequency.cancelScheduledValues(now);
+        boostSineOsc.frequency.setValueAtTime(Math.max(120, boostSineOsc.frequency.value), now);
+        boostSineOsc.frequency.exponentialRampToValueAtTime(165, now + 0.16);
+
+        boostTriOsc.frequency.cancelScheduledValues(now);
+        boostTriOsc.frequency.setValueAtTime(Math.max(160, boostTriOsc.frequency.value), now);
+        boostTriOsc.frequency.exponentialRampToValueAtTime(220, now + 0.16);
+
         boostActive = false;
       }
     },
     win: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.35, 'triangle', 0.07, i * 0.13)),
     close: () => {
       boostActive = false;
-      try {
-        boostOsc?.stop();
-      } catch {
-        /* ignore */
-      }
-      boostOsc = null;
-      boostFilter = null;
-      boostGain = null;
+      stopBoostNodes();
       void ctx?.close().catch(() => undefined);
     },
   };
@@ -664,7 +911,7 @@ function autopilot(sim: MazeSim, speedLevel: number): MazeDriveInput {
 
 /* ───────────────────────── types for local state ───────────────────────── */
 
-type RunKind = 'practice' | 'pvp' | 'spectator';
+type RunKind = 'practice' | 'pvp' | 'spectator' | 'tournament';
 type TouchControlMode = 'erovoutika' | 'joystick';
 type BoostMode = 'hold' | 'toggle';
 interface RunConfig {
@@ -674,6 +921,8 @@ interface RunConfig {
   algorithm?: MazeAlgorithm;
   finishPlacement?: FinishPlacement;
   roomCode?: string;
+  tournamentId?: string;
+  sensorRangeCm?: number;
   pvpRole?: 'host' | 'guest';
   opponent?: string;
   reveal?: boolean;
@@ -686,12 +935,6 @@ interface Heat {
   bumps: number;
   mapped: number;
   at: number;
-}
-interface RoomConfig {
-  seed: string;
-  difficulty: MazeDifficulty;
-  algorithm: MazeAlgorithm;
-  finishPlacement: FinishPlacement;
 }
 interface OpponentLive {
   name: string;
@@ -722,18 +965,31 @@ function initialParams() {
   const algo = (p.get('algorithm') ?? p.get('algo'))?.toLowerCase();
   const finish = p.get('finish')?.toLowerCase();
   const seed = p.get('seed')?.trim();
-  const mode = p.get('mode')?.toLowerCase();
+  const modeRaw = p.get('mode')?.toLowerCase();
+  const tournRaw = p.get('tourn')?.trim();
+  const tourn = tournRaw ? sanitizeMazeTournamentId(tournRaw) : null;
   const room = sanitizeRoomParam(p.get('room'));
   const viewRaw = p.get('view')?.toLowerCase();
   const view: 'blind' | 'god' | null = viewRaw === 'blind' || viewRaw === 'god' ? viewRaw : null;
   const autoRaw = p.get('autostart')?.toLowerCase();
   const autostart = autoRaw === '1' || autoRaw === 'true' || autoRaw === 'yes';
+
+  let menuView: MenuView = 'roles';
+  if (modeRaw === 'management') {
+    menuView = 'roles';
+  } else if (modeRaw && (MENU_VIEW_IDS as readonly string[]).includes(modeRaw)) {
+    menuView = modeRaw as MenuView;
+  } else if (tourn) {
+    menuView = 'tournament';
+  }
+
   return {
     seed: seed ? seed.slice(0, 24) : null,
     difficulty: DIFFICULTIES.some((d) => d.id === diff) ? (diff as MazeDifficulty) : null,
     algorithm: ALGORITHMS.some((a) => a.id === algo) ? (algo as MazeAlgorithm) : null,
     finishPlacement: FINISHES.some((f) => f.id === finish) ? (finish as FinishPlacement) : null,
-    mode: MODES.some((m) => m.id === mode) ? (mode as MazeMode) : null,
+    menuView,
+    tourn,
     room: room || null,
     view,
     autostart,
@@ -755,6 +1011,10 @@ export function MazeBotGame() {
   const hostRef = useRef<ArenaWirelessHost | null>(null);
   const queueRef = useRef<MatchmakingQueueClient | null>(null);
   const relayRef = useRef<MazeRelayHandle | null>(null);
+  const tournTransportRef = useRef<MazeTournamentTransport | null>(null);
+  const lastLaunchedTournRunRef = useRef<string | null>(null);
+  const lastTournProgressAtRef = useRef(0);
+  const playerId = useMemo(() => getOrCreateMazePlayerId(), []);
   const phoneDrive = useRef<DriveRefState>({ throttle: 0, turn: 0, speedLevel: 5, boost: false, active: false, at: 0 });
   const touchDriveRef = useRef<DriveRefState>({ throttle: 0, turn: 0, speedLevel: 5, boost: false, active: false, at: 0 });
   const eroDriveRef = useRef<EroDriveRefState>({ throttle: 0, turn: 0, throttleActive: false, turnActive: false });
@@ -800,21 +1060,21 @@ export function MazeBotGame() {
   );
   const [boostingUi, setBoostingUi] = useState(false);
   const [boostEnergyUi, setBoostEnergyUi] = useState(100);
-  const [mode, setMode] = useState<MazeMode>(urlInit.mode ?? 'practice');
+  const [menuView, setMenuView] = useState<MenuView>(urlInit.menuView);
   const [screen, setScreen] = useState<'menu' | 'play'>('menu');
   const [run, setRun] = useState<RunConfig | null>(null);
   const [mazeMeta, setMazeMeta] = useState<MazeData | null>(null);
   const [hud, setHud] = useState<MinimapData | null>(null);
   const [stats, setStats] = useState<MazeRunStats | null>(null);
   const [sensors, setSensors] = useState<MazeStepResult['sensors']>([]);
-  const [remoteMinCm, setRemoteMinCm] = useState<number | null>(null);
+  const [, setRemoteMinCm] = useState<number | null>(null);
   const [paused, setPaused] = useState(false);
   const [victory, setVictory] = useState<MazeRunStats | null>(null);
   const [showOptions, setShowOptions] = useState(false);
   const [showQr, setShowQr] = useState(false);
   const [showMap, setShowMap] = useState(false);
   const [godView, setGodView] = useState(() => urlInit.view === 'god');
-  const [heats, setHeats] = useState<Heat[]>(() => {
+  const [, setHeats] = useState<Heat[]>(() => {
     try {
       const parsed = JSON.parse(window.localStorage.getItem(HEATS_KEY) || '[]');
       return Array.isArray(parsed) ? (parsed as Heat[]) : [];
@@ -830,20 +1090,32 @@ export function MazeBotGame() {
   const [opponentLive, setOpponentLive] = useState<OpponentLive | null>(null);
 
   // pvp
-  const [pvpSeed, setPvpSeed] = useState(urlInit.mode === 'pvp-queue' && urlInit.seed ? urlInit.seed : '');
+  const [pvpSeed, setPvpSeed] = useState(urlInit.menuView === 'pvp-queue' && urlInit.seed ? urlInit.seed : '');
   const [queueState, setQueueState] = useState<'idle' | 'searching' | 'error'>('idle');
   const [queueMsg, setQueueMsg] = useState('');
   // spectator
-  const [specCode, setSpecCode] = useState(urlInit.room ?? (urlInit.mode === 'spectator' ? urlInit.seed ?? '' : ''));
-  // management
-  const [room, setRoom] = useState<RoomConfig>(() => ({
-    seed: urlInit.seed ?? randomSeed(),
-    difficulty: urlInit.difficulty ?? 'medium',
-    algorithm: urlInit.algorithm ?? 'dfs-corridor',
-    finishPlacement: urlInit.finishPlacement ?? 'corner-end',
-  }));
-  const [roomCode, setRoomCode] = useState(() => urlInit.room ?? generateRoomCode());
-  const [mgmtQr, setMgmtQr] = useState('');
+  const [specCode, setSpecCode] = useState(urlInit.room ?? (urlInit.menuView === 'spectator' ? urlInit.seed ?? '' : ''));
+  // tournament lobby
+  const [discoveredTournaments, setDiscoveredTournaments] = useState<DiscoveredMazeTournament[]>(() =>
+    discoverMazeTournaments(),
+  );
+  const [activeTournId, setActiveTournId] = useState<string>(() => {
+    if (urlInit.tourn) return urlInit.tourn;
+    const found = discoverMazeTournaments();
+    return found[0]?.tournamentId ?? '';
+  });
+  const [tournCodeInput, setTournCodeInput] = useState<string>(() => {
+    if (urlInit.tourn) return urlInit.tourn;
+    const found = discoverMazeTournaments();
+    return found[0]?.tournamentId ?? '';
+  });
+  const [tournStatus, setTournStatus] = useState<'idle' | 'connecting' | 'online' | 'offline'>('idle');
+  const [tournSnapshot, setTournSnapshot] = useState<MazeTournamentSnapshot | null>(() => {
+    if (urlInit.tourn) return loadMazeTournamentSnapshot(urlInit.tourn);
+    const found = discoverMazeTournaments();
+    return found[0] ? loadMazeTournamentSnapshot(found[0].tournamentId) : null;
+  });
+  const [tournJoined, setTournJoined] = useState(false);
   // phone link
   const [phone, setPhone] = useState<{ code: string; url: string; qr: string; connected: boolean; error: string | null }>({
     code: '',
@@ -1056,6 +1328,7 @@ export function MazeBotGame() {
     sfx.current?.setBoost(false);
     setQueueState('idle');
     setScreen('menu');
+    setMenuView('roles');
     setPaused(false);
     setVictory(null);
     setRun(null);
@@ -1080,7 +1353,6 @@ export function MazeBotGame() {
     let last = performance.now();
     let hudAt = 0;
     let pingAt = 0;
-    let beatAt = 0;
     let relayAt = 0;
     let lastWallCountSent = -1;
     let lastFullSyncAt = 0;
@@ -1185,11 +1457,15 @@ export function MazeBotGame() {
             boostRef.current,
             L.opts,
           );
+      const effectiveSensorRange =
+        playing && L.run?.kind === 'tournament' && L.run.sensorRangeCm
+          ? L.run.sensorRangeCm
+          : L.opts.sensorRangeCm;
       const res = sim.step(
         running ? input : { ...input, throttle: 0, turn: 0, boost: false },
         running ? dt : 0,
         t,
-        L.opts.sensorRangeCm,
+        effectiveSensorRange,
       );
       lastRes.current = res;
       scene.updateFrame(
@@ -1230,16 +1506,31 @@ export function MazeBotGame() {
           pingAt = t;
           sfx.current?.ping();
         }
-        if (running && !auto && near !== null && near < 24) {
-          const intensity = Math.min(1, (24 - near) / 16);
-          const beatInterval = Math.max(360, 1080 - intensity * 720);
-          if (t - beatAt > beatInterval) {
-            beatAt = t;
-            sfx.current?.heartbeat(intensity);
-          }
-        }
       } else {
         sfx.current?.setBoost(false);
+      }
+
+      // Throttle-stream live tournament progress every ~500 ms (and immediately on finish)
+      if (
+        playing &&
+        !auto &&
+        L.run?.kind === 'tournament' &&
+        L.run.tournamentId &&
+        tournTransportRef.current &&
+        (res.stats.finished || t - lastTournProgressAtRef.current >= 500)
+      ) {
+        lastTournProgressAtRef.current = t;
+        tournTransportRef.current.send({
+          kind: 'mz_tourn_progress',
+          tournamentId: L.run.tournamentId,
+          playerId,
+          name: sanitizePilotName(L.name, 'Pilot 1'),
+          mappedPct: mappedPct(res.stats),
+          wallBumps: res.stats.wallBumps,
+          elapsedMs: Math.round(res.stats.elapsedMs),
+          finished: res.stats.finished,
+          clearTimeMs: res.stats.finished ? Math.round(res.stats.elapsedMs) : null,
+        });
       }
 
       if (playing && !auto && res.stats.finished && !L.victory) {
@@ -1352,7 +1643,7 @@ export function MazeBotGame() {
   /* ── auto-launch from Management Hub URL params ── */
   useEffect(() => {
     if (autoLaunchedRef.current) return;
-    if (urlInit.mode === 'spectator' && (urlInit.room || urlInit.autostart)) {
+    if (urlInit.menuView === 'spectator' && (urlInit.room || urlInit.autostart)) {
       autoLaunchedRef.current = true;
       startRun({
         kind: 'spectator',
@@ -1363,7 +1654,7 @@ export function MazeBotGame() {
         roomCode: urlInit.room ?? undefined,
         reveal: urlInit.view === 'god',
       });
-    } else if (urlInit.autostart && (urlInit.mode === 'practice' || !urlInit.mode)) {
+    } else if (urlInit.autostart && urlInit.menuView === 'practice') {
       autoLaunchedRef.current = true;
       startRun({
         kind: 'practice',
@@ -1375,6 +1666,102 @@ export function MazeBotGame() {
       });
     }
   }, [urlInit, difficulty, startRun]);
+
+  /* ── refresh discovered active MazeBot tournaments when opening lobby ── */
+  useEffect(() => {
+    if (screen !== 'menu' || menuView !== 'tournament') return;
+    const refresh = () => {
+      const list = discoverMazeTournaments();
+      setDiscoveredTournaments(list);
+      setActiveTournId((cur) => cur || list[0]?.tournamentId || '');
+      setTournCodeInput((cur) => cur || list[0]?.tournamentId || '');
+    };
+    refresh();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === TOURNAMENTS_LIST_STORAGE_KEY || e.key === 'erovoutika_maze_tournaments_v1') {
+        refresh();
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    const iv = window.setInterval(refresh, 4000);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.clearInterval(iv);
+    };
+  }, [screen, menuView]);
+
+  /* ── live MazeBot tournament transport (persists across lobby -> countdown -> live play) ── */
+  const keepTournConnected =
+    Boolean(activeTournId) &&
+    ((screen === 'menu' && menuView === 'tournament') || (screen === 'play' && run?.kind === 'tournament'));
+
+  useEffect(() => {
+    if (!keepTournConnected || !activeTournId) {
+      tournTransportRef.current?.close();
+      tournTransportRef.current = null;
+      setTournStatus('idle');
+      return;
+    }
+
+    const tid = sanitizeMazeTournamentId(activeTournId);
+    const cached = loadMazeTournamentSnapshot(tid);
+    if (cached) setTournSnapshot(cached);
+
+    const transport = connectMazeTournamentTransport(
+      tid,
+      'guest',
+      (msg) => {
+        if (msg.kind === 'mz_tourn_snapshot') {
+          setTournSnapshot(msg.snapshot);
+          const me = msg.snapshot.players.find((pl) => pl.playerId === playerId);
+          setTournJoined(Boolean(me));
+        }
+      },
+      (st) => setTournStatus(st),
+    );
+    tournTransportRef.current = transport;
+    transport.send({ kind: 'mz_tourn_request_snapshot', tournamentId: tid });
+
+    return () => {
+      transport.close();
+      if (tournTransportRef.current === transport) {
+        tournTransportRef.current = null;
+      }
+    };
+  }, [keepTournConnected, activeTournId, playerId]);
+
+  /* ── auto-launch when Management starts tournament (phase === 'LIVE') ── */
+  useEffect(() => {
+    if (!tournSnapshot || tournSnapshot.phase !== 'LIVE') return;
+    if (screen !== 'menu' || menuView !== 'tournament') return;
+    const me = tournSnapshot.players.find((pl) => pl.playerId === playerId);
+    if (!me || me.runStatus === 'DQ' || me.runStatus === 'FINISHED') return;
+
+    const launchKey = `${tournSnapshot.tournamentId}:${tournSnapshot.startedAt ?? tournSnapshot.seed}`;
+    if (lastLaunchedTournRunRef.current === launchKey) return;
+    lastLaunchedTournRunRef.current = launchKey;
+
+    if (tournSnapshot.controlPolicy === 'joystick' || tournSnapshot.controlPolicy === 'erovoutika') {
+      setTouchMode(tournSnapshot.controlPolicy);
+    }
+    setOpts((o) => ({
+      ...o,
+      sensorRangeCm: Math.min(
+        SENSOR_RANGE_MAX_CM,
+        Math.max(SENSOR_RANGE_MIN_CM, Math.round((tournSnapshot.sensorRangeCm || DEFAULT_SENSOR_RANGE_CM) / 5) * 5),
+      ),
+    }));
+    lastTournProgressAtRef.current = 0;
+    startRun({
+      kind: 'tournament',
+      tournamentId: tournSnapshot.tournamentId,
+      seed: tournSnapshot.seed,
+      difficulty: tournSnapshot.difficulty,
+      algorithm: tournSnapshot.algorithm,
+      finishPlacement: tournSnapshot.finishPlacement,
+      sensorRangeCm: tournSnapshot.sensorRangeCm,
+    });
+  }, [tournSnapshot, screen, menuView, playerId, startRun]);
 
   /* ── keyboard ── */
   useEffect(() => {
@@ -1492,38 +1879,153 @@ export function MazeBotGame() {
     };
   }, [showQr, resetSame]);
 
-  /* ── management QR ── */
-  const joinUrl = useMemo(() => {
-    const u = new URL(`${window.location.origin}${import.meta.env.BASE_URL}maze`);
-    u.searchParams.set('mode', 'practice');
-    u.searchParams.set('seed', room.seed);
-    u.searchParams.set('difficulty', room.difficulty);
-    u.searchParams.set('algorithm', room.algorithm);
-    u.searchParams.set('finish', room.finishPlacement);
-    u.searchParams.set('room', roomCode);
-    return u.toString();
-  }, [room, roomCode]);
-  const spectateUrl = useMemo(() => {
-    const u = new URL(`${window.location.origin}${import.meta.env.BASE_URL}maze`);
-    u.searchParams.set('mode', 'spectator');
-    u.searchParams.set('room', roomCode);
-    u.searchParams.set('seed', room.seed);
-    u.searchParams.set('difficulty', room.difficulty);
-    u.searchParams.set('algorithm', room.algorithm);
-    u.searchParams.set('finish', room.finishPlacement);
-    u.searchParams.set('view', 'god');
-    return u.toString();
-  }, [room, roomCode]);
-  useEffect(() => {
-    if (mode !== 'management' || screen !== 'menu') return;
-    let cancelled = false;
-    QRCode.toDataURL(joinUrl, { margin: 1, width: 180, color: { dark: '#060D19', light: '#FFFFFF' } })
-      .then((q) => !cancelled && setMgmtQr(q))
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [joinUrl, mode, screen]);
+  /* ── tournament lobby actions ── */
+  const connectToTournament = useCallback(
+    (rawCode: string) => {
+      const cleaned = sanitizeMazeTournamentId(rawCode);
+      if (!cleaned || cleaned === 'DEFAULT') return;
+      if (tournJoined && activeTournId && activeTournId !== cleaned && tournSnapshot?.phase === 'LOBBY') {
+        tournTransportRef.current?.send({
+          kind: 'mz_tourn_leave',
+          tournamentId: activeTournId,
+          playerId,
+        });
+      }
+      lastLaunchedTournRunRef.current = null;
+      setTournJoined(false);
+      setTournSnapshot(loadMazeTournamentSnapshot(cleaned));
+      setTournCodeInput(cleaned);
+      setActiveTournId(cleaned);
+    },
+    [tournJoined, activeTournId, tournSnapshot?.phase, playerId],
+  );
+
+  const toggleTournamentReady = useCallback(() => {
+    const tid = sanitizeMazeTournamentId(activeTournId);
+    const transport = tournTransportRef.current;
+    if (!tid || tid === 'DEFAULT' || !transport) return;
+    const cleanName = sanitizePilotName(name, 'Pilot 1');
+    const me = tournSnapshot?.players.find((pl) => pl.playerId === playerId);
+    const nextReady = !me?.ready;
+    const now = Date.now();
+
+    // Optimistically update local snapshot & persist immediately so single-tab or offline/local mode responds instantaneously
+    setTournSnapshot((prev) => {
+      const base: MazeTournamentSnapshot = prev ?? {
+        tournamentId: tid,
+        eventName:
+          discoveredTournaments.find((d) => sanitizeMazeTournamentId(d.tournamentId) === tid)
+            ?.eventName ?? `Tournament ${tid}`,
+        seed:
+          discoveredTournaments.find((d) => sanitizeMazeTournamentId(d.tournamentId) === tid)
+            ?.seed ?? 'MZ-LOBBY',
+        difficulty:
+          discoveredTournaments.find((d) => sanitizeMazeTournamentId(d.tournamentId) === tid)
+            ?.difficulty ?? difficulty,
+        algorithm: 'dfs-corridor',
+        finishPlacement: 'corner-end',
+        sensorRangeCm: opts.sensorRangeCm,
+        controlPolicy: 'any',
+        targetPlayers:
+          discoveredTournaments.find((d) => sanitizeMazeTournamentId(d.tournamentId) === tid)
+            ?.targetPlayers ?? 10,
+        phase: 'LOBBY',
+        countdown: null,
+        startedAt: null,
+        players: [],
+        updatedAt: now,
+      };
+      const idx = base.players.findIndex((pl) => pl.playerId === playerId);
+      let nextPlayers;
+      if (idx >= 0) {
+        nextPlayers = [...base.players];
+        nextPlayers[idx] = {
+          ...nextPlayers[idx],
+          name: cleanName,
+          ready: nextPlayers[idx].runStatus === 'DQ' ? false : nextReady,
+          connected: true,
+          lastSeenAt: now,
+        };
+      } else {
+        nextPlayers = [
+          ...base.players,
+          {
+            playerId,
+            name: cleanName,
+            ready: nextReady,
+            connected: true,
+            runStatus: 'STANDBY' as const,
+            mappedPct: 0,
+            wallBumps: 0,
+            elapsedMs: 0,
+            clearTimeMs: null,
+            lastSeenAt: now,
+          },
+        ];
+      }
+      const nextSnap = { ...base, players: nextPlayers, updatedAt: now };
+      saveMazeTournamentSnapshot(nextSnap);
+      return nextSnap;
+    });
+
+    if (!me) {
+      transport.send({
+        kind: 'mz_tourn_join',
+        tournamentId: tid,
+        playerId,
+        name: cleanName,
+      });
+      setTournJoined(true);
+    }
+    transport.send({
+      kind: 'mz_tourn_ready',
+      tournamentId: tid,
+      playerId,
+      name: cleanName,
+      ready: nextReady,
+    });
+  }, [activeTournId, name, tournSnapshot, playerId]);
+
+  const leaveTournamentLobby = useCallback(() => {
+    if (tournJoined && activeTournId && tournSnapshot?.phase === 'LOBBY') {
+      const tid = sanitizeMazeTournamentId(activeTournId);
+      setTournSnapshot((prev) => {
+        if (!prev) return prev;
+        const nextSnap = {
+          ...prev,
+          players: prev.players.filter((pl) => pl.playerId !== playerId),
+          updatedAt: Date.now(),
+        };
+        saveMazeTournamentSnapshot(nextSnap);
+        return nextSnap;
+      });
+      tournTransportRef.current?.send({
+        kind: 'mz_tourn_leave',
+        tournamentId: tid,
+        playerId,
+      });
+    }
+    setTournJoined(false);
+    setMenuView('roles');
+  }, [tournJoined, activeTournId, tournSnapshot?.phase, playerId]);
+
+  const backToTournamentLobby = useCallback(() => {
+    stopRelay();
+    touchDriveRef.current = { ...touchDriveRef.current, throttle: 0, turn: 0, boost: false, active: false };
+    eroDriveRef.current = { throttle: 0, turn: 0, throttleActive: false, turnActive: false };
+    boostRef.current = false;
+    boostCodes.current.clear();
+    lastUiBoostingRef.current = false;
+    setBoostingUi(false);
+    setBoostEnergyUi(100);
+    sfx.current?.setBoost(false);
+    setScreen('menu');
+    setMenuView('tournament');
+    setPaused(false);
+    setVictory(null);
+    setRun(null);
+    loadPreview();
+  }, [loadPreview, stopRelay]);
 
   /* ── pvp queue ── */
   const joinQueue = () => {
@@ -1619,59 +2121,49 @@ export function MazeBotGame() {
   const closeMap = useCallback(() => setShowMap(false), []);
   const diffLabel = DIFFICULTIES.find((d) => d.id === (mazeMeta?.difficulty ?? difficulty));
   const activeCam = cameraMeta(opts.cameraMode);
-  const minSensorCm = run?.kind === 'spectator' ? remoteMinCm : computeMinSensorCm(sensors);
-  const danger =
-    screen === 'play' && minSensorCm !== null && minSensorCm < 28
-      ? Math.min(1, Math.max(0, (28 - minSensorCm) / 20))
-      : 0;
   const opponentFresh = opponentLive && performance.now() - opponentLive.updatedAt < 12000;
-  const vignetteStyle = useMemo<React.CSSProperties>(() => {
-    if (danger > 0.01) {
-      const r = Math.round(2 + danger * 125);
-      const g = Math.round(4 + danger * 25);
-      const b = Math.round(8 + danger * 21);
-      const edgeA = (0.46 + danger * 0.44).toFixed(3);
-      const stop = Math.round(52 - danger * 18);
-      return {
-        background: `radial-gradient(ellipse at center, transparent ${stop}%, rgba(${r}, ${g}, ${b}, ${edgeA}) 100%)`,
-        boxShadow: `inset 0 0 ${Math.round(50 + danger * 78)}px rgba(127, 29, 29, ${(danger * 0.54).toFixed(3)})`,
-      };
-    }
-    return {
-      background: 'radial-gradient(ellipse at center, transparent 54%, rgba(2, 4, 8, 0.44) 100%)',
-      boxShadow: 'inset 0 0 42px rgba(2, 4, 8, 0.52)',
-    };
-  }, [danger]);
+  const vignetteStyle = useMemo<React.CSSProperties>(
+    () => ({
+      background: 'radial-gradient(ellipse at center, transparent 58%, rgba(2, 4, 8, 0.42) 100%)',
+      boxShadow: 'inset 0 0 38px rgba(2, 4, 8, 0.45)',
+    }),
+    [],
+  );
+  const showTournamentCountdown =
+    screen === 'menu' &&
+    menuView === 'tournament' &&
+    tournSnapshot?.phase === 'COUNTDOWN' &&
+    tournSnapshot.countdown !== null;
 
   /* ───────────────────────── render ───────────────────────── */
   return (
     <div className="fixed inset-0 h-[100dvh] overflow-hidden bg-[#020408] font-['Plus_Jakarta_Sans',sans-serif] text-slate-100">
       <div ref={containerRef} className="absolute inset-0" />
 
-      {/* Thriller/horror radial edge vignette (shifts toward ominous crimson-black < 28cm) */}
+      {/* Subtle dark atmospheric edge vignette */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-0 z-10 transition-[background,box-shadow] duration-150"
+        className="pointer-events-none fixed inset-0 z-10"
         style={vignetteStyle}
       />
 
-      {screen === 'menu' && <div className="pointer-events-none absolute inset-0 z-10 bg-[#020408]/68" />}
+      {screen === 'menu' && <div className="pointer-events-none absolute inset-0 z-10 bg-[#070d19]/82" />}
 
       {screen === 'menu' && (
         <MenuScreen
-          mode={mode}
-          setMode={(m) => {
+          menuView={menuView}
+          setMenuView={(v) => {
             cancelQueue();
-            setMode(m);
+            setMenuView(v);
           }}
           name={name}
-          setName={setName}
+          setName={(raw) => setName(sanitizePilotName(raw, ''))}
           difficulty={difficulty}
           setDifficulty={setDifficulty}
           urlSeed={urlInit.seed}
           urlRoom={urlInit.room}
           onStart={() => {
-            if (mode === 'spectator') {
+            if (menuView === 'spectator') {
               const trimmed = specCode.trim();
               const maybeRoom = sanitizeRoomParam(trimmed);
               startRun({
@@ -1712,30 +2204,42 @@ export function MazeBotGame() {
               }),
           }}
           spec={{ code: specCode, setCode: setSpecCode, god: godView, setGod: setGodView }}
-          mgmt={{
-            room,
-            setRoom,
-            roomCode,
-            newCode: () => setRoomCode(generateRoomCode()),
-            joinUrl,
-            spectateUrl,
-            qr: mgmtQr,
-            heats,
-            clearHeats: () => {
-              setHeats([]);
-              saveJson(HEATS_KEY, []);
-            },
-            startHeat: () =>
-              startRun({
-                kind: 'practice',
-                seed: room.seed,
-                difficulty: room.difficulty,
-                algorithm: room.algorithm,
-                finishPlacement: room.finishPlacement,
-                roomCode,
-              }),
+          tourn={{
+            playerId,
+            activeId: activeTournId,
+            codeInput: tournCodeInput,
+            setCodeInput: setTournCodeInput,
+            connect: connectToTournament,
+            status: tournStatus,
+            snapshot: tournSnapshot,
+            discovered: discoveredTournaments,
+            toggleReady: toggleTournamentReady,
+            onLeaveBack: leaveTournamentLobby,
           }}
         />
+      )}
+
+      {showTournamentCountdown && tournSnapshot && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#070d19]/92 px-4 text-center"
+          role="status"
+          aria-live="assertive"
+        >
+          <span className="font-mono text-xs font-semibold uppercase tracking-[0.22em] text-[#F59E0B]">
+            {tournSnapshot.eventName || 'Tournament Starting'}
+          </span>
+          <div className="mt-3 font-display text-[88px] font-bold leading-none tracking-[-0.04em] text-[#f1f5fb] sm:text-[116px]">
+            {tournSnapshot.countdown === 0 ? (
+              <span className="text-[#10B981]">GO!</span>
+            ) : (
+              tournSnapshot.countdown
+            )}
+          </div>
+          <p className="mt-3 text-sm font-medium text-[#9eb0c9]">
+            Seed <span className="font-mono font-semibold text-white">{tournSnapshot.seed}</span> ·{' '}
+            {DIFFICULTIES.find((d) => d.id === tournSnapshot.difficulty)?.label ?? tournSnapshot.difficulty}
+          </p>
+        </div>
       )}
 
       {screen === 'play' && run && mazeMeta && (
@@ -1764,6 +2268,14 @@ export function MazeBotGame() {
               <Chip>{algoLabel(mazeMeta.algorithm)}</Chip>
               <Chip>{finishLabel(mazeMeta.finishPlacement)}</Chip>
               <Chip>SPD {opts.speedLevel}</Chip>
+              {run.kind === 'tournament' && run.tournamentId && (
+                <Chip>
+                  <span className="inline-flex items-center gap-1 text-amber-300">
+                    <Trophy className="h-2.5 w-2.5" aria-hidden="true" />
+                    {run.tournamentId}
+                  </span>
+                </Chip>
+              )}
               {run.roomCode && (
                 <Chip>
                   <span className="inline-flex items-center gap-1 text-cyan-300">
@@ -1863,7 +2375,7 @@ export function MazeBotGame() {
             {hud && <BlindMinimap data={hud} revealAll={revealAllNow} onOpen={() => setShowMap(true)} />}
             {run.kind !== 'spectator' && (
               <div className="flex flex-col items-end gap-1 [@media(pointer:fine)]:hidden">
-                <div className="inline-flex rounded-lg border border-white/15 bg-[#060D19]/90 p-0.5 font-mono text-[10px] backdrop-blur">
+                <div className="inline-flex rounded-lg border border-white/15 bg-[#070d19]/90 p-0.5 font-mono text-[10px]">
                   <button
                     type="button"
                     onClick={() => setTouchMode('erovoutika')}
@@ -1885,7 +2397,7 @@ export function MazeBotGame() {
                     Joystick
                   </button>
                 </div>
-                <div className="inline-flex rounded-lg border border-white/15 bg-[#060D19]/90 p-0.5 font-mono text-[9px] backdrop-blur">
+                <div className="inline-flex rounded-lg border border-white/15 bg-[#070d19]/90 p-0.5 font-mono text-[9px]">
                   <button
                     type="button"
                     onClick={() => setBoostMode('hold')}
@@ -2065,8 +2577,13 @@ export function MazeBotGame() {
         <Overlay title="Paused">
           <button type="button" className={btnPrimary} onClick={() => setPaused(false)}>Resume</button>
           <button type="button" className={btnGhost} onClick={resetSame}>Restart Maze</button>
-          <button type="button" className={btnGhost} onClick={newMaze}>New Random Maze</button>
+          {run?.kind !== 'tournament' && (
+            <button type="button" className={btnGhost} onClick={newMaze}>New Random Maze</button>
+          )}
           <button type="button" className={btnGhost} onClick={() => setShowOptions(true)}>Options</button>
+          {run?.kind === 'tournament' && (
+            <button type="button" className={btnGhost} onClick={backToTournamentLobby}>Back to Tournament Lobby</button>
+          )}
           <button type="button" className={btnGhost} onClick={toMenu}>Exit to Menu</button>
         </Overlay>
       )}
@@ -2079,6 +2596,9 @@ export function MazeBotGame() {
             <Stat k="Wall bumps" v={String(victory.wallBumps)} />
             <Stat k="Distance" v={`${victory.distanceTraveledM.toFixed(1)} m`} />
             <Stat k="Map seed" v={mazeMeta?.seed ?? ''} />
+            {run?.kind === 'tournament' && run.tournamentId && (
+              <Stat k="Tournament" v={run.tournamentId} />
+            )}
             {run?.kind === 'pvp' && <Stat k="Opponent" v={opponentLive?.name ?? run.opponent ?? ''} />}
             {run?.kind === 'pvp' && opponentLive && (
               <Stat
@@ -2096,9 +2616,19 @@ export function MazeBotGame() {
           {run?.kind === 'pvp' && !opponentLive && (
             <p className="text-xs text-slate-400">Share your time with your opponent. Both of you raced seed {mazeMeta?.seed}.</p>
           )}
-          <button type="button" className={btnPrimary} onClick={newMaze}>New Random Maze</button>
-          <button type="button" className={btnGhost} onClick={replaySeed}>Replay Same Seed</button>
-          <button type="button" className={btnGhost} onClick={toMenu}>Menu</button>
+          {run?.kind === 'tournament' ? (
+            <>
+              <p className="text-xs text-emerald-300">Your clear time has been submitted to the live standings table.</p>
+              <button type="button" className={btnPrimary} onClick={backToTournamentLobby}>View Tournament Standings</button>
+              <button type="button" className={btnGhost} onClick={toMenu}>Choose Role</button>
+            </>
+          ) : (
+            <>
+              <button type="button" className={btnPrimary} onClick={newMaze}>New Random Maze</button>
+              <button type="button" className={btnGhost} onClick={replaySeed}>Replay Same Seed</button>
+              <button type="button" className={btnGhost} onClick={toMenu}>Menu</button>
+            </>
+          )}
         </Overlay>
       )}
 
@@ -2213,7 +2743,14 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
       <div className={`${card} max-h-full w-full max-w-md space-y-4 overflow-y-auto p-5`} onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 className="font-['Space_Grotesk'] text-lg font-semibold text-white">{title}</h2>
-          <button type="button" onClick={onClose} aria-label="Close" className="h-8 w-8 rounded-lg border border-white/10 text-slate-300 hover:bg-white/5">×</button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 text-slate-300 transition-colors hover:bg-white/5 hover:text-white"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
         </div>
         {children}
       </div>
@@ -2323,7 +2860,7 @@ function OptionsModal({
         />
       </div>
       <label className="flex cursor-pointer items-center justify-between text-sm">
-        <span>Sound FX (sonar ping, heartbeat, bump, win)</span>
+        <span>Sound FX (sonar ping, boost, bump, win)</span>
         <input
           type="checkbox"
           checked={opts.soundFx}
@@ -2336,11 +2873,11 @@ function OptionsModal({
   );
 }
 
-/* ───────────────────────── menu ───────────────────────── */
+/* ───────────────────────── menu (SoccerBot Role Chooser + Setup Panels) ───────────────────────── */
 
 interface MenuProps {
-  mode: MazeMode;
-  setMode: (m: MazeMode) => void;
+  menuView: MenuView;
+  setMenuView: (v: MenuView) => void;
   name: string;
   setName: (n: string) => void;
   difficulty: MazeDifficulty;
@@ -2360,17 +2897,17 @@ interface MenuProps {
     race: () => void;
   };
   spec: { code: string; setCode: (s: string) => void; god: boolean; setGod: (b: boolean) => void };
-  mgmt: {
-    room: RoomConfig;
-    setRoom: React.Dispatch<React.SetStateAction<RoomConfig>>;
-    roomCode: string;
-    newCode: () => void;
-    joinUrl: string;
-    spectateUrl: string;
-    qr: string;
-    heats: Heat[];
-    clearHeats: () => void;
-    startHeat: () => void;
+  tourn: {
+    playerId: string;
+    activeId: string;
+    codeInput: string;
+    setCodeInput: (s: string) => void;
+    connect: (code: string) => void;
+    status: 'idle' | 'connecting' | 'online' | 'offline';
+    snapshot: MazeTournamentSnapshot | null;
+    discovered: DiscoveredMazeTournament[];
+    toggleReady: () => void;
+    onLeaveBack: () => void;
   };
 }
 
@@ -2378,12 +2915,13 @@ function MenuScreen(p: MenuProps) {
   const diffItems = DIFFICULTIES.map((d) => ({ id: d.id, label: `${d.label} ${d.size}` }));
   const nameField = (
     <div>
-      <label className={label} htmlFor="player-name">Player name</label>
+      <label className={label} htmlFor="player-name">Pilot name</label>
       <input
         id="player-name"
         className={field}
         value={p.name}
         maxLength={14}
+        placeholder="Pilot 1"
         onChange={(e) => p.setName(e.target.value)}
         onBlur={() => !p.name.trim() && p.setName('Pilot 1')}
       />
@@ -2395,202 +2933,583 @@ function MenuScreen(p: MenuProps) {
       <Seg value={p.difficulty} items={diffItems} onChange={p.setDifficulty} />
     </div>
   );
-  const { room, setRoom } = p.mgmt;
-  const hubUrl = `${import.meta.env.BASE_URL}soccer?view=management`;
+
+  const isRoles = p.menuView === 'roles';
+  const tournCounts = getMazeTournamentReadyCounts(p.tourn.snapshot);
+  const sortedTournPlayers: MazeTournamentPlayerRow[] = p.tourn.snapshot
+    ? sortMazeTournamentPlayers(p.tourn.snapshot.players)
+    : [];
+  const myTournRow = p.tourn.snapshot?.players.find((pl) => pl.playerId === p.tourn.playerId) ?? null;
+  const openSlotCount = Math.max(0, tournCounts.totalCount - sortedTournPlayers.length);
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center overflow-y-auto p-3">
-      <div className={`${card} my-auto w-full max-w-lg space-y-4 p-5`}>
-        <div>
-          <p className="font-mono text-[11px] uppercase tracking-widest text-[#F05A1A]">Erovoutika</p>
-          <h1 className="font-['Space_Grotesk'] text-2xl font-bold text-white">E-MazeBot</h1>
-          <p className="text-sm text-slate-400">Drive blind in the dark. Your five ultrasonic sensors reveal the maze.</p>
-        </div>
-
-        <div role="tablist" className="grid grid-cols-4 gap-1 rounded-lg bg-[#020408] p-1">
-          {MODES.map((m) => (
-            <button
-              key={m.id}
-              role="tab"
-              aria-selected={p.mode === m.id}
-              type="button"
-              onClick={() => p.setMode(m.id)}
-              className={`rounded-md px-1 py-1.5 text-[11px] font-semibold sm:text-xs ${
-                p.mode === m.id ? 'bg-[#06B6D4] text-[#020408]' : 'text-slate-300 hover:bg-white/5'
-              }`}
-            >
-              {m.label}
-            </button>
-          ))}
-        </div>
-
-        {p.mode === 'practice' && (
-          <div className="space-y-3">
-            {nameField}
-            {diffField}
-            {(p.urlSeed || p.urlRoom) && (
-              <p className="font-mono text-xs text-cyan-300">
-                Room link loaded{p.urlRoom ? ` · room ${p.urlRoom}` : ''}{p.urlSeed ? ` · seed ${p.urlSeed}` : ''}
-              </p>
-            )}
-          </div>
-        )}
-
-        {p.mode === 'pvp-queue' && (
-          <div className="space-y-3">
-            {nameField}
-            {diffField}
-            <div className="flex gap-2">
-              {p.pvp.queueState === 'searching' ? (
-                <button type="button" className={`${btnGhost} flex-1`} onClick={p.pvp.cancel}>Cancel search</button>
-              ) : (
-                <button type="button" className={`${btnPrimary} flex-1`} onClick={p.pvp.join}>Find opponent</button>
-              )}
-            </div>
-            {p.pvp.queueMsg && (
-              <p className={`font-mono text-xs ${p.pvp.queueState === 'error' ? 'text-amber-400' : 'text-cyan-300'}`}>{p.pvp.queueMsg}</p>
-            )}
-            <div>
-              <label className={label} htmlFor="pvp-seed">Shared seed (both players enter the same code)</label>
-              <div className="flex gap-2">
-                <input
-                  id="pvp-seed"
-                  className={`${field} font-mono`}
-                  value={p.pvp.seed}
-                  maxLength={24}
-                  placeholder="e.g. RACE42"
-                  onChange={(e) => p.pvp.setSeed(e.target.value)}
-                />
-                <button type="button" className={`${btnGhost} ${btnSm}`} onClick={() => p.pvp.setSeed(randomSeed())}>Random</button>
-              </div>
-              <button type="button" className={`${btnGhost} mt-2 w-full`} onClick={p.pvp.race}>Race this seed</button>
-            </div>
-            <p className="text-xs text-slate-500">Matched players stream live progress (% mapped, time, finish) over the relay. Shared seed works offline too.</p>
-          </div>
-        )}
-
-        {p.mode === 'spectator' && (
-          <div className="space-y-3">
-            {diffField}
-            <div>
-              <label className={label} htmlFor="spec-code">Live room code (or leave empty for autopilot preview)</label>
-              <input
-                id="spec-code"
-                className={`${field} font-mono`}
-                value={p.spec.code}
-                maxLength={16}
-                placeholder="e.g. MZ4K"
-                onChange={(e) => p.spec.setCode(e.target.value)}
-              />
-            </div>
-            <div>
-              <span className={label}>View</span>
-              <Seg
-                value={p.spec.god ? 'god' : 'blind'}
-                onChange={(v) => p.spec.setGod(v === 'god')}
-                items={[
-                  { id: 'blind', label: 'Blind Horror View' },
-                  { id: 'god', label: 'God View (Full Maze)' },
-                ]}
-              />
-            </div>
-            <p className="text-xs text-slate-500">Connects to the room relay to watch a live pilot. Falls back smoothly to local autopilot if no host is live.</p>
-          </div>
-        )}
-
-        {p.mode === 'management' && (
-          <div className="space-y-3">
-            <a
-              href={hubUrl}
-              className={`${btnPrimary} w-full justify-between px-4 py-2.5 text-sm`}
-            >
-              <span>Open Unified Management Hub</span>
-              <span aria-hidden="true" className="font-mono text-xs">↗</span>
-            </a>
-
-            <div>
-              <span className={label}>Difficulty</span>
-              <Seg value={room.difficulty} items={diffItems} onChange={(d) => setRoom((r) => ({ ...r, difficulty: d }))} />
-            </div>
-            <div>
-              <span className={label}>Algorithm</span>
-              <Seg value={room.algorithm} items={ALGORITHMS} onChange={(a) => setRoom((r) => ({ ...r, algorithm: a }))} />
-            </div>
-            <div>
-              <span className={label}>Finish placement</span>
-              <Seg value={room.finishPlacement} items={FINISHES} onChange={(f) => setRoom((r) => ({ ...r, finishPlacement: f }))} />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className={label} htmlFor="room-seed">Seed</label>
-                <div className="flex gap-1">
-                  <input
-                    id="room-seed"
-                    className={`${field} font-mono`}
-                    value={room.seed}
-                    maxLength={24}
-                    onChange={(e) => setRoom((r) => ({ ...r, seed: e.target.value }))}
-                  />
-                  <button type="button" aria-label="Randomize seed" className={`${btnGhost} ${btnSm}`} onClick={() => setRoom((r) => ({ ...r, seed: randomSeed() }))}>⟳</button>
-                </div>
-              </div>
-              <div>
-                <span className={label}>Room code</span>
-                <div className="flex items-center gap-1">
-                  <span className="flex-1 rounded-lg border border-white/15 bg-[#020408] px-3 py-2 text-center font-mono text-sm font-bold tracking-widest text-[#F05A1A]">{p.mgmt.roomCode}</span>
-                  <button type="button" aria-label="New room code" className={`${btnGhost} ${btnSm}`} onClick={p.mgmt.newCode}>⟳</button>
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-3">
-              {p.mgmt.qr && <img src={p.mgmt.qr} alt="QR code for the room join link" className="h-24 w-24 rounded-lg bg-white p-1" />}
-              <div className="flex flex-1 flex-col gap-1">
-                <button type="button" className={`${btnGhost} ${btnSm}`} onClick={() => copyText(p.mgmt.joinUrl)}>Copy join URL</button>
-                <button type="button" className={`${btnGhost} ${btnSm}`} onClick={() => copyText(p.mgmt.spectateUrl)}>Copy spectator URL</button>
-                <button type="button" className={`${btnPrimary} ${btnSm}`} onClick={p.mgmt.startHeat}>Start heat</button>
-              </div>
-            </div>
-            <div>
-              <div className="mb-1 flex items-center justify-between">
-                <span className={label}>Heat roster (this browser)</span>
-                <button type="button" className="text-xs text-slate-400 underline hover:text-white" onClick={p.mgmt.clearHeats}>Reset</button>
-              </div>
-              <div className="max-h-32 overflow-y-auto rounded-lg border border-white/10">
-                <table className="w-full text-left font-mono text-[11px]">
-                  <thead className="sticky top-0 bg-[#020408] text-slate-400">
-                    <tr><th className="px-2 py-1">Pilot</th><th>Map</th><th>Time</th><th>Bumps</th><th>Mapped</th></tr>
-                  </thead>
-                  <tbody>
-                    {p.mgmt.heats.length === 0 && (
-                      <tr><td colSpan={5} className="px-2 py-3 text-center text-slate-500">No finished heats yet</td></tr>
-                    )}
-                    {p.mgmt.heats.map((h) => (
-                      <tr key={h.at} className="border-t border-white/5">
-                        <td className="px-2 py-1">{h.name}</td>
-                        <td>{h.difficulty}</td>
-                        <td>{fmtTime(h.timeMs)}</td>
-                        <td>{h.bumps}</td>
-                        <td>{h.mapped}%</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {p.mode !== 'management' && p.mode !== 'pvp-queue' && (
-          <button type="button" className={`${btnPrimary} w-full`} onClick={p.onStart}>
-            {p.mode === 'spectator' ? 'Watch heat' : 'Start'}
+    <div className="fixed inset-0 z-30 flex flex-col overflow-y-auto bg-[#070d19]/92">
+      {/* Top Header Bar (matches E-Robot Soccer pixel-for-pixel, zero backdrop-blur) */}
+      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#070d19]/95 px-3 sm:px-6">
+        {isRoles ? (
+          <a
+            href={`${import.meta.env.BASE_URL}?entered=1`}
+            onClick={(e) => {
+              e.preventDefault();
+              p.onExit();
+            }}
+            className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:gap-2 sm:px-3"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden min-[380px]:inline">Back to EIRA</span>
+            <span className="min-[380px]:hidden">Back</span>
+          </a>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              if (p.menuView === 'tournament') p.tourn.onLeaveBack();
+              else p.setMenuView('roles');
+            }}
+            className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:gap-2 sm:px-3"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Back to roles</span>
           </button>
         )}
-        <div className="grid grid-cols-2 gap-2">
-          <button type="button" className={btnGhost} onClick={p.onOptions}>Options</button>
-          <button type="button" className={btnGhost} onClick={p.onExit}>Exit</button>
+
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
+          <span className="h-2 w-2 shrink-0 rounded-full bg-[#F05A1A]" aria-hidden="true" />
+          <span className="shrink-0 font-display text-sm font-semibold tracking-[-0.01em] text-[#f1f5fb]">
+            Erovoutika
+          </span>
+          <span className="h-3.5 w-px shrink-0 bg-white/[0.16]" aria-hidden="true" />
+          <span className="truncate text-[13px] font-medium text-[#9eb0c9]">E-MazeBot</span>
         </div>
-        <p className="text-center font-mono text-[10px] text-slate-500">WASD / arrows drive · SHIFT/SPACE boost · 1–9 speed · C camera · M map · P pause · R reset</p>
-      </div>
+
+        <button
+          type="button"
+          onClick={p.onOptions}
+          className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:px-3"
+        >
+          <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="hidden sm:inline">Options</span>
+        </button>
+      </header>
+
+      <main
+        id="main-content"
+        className="relative z-10 flex flex-1 flex-col items-center justify-center px-4 py-6 sm:px-6"
+      >
+        {isRoles ? (
+          <div className="w-full max-w-[780px]">
+            <div className="mb-5 flex items-end justify-between gap-4 text-left">
+              <div>
+                <h1 className="font-display text-[28px] font-semibold leading-[1.12] tracking-[-0.025em] text-[#f1f5fb] sm:text-[34px]">
+                  Choose your role
+                </h1>
+                <p className="mt-1.5 text-[14px] leading-relaxed text-[#9eb0c9] sm:text-[15px]">
+                  Select a mode to enter the E-MazeBot arena.
+                </p>
+              </div>
+              <span className="hidden shrink-0 text-[13px] font-medium text-[#7e93b0] sm:inline">
+                4 arena modes
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-3">
+              {/* Primary competitive modes */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => p.setMenuView('pvp-queue')}
+                  className="group relative flex min-h-[212px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-[#F05A1A]/35 bg-[#0c1629] p-6 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F05A1A]/80 hover:bg-[#101e36] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
+                >
+                  <span
+                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F05A1A]"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#F05A1A]/30 bg-[#F05A1A]/12 text-[#F05A1A]">
+                        <Zap className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <span className="text-[13px] font-medium text-[#f6a57f]">Online 1v1</span>
+                    </div>
+                    <h2 className="mt-4 font-display text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]">
+                      PVP Online
+                    </h2>
+                    <p className="mt-1.5 text-[14px] leading-[1.55] text-[#a4b6cf]">
+                      Race another pilot head-to-head on a shared maze seed with live telemetry.
+                    </p>
+                  </div>
+                  <div className="mt-5">
+                    <span className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-[background-color,transform] duration-150 ease-out group-hover:bg-[#F05A1A] group-active:scale-[0.985]">
+                      <span>Find PVP match</span>
+                      <ArrowRight
+                        className="h-4 w-4 transition-transform duration-150 ease-out group-hover:translate-x-[3px]"
+                        aria-hidden="true"
+                      />
+                    </span>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => p.setMenuView('tournament')}
+                  className="group relative flex min-h-[212px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-[#F59E0B]/30 bg-[#0c1526] p-6 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F59E0B]/75 hover:bg-[#111e35] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
+                >
+                  <span
+                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/12 text-[#F59E0B] transition-colors duration-150 group-hover:border-[#F59E0B]/55 group-hover:bg-[#F59E0B]/18">
+                        <Trophy className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <span className="text-[13px] font-medium text-[#fcd34d]/90">Time-Trial Table</span>
+                    </div>
+                    <h2 className="mt-4 font-display text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]">
+                      Tournament
+                    </h2>
+                    <p className="mt-1.5 text-[14px] leading-[1.55] text-[#a4b6cf]">
+                      Join the live ready-up lobby, wait for the countdown, and race for the fastest clear time.
+                    </p>
+                  </div>
+                  <div className="mt-5">
+                    <span className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/12 px-4 text-[14px] font-semibold text-[#fef3c7] transition-[background-color,border-color,transform] duration-150 ease-out group-hover:border-[#F59E0B]/75 group-hover:bg-[#F59E0B]/22 group-active:scale-[0.985]">
+                      <span>Enter tournament</span>
+                      <ArrowRight
+                        className="h-4 w-4 text-[#F59E0B] transition-transform duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-[#fde68a]"
+                        aria-hidden="true"
+                      />
+                    </span>
+                  </div>
+                </button>
+              </div>
+
+              {/* Secondary watch and practice modes */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => p.setMenuView('spectator')}
+                  className="group relative flex min-h-[88px] cursor-pointer items-center gap-4 overflow-hidden rounded-xl border border-[#0EA5E9]/25 bg-[#0a1222] px-5 py-4 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#0EA5E9]/70 hover:bg-[#101c32] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
+                >
+                  <span
+                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#0EA5E9]/85"
+                    aria-hidden="true"
+                  />
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#0EA5E9]/30 bg-[#0EA5E9]/12 text-[#38bdf8] transition-colors duration-150 group-hover:border-[#0EA5E9]/55 group-hover:bg-[#0EA5E9]/18">
+                    <Eye className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <h2 className="font-display text-[17px] font-semibold leading-snug tracking-[-0.015em] text-[#f1f5fb]">
+                      Spectator
+                    </h2>
+                    <p className="mt-0.5 text-[13.5px] leading-[1.45] text-[#94a8c4]">
+                      Browse live MazeBot heats and rankings in 3D.
+                    </p>
+                  </div>
+                  <ArrowRight
+                    className="h-4 w-4 shrink-0 text-[#38bdf8]/75 transition-[transform,color] duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-[#38bdf8]"
+                    aria-hidden="true"
+                  />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => p.setMenuView('practice')}
+                  className="group relative flex min-h-[88px] cursor-pointer items-center gap-4 overflow-hidden rounded-xl border border-[#10B981]/25 bg-[#0a1222] px-5 py-4 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#10B981]/70 hover:bg-[#101c32] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
+                >
+                  <span
+                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#10B981]/85"
+                    aria-hidden="true"
+                  />
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#10B981]/30 bg-[#10B981]/12 text-[#34d399] transition-colors duration-150 group-hover:border-[#10B981]/55 group-hover:bg-[#10B981]/18">
+                    <Swords className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <h2 className="font-display text-[17px] font-semibold leading-snug tracking-[-0.015em] text-[#f1f5fb]">
+                      Practice
+                    </h2>
+                    <p className="mt-0.5 text-[13.5px] leading-[1.45] text-[#94a8c4]">
+                      Drive blind on Easy 10×10, Medium 15×15, or Hard 21×21 with keyboard or QR phones.
+                    </p>
+                  </div>
+                  <ArrowRight
+                    className="h-4 w-4 shrink-0 text-[#34d399]/75 transition-[transform,color] duration-150 ease-out group-hover:translate-x-[3px] group-hover:text-[#34d399]"
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className={`w-full ${p.menuView === 'tournament' ? 'max-w-[680px]' : 'max-w-lg'} space-y-4 rounded-xl border border-white/[0.1] bg-[#0c1526] p-5 shadow-2xl sm:p-6`}>
+            {/* Focused Panel Header */}
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  {p.menuView === 'pvp-queue' && <Zap className="h-4 w-4 text-[#F05A1A]" aria-hidden="true" />}
+                  {p.menuView === 'tournament' && <Trophy className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />}
+                  {p.menuView === 'spectator' && <Eye className="h-4 w-4 text-[#38bdf8]" aria-hidden="true" />}
+                  {p.menuView === 'practice' && <Compass className="h-4 w-4 text-[#34d399]" aria-hidden="true" />}
+                  <h1 className="font-display text-2xl font-semibold tracking-[-0.02em] text-[#f1f5fb]">
+                    {p.menuView === 'pvp-queue' && 'PVP Online'}
+                    {p.menuView === 'tournament' && 'Tournament Lobby'}
+                    {p.menuView === 'spectator' && 'Spectator'}
+                    {p.menuView === 'practice' && 'Practice'}
+                  </h1>
+                </div>
+                <p className="mt-1 text-sm text-[#9eb0c9]">
+                  {p.menuView === 'pvp-queue' && 'Match against another online pilot or race a shared seed.'}
+                  {p.menuView === 'tournament' && 'Ready up with every pilot to unlock the live countdown.'}
+                  {p.menuView === 'spectator' && 'Watch live MazeBot rooms in Blind or God View.'}
+                  {p.menuView === 'practice' && 'Drive blind in the dark using your five ultrasonic sensors.'}
+                </p>
+              </div>
+              {p.menuView === 'tournament' && p.tourn.activeId && (
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold ${
+                    p.tourn.status === 'online'
+                      ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
+                      : p.tourn.status === 'connecting'
+                        ? 'border-amber-500/35 bg-amber-500/12 text-amber-300'
+                        : 'border-white/10 bg-white/5 text-slate-400'
+                  }`}
+                >
+                  <Radio className="h-3 w-3" aria-hidden="true" />
+                  {p.tourn.status === 'online' ? 'Live' : p.tourn.status === 'connecting' ? 'Syncing' : 'Local'}
+                </span>
+              )}
+            </div>
+
+            {/* PRACTICE */}
+            {p.menuView === 'practice' && (
+              <div className="space-y-3">
+                {nameField}
+                {diffField}
+                {(p.urlSeed || p.urlRoom) && (
+                  <p className="font-mono text-xs text-cyan-300">
+                    Room link loaded{p.urlRoom ? ` · room ${p.urlRoom}` : ''}{p.urlSeed ? ` · seed ${p.urlSeed}` : ''}
+                  </p>
+                )}
+                <button type="button" className={`${btnPrimary} w-full`} onClick={p.onStart}>
+                  Start Practice Run
+                </button>
+              </div>
+            )}
+
+            {/* PVP ONLINE */}
+            {p.menuView === 'pvp-queue' && (
+              <div className="space-y-3">
+                {nameField}
+                {diffField}
+                <div className="flex gap-2">
+                  {p.pvp.queueState === 'searching' ? (
+                    <button type="button" className={`${btnGhost} flex-1`} onClick={p.pvp.cancel}>Cancel search</button>
+                  ) : (
+                    <button type="button" className={`${btnPrimary} flex-1`} onClick={p.pvp.join}>Find opponent</button>
+                  )}
+                </div>
+                {p.pvp.queueMsg && (
+                  <p className={`font-mono text-xs ${p.pvp.queueState === 'error' ? 'text-amber-400' : 'text-cyan-300'}`}>{p.pvp.queueMsg}</p>
+                )}
+                <div className="border-t border-white/[0.08] pt-3">
+                  <label className={label} htmlFor="pvp-seed">Shared seed (both players enter the same code)</label>
+                  <div className="flex gap-2">
+                    <input
+                      id="pvp-seed"
+                      className={`${field} font-mono`}
+                      value={p.pvp.seed}
+                      maxLength={24}
+                      placeholder="e.g. RACE42"
+                      onChange={(e) => p.pvp.setSeed(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className={`${btnGhost} ${btnSm} gap-1`}
+                      onClick={() => p.pvp.setSeed(randomSeed())}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Random</span>
+                    </button>
+                  </div>
+                  <button type="button" className={`${btnGhost} mt-2 w-full`} onClick={p.pvp.race}>Race this seed</button>
+                </div>
+                <p className="text-xs text-slate-500">Matched players stream live progress (% mapped, time, finish) over the relay. Shared seed works offline too.</p>
+              </div>
+            )}
+
+            {/* SPECTATOR */}
+            {p.menuView === 'spectator' && (
+              <div className="space-y-3">
+                {diffField}
+                <div>
+                  <label className={label} htmlFor="spec-code">Live room code (or leave empty for autopilot preview)</label>
+                  <input
+                    id="spec-code"
+                    className={`${field} font-mono`}
+                    value={p.spec.code}
+                    maxLength={16}
+                    placeholder="e.g. MZ4K"
+                    onChange={(e) => p.spec.setCode(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <span className={label}>View</span>
+                  <Seg
+                    value={p.spec.god ? 'god' : 'blind'}
+                    onChange={(v) => p.spec.setGod(v === 'god')}
+                    items={[
+                      { id: 'blind', label: 'Blind Horror View' },
+                      { id: 'god', label: 'God View (Full Maze)' },
+                    ]}
+                  />
+                </div>
+                <button type="button" className={`${btnPrimary} w-full`} onClick={p.onStart}>
+                  Watch heat
+                </button>
+                <p className="text-xs text-slate-500">Connects to the room relay to watch a live pilot. Falls back smoothly to local autopilot if no host is live.</p>
+              </div>
+            )}
+
+            {/* TOURNAMENT READY-ALL LOBBY */}
+            {p.menuView === 'tournament' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {nameField}
+                  <div>
+                    <label className={label} htmlFor="tourn-code">Tournament code</label>
+                    <div className="flex gap-2">
+                      <input
+                        id="tourn-code"
+                        className={`${field} font-mono uppercase tracking-wider`}
+                        value={p.tourn.codeInput}
+                        maxLength={28}
+                        placeholder="e.g. MZ-OPEN-1"
+                        onChange={(e) => p.tourn.setCodeInput(e.target.value.toUpperCase())}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') p.tourn.connect(p.tourn.codeInput);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className={`${btnGhost} shrink-0 px-3`}
+                        onClick={() => p.tourn.connect(p.tourn.codeInput)}
+                      >
+                        Join
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Auto-detected active MazeBot tournaments */}
+                {p.tourn.discovered.length > 0 && (
+                  <div>
+                    <span className={label}>Active tournaments</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {p.tourn.discovered.map((item) => {
+                        const selected = sanitizeMazeTournamentId(p.tourn.activeId) === item.tournamentId;
+                        return (
+                          <button
+                            key={item.tournamentId}
+                            type="button"
+                            onClick={() => p.tourn.connect(item.tournamentId)}
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                              selected
+                                ? 'border-[#F59E0B]/60 bg-[#F59E0B]/15 text-[#fde68a]'
+                                : 'border-white/10 bg-[#070d19] text-slate-300 hover:border-white/25 hover:text-white'
+                            }`}
+                          >
+                            <Trophy className="h-3 w-3 text-[#F59E0B]" aria-hidden="true" />
+                            <span className="max-w-[140px] truncate">{item.eventName}</span>
+                            <span className="font-mono text-[10px] text-slate-400">
+                              {item.readyCount}/{item.totalCount}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {p.tourn.activeId ? (
+                  <>
+                    {/* Config pills */}
+                    {p.tourn.snapshot && (
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-300">
+                        <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
+                          Seed: <strong className="text-white">{p.tourn.snapshot.seed}</strong>
+                        </span>
+                        <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
+                          {DIFFICULTIES.find((d) => d.id === p.tourn.snapshot?.difficulty)?.label}{' '}
+                          {DIFFICULTIES.find((d) => d.id === p.tourn.snapshot?.difficulty)?.size}
+                        </span>
+                        <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
+                          {algoLabel(p.tourn.snapshot.algorithm)}
+                        </span>
+                        <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
+                          {p.tourn.snapshot.sensorRangeCm} cm
+                        </span>
+                        <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1 capitalize">
+                          Controls: {p.tourn.snapshot.controlPolicy}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Prominent Readiness Banner */}
+                    <div
+                      className={`flex flex-col justify-between gap-2 rounded-xl border px-4 py-3 sm:flex-row sm:items-center ${
+                        tournCounts.allReady
+                          ? 'border-emerald-500/40 bg-emerald-500/12'
+                          : 'border-[#F59E0B]/35 bg-[#F59E0B]/10'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
+                            tournCounts.allReady
+                              ? 'border-emerald-400/40 bg-emerald-500/20 text-emerald-300'
+                              : 'border-[#F59E0B]/40 bg-[#F59E0B]/20 text-[#F59E0B]'
+                          }`}
+                        >
+                          {tournCounts.allReady ? (
+                            <Check className="h-5 w-5" aria-hidden="true" />
+                          ) : (
+                            <Users className="h-4 w-4" aria-hidden="true" />
+                          )}
+                        </span>
+                        <div>
+                          <div className="font-display text-lg font-semibold leading-tight text-white">
+                            {tournCounts.readyCount}/{tournCounts.totalCount} players are ready
+                          </div>
+                          <div
+                            className={`text-xs font-medium ${
+                              tournCounts.allReady ? 'text-emerald-300' : 'text-[#fde68a]/90'
+                            }`}
+                          >
+                            {tournCounts.allReady
+                              ? 'All pilots ready! Waiting for Management to start.'
+                              : 'Waiting for all pilots to ready up'}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={p.tourn.toggleReady}
+                        disabled={p.tourn.snapshot?.phase === 'COUNTDOWN'}
+                        className={`inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-lg px-5 text-sm font-bold transition-colors disabled:opacity-40 ${
+                          myTournRow?.ready
+                            ? 'border border-emerald-400/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                            : 'bg-[#F59E0B] text-[#070d19] hover:bg-[#fbbf24]'
+                        }`}
+                      >
+                        {myTournRow?.ready ? (
+                          <>
+                            <Check className="h-4 w-4" aria-hidden="true" />
+                            <span>READY (Cancel)</span>
+                          </>
+                        ) : (
+                          <span>READY UP</span>
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Live Compact Rows & Columns Roster Table */}
+                    <div className="overflow-hidden rounded-xl border border-white/10 bg-[#070d19]">
+                      <div className="max-h-56 overflow-x-auto overflow-y-auto">
+                        <table className="w-full min-w-[420px] text-left font-mono text-xs">
+                          <thead className="sticky top-0 border-b border-white/10 bg-[#0a1222] text-[11px] uppercase tracking-wider text-slate-400">
+                            <tr>
+                              <th className="w-10 px-3 py-2">#</th>
+                              <th className="px-3 py-2">Pilot</th>
+                              <th className="px-3 py-2">Status</th>
+                              <th className="px-3 py-2 text-right">Mapped %</th>
+                              <th className="px-3 py-2 text-right">Time</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {sortedTournPlayers.map((pl, idx) => {
+                              const isMe = pl.playerId === p.tourn.playerId;
+                              return (
+                                <tr
+                                  key={pl.playerId}
+                                  className={`border-b border-white/[0.05] ${isMe ? 'bg-[#F59E0B]/[0.08]' : ''}`}
+                                >
+                                  <td className="px-3 py-2 text-slate-400">{idx + 1}</td>
+                                  <td className="px-3 py-2 font-sans font-semibold text-white">
+                                    {pl.name}
+                                    {isMe && (
+                                      <span className="ml-1.5 rounded bg-[#F59E0B]/20 px-1.5 py-0.5 font-mono text-[9px] text-[#fde68a]">
+                                        YOU
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2">
+                                    {pl.runStatus === 'FINISHED' ? (
+                                      <span className="text-emerald-400">FINISHED</span>
+                                    ) : pl.runStatus === 'RACING' ? (
+                                      <span className="text-sky-300">RACING</span>
+                                    ) : pl.runStatus === 'DQ' ? (
+                                      <span className="text-red-400">DQ</span>
+                                    ) : pl.ready ? (
+                                      <span className="inline-flex items-center gap-1 text-emerald-400">
+                                        <Check className="h-3 w-3" aria-hidden="true" />
+                                        READY
+                                      </span>
+                                    ) : (
+                                      <span className="text-amber-300">NOT READY</span>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2 text-right tabular-nums text-slate-300">
+                                    {Math.round(pl.mappedPct)}%
+                                  </td>
+                                  <td className="px-3 py-2 text-right tabular-nums text-slate-200">
+                                    {pl.clearTimeMs !== null
+                                      ? fmtTime(pl.clearTimeMs)
+                                      : pl.elapsedMs > 0
+                                        ? fmtTime(pl.elapsedMs)
+                                        : '—'}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                            {Array.from({ length: openSlotCount }).map((_, i) => (
+                              <tr key={`open-${i}`} className="border-b border-white/[0.04] text-slate-600">
+                                <td className="px-3 py-1.5">{sortedTournPlayers.length + i + 1}</td>
+                                <td className="px-3 py-1.5 italic">OPEN SLOT</td>
+                                <td className="px-3 py-1.5">—</td>
+                                <td className="px-3 py-1.5 text-right">—</td>
+                                <td className="px-3 py-1.5 text-right">—</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <span>Code: <strong className="font-mono text-slate-200">{p.tourn.activeId}</strong></span>
+                      <button
+                        type="button"
+                        onClick={() => copyText(window.location.href)}
+                        className="inline-flex items-center gap-1 font-medium text-slate-300 hover:text-white"
+                      >
+                        <Copy className="h-3 w-3" aria-hidden="true" />
+                        <span>Copy link</span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="rounded-xl border border-dashed border-white/15 bg-[#070d19] p-5 text-center text-sm text-slate-400">
+                    Enter a Tournament Code from the Management Hub or scan the event QR code to join.
+                  </div>
+                )}
+              </div>
+            )}
+
+            <p className="border-t border-white/[0.08] pt-3 text-center font-mono text-[10px] text-slate-500">
+              WASD / arrows drive · SHIFT/SPACE boost · 1–9 speed · C camera · M map · P pause · R reset
+            </p>
+          </div>
+        )}
+      </main>
     </div>
   );
 }

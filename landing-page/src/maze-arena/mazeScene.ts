@@ -7,25 +7,18 @@ import type {
   MazeOptions,
   MazeRobotModel,
   SensorReading,
-  WallSegment,
 } from './types';
 
 const C = {
   bg: 0x010205,
-  wallBase: 0x1b2432,
-  wallTrim: 0x263244,
+  wallBase: 0x253142,
+  wallTrim: 0x38485e,
   wallGodKnown: 0x263649,
   wallGodUnknown: 0x16202f,
   wallGodTrimKnown: 0x06b6d4,
   wallGodTrimUnknown: 0x334155,
-  emissiveFloor: 0x060b12,
-  emissiveAmber: 0x78350f,
-  emissiveCrimsonDark: 0x991b1b,
-  emissiveCrimsonBright: 0xef4444,
-  bodyAtmo: 0xcbd5e1,
+  bodyAtmo: 0xdbeafe,
   bodyAtmoBoost: 0xf59e0b,
-  chassisDeck: 0xf1f5f9,
-  dangerRed: 0xef4444,
   emerald: 0x10b981,
   amber: 0xf59e0b,
   orange: 0xf05a1a,
@@ -36,9 +29,10 @@ const ROBOT_WIDTH_M = 0.155;
 const GLB_WHEEL_RADIUS_LOCAL = 0.0172;
 const WHEEL_HALF_TRACK_M = 0.068;
 const FALLBACK_WHEEL_RADIUS_M = 0.025;
-const WALL_HEIGHT = 0.2;
+const WALL_HEIGHT = 0.4;
 const WALL_THICK = 0.018;
-const ACTIVE_FADE_S = 0.45;
+const WALL_INDEX_PAD_M = 0.02;
+const WALL_LOCAL_QUERY_R_M = 2.2;
 const CHASE_BACK_M = 0.42;
 const CHASE_HEIGHT_M = 0.22;
 const CHASE_MAX_HEIGHT_M = 0.27;
@@ -47,14 +41,17 @@ const CHASE_WALL_PAD_M = 0.045;
 const CHASE_LOOK_FORWARD_M = 0.40;
 const CHASE_LOOK_Y_M = -0.01;
 const CHASE_FOV = 58;
-const CHASE_BOOST_FOV = 63.5;
+const CHASE_BOOST_FOV = 64;
 const DEFAULT_FOV = 50;
 const FLOOR_SIZE_M = 24;
 const FLOOR_TEX_REPEAT = 30;
-const ATMO_DIST_NORMAL_M = 1.5;
-const ATMO_DIST_BOOST_M = 1.72;
-const ATMO_INTENSITY_NORMAL = 2.2;
-const ATMO_INTENSITY_BOOST = 2.7;
+const ATMO_DIST_NORMAL_M = 1.55;
+const ATMO_DIST_BOOST_M = 1.85;
+const ATMO_INTENSITY_NORMAL = 2.4;
+const ATMO_INTENSITY_BOOST = 3.0;
+const ATMO_DECAY = 1.75;
+const PERF_SLOW_DT_S = 0.028;
+const PERF_SLOW_HOLD_S = 2.0;
 
 export interface MazeSceneController {
   loadMaze(maze: MazeData): void;
@@ -74,12 +71,15 @@ export interface MazeSceneController {
   dispose(): void;
 }
 
+type WallMatMode = 'normal' | 'godKnown' | 'godUnknown';
+
 interface WallVisual {
+  idx: number;
+  id: string;
   group: THREE.Group;
   face: THREE.Mesh;
   edge: THREE.Mesh;
-  faceMat: THREE.MeshStandardMaterial;
-  edgeMat: THREE.MeshStandardMaterial;
+  matMode: WallMatMode;
   x1: number;
   z1: number;
   x2: number;
@@ -87,8 +87,6 @@ interface WallVisual {
   cx: number;
   cz: number;
   halfLen: number;
-  glow: number;
-  opacity: number;
 }
 
 const DEFAULT_OPTIONS: MazeOptions = {
@@ -207,12 +205,17 @@ export function createMazeScene(
   let disposed = false;
   let maze: MazeData | null = null;
 
+  let currentPixelRatio = Math.min(window.devicePixelRatio || 1, 1.25);
+  let perfDropped = currentPixelRatio <= 1.0;
+  let smoothedDt = 0.016;
+  let slowAccumS = 0;
+
   const renderer = new THREE.WebGLRenderer({
     antialias: true,
     alpha: false,
     powerPreference: 'high-performance',
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+  renderer.setPixelRatio(currentPixelRatio);
   renderer.setClearColor(C.bg, 1);
   renderer.domElement.style.display = 'block';
   renderer.domElement.style.width = '100%';
@@ -229,44 +232,32 @@ export function createMazeScene(
   const camera = new THREE.PerspectiveCamera(initialFov, 1, 0.03, 60);
   camera.position.set(0, CHASE_HEIGHT_M, -CHASE_BACK_M);
 
-  // ---- pitch-dark matte industrial concrete floor (zero grid lines)
+  // ---- pitch-dark matte industrial concrete floor (unified Phong lighting)
   const floorTex = createConcreteFloorTexture();
-  const floorMat = new THREE.MeshStandardMaterial({
+  const floorMat = new THREE.MeshPhongMaterial({
     color: 0xffffff,
     map: floorTex,
-    roughness: 0.94,
-    metalness: 0.04,
+    shininess: 3,
+    specular: 0x0b1220,
   });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(FLOOR_SIZE_M, FLOOR_SIZE_M), floorMat);
   floor.rotation.x = -Math.PI / 2;
   scene.add(floor);
 
-  // ---- thriller lighting rig
-  // Near-zero ambient in normal play; gentle slate ambient/hemi fill in God View (revealAll).
-  const godAmbient = new THREE.HemisphereLight(0x94a3b8, 0x0f172a, 0.02);
-  scene.add(godAmbient);
-  const godOverhead = new THREE.DirectionalLight(0xcbd5e1, 0);
-  godOverhead.position.set(3, 8, 2);
-  scene.add(godOverhead);
+  // ---- unified low-pass lighting rig: 1 ambient light + 1 dynamic point light
+  const ambientLight = new THREE.AmbientLight(0x334155, 0.30);
+  scene.add(ambientLight);
 
-  // Primary 1.5m radial body atmosphere light centered on the robot.
+  // Single dynamic radial body atmosphere light centered on the robot.
   const bodyAtmoLight = new THREE.PointLight(
     C.bodyAtmo,
     ATMO_INTENSITY_NORMAL,
     ATMO_DIST_NORMAL_M,
-    1.85,
+    ATMO_DECAY,
   );
   scene.add(bodyAtmoLight);
   const cAtmoNormal = new THREE.Color(C.bodyAtmo);
   const cAtmoBoost = new THREE.Color(C.bodyAtmoBoost);
-
-  // Subtle chassis deck light so wheels, motors, battery, and blue PCB stay crisp without blowing out walls.
-  const chassisDeckLight = new THREE.PointLight(C.chassisDeck, 0.45, 0.42, 2.0);
-  scene.add(chassisDeckLight);
-
-  // Close-wall horror proximity danger pulse light.
-  const dangerLight = new THREE.PointLight(C.dangerRed, 0, 0.85, 2.0);
-  scene.add(dangerLight);
 
   // ---- robot
   const robotPivot = new THREE.Group();
@@ -392,24 +383,138 @@ export function createMazeScene(
   };
   loadRobot(options.robotModel);
 
-  // ---- walls (lit matte PBR materials with dark surface noise)
+  // ---- walls (2 shared opaque Phong materials + 4 shared God View materials)
   const wallTex = createWallNoiseTexture();
+  const wallFaceMat = new THREE.MeshPhongMaterial({
+    color: C.wallBase,
+    map: wallTex,
+    shininess: 0,
+    specular: 0x000000,
+  });
+  const wallTrimMat = new THREE.MeshPhongMaterial({
+    color: C.wallTrim,
+    shininess: 14,
+    specular: 0x1e293b,
+  });
+  const godKnownFaceMat = new THREE.MeshPhongMaterial({
+    color: C.wallGodKnown,
+    map: wallTex,
+    emissive: 0x0a1c2e,
+    emissiveIntensity: 0.4,
+    shininess: 6,
+    specular: 0x111827,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: true,
+  });
+  const godKnownTrimMat = new THREE.MeshPhongMaterial({
+    color: C.wallGodTrimKnown,
+    emissive: 0x0891b2,
+    emissiveIntensity: 0.4,
+    shininess: 14,
+    specular: 0x06b6d4,
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: true,
+  });
+  const godUnknownFaceMat = new THREE.MeshPhongMaterial({
+    color: C.wallGodUnknown,
+    map: wallTex,
+    emissive: 0x060b12,
+    emissiveIntensity: 0.14,
+    shininess: 4,
+    specular: 0x0b1220,
+    transparent: true,
+    opacity: 0.45,
+    depthWrite: false,
+  });
+  const godUnknownTrimMat = new THREE.MeshPhongMaterial({
+    color: C.wallGodTrimUnknown,
+    shininess: 8,
+    specular: 0x1e293b,
+    transparent: true,
+    opacity: 0.55,
+    depthWrite: false,
+  });
+
   const wallRoot = new THREE.Group();
   scene.add(wallRoot);
-  let wallVisuals = new Map<string, WallVisual>();
+  let wallVisuals: WallVisual[] = [];
+  const activeVisibleWalls = new Set<WallVisual>();
   const faceGeo = new THREE.BoxGeometry(1, WALL_HEIGHT, WALL_THICK);
   const edgeGeo = new THREE.BoxGeometry(1, 0.012, WALL_THICK + 0.006);
-  const cWallBase = new THREE.Color(C.wallBase);
-  const cWallTrim = new THREE.Color(C.wallTrim);
-  const cEmissiveFloor = new THREE.Color(C.emissiveFloor);
-  const cEmissiveAmber = new THREE.Color(C.emissiveAmber);
-  const cCrimsonDark = new THREE.Color(C.emissiveCrimsonDark);
-  const cCrimsonBright = new THREE.Color(C.emissiveCrimsonBright);
-  const cGodKnown = new THREE.Color(C.wallGodKnown);
-  const cGodUnknown = new THREE.Color(C.wallGodUnknown);
-  const cGodTrimKnown = new THREE.Color(C.wallGodTrimKnown);
-  const cGodTrimUnknown = new THREE.Color(C.wallGodTrimUnknown);
-  const tmpColor = new THREE.Color();
+
+  // Uniform spatial wall grid for O(local) visibility culling and camera wall-clip checks.
+  let gridCellSize = 0.4;
+  let gridCols = 1;
+  let gridRows = 1;
+  let gridOriginX = 0;
+  let gridOriginZ = 0;
+  let wallGrid: WallVisual[][] = [[]];
+  let overflowWalls: WallVisual[] = [];
+  let wallStamp = new Int32Array(0);
+  let visStamp = new Int32Array(0);
+  let stampCounter = 0;
+
+  const toCol = (x: number): number => {
+    const c = Math.floor((x - gridOriginX) / gridCellSize);
+    return c < 0 ? 0 : c >= gridCols ? gridCols - 1 : c;
+  };
+  const toRow = (z: number): number => {
+    const r = Math.floor((z - gridOriginZ) / gridCellSize);
+    return r < 0 ? 0 : r >= gridRows ? gridRows - 1 : r;
+  };
+  const nextStamp = (): number => {
+    if (stampCounter === 0x7fffffff) {
+      wallStamp.fill(0);
+      visStamp.fill(0);
+      stampCounter = 1;
+      return 1;
+    }
+    return ++stampCounter;
+  };
+
+  const castRaySpatial = (
+    ox: number,
+    oz: number,
+    dx: number,
+    dz: number,
+    maxDist: number,
+  ): number => {
+    const ex = ox + dx * maxDist;
+    const ez = oz + dz * maxDist;
+    const c0 = toCol(Math.min(ox, ex));
+    const c1 = toCol(Math.max(ox, ex));
+    const r0 = toRow(Math.min(oz, ez));
+    const r1 = toRow(Math.max(oz, ez));
+    const stamp = nextStamp();
+    let closest = maxDist;
+
+    const testWall = (v: WallVisual) => {
+      if (wallStamp[v.idx] === stamp) return;
+      wallStamp[v.idx] = stamp;
+      const sx = v.x2 - v.x1;
+      const sz = v.z2 - v.z1;
+      const denom = dx * sz - dz * sx;
+      if (Math.abs(denom) < 1e-8) return;
+      const qpx = v.x1 - ox;
+      const qpz = v.z1 - oz;
+      const t = (qpx * sz - qpz * sx) / denom;
+      if (t < 0 || t >= closest) return;
+      const u = (qpx * dz - qpz * dx) / denom;
+      if (u >= 0 && u <= 1) closest = t;
+    };
+
+    for (let r = r0; r <= r1; r++) {
+      const rowOffset = r * gridCols;
+      for (let c = c0; c <= c1; c++) {
+        const bucket = wallGrid[rowOffset + c];
+        for (let k = 0; k < bucket.length; k++) testWall(bucket[k]);
+      }
+    }
+    for (let k = 0; k < overflowWalls.length; k++) testWall(overflowWalls[k]);
+    return closest;
+  };
 
   // ---- finish
   const finishGroup = new THREE.Group();
@@ -450,12 +555,27 @@ export function createMazeScene(
 
   const buildWalls = (m: MazeData) => {
     wallRoot.children.slice().forEach((c) => wallRoot.remove(c));
-    wallVisuals.forEach((v) => {
-      v.faceMat.dispose();
-      v.edgeMat.dispose();
-    });
-    wallVisuals = new Map();
-    for (const w of m.walls) {
+    wallVisuals = [];
+    activeVisibleWalls.clear();
+
+    gridCellSize = Math.max(1e-3, m.cellSize);
+    gridCols = Math.max(1, m.cols);
+    gridRows = Math.max(1, m.rows);
+    gridOriginX = -m.width / 2;
+    gridOriginZ = -m.height / 2;
+    wallGrid = Array.from({ length: gridCols * gridRows }, () => []);
+    overflowWalls = [];
+    wallStamp = new Int32Array(m.walls.length);
+    visStamp = new Int32Array(m.walls.length);
+    stampCounter = 0;
+
+    const minGridX = gridOriginX - WALL_INDEX_PAD_M;
+    const maxGridX = gridOriginX + gridCols * gridCellSize + WALL_INDEX_PAD_M;
+    const minGridZ = gridOriginZ - WALL_INDEX_PAD_M;
+    const maxGridZ = gridOriginZ + gridRows * gridCellSize + WALL_INDEX_PAD_M;
+
+    for (let i = 0; i < m.walls.length; i++) {
+      const w = m.walls[i];
       const dx = w.x2 - w.x1;
       const dz = w.z2 - w.z1;
       const segLen = Math.hypot(dx, dz);
@@ -465,42 +585,22 @@ export function createMazeScene(
       const group = new THREE.Group();
       group.position.set(cx, 0, cz);
       group.rotation.y = Math.atan2(-dz, dx);
-      const faceMat = new THREE.MeshStandardMaterial({
-        color: C.wallBase,
-        map: wallTex,
-        roughness: 0.88,
-        metalness: 0.12,
-        emissive: 0x000000,
-        emissiveIntensity: 0,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-      });
-      const edgeMat = new THREE.MeshStandardMaterial({
-        color: C.wallTrim,
-        roughness: 0.65,
-        metalness: 0.35,
-        emissive: 0x000000,
-        emissiveIntensity: 0,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-      });
-      const face = new THREE.Mesh(faceGeo, faceMat);
+      const face = new THREE.Mesh(faceGeo, wallFaceMat);
       face.scale.x = len;
       face.position.y = WALL_HEIGHT / 2;
-      const edge = new THREE.Mesh(edgeGeo, edgeMat);
+      const edge = new THREE.Mesh(edgeGeo, wallTrimMat);
       edge.scale.x = len;
       edge.position.y = WALL_HEIGHT;
       group.add(face, edge);
       group.visible = false;
       wallRoot.add(group);
-      wallVisuals.set(w.id, {
+      const visual: WallVisual = {
+        idx: i,
+        id: w.id,
         group,
         face,
         edge,
-        faceMat,
-        edgeMat,
+        matMode: 'normal',
         x1: w.x1,
         z1: w.z1,
         x2: w.x2,
@@ -508,9 +608,27 @@ export function createMazeScene(
         cx,
         cz,
         halfLen: segLen * 0.5,
-        glow: 0,
-        opacity: 0,
-      });
+      };
+      wallVisuals.push(visual);
+
+      const minX = Math.min(w.x1, w.x2) - WALL_INDEX_PAD_M;
+      const maxX = Math.max(w.x1, w.x2) + WALL_INDEX_PAD_M;
+      const minZ = Math.min(w.z1, w.z2) - WALL_INDEX_PAD_M;
+      const maxZ = Math.max(w.z1, w.z2) + WALL_INDEX_PAD_M;
+      if (maxX < minGridX || minX > maxGridX || maxZ < minGridZ || minZ > maxGridZ) {
+        overflowWalls.push(visual);
+      } else {
+        const c0 = toCol(minX);
+        const c1 = toCol(maxX);
+        const r0 = toRow(minZ);
+        const r1 = toRow(maxZ);
+        for (let r = r0; r <= r1; r++) {
+          const rowOffset = r * gridCols;
+          for (let c = c0; c <= c1; c++) {
+            wallGrid[rowOffset + c].push(visual);
+          }
+        }
+      }
     }
   };
 
@@ -562,12 +680,10 @@ export function createMazeScene(
   const applyRevealLighting = () => {
     if (revealAll) {
       if (scene.fog !== godFog) scene.fog = godFog;
-      godAmbient.intensity = 1.1;
-      godOverhead.intensity = 0.65;
+      ambientLight.intensity = 1.15;
     } else {
       if (scene.fog !== normalFog) scene.fog = normalFog;
-      godAmbient.intensity = 0.02;
-      godOverhead.intensity = 0;
+      ambientLight.intensity = 0.30;
     }
   };
 
@@ -589,17 +705,31 @@ export function createMazeScene(
     },
     updateFrame(
       state,
-      sensors,
+      _sensors,
       discoveredWallIds,
-      lastHitTimes,
+      _lastHitTimes,
       finishDiscovered,
       _trail,
       dt,
     ) {
       if (disposed) return;
-      dt = Math.min(Math.max(dt, 0), 0.1);
+      const rawDt = Math.min(Math.max(dt, 0), 0.1);
+      if (!perfDropped && rawDt > 0) {
+        smoothedDt += (rawDt - smoothedDt) * 0.08;
+        if (smoothedDt > PERF_SLOW_DT_S) {
+          slowAccumS += rawDt;
+          if (slowAccumS >= PERF_SLOW_HOLD_S) {
+            perfDropped = true;
+            currentPixelRatio = 1.0;
+            renderer.setPixelRatio(1.0);
+            resize();
+          }
+        } else {
+          slowAccumS = Math.max(0, slowAccumS - rawDt * 0.5);
+        }
+      }
+      dt = rawDt;
       clock += dt;
-      const now = performance.now();
       const sinYaw = Math.sin(state.yaw);
       const cosYaw = Math.cos(state.yaw);
       const mode = options.cameraMode;
@@ -628,16 +758,23 @@ export function createMazeScene(
       boostGlow += ((boosting ? 1 : 0) - boostGlow) * boostLerp;
       if (boostGlow < 0.004 && !boosting) boostGlow = 0;
 
-      // 1.5m radial body atmosphere light (expands and warms slightly while boosting).
-      bodyAtmoLight.position.set(state.x, 0.22, state.z);
+      // Single dynamic radial body atmosphere light (expands and warms softly while boosting).
+      // Single dynamic 1.55m radial body atmosphere light (softens gently close to walls to prevent glare).
+      let minDistM = 1.0;
+      for (const s of _sensors) {
+        if (s && s.distanceCm !== null) {
+          const dm = s.distanceCm / 100;
+          if (dm < minDistM) minDistM = dm;
+        }
+      }
+      const nearSoften = 0.52 + 0.48 * Math.min(1, Math.max(0, minDistM / 0.34));
+      bodyAtmoLight.position.set(state.x, 0.24, state.z);
       bodyAtmoLight.color.copy(cAtmoNormal).lerp(cAtmoBoost, boostGlow);
       bodyAtmoLight.intensity =
-        ATMO_INTENSITY_NORMAL + (ATMO_INTENSITY_BOOST - ATMO_INTENSITY_NORMAL) * boostGlow;
+        (ATMO_INTENSITY_NORMAL + (ATMO_INTENSITY_BOOST - ATMO_INTENSITY_NORMAL) * boostGlow) *
+        nearSoften;
       bodyAtmoLight.distance =
         ATMO_DIST_NORMAL_M + (ATMO_DIST_BOOST_M - ATMO_DIST_NORMAL_M) * boostGlow;
-
-      // Subtle chassis deck light keeps wheels, motors, battery, and blue PCB legible.
-      chassisDeckLight.position.set(state.x, 0.14, state.z);
 
       // Boost chassis underglow ring under the robot.
       if (boostGlow > 0.004) {
@@ -649,123 +786,70 @@ export function createMazeScene(
         boostRing.visible = false;
       }
 
-      // Close-wall horror proximity danger light driven by ultrasonic sensors (< 30 cm).
-      let minDistCm = 999;
-      for (let i = 0; i < sensors.length; i++) {
-        const s = sensors[i];
-        if (s && s.distanceCm !== null && s.distanceCm < minDistCm) {
-          minDistCm = s.distanceCm;
-        }
-      }
-      dangerLight.position.set(state.x, 0.12, state.z);
-      if (!revealAll && minDistCm < 30) {
-        const proximity = Math.min(1, Math.max(0, (30 - minDistCm) / (30 - 10)));
-        const pulse = 0.8 + 0.2 * Math.sin(clock * (5.5 + proximity * 8.5));
-        dangerLight.intensity = 0.9 * proximity * pulse;
-      } else {
-        dangerLight.intensity = 0;
-      }
-
-      // Walls: undiscovered stay hidden until sensed (unless God View).
+      // Walls: spatial grid culling in normal play, shared opaque Phong materials (zero cloning/mutation).
       const discovered: ReadonlySet<string> =
         discoveredWallIds instanceof Set
           ? discoveredWallIds
           : new Set(discoveredWallIds);
-      const crimsonPulse = 0.5 + 0.5 * Math.sin(clock * 8.5);
-      const fadeStep = firstFrame ? 1 : 1 - Math.exp(-dt * 5.5);
-      const baseCullR = boosting ? 1.92 : 1.70;
 
-      for (const [id, v] of wallVisuals) {
-        const known = discovered.has(id);
-        if (!known && !revealAll) {
-          v.group.visible = false;
-          v.opacity = 0;
-          v.faceMat.opacity = 0;
-          v.edgeMat.opacity = 0;
-          v.faceMat.depthWrite = false;
-          v.edgeMat.depthWrite = false;
-          continue;
+      if (revealAll) {
+        for (let i = 0; i < wallVisuals.length; i++) {
+          const v = wallVisuals[i];
+          const targetMode: WallMatMode = discovered.has(v.id) ? 'godKnown' : 'godUnknown';
+          if (v.matMode !== targetMode) {
+            v.face.material = targetMode === 'godKnown' ? godKnownFaceMat : godUnknownFaceMat;
+            v.edge.material = targetMode === 'godKnown' ? godKnownTrimMat : godUnknownTrimMat;
+            v.matMode = targetMode;
+          }
+          if (!v.group.visible) v.group.visible = true;
+          activeVisibleWalls.add(v);
         }
+      } else {
+        const baseCullR = boosting ? 1.92 : 1.72;
+        const stamp = nextStamp();
+        const c0 = toCol(state.x - WALL_LOCAL_QUERY_R_M);
+        const c1 = toCol(state.x + WALL_LOCAL_QUERY_R_M);
+        const r0 = toRow(state.z - WALL_LOCAL_QUERY_R_M);
+        const r1 = toRow(state.z + WALL_LOCAL_QUERY_R_M);
 
-        if (!revealAll) {
-          // 1. Squared-distance cull beyond atmosphere radius.
+        const visitCandidate = (v: WallVisual) => {
+          if (wallStamp[v.idx] === stamp) return;
+          wallStamp[v.idx] = stamp;
+          if (!discovered.has(v.id)) return;
           const maxR = baseCullR + v.halfLen;
           const dcx = v.cx - state.x;
           const dcz = v.cz - state.z;
-          if (dcx * dcx + dcz * dcz > maxR * maxR) {
-            v.group.visible = false;
-            continue;
-          }
-          // 2. Chase-mode behind-the-back cull using both endpoints so long side walls never pop.
+          if (dcx * dcx + dcz * dcz > maxR * maxR) return;
           if (mode === 'chase') {
             const fwd1 = (v.x1 - state.x) * sinYaw + (v.z1 - state.z) * cosYaw;
             const fwd2 = (v.x2 - state.x) * sinYaw + (v.z2 - state.z) * cosYaw;
-            if (fwd1 < -0.06 && fwd2 < -0.06) {
-              v.group.visible = false;
-              continue;
-            }
+            if (fwd1 < -0.06 && fwd2 < -0.06) return;
+          }
+          visStamp[v.idx] = stamp;
+          if (v.matMode !== 'normal') {
+            v.face.material = wallFaceMat;
+            v.edge.material = wallTrimMat;
+            v.matMode = 'normal';
+          }
+          if (!v.group.visible) v.group.visible = true;
+          activeVisibleWalls.add(v);
+        };
+
+        for (let r = r0; r <= r1; r++) {
+          const rowOffset = r * gridCols;
+          for (let c = c0; c <= c1; c++) {
+            const bucket = wallGrid[rowOffset + c];
+            for (let k = 0; k < bucket.length; k++) visitCandidate(bucket[k]);
           }
         }
+        for (let k = 0; k < overflowWalls.length; k++) visitCandidate(overflowWalls[k]);
 
-        v.group.visible = true;
-
-        const t = lastHitTimes[id];
-        const age = t === undefined ? Infinity : (now - t) / 1000;
-        const glowTarget = age < ACTIVE_FADE_S ? 1 - age / ACTIVE_FADE_S : 0;
-        v.glow += (glowTarget - v.glow) * (glowTarget > v.glow ? 1 : 1 - Math.exp(-dt * 5));
-
-        if (revealAll) {
-          v.opacity = 1;
-          v.faceMat.color.copy(known ? cGodKnown : cGodUnknown);
-          v.edgeMat.color.copy(known ? cGodTrimKnown : cGodTrimUnknown);
-          v.faceMat.emissive.setHex(known ? 0x0a1c2e : 0x060b12);
-          v.faceMat.emissiveIntensity = known ? 0.36 + 0.18 * v.glow : 0.14;
-          v.edgeMat.emissive.setHex(known ? 0x0891b2 : 0x000000);
-          v.edgeMat.emissiveIntensity = known ? 0.32 + 0.25 * v.glow : 0;
-          v.faceMat.opacity = known ? 0.85 : 0.45;
-          v.edgeMat.opacity = known ? 0.92 : 0.55;
-          v.faceMat.depthWrite = known;
-          v.edgeMat.depthWrite = known;
-          continue;
+        for (const v of activeVisibleWalls) {
+          if (visStamp[v.idx] !== stamp) {
+            v.group.visible = false;
+            activeVisibleWalls.delete(v);
+          }
         }
-
-        // Smooth fade-in up to 1.0 once discovered; fog hides walls beyond ~1.5m.
-        v.opacity = Math.min(1, v.opacity + (1 - v.opacity) * fadeStep);
-        if (v.opacity > 0.985) v.opacity = 1;
-
-        const dist = pointSegDist(state.x, state.z, v.x1, v.z1, v.x2, v.z2);
-        v.faceMat.color.copy(cWallBase);
-        v.edgeMat.color.copy(cWallTrim);
-
-        if (dist < 0.18) {
-          const danger = Math.min(1, Math.max(0, (0.18 - dist) / 0.12));
-          tmpColor.copy(cCrimsonDark).lerp(cCrimsonBright, 0.2 + 0.55 * crimsonPulse);
-          v.faceMat.emissive.copy(tmpColor);
-          v.faceMat.emissiveIntensity = Math.min(0.42, 0.2 + 0.22 * (danger * 0.6 + crimsonPulse * 0.4));
-          v.edgeMat.emissive.copy(tmpColor);
-          v.edgeMat.emissiveIntensity = v.faceMat.emissiveIntensity * 0.65;
-        } else if (dist < 0.30) {
-          const warn = (0.30 - dist) / (0.30 - 0.18);
-          v.faceMat.emissive.copy(cEmissiveAmber);
-          v.faceMat.emissiveIntensity = 0.15 + 0.24 * warn;
-          v.edgeMat.emissive.copy(cEmissiveAmber);
-          v.edgeMat.emissiveIntensity = v.faceMat.emissiveIntensity * 0.5;
-        } else if (dist < 1.4) {
-          v.faceMat.emissive.copy(cEmissiveFloor);
-          v.faceMat.emissiveIntensity = 0.12 + 0.08 * v.glow;
-          v.edgeMat.emissive.copy(cEmissiveFloor);
-          v.edgeMat.emissiveIntensity = 0.1 + 0.12 * v.glow;
-        } else {
-          v.faceMat.emissive.setHex(0x000000);
-          v.faceMat.emissiveIntensity = 0;
-          v.edgeMat.emissive.setHex(0x000000);
-          v.edgeMat.emissiveIntensity = 0;
-        }
-
-        v.faceMat.opacity = v.opacity;
-        v.edgeMat.opacity = v.opacity;
-        v.faceMat.depthWrite = v.opacity > 0.5;
-        v.edgeMat.depthWrite = v.opacity > 0.5;
       }
 
       // Finish zone: hidden until discovered/revealAll (or faint floor pulse when < 0.55m).
@@ -822,7 +906,7 @@ export function createMazeScene(
         const backX = -sinYaw;
         const backZ = -cosYaw;
         const hitDist = maze
-          ? castRayWalls(state.x, state.z, backX, backZ, CHASE_BACK_M, maze.walls)
+          ? castRaySpatial(state.x, state.z, backX, backZ, CHASE_BACK_M)
           : CHASE_BACK_M;
         const blocked = hitDist < CHASE_BACK_M;
         const safeBack = blocked
@@ -861,7 +945,7 @@ export function createMazeScene(
         const dz = camPos.z - state.z;
         const dist = Math.hypot(dx, dz);
         if (dist > 0.001) {
-          const hit = castRayWalls(state.x, state.z, dx / dist, dz / dist, dist, maze.walls);
+          const hit = castRaySpatial(state.x, state.z, dx / dist, dz / dist, dist);
           if (hit < dist) {
             const clamped = Math.max(CHASE_MIN_BACK_M, hit - CHASE_WALL_PAD_M);
             camPos.x = state.x + (dx / dist) * clamped;
@@ -888,13 +972,24 @@ export function createMazeScene(
       disposed = true;
       ro.disconnect();
       dracoLoader.dispose();
+      const geos = new Set<THREE.BufferGeometry>([faceGeo, edgeGeo]);
+      const mats = new Set<THREE.Material>([
+        wallFaceMat,
+        wallTrimMat,
+        godKnownFaceMat,
+        godKnownTrimMat,
+        godUnknownFaceMat,
+        godUnknownTrimMat,
+      ]);
       scene.traverse((o) => {
         const mesh = o as THREE.Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
+        if (mesh.geometry) geos.add(mesh.geometry);
         const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
-        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-        else if (mat) mat.dispose();
+        if (Array.isArray(mat)) mat.forEach((m) => mats.add(m));
+        else if (mat) mats.add(mat);
       });
+      geos.forEach((g) => g.dispose());
+      mats.forEach((m) => m.dispose());
       floorTex.dispose();
       wallTex.dispose();
       boostGlowTex.dispose();
@@ -905,48 +1000,16 @@ export function createMazeScene(
   return controller;
 }
 
-function castRayWalls(
-  ox: number,
-  oz: number,
-  dx: number,
-  dz: number,
-  maxDist: number,
-  walls: WallSegment[],
-): number {
-  let closest = maxDist;
-  for (const w of walls) {
-    const sx = w.x2 - w.x1;
-    const sz = w.z2 - w.z1;
-    const denom = dx * sz - dz * sx;
-    if (Math.abs(denom) < 1e-8) continue;
-    const qpx = w.x1 - ox;
-    const qpz = w.z1 - oz;
-    const t = (qpx * sz - qpz * sx) / denom;
-    if (t < 0 || t >= closest) continue;
-    const u = (qpx * dz - qpz * dx) / denom;
-    if (u >= 0 && u <= 1) {
-      closest = t;
-    }
-  }
-  return closest;
-}
-
-function pointSegDist(px: number, pz: number, x1: number, z1: number, x2: number, z2: number): number {
-  const sx = x2 - x1;
-  const sz = z2 - z1;
-  const denom = sx * sx + sz * sz;
-  if (denom < 1e-10) return Math.hypot(px - x1, pz - z1);
-  let t = ((px - x1) * sx + (pz - z1) * sz) / denom;
-  t = Math.min(1, Math.max(0, t));
-  return Math.hypot(px - (x1 + sx * t), pz - (z1 + sz * t));
-}
-
 function disposeObject(obj: THREE.Object3D): void {
+  const geos = new Set<THREE.BufferGeometry>();
+  const mats = new Set<THREE.Material>();
   obj.traverse((o) => {
     const mesh = o as THREE.Mesh;
-    if (mesh.geometry) mesh.geometry.dispose();
+    if (mesh.geometry) geos.add(mesh.geometry);
     const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
-    if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-    else if (mat) mat.dispose();
+    if (Array.isArray(mat)) mat.forEach((m) => mats.add(m));
+    else if (mat) mats.add(mat);
   });
+  geos.forEach((g) => g.dispose());
+  mats.forEach((m) => m.dispose());
 }

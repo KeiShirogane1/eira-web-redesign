@@ -1,0 +1,320 @@
+import { getActiveRelayWsBase } from '../soccer-arena/wirelessLink';
+import type { FinishPlacement, MazeAlgorithm, MazeDifficulty } from './types';
+
+export type MazeTournamentPhase = 'LOBBY' | 'COUNTDOWN' | 'LIVE' | 'FINISHED';
+export type MazePlayerRunStatus = 'STANDBY' | 'RACING' | 'FINISHED' | 'DQ';
+
+export interface MazeTournamentPlayerRow {
+  playerId: string;
+  name: string;
+  ready: boolean;
+  connected: boolean;
+  runStatus: MazePlayerRunStatus;
+  mappedPct: number;
+  wallBumps: number;
+  elapsedMs: number;
+  clearTimeMs: number | null;
+  lastSeenAt: number;
+}
+
+export interface MazeTournamentSnapshot {
+  tournamentId: string;
+  eventName: string;
+  seed: string;
+  difficulty: MazeDifficulty;
+  algorithm: MazeAlgorithm;
+  finishPlacement: FinishPlacement;
+  sensorRangeCm: number;
+  controlPolicy: 'any' | 'joystick' | 'erovoutika';
+  targetPlayers: number;
+  phase: MazeTournamentPhase;
+  countdown: 3 | 2 | 1 | 0 | null;
+  startedAt: number | null;
+  players: MazeTournamentPlayerRow[];
+  updatedAt: number;
+}
+
+export const MAZE_TOURNAMENT_STORAGE_KEY = 'erovoutika_maze_tournaments_v1';
+export const MAZE_TOURNAMENT_CHANNEL = 'erovoutika-maze-tournaments-v1';
+
+export type MazeTournamentMessage =
+  | { kind: 'mz_tourn_snapshot'; snapshot: MazeTournamentSnapshot }
+  | { kind: 'mz_tourn_request_snapshot'; tournamentId: string }
+  | { kind: 'mz_tourn_join'; tournamentId: string; playerId: string; name: string }
+  | { kind: 'mz_tourn_ready'; tournamentId: string; playerId: string; name?: string; ready: boolean }
+  | {
+      kind: 'mz_tourn_progress';
+      tournamentId: string;
+      playerId: string;
+      name?: string;
+      mappedPct: number;
+      wallBumps: number;
+      elapsedMs: number;
+      finished: boolean;
+      clearTimeMs: number | null;
+    }
+  | { kind: 'mz_tourn_leave'; tournamentId: string; playerId: string };
+
+export function sanitizeMazeTournamentId(raw: string | null | undefined): string {
+  const cleaned = (raw ?? '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 28);
+  return cleaned || 'DEFAULT';
+}
+
+export function mazeTournamentChannelName(tournamentId: string): string {
+  return `MZ_TOURN_${sanitizeMazeTournamentId(tournamentId)}`;
+}
+
+export function getOrCreateMazePlayerId(): string {
+  const key = 'mazebot_player_uuid_v1';
+  try {
+    const existing = window.sessionStorage.getItem(key);
+    if (existing && existing.length >= 6) return existing;
+    const next = `MP-${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+    window.sessionStorage.setItem(key, next);
+    return next;
+  } catch {
+    return `MP-${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+  }
+}
+
+export function getMazeTournamentReadyCounts(
+  snapshot: MazeTournamentSnapshot | null | undefined,
+  fallbackTarget = 10,
+): { readyCount: number; totalCount: number; joinedCount: number; allReady: boolean } {
+  const target = Math.max(1, Math.round(snapshot?.targetPlayers ?? fallbackTarget));
+  if (!snapshot) {
+    return { readyCount: 0, totalCount: target, joinedCount: 0, allReady: false };
+  }
+  const active = snapshot.players.filter((p) => p.runStatus !== 'DQ');
+  const readyCount = active.filter((p) => p.ready).length;
+  const totalCount = Math.max(target, active.length);
+  const allReady = active.length > 0 && readyCount >= totalCount;
+  return { readyCount, totalCount, joinedCount: active.length, allReady };
+}
+
+export function sortMazeTournamentPlayers(
+  players: MazeTournamentPlayerRow[],
+): MazeTournamentPlayerRow[] {
+  return [...players].sort((a, b) => {
+    const rankGroup = (p: MazeTournamentPlayerRow) => {
+      if (p.runStatus === 'FINISHED') return 0;
+      if (p.runStatus === 'RACING') return 1;
+      if (p.runStatus === 'STANDBY') return p.ready ? 2 : 3;
+      return 4; // DQ
+    };
+    const ga = rankGroup(a);
+    const gb = rankGroup(b);
+    if (ga !== gb) return ga - gb;
+    if (ga === 0) {
+      const ta = a.clearTimeMs ?? a.elapsedMs;
+      const tb = b.clearTimeMs ?? b.elapsedMs;
+      if (ta !== tb) return ta - tb;
+      if (a.wallBumps !== b.wallBumps) return a.wallBumps - b.wallBumps;
+      return b.mappedPct - a.mappedPct;
+    }
+    if (ga === 1) {
+      if (a.mappedPct !== b.mappedPct) return b.mappedPct - a.mappedPct;
+      if (a.wallBumps !== b.wallBumps) return a.wallBumps - b.wallBumps;
+      return a.elapsedMs - b.elapsedMs;
+    }
+    return a.name.localeCompare(b.name);
+  });
+}
+
+function readSnapshotMap(): Record<string, MazeTournamentSnapshot> {
+  try {
+    const raw = window.localStorage.getItem(MAZE_TOURNAMENT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, MazeTournamentSnapshot>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function loadMazeTournamentSnapshot(tournamentId: string): MazeTournamentSnapshot | null {
+  const key = sanitizeMazeTournamentId(tournamentId);
+  const map = readSnapshotMap();
+  return map[key] ?? null;
+}
+
+export function listMazeTournamentSnapshots(): MazeTournamentSnapshot[] {
+  return Object.values(readSnapshotMap()).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+}
+
+export function saveMazeTournamentSnapshot(snapshot: MazeTournamentSnapshot): void {
+  try {
+    const key = sanitizeMazeTournamentId(snapshot.tournamentId);
+    const map = readSnapshotMap();
+    map[key] = snapshot;
+    window.localStorage.setItem(MAZE_TOURNAMENT_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function isMazeTournamentMessage(v: unknown): v is MazeTournamentMessage {
+  if (!v || typeof v !== 'object') return false;
+  const o = v as Record<string, unknown>;
+  return (
+    o.kind === 'mz_tourn_snapshot' ||
+    o.kind === 'mz_tourn_request_snapshot' ||
+    o.kind === 'mz_tourn_join' ||
+    o.kind === 'mz_tourn_ready' ||
+    o.kind === 'mz_tourn_progress' ||
+    o.kind === 'mz_tourn_leave'
+  );
+}
+
+export interface MazeTournamentTransport {
+  send(msg: MazeTournamentMessage): void;
+  close(): void;
+}
+
+/**
+ * Dual-transport sync for MazeBot tournaments:
+ * 1) WebSocket relay (`/ws/room/MZ_TOURN_<ID>?role=host|guest`) for LAN / Cloudflare devices
+ * 2) BroadcastChannel + localStorage event fallback for instant multi-tab sync
+ */
+export function connectMazeTournamentTransport(
+  tournamentId: string,
+  role: 'host' | 'guest',
+  onMessage: (msg: MazeTournamentMessage) => void,
+  onStatus?: (status: 'connecting' | 'online' | 'offline') => void,
+): MazeTournamentTransport {
+  const id = sanitizeMazeTournamentId(tournamentId);
+  const roomName = mazeTournamentChannelName(id);
+  let closed = false;
+  let ws: WebSocket | null = null;
+  let retryTimer: number | null = null;
+  let retryAttempt = 0;
+
+  let bc: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel(MAZE_TOURNAMENT_CHANNEL);
+      bc.onmessage = (ev) => {
+        if (closed) return;
+        const data: unknown = ev.data;
+        if (isMazeTournamentMessage(data)) {
+          const msgTid =
+            data.kind === 'mz_tourn_snapshot' ? data.snapshot.tournamentId : data.tournamentId;
+          if (sanitizeMazeTournamentId(msgTid) === id) {
+            onMessage(data);
+          }
+        }
+      };
+    }
+  } catch {
+    bc = null;
+  }
+
+  const onStorage = (e: StorageEvent) => {
+    if (closed || e.key !== MAZE_TOURNAMENT_STORAGE_KEY) return;
+    const snap = loadMazeTournamentSnapshot(id);
+    if (snap) onMessage({ kind: 'mz_tourn_snapshot', snapshot: snap });
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', onStorage);
+  }
+
+  const sendOverWs = (msg: MazeTournamentMessage) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify(msg));
+    } catch {
+      // ignore send errors
+    }
+  };
+
+  const openWs = () => {
+    if (closed || typeof WebSocket === 'undefined') return;
+    onStatus?.('connecting');
+    try {
+      const sock = new WebSocket(`${getActiveRelayWsBase()}/ws/room/${roomName}?role=${role}`);
+      ws = sock;
+      sock.onopen = () => {
+        if (closed || ws !== sock) {
+          sock.close();
+          return;
+        }
+        retryAttempt = 0;
+        onStatus?.('online');
+        if (role === 'guest') {
+          sendOverWs({ kind: 'mz_tourn_request_snapshot', tournamentId: id });
+        }
+      };
+      sock.onmessage = (ev) => {
+        if (closed || typeof ev.data !== 'string') return;
+        try {
+          const parsed = JSON.parse(ev.data) as unknown;
+          const inner =
+            parsed &&
+            typeof parsed === 'object' &&
+            'payload' in parsed &&
+            (parsed as Record<string, unknown>).payload
+              ? (parsed as Record<string, unknown>).payload
+              : parsed;
+          if (isMazeTournamentMessage(inner)) {
+            onMessage(inner);
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      };
+      sock.onclose = () => {
+        if (closed || ws !== sock) return;
+        ws = null;
+        onStatus?.('offline');
+        const delay = Math.min(8000, 1000 * Math.pow(1.6, retryAttempt++));
+        retryTimer = window.setTimeout(openWs, delay);
+      };
+      sock.onerror = () => {
+        // onclose handles retry cleanly
+      };
+    } catch {
+      onStatus?.('offline');
+    }
+  };
+  openWs();
+
+  return {
+    send(msg) {
+      if (closed) return;
+      if (msg.kind === 'mz_tourn_snapshot') {
+        saveMazeTournamentSnapshot(msg.snapshot);
+      }
+      try {
+        bc?.postMessage(msg);
+      } catch {
+        // ignore channel closed errors
+      }
+      sendOverWs(msg);
+    },
+    close() {
+      closed = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('storage', onStorage);
+      }
+      try {
+        bc?.close();
+      } catch {
+        // ignore
+      }
+      bc = null;
+      if (ws) {
+        const sock = ws;
+        ws = null;
+        sock.onclose = null;
+        sock.close();
+      }
+    },
+  };
+}

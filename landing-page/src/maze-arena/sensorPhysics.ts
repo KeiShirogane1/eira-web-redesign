@@ -1,8 +1,4 @@
-import {
-  BOOST_DRAIN_PER_SEC,
-  BOOST_RECHARGE_PER_SEC,
-  BOOST_SPEED_LEVEL,
-} from '../soccer-arena/physics';
+import { BOOST_SPEED_LEVEL } from '../soccer-arena/physics';
 import type {
   MazeBotState,
   MazeData,
@@ -14,12 +10,14 @@ import type {
 } from './types';
 
 export const ROBOT_RADIUS_M = 0.085;
-export const SWEEP_RAY_COUNT = 37;
+export const SWEEP_RAY_COUNT = 25;
 export const BUMP_COOLDOWN_MS = 350;
 export const TRAIL_STEP_M = 0.06;
 export const DEFAULT_SENSOR_RANGE_CM = 110;
 export const WARN_DISTANCE_CM = 22;
 
+const MAZE_BOOST_DRAIN_PER_SEC = 25;
+const MAZE_BOOST_RECHARGE_PER_SEC = 18;
 const WALL_INDEX_PAD_M = 0.02;
 const BOOST_LOCKOUT_CLEAR_ENERGY = 8;
 
@@ -102,6 +100,7 @@ export class MazeSim {
   private lastBumpMs = -Infinity;
   private lastTrail: { x: number; z: number };
   private boostLockout = false;
+  private sweepTick = 0;
   private cachedDiscoveredIds: string[] = [];
   private discoveredDirty = true;
 
@@ -187,6 +186,7 @@ export class MazeSim {
     const lvl = this.state.speedLevel;
     this.state = createInitialBotState(this.maze, lvl);
     this.boostLockout = false;
+    this.sweepTick = 0;
     this.sensors = [];
     this.discovered.clear();
     this.cachedDiscoveredIds = [];
@@ -228,20 +228,20 @@ export class MazeSim {
         s.boostEnergy > 0;
       if (wantBoost) {
         s.boosting = true;
-        s.boostEnergy = Math.max(0, s.boostEnergy - BOOST_DRAIN_PER_SEC * dt);
+        s.boostEnergy = Math.max(0, s.boostEnergy - MAZE_BOOST_DRAIN_PER_SEC * dt);
         if (s.boostEnergy === 0) {
           this.boostLockout = true;
           s.boosting = false;
         }
       } else {
         s.boosting = false;
-        s.boostEnergy = Math.min(100, s.boostEnergy + BOOST_RECHARGE_PER_SEC * dt);
+        s.boostEnergy = Math.min(100, s.boostEnergy + MAZE_BOOST_RECHARGE_PER_SEC * dt);
         if (s.boostEnergy >= BOOST_LOCKOUT_CLEAR_ENERGY) {
           this.boostLockout = false;
         }
       }
 
-      const maxV = (0.22 + baseSpeedLevel * 0.065) * (s.boosting ? 1.48 : 1.0);
+      const maxV = (0.22 + baseSpeedLevel * 0.065) * (s.boosting ? 1.72 : 1.0);
       const maxW = (1.7 + baseSpeedLevel * 0.25) * (s.boosting ? 1.15 : 1.0);
       const throttle = clamp(input.throttle, -1, 1);
       const turn = clamp(input.turn, -1, 1);
@@ -433,16 +433,20 @@ export class MazeSim {
   private scan(nowMs: number): void {
     const s = this.state;
     const rangeM = this.sensorRangeCm / 100;
-    // Ray angles: relative angle a (negative = left) maps to world yaw - a.
-    for (let i = 0; i < SWEEP_RAY_COUNT; i++) {
-      const rel = (-90 + (180 * i) / (SWEEP_RAY_COUNT - 1)) * DEG;
-      const hit = this.cast(s.x, s.z, s.yaw - rel, rangeM);
-      if (hit) {
-        if (!this.discovered.has(hit.wall.id)) {
-          this.discovered.add(hit.wall.id);
-          this.discoveredDirty = true;
+    const runSweep = (this.sweepTick & 1) === 0 || this.elapsedMs === 0;
+    this.sweepTick++;
+    // Alternating-tick 180° discovery sweep (25 rays, 7.5° spacing); 5 telemetry rays always run.
+    if (runSweep) {
+      for (let i = 0; i < SWEEP_RAY_COUNT; i++) {
+        const rel = (-90 + (180 * i) / (SWEEP_RAY_COUNT - 1)) * DEG;
+        const hit = this.cast(s.x, s.z, s.yaw - rel, rangeM);
+        if (hit) {
+          if (!this.discovered.has(hit.wall.id)) {
+            this.discovered.add(hit.wall.id);
+            this.discoveredDirty = true;
+          }
+          this.lastHitTimes[hit.wall.id] = nowMs;
         }
-        this.lastHitTimes[hit.wall.id] = nowMs;
       }
     }
     this.sensors = SENSOR_DEFS.map((def) => {

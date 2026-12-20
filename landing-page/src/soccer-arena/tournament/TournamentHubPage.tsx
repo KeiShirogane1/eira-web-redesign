@@ -34,7 +34,6 @@ import {
   Plus,
   Printer,
   QrCode,
-  RefreshCw,
   RotateCcw,
   Shield,
   Shuffle,
@@ -176,6 +175,17 @@ import {
   exportTournamentPdf,
   type TournamentReportData,
 } from './tournamentExport';
+import {
+  connectMazeTournamentTransport,
+  getMazeTournamentReadyCounts,
+  loadMazeTournamentSnapshot,
+  sanitizeMazeTournamentId,
+  saveMazeTournamentSnapshot,
+  sortMazeTournamentPlayers,
+  type MazeTournamentPlayerRow,
+  type MazeTournamentSnapshot,
+  type MazeTournamentTransport,
+} from '../../maze-arena/mazeTournamentLink';
 
 const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10'];
 
@@ -464,9 +474,9 @@ function buildSnapshot(
   };
 }
 
-const MAZE_HEATS_STORAGE_KEY = 'mazebot_heats_v1';
-const MAZE_HEAT_ROOMS_PREFIX = 'mazebot_heat_rooms_v1_';
 const MAZE_SEED_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const MAZE_PLAYER_SLOT_PRESETS = [2, 4, 6, 8, 10, 12, 16, 20] as const;
+const DEFAULT_MAZE_TARGET_PLAYERS = 10;
 
 const MAZE_DIFFICULTY_OPTIONS: Array<{
   id: MazeTournamentConfig['difficulty'];
@@ -495,14 +505,12 @@ const MAZE_FINISH_OPTIONS: Array<{
   { id: 'center-core', label: 'Center Core' },
 ];
 
-interface MazeHeatEntry {
-  name: string;
-  difficulty: MazeTournamentConfig['difficulty'];
-  seed: string;
-  timeMs: number;
-  bumps: number;
-  mapped: number;
-  at: number;
+function resolveMazeTargetPlayers(cfg?: MazeTournamentConfig | null): number {
+  const raw = cfg?.targetPlayers;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 2) {
+    return Math.min(64, Math.max(2, Math.round(raw)));
+  }
+  return DEFAULT_MAZE_TARGET_PLAYERS;
 }
 
 function generateMazeSeed(): string {
@@ -520,6 +528,7 @@ function createDefaultMazeConfig(): MazeTournamentConfig {
     finishPlacement: 'corner-end',
     seed: generateMazeSeed(),
     sensorRangeCm: 110,
+    targetPlayers: DEFAULT_MAZE_TARGET_PLAYERS,
   };
 }
 
@@ -564,60 +573,43 @@ function getMazeControlPolicyLabel(policy: TournamentControlPolicy): string {
   return 'Any';
 }
 
-function getMazeHeatRoomCode(slotId: string, roomIndex: number): string {
-  const suffix = slotId.replace(/[^a-zA-Z0-9]/g, '').slice(-4).toUpperCase() || 'MZB';
-  return `${suffix}-H${roomIndex + 1}`;
-}
-
-function buildMazeLaunchUrl(
+function buildMazePilotJoinUrl(
+  slotId: string,
   cfg: MazeTournamentConfig,
-  roomCode: string,
-  mode: 'practice' | 'spectator',
-  view?: 'blind' | 'god',
+  controlPolicy: TournamentControlPolicy,
 ): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const u = new URL(`${origin}/maze`);
-  u.searchParams.set('mode', mode);
+  u.searchParams.set('mode', 'tournament');
+  u.searchParams.set('tourn', sanitizeMazeTournamentId(slotId));
   u.searchParams.set('seed', cfg.seed);
   u.searchParams.set('difficulty', cfg.difficulty);
   u.searchParams.set('algorithm', cfg.algorithm);
   u.searchParams.set('algo', cfg.algorithm);
   u.searchParams.set('finish', cfg.finishPlacement);
-  u.searchParams.set('room', roomCode);
-  if (mode === 'spectator' && view) {
-    u.searchParams.set('view', view);
-  }
+  u.searchParams.set('range', String(cfg.sensorRangeCm));
+  u.searchParams.set('policy', controlPolicy);
   return u.toString();
 }
 
-function loadMazeHeatsFromStorage(): MazeHeatEntry[] {
-  try {
-    const raw = localStorage.getItem(MAZE_HEATS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as MazeHeatEntry[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function loadMazeHeatRoomCount(slotId: string): number {
-  try {
-    const raw = localStorage.getItem(`${MAZE_HEAT_ROOMS_PREFIX}${slotId}`);
-    const n = parseInt(raw || '', 10);
-    if (!Number.isNaN(n) && n >= 1 && n <= 12) return n;
-  } catch {
-    // ignore storage errors
-  }
-  return 2;
-}
-
-function saveMazeHeatRoomCount(slotId: string, count: number): void {
-  try {
-    localStorage.setItem(`${MAZE_HEAT_ROOMS_PREFIX}${slotId}`, String(Math.max(1, Math.min(12, count))));
-  } catch {
-    // ignore storage errors
-  }
+function buildMazeSpectatorUrl(
+  slotId: string,
+  cfg: MazeTournamentConfig,
+  roomCode: string,
+  view: 'blind' | 'god',
+): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const u = new URL(`${origin}/maze`);
+  u.searchParams.set('mode', 'spectator');
+  u.searchParams.set('room', roomCode);
+  u.searchParams.set('tourn', sanitizeMazeTournamentId(slotId));
+  u.searchParams.set('seed', cfg.seed);
+  u.searchParams.set('difficulty', cfg.difficulty);
+  u.searchParams.set('algorithm', cfg.algorithm);
+  u.searchParams.set('algo', cfg.algorithm);
+  u.searchParams.set('finish', cfg.finishPlacement);
+  u.searchParams.set('view', view);
+  return u.toString();
 }
 
 function fmtMazeTime(ms: number): string {
@@ -626,36 +618,81 @@ function fmtMazeTime(ms: number): string {
   return `${String(m).padStart(2, '0')}:${(s - m * 60).toFixed(1).padStart(4, '0')}`;
 }
 
-function MazeBotHeatRoomCard({
-  index,
-  roomCode,
+function createInitialMazeSnapshot(
+  slotId: string,
+  eventMeta: TournamentEventSchedule,
+  cfg: MazeTournamentConfig,
+  controlPolicy: TournamentControlPolicy,
+): MazeTournamentSnapshot {
+  const tid = sanitizeMazeTournamentId(slotId);
+  const existing = loadMazeTournamentSnapshot(tid);
+  const targetPlayers = resolveMazeTargetPlayers(cfg);
+  if (existing) {
+    return {
+      ...existing,
+      tournamentId: tid,
+      eventName: eventMeta.eventName || existing.eventName,
+      seed: cfg.seed,
+      difficulty: cfg.difficulty,
+      algorithm: cfg.algorithm,
+      finishPlacement: cfg.finishPlacement,
+      sensorRangeCm: cfg.sensorRangeCm,
+      controlPolicy,
+      targetPlayers,
+    };
+  }
+  return {
+    tournamentId: tid,
+    eventName: eventMeta.eventName || 'Ero-MazeBot Tournament',
+    seed: cfg.seed,
+    difficulty: cfg.difficulty,
+    algorithm: cfg.algorithm,
+    finishPlacement: cfg.finishPlacement,
+    sensorRangeCm: cfg.sensorRangeCm,
+    controlPolicy,
+    targetPlayers,
+    phase: 'LOBBY',
+    countdown: null,
+    startedAt: null,
+    players: [],
+    updatedAt: Date.now(),
+  };
+}
+
+function MazeBotJoinQrModal({
+  open,
+  slotId,
+  eventName,
   config,
-  canRemove,
-  onRemove,
+  controlPolicy,
+  onClose,
 }: {
-  index: number;
-  roomCode: string;
+  open: boolean;
+  slotId: string;
+  eventName: string;
   config: MazeTournamentConfig;
-  canRemove: boolean;
-  onRemove: () => void;
+  controlPolicy: TournamentControlPolicy;
+  onClose: () => void;
 }) {
-  const joinUrl = buildMazeLaunchUrl(config, roomCode, 'practice');
-  const blindUrl = buildMazeLaunchUrl(config, roomCode, 'spectator', 'blind');
-  const godUrl = buildMazeLaunchUrl(config, roomCode, 'spectator', 'god');
+  const tid = sanitizeMazeTournamentId(slotId);
+  const joinUrl = buildMazePilotJoinUrl(tid, config, controlPolicy);
+  const blindUrl = buildMazeSpectatorUrl(tid, config, tid, 'blind');
+  const godUrl = buildMazeSpectatorUrl(tid, config, tid, 'god');
   const [joinQr, setJoinQr] = useState<string>('');
   const [specQr, setSpecQr] = useState<string>('');
-  const [copiedKey, setCopiedKey] = useState<'join' | 'spec' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'join' | 'spec' | 'god' | null>(null);
 
   useEffect(() => {
+    if (!open) return;
     let cancelled = false;
-    QRCode.toDataURL(joinUrl, { margin: 1, width: 148, color: { dark: '#060d19', light: '#ffffff' } })
+    QRCode.toDataURL(joinUrl, { margin: 1, width: 200, color: { dark: '#060d19', light: '#ffffff' } })
       .then((url) => {
         if (!cancelled) setJoinQr(url);
       })
       .catch(() => {
         if (!cancelled) setJoinQr('');
       });
-    QRCode.toDataURL(blindUrl, { margin: 1, width: 148, color: { dark: '#060d19', light: '#ffffff' } })
+    QRCode.toDataURL(blindUrl, { margin: 1, width: 200, color: { dark: '#060d19', light: '#ffffff' } })
       .then((url) => {
         if (!cancelled) setSpecQr(url);
       })
@@ -665,125 +702,146 @@ function MazeBotHeatRoomCard({
     return () => {
       cancelled = true;
     };
-  }, [joinUrl, blindUrl]);
+  }, [open, joinUrl, blindUrl]);
 
-  const handleCopy = (key: 'join' | 'spec', value: string) => {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const handleCopy = (key: 'join' | 'spec' | 'god', value: string) => {
     navigator.clipboard?.writeText(value).catch(() => undefined);
     setCopiedKey(key);
     window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1500);
   };
 
   return (
-    <div className="flex flex-col gap-3 rounded-2xl border border-cyan-400/25 bg-[#0b1324] p-3.5 shadow-[0_10px_28px_-18px_rgba(0,0,0,0.9)]">
-      <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] pb-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-cyan-400/40 bg-cyan-500/15 font-mono text-[11px] font-extrabold text-cyan-300">
-            {index + 1}
-          </span>
-          <span className="truncate font-display text-sm font-extrabold text-white">
-            Heat Room {index + 1}
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold tracking-wider text-amber-300">
-            {roomCode}
-          </span>
-          {canRemove && (
-            <button
-              type="button"
-              onClick={onRemove}
-              title="Remove heat room"
-              aria-label={`Remove Heat Room ${index + 1}`}
-              className="cursor-pointer rounded-md border border-slate-700 bg-slate-900 p-1 text-slate-400 transition-colors hover:border-rose-500/50 hover:text-rose-300"
-            >
-              <Trash2 className="h-3 w-3" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="grid grid-cols-2 gap-2.5">
-        <div className="flex flex-col items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#060d19] p-2">
-          <span className="inline-flex items-center gap-1 font-mono text-[9.5px] font-bold uppercase tracking-wider text-emerald-300">
-            <QrCode className="h-3 w-3" />
-            Pilot Join
-          </span>
-          {joinQr ? (
-            <img
-              src={joinQr}
-              alt={`Join QR for ${roomCode}`}
-              className="h-24 w-24 rounded-lg bg-white p-1"
-            />
-          ) : (
-            <div className="flex h-24 w-24 items-center justify-center rounded-lg bg-slate-900 font-mono text-[9px] text-slate-500">
-              QR…
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label="MazeBot Join and Spectator QR Codes"
+      onClick={onClose}
+    >
+      <div
+        className="flex w-full max-w-2xl flex-col gap-4 rounded-2xl border border-cyan-400/35 bg-[#070d19] p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] pb-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-md border border-cyan-400/45 bg-cyan-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider text-cyan-300">
+                <QrCode className="h-3 w-3" />
+                Join QR · {tid}
+              </span>
+              <span className="rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-300">
+                Seed {config.seed}
+              </span>
             </div>
-          )}
+            <h3 className="mt-1.5 truncate font-display text-lg font-extrabold text-white">
+              {eventName}
+            </h3>
+          </div>
           <button
             type="button"
-            onClick={() => handleCopy('join', joinUrl)}
-            className="inline-flex w-full cursor-pointer items-center justify-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-2 py-1 font-mono text-[9.5px] font-bold text-emerald-200 transition-colors hover:bg-emerald-500/20"
+            onClick={onClose}
+            aria-label="Close Join QR modal"
+            className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-300 transition-colors hover:border-slate-500 hover:text-white"
           >
-            {copiedKey === 'join' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-            {copiedKey === 'join' ? 'Copied' : 'Copy Link'}
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex flex-col items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#060d19] p-2">
-          <span className="inline-flex items-center gap-1 font-mono text-[9.5px] font-bold uppercase tracking-wider text-cyan-300">
-            <Eye className="h-3 w-3" />
-            Spectator Blind
-          </span>
-          {specQr ? (
-            <img
-              src={specQr}
-              alt={`Spectator QR for ${roomCode}`}
-              className="h-24 w-24 rounded-lg bg-white p-1"
-            />
-          ) : (
-            <div className="flex h-24 w-24 items-center justify-center rounded-lg bg-slate-900 font-mono text-[9px] text-slate-500">
-              QR…
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex flex-col items-center gap-2.5 rounded-xl border border-emerald-400/30 bg-[#0b1324] p-4">
+            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+              <Users className="h-3.5 w-3.5" />
+              Pilot Join QR
+            </span>
+            {joinQr ? (
+              <img
+                src={joinQr}
+                alt={`Pilot Join QR for ${tid}`}
+                className="h-44 w-44 rounded-xl bg-white p-1.5"
+              />
+            ) : (
+              <div className="flex h-44 w-44 items-center justify-center rounded-xl bg-slate-900 font-mono text-xs text-slate-500">
+                Generating QR…
+              </div>
+            )}
+            <div className="grid w-full grid-cols-2 gap-1.5 font-mono text-[10.5px] font-bold">
+              <button
+                type="button"
+                onClick={() => handleCopy('join', joinUrl)}
+                className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-2 text-emerald-200 transition-colors hover:bg-emerald-500/25"
+              >
+                {copiedKey === 'join' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedKey === 'join' ? 'Copied' : 'Copy Link'}
+              </button>
+              <a
+                href={joinUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#F05A1A] px-2.5 py-2 text-white transition-colors hover:bg-[#d94e12]"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Launch Pilot
+              </a>
             </div>
-          )}
-          <button
-            type="button"
-            onClick={() => handleCopy('spec', blindUrl)}
-            className="inline-flex w-full cursor-pointer items-center justify-center gap-1 rounded-lg border border-cyan-400/35 bg-cyan-500/10 px-2 py-1 font-mono text-[9.5px] font-bold text-cyan-200 transition-colors hover:bg-cyan-500/20"
-          >
-            {copiedKey === 'spec' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-            {copiedKey === 'spec' ? 'Copied' : 'Copy Link'}
-          </button>
-        </div>
-      </div>
+          </div>
 
-      <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px] font-bold">
-        <a
-          href={joinUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#F05A1A] px-2 py-1.5 text-center text-white transition-colors hover:bg-[#d94e12]"
-        >
-          <Play className="h-3 w-3 fill-current" />
-          Launch Pilot
-        </a>
-        <a
-          href={blindUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center justify-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2 py-1.5 text-center text-cyan-200 transition-colors hover:bg-cyan-500/25"
-        >
-          <Eye className="h-3 w-3" />
-          Watch Blind
-        </a>
-        <a
-          href={godUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center justify-center gap-1 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2 py-1.5 text-center text-amber-200 transition-colors hover:bg-amber-500/25"
-        >
-          <ExternalLink className="h-3 w-3" />
-          God View
-        </a>
+          <div className="flex flex-col items-center gap-2.5 rounded-xl border border-cyan-400/30 bg-[#0b1324] p-4">
+            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-cyan-300">
+              <Eye className="h-3.5 w-3.5" />
+              Spectator QR
+            </span>
+            {specQr ? (
+              <img
+                src={specQr}
+                alt={`Spectator QR for ${tid}`}
+                className="h-44 w-44 rounded-xl bg-white p-1.5"
+              />
+            ) : (
+              <div className="flex h-44 w-44 items-center justify-center rounded-xl bg-slate-900 font-mono text-xs text-slate-500">
+                Generating QR…
+              </div>
+            )}
+            <div className="grid w-full grid-cols-3 gap-1.5 font-mono text-[10px] font-bold">
+              <button
+                type="button"
+                onClick={() => handleCopy('spec', blindUrl)}
+                className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2 py-2 text-cyan-200 transition-colors hover:bg-cyan-500/25"
+              >
+                {copiedKey === 'spec' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                {copiedKey === 'spec' ? 'Copied' : 'Copy'}
+              </button>
+              <a
+                href={blindUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center justify-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2 py-2 text-cyan-100 transition-colors hover:bg-cyan-500/25"
+              >
+                <Eye className="h-3 w-3" />
+                Watch
+              </a>
+              <a
+                href={godUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center justify-center gap-1 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2 py-2 text-amber-200 transition-colors hover:bg-amber-500/25"
+              >
+                <ExternalLink className="h-3 w-3" />
+                God
+              </a>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -800,24 +858,54 @@ function MazeBotTournamentOpsPanel({
   controlPolicy: TournamentControlPolicy;
   onUpdateConfig: (nextConfig: MazeTournamentConfig, nextPolicy?: TournamentControlPolicy) => void;
 }) {
-  const activeConfig: MazeTournamentConfig = eventMeta.mazeConfig ?? {
-    difficulty: 'medium',
-    algorithm: 'dfs-corridor',
-    finishPlacement: 'corner-end',
-    seed: 'MZ-DEMO01',
-    sensorRangeCm: 110,
+  const tid = sanitizeMazeTournamentId(slotId);
+  const rawCfg = eventMeta.mazeConfig;
+  const activeConfig: MazeTournamentConfig = {
+    difficulty: rawCfg?.difficulty ?? 'medium',
+    algorithm: rawCfg?.algorithm ?? 'dfs-corridor',
+    finishPlacement: rawCfg?.finishPlacement ?? 'corner-end',
+    seed: rawCfg?.seed || 'MZ-DEMO01',
+    sensorRangeCm: Math.max(80, Math.min(150, Math.round(rawCfg?.sensorRangeCm ?? 110))),
+    targetPlayers: resolveMazeTargetPlayers(rawCfg),
   };
-  const [heatRoomCount, setHeatRoomCount] = useState<number>(() => loadMazeHeatRoomCount(slotId));
-  const [heats, setHeats] = useState<MazeHeatEntry[]>(() => loadMazeHeatsFromStorage());
+  const targetPlayers = resolveMazeTargetPlayers(activeConfig);
+
+  const [snapshot, setSnapshot] = useState<MazeTournamentSnapshot>(() =>
+    createInitialMazeSnapshot(tid, eventMeta, activeConfig, controlPolicy),
+  );
+  const snapshotRef = useRef<MazeTournamentSnapshot>(snapshot);
+  const transportRef = useRef<MazeTournamentTransport | null>(null);
+  const countdownTimersRef = useRef<number[]>([]);
+  const [linkStatus, setLinkStatus] = useState<'connecting' | 'online' | 'offline'>('connecting');
   const [editing, setEditing] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
   const [draft, setDraft] = useState<MazeTournamentConfig>(activeConfig);
   const [draftPolicy, setDraftPolicy] = useState<TournamentControlPolicy>(controlPolicy);
   const [confirmReset, setConfirmReset] = useState(false);
 
-  useEffect(() => {
-    setHeatRoomCount(loadMazeHeatRoomCount(slotId));
-  }, [slotId]);
+  const clearCountdownTimers = useCallback(() => {
+    for (const id of countdownTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    countdownTimersRef.current = [];
+  }, []);
 
+  const commitSnapshot = useCallback(
+    (updater: (prev: MazeTournamentSnapshot) => MazeTournamentSnapshot) => {
+      const next: MazeTournamentSnapshot = {
+        ...updater(snapshotRef.current),
+        tournamentId: tid,
+        updatedAt: Date.now(),
+      };
+      snapshotRef.current = next;
+      setSnapshot(next);
+      saveMazeTournamentSnapshot(next);
+      transportRef.current?.send({ kind: 'mz_tourn_snapshot', snapshot: next });
+    },
+    [tid],
+  );
+
+  // Sync draft when external config updates
   useEffect(() => {
     if (!editing) {
       setDraft(activeConfig);
@@ -829,76 +917,371 @@ function MazeBotTournamentOpsPanel({
     activeConfig.finishPlacement,
     activeConfig.seed,
     activeConfig.sensorRangeCm,
+    activeConfig.targetPlayers,
     controlPolicy,
     editing,
   ]);
 
+  // Reset local snapshot when switching tournament slots and connect host transport
   useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (!e.key || e.key === MAZE_HEATS_STORAGE_KEY) {
-        setHeats(loadMazeHeatsFromStorage());
-      }
+    clearCountdownTimers();
+    const initial = createInitialMazeSnapshot(tid, eventMeta, activeConfig, controlPolicy);
+    snapshotRef.current = initial;
+    setSnapshot(initial);
+    saveMazeTournamentSnapshot(initial);
+
+    const transport = connectMazeTournamentTransport(
+      tid,
+      'host',
+      (msg) => {
+        if (msg.kind === 'mz_tourn_snapshot') {
+          if (msg.snapshot.updatedAt > (snapshotRef.current.updatedAt ?? 0)) {
+            snapshotRef.current = msg.snapshot;
+            setSnapshot(msg.snapshot);
+          }
+          return;
+        }
+        if (msg.kind === 'mz_tourn_request_snapshot') {
+          transport.send({ kind: 'mz_tourn_snapshot', snapshot: snapshotRef.current });
+          return;
+        }
+        if (msg.kind === 'mz_tourn_join') {
+          const now = Date.now();
+          commitSnapshot((prev) => {
+            const idx = prev.players.findIndex((p) => p.playerId === msg.playerId);
+            const cleanName = (msg.name || 'Pilot').trim().slice(0, 28) || 'Pilot';
+            if (idx >= 0) {
+              const updated = [...prev.players];
+              updated[idx] = {
+                ...updated[idx],
+                name: cleanName,
+                connected: true,
+                lastSeenAt: now,
+              };
+              return { ...prev, players: updated };
+            }
+            const nextRow: MazeTournamentPlayerRow = {
+              playerId: msg.playerId,
+              name: cleanName,
+              ready: false,
+              connected: true,
+              runStatus: 'STANDBY',
+              mappedPct: 0,
+              wallBumps: 0,
+              elapsedMs: 0,
+              clearTimeMs: null,
+              lastSeenAt: now,
+            };
+            return { ...prev, players: [...prev.players, nextRow] };
+          });
+          return;
+        }
+        if (msg.kind === 'mz_tourn_ready') {
+          const now = Date.now();
+          commitSnapshot((prev) => {
+            const idx = prev.players.findIndex((p) => p.playerId === msg.playerId);
+            if (idx >= 0) {
+              const existing = prev.players[idx];
+              const updated = [...prev.players];
+              updated[idx] = {
+                ...existing,
+                name: msg.name ? msg.name.trim().slice(0, 28) || existing.name : existing.name,
+                ready: existing.runStatus === 'DQ' ? false : msg.ready,
+                connected: true,
+                lastSeenAt: now,
+              };
+              return { ...prev, players: updated };
+            }
+            const nextRow: MazeTournamentPlayerRow = {
+              playerId: msg.playerId,
+              name: (msg.name || 'Pilot').trim().slice(0, 28) || 'Pilot',
+              ready: msg.ready,
+              connected: true,
+              runStatus: 'STANDBY',
+              mappedPct: 0,
+              wallBumps: 0,
+              elapsedMs: 0,
+              clearTimeMs: null,
+              lastSeenAt: now,
+            };
+            return { ...prev, players: [...prev.players, nextRow] };
+          });
+          return;
+        }
+        if (msg.kind === 'mz_tourn_progress') {
+          const now = Date.now();
+          commitSnapshot((prev) => {
+            const mappedPct = Math.max(0, Math.min(100, Math.round(msg.mappedPct || 0)));
+            const wallBumps = Math.max(0, Math.round(msg.wallBumps || 0));
+            const elapsedMs = Math.max(0, Math.round(msg.elapsedMs || 0));
+            const idx = prev.players.findIndex((p) => p.playerId === msg.playerId);
+            const updated = [...prev.players];
+            if (idx >= 0) {
+              const cur = updated[idx];
+              if (cur.runStatus === 'DQ') {
+                updated[idx] = { ...cur, connected: true, lastSeenAt: now };
+              } else {
+                const nextStatus = msg.finished
+                  ? 'FINISHED'
+                  : prev.phase === 'LIVE' || cur.runStatus === 'RACING'
+                    ? 'RACING'
+                    : cur.runStatus;
+                const nextClear = msg.finished
+                  ? msg.clearTimeMs !== null
+                    ? Math.max(0, Math.round(msg.clearTimeMs))
+                    : elapsedMs
+                  : cur.clearTimeMs;
+                updated[idx] = {
+                  ...cur,
+                  name: msg.name ? msg.name.trim().slice(0, 28) || cur.name : cur.name,
+                  connected: true,
+                  mappedPct,
+                  wallBumps,
+                  elapsedMs,
+                  clearTimeMs: nextClear,
+                  runStatus: nextStatus,
+                  lastSeenAt: now,
+                };
+              }
+            } else {
+              updated.push({
+                playerId: msg.playerId,
+                name: (msg.name || 'Pilot').trim().slice(0, 28) || 'Pilot',
+                ready: true,
+                connected: true,
+                runStatus: msg.finished ? 'FINISHED' : prev.phase === 'LIVE' ? 'RACING' : 'STANDBY',
+                mappedPct,
+                wallBumps,
+                elapsedMs,
+                clearTimeMs: msg.finished ? Math.max(0, Math.round(msg.clearTimeMs ?? elapsedMs)) : null,
+                lastSeenAt: now,
+              });
+            }
+            const activeRows = updated.filter((p) => p.runStatus !== 'DQ');
+            const allFinished =
+              prev.phase === 'LIVE' &&
+              activeRows.length > 0 &&
+              activeRows.every((p) => p.runStatus === 'FINISHED');
+            return {
+              ...prev,
+              phase: allFinished ? 'FINISHED' : prev.phase,
+              players: updated,
+            };
+          });
+          return;
+        }
+        if (msg.kind === 'mz_tourn_leave') {
+          const now = Date.now();
+          commitSnapshot((prev) => ({
+            ...prev,
+            players: prev.players.map((p) =>
+              p.playerId === msg.playerId
+                ? { ...p, connected: false, ready: false, lastSeenAt: now }
+                : p,
+            ),
+          }));
+        }
+      },
+      setLinkStatus,
+    );
+    transportRef.current = transport;
+    transport.send({ kind: 'mz_tourn_snapshot', snapshot: initial });
+
+    return () => {
+      clearCountdownTimers();
+      transport.close();
+      transportRef.current = null;
     };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, []);
+    // Intentionally keyed on tid so live player rows survive config edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tid]);
 
-  const sortedHeats = [...heats].sort((a, b) => {
-    if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
-    if (a.bumps !== b.bumps) return a.bumps - b.bumps;
-    return b.mapped - a.mapped;
-  });
+  // Keep snapshot metadata synchronized when organizer edits maze config or slot count
+  useEffect(() => {
+    const cur = snapshotRef.current;
+    if (
+      cur.eventName === eventMeta.eventName &&
+      cur.seed === activeConfig.seed &&
+      cur.difficulty === activeConfig.difficulty &&
+      cur.algorithm === activeConfig.algorithm &&
+      cur.finishPlacement === activeConfig.finishPlacement &&
+      cur.sensorRangeCm === activeConfig.sensorRangeCm &&
+      cur.controlPolicy === controlPolicy &&
+      cur.targetPlayers === targetPlayers
+    ) {
+      return;
+    }
+    commitSnapshot((prev) => ({
+      ...prev,
+      eventName: eventMeta.eventName || prev.eventName,
+      seed: activeConfig.seed,
+      difficulty: activeConfig.difficulty,
+      algorithm: activeConfig.algorithm,
+      finishPlacement: activeConfig.finishPlacement,
+      sensorRangeCm: activeConfig.sensorRangeCm,
+      controlPolicy,
+      targetPlayers,
+    }));
+  }, [
+    activeConfig.algorithm,
+    activeConfig.difficulty,
+    activeConfig.finishPlacement,
+    activeConfig.seed,
+    activeConfig.sensorRangeCm,
+    commitSnapshot,
+    controlPolicy,
+    eventMeta.eventName,
+    targetPlayers,
+  ]);
 
-  const handleAddHeatRoom = () => {
-    setHeatRoomCount((prev) => {
-      const next = Math.min(12, prev + 1);
-      saveMazeHeatRoomCount(slotId, next);
-      return next;
-    });
+  const { readyCount, totalCount, allReady } = getMazeTournamentReadyCounts(
+    snapshot,
+    targetPlayers,
+  );
+  const sortedPlayers = sortMazeTournamentPlayers(snapshot.players);
+  const openSlotCount = Math.max(0, totalCount - sortedPlayers.length);
+
+  const canStart =
+    allReady && (snapshot.phase === 'LOBBY' || snapshot.phase === 'FINISHED');
+
+  const handleStartTournament = () => {
+    if (!canStart) return;
+    clearCountdownTimers();
+    commitSnapshot((prev) => ({
+      ...prev,
+      phase: 'COUNTDOWN',
+      countdown: 3,
+      startedAt: null,
+    }));
+    const t2 = window.setTimeout(() => {
+      commitSnapshot((prev) => ({ ...prev, phase: 'COUNTDOWN', countdown: 2 }));
+    }, 1000);
+    const t1 = window.setTimeout(() => {
+      commitSnapshot((prev) => ({ ...prev, phase: 'COUNTDOWN', countdown: 1 }));
+    }, 2000);
+    const t0 = window.setTimeout(() => {
+      commitSnapshot((prev) => ({ ...prev, phase: 'COUNTDOWN', countdown: 0 }));
+    }, 3000);
+    const tGo = window.setTimeout(() => {
+      const startedAt = Date.now();
+      commitSnapshot((prev) => ({
+        ...prev,
+        phase: 'LIVE',
+        countdown: null,
+        startedAt,
+        players: prev.players.map((p) =>
+          p.runStatus !== 'DQ' && p.ready
+            ? {
+                ...p,
+                runStatus: 'RACING',
+                mappedPct: 0,
+                wallBumps: 0,
+                elapsedMs: 0,
+                clearTimeMs: null,
+              }
+            : p,
+        ),
+      }));
+    }, 3450);
+    countdownTimersRef.current = [t2, t1, t0, tGo];
   };
 
-  const handleRemoveHeatRoom = () => {
-    setHeatRoomCount((prev) => {
-      const next = Math.max(1, prev - 1);
-      saveMazeHeatRoomCount(slotId, next);
-      return next;
-    });
+  const handleResetHeat = () => {
+    clearCountdownTimers();
+    commitSnapshot((prev) => ({
+      ...prev,
+      phase: 'LOBBY',
+      countdown: null,
+      startedAt: null,
+      players: prev.players.map((p) => ({
+        ...p,
+        ready: false,
+        runStatus: 'STANDBY',
+        mappedPct: 0,
+        wallBumps: 0,
+        elapsedMs: 0,
+        clearTimeMs: null,
+      })),
+    }));
+    setConfirmReset(false);
+  };
+
+  const handleToggleDq = (playerId: string) => {
+    commitSnapshot((prev) => ({
+      ...prev,
+      players: prev.players.map((p) => {
+        if (p.playerId !== playerId) return p;
+        if (p.runStatus === 'DQ') {
+          return { ...p, runStatus: 'STANDBY', ready: false };
+        }
+        return { ...p, runStatus: 'DQ', ready: false };
+      }),
+    }));
+  };
+
+  const handleRemovePlayer = (playerId: string) => {
+    commitSnapshot((prev) => ({
+      ...prev,
+      players: prev.players.filter((p) => p.playerId !== playerId),
+    }));
   };
 
   const handleRandomizeSeed = () => {
-    onUpdateConfig({ ...activeConfig, seed: generateMazeSeed() });
+    onUpdateConfig({ ...activeConfig, seed: generateMazeSeed(), targetPlayers });
   };
 
   const handleSaveEdit = () => {
     const cleanedSeed = draft.seed.trim().toUpperCase().slice(0, 24) || generateMazeSeed();
     const cleanedRange = Math.max(80, Math.min(150, Math.round(draft.sensorRangeCm || 110)));
+    const cleanedPlayers = resolveMazeTargetPlayers(draft);
     onUpdateConfig(
-      { ...draft, seed: cleanedSeed, sensorRangeCm: cleanedRange },
+      {
+        ...draft,
+        seed: cleanedSeed,
+        sensorRangeCm: cleanedRange,
+        targetPlayers: cleanedPlayers,
+      },
       draftPolicy,
     );
     setEditing(false);
   };
 
-  const handleResetHeats = () => {
-    try {
-      localStorage.setItem(MAZE_HEATS_STORAGE_KEY, '[]');
-    } catch {
-      // ignore storage errors
-    }
-    setHeats([]);
-    setConfirmReset(false);
-  };
+  const phaseBadgeClass =
+    snapshot.phase === 'LIVE'
+      ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+      : snapshot.phase === 'COUNTDOWN'
+        ? 'border-amber-400/55 bg-amber-500/20 text-amber-200'
+        : snapshot.phase === 'FINISHED'
+          ? 'border-sky-400/50 bg-sky-500/15 text-sky-300'
+          : 'border-slate-600 bg-slate-800/80 text-slate-200';
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
-      {/* ACTIVE MAZE CONFIG SUMMARY */}
+      {/* TOP COMMAND STRIP */}
       <div className="rounded-2xl border border-cyan-400/30 bg-[#070d19]/95 p-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex min-w-0 flex-col gap-1.5">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+          <div className="flex min-w-0 flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-md border border-cyan-400/45 bg-cyan-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider text-cyan-300">
                 <Compass className="h-3 w-3" />
                 Ero-MazeBot Operations
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider ${phaseBadgeClass}`}
+              >
+                {snapshot.phase}
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-[#0b1324] px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-slate-300">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    linkStatus === 'online'
+                      ? 'bg-emerald-400'
+                      : linkStatus === 'connecting'
+                        ? 'bg-amber-400'
+                        : 'bg-slate-500'
+                  }`}
+                />
+                {linkStatus}
               </span>
               <span className="font-display text-base font-extrabold text-white">
                 {eventMeta.eventName}
@@ -908,7 +1291,7 @@ function MazeBotTournamentOpsPanel({
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
               <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
                 Difficulty: <strong className="text-cyan-300">{getMazeDifficultyLabel(activeConfig.difficulty)}</strong>
               </span>
@@ -927,10 +1310,48 @@ function MazeBotTournamentOpsPanel({
               <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
                 Controls: <strong className="text-emerald-200">{getMazeControlPolicyLabel(controlPolicy)}</strong>
               </span>
+              <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
+                Slots: <strong className="text-white">{totalCount}</strong>
+              </span>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
+          <div className="flex shrink-0 flex-wrap items-center gap-2 font-mono text-[11px]">
+            <button
+              type="button"
+              onClick={() => setQrModalOpen(true)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3 py-2 font-bold text-emerald-200 transition-colors hover:bg-emerald-500/25"
+            >
+              <QrCode className="h-3.5 w-3.5" />
+              Join QR
+            </button>
+            {confirmReset ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleResetHeat}
+                  className="cursor-pointer rounded-xl bg-rose-500 px-3 py-2 font-extrabold text-white transition-colors hover:bg-rose-400"
+                >
+                  Confirm Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2 font-bold text-slate-300 hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 font-bold text-rose-200 transition-colors hover:bg-rose-500/20"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset Heat
+              </button>
+            )}
             <button
               type="button"
               onClick={handleRandomizeSeed}
@@ -954,8 +1375,77 @@ function MazeBotTournamentOpsPanel({
           </div>
         </div>
 
+        {/* READY-ALL START GATE BAR */}
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] pt-3.5">
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 font-mono text-sm font-extrabold tabular-nums ${
+                allReady
+                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                  : 'border-amber-400/55 bg-amber-500/15 text-amber-200'
+              }`}
+            >
+              <Users className="h-4 w-4" />
+              <span>
+                {readyCount}/{totalCount} players are ready
+              </span>
+            </div>
+
+            {!allReady && snapshot.phase === 'LOBBY' && (
+              <span className="font-mono text-xs text-amber-200/90">
+                Waiting for all players to ready up ({readyCount}/{totalCount})
+              </span>
+            )}
+            {snapshot.phase === 'COUNTDOWN' && (
+              <span className="font-mono text-sm font-extrabold tracking-wider text-amber-300">
+                Launching heat in {snapshot.countdown === 0 ? 'GO!' : `${snapshot.countdown}…`}
+              </span>
+            )}
+            {snapshot.phase === 'LIVE' && (
+              <span className="font-mono text-xs font-bold text-emerald-300">
+                Heat live · Time-trial telemetry updating automatically
+              </span>
+            )}
+            {snapshot.phase === 'FINISHED' && (
+              <span className="font-mono text-xs font-bold text-sky-300">
+                Heat complete · Final rankings locked by fastest clear time
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={!canStart}
+            onClick={handleStartTournament}
+            className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 font-display text-sm font-extrabold transition-colors ${
+              canStart
+                ? 'cursor-pointer bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                : 'cursor-not-allowed border border-slate-700 bg-slate-900 text-slate-500'
+            }`}
+          >
+            <Play className="h-4 w-4 fill-current" />
+            {snapshot.phase === 'COUNTDOWN'
+              ? snapshot.countdown === 0
+                ? 'GO!'
+                : `Starting in ${snapshot.countdown}…`
+              : snapshot.phase === 'LIVE'
+                ? 'Heat In Progress'
+                : 'Start Tournament'}
+          </button>
+        </div>
+
+        {/* LIVE COUNTDOWN STRIP */}
+        {snapshot.phase === 'COUNTDOWN' && (
+          <div className="mt-3 flex items-center justify-center rounded-xl border border-amber-400/50 bg-amber-500/15 py-4">
+            <span className="font-display text-4xl font-black tracking-wider text-amber-200 tabular-nums sm:text-5xl">
+              {snapshot.countdown === 0 ? 'GO!' : snapshot.countdown}
+            </span>
+          </div>
+        )}
+
+        {/* INLINE EDIT PANEL */}
         {editing && (
-          <div className="mt-3.5 grid grid-cols-1 gap-3 border-t border-white/[0.08] pt-3.5 font-mono text-xs sm:grid-cols-2 lg:grid-cols-3">
+          <div className="mt-3.5 grid grid-cols-1 gap-3 border-t border-white/[0.08] pt-3.5 font-mono text-xs sm:grid-cols-2 lg:grid-cols-4">
             <label className="flex flex-col gap-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Difficulty</span>
               <select
@@ -1011,6 +1501,23 @@ function MazeBotTournamentOpsPanel({
             </label>
 
             <label className="flex flex-col gap-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Player Slots</span>
+              <select
+                value={resolveMazeTargetPlayers(draft)}
+                onChange={(e) =>
+                  setDraft((p) => ({ ...p, targetPlayers: Number(e.target.value) }))
+                }
+                className="rounded-xl border border-slate-700 bg-[#060d19] px-3 py-2 font-bold text-white outline-none focus:border-emerald-400"
+              >
+                {MAZE_PLAYER_SLOT_PRESETS.map((cnt) => (
+                  <option key={cnt} value={cnt}>
+                    {cnt} Players
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Shared Seed</span>
               <div className="flex gap-1.5">
                 <input
@@ -1059,7 +1566,7 @@ function MazeBotTournamentOpsPanel({
               </select>
             </label>
 
-            <div className="flex items-center justify-end gap-2 sm:col-span-2 lg:col-span-3">
+            <div className="flex items-end justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setEditing(false)}
@@ -1073,130 +1580,61 @@ function MazeBotTournamentOpsPanel({
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 font-extrabold text-slate-950 hover:bg-emerald-400"
               >
                 <Check className="h-3.5 w-3.5" />
-                Save Maze Config
+                Save
               </button>
             </div>
           </div>
         )}
       </div>
 
-      {/* MULTI-HEAT ROOM CARDS */}
+      {/* LIVE ROWS & COLUMNS TIME-TRIAL TABLE */}
       <section className="flex flex-col gap-2.5 rounded-2xl border border-white/[0.09] bg-[#070d19]/90 p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] pb-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="font-mono text-xs font-extrabold uppercase tracking-[0.2em] text-cyan-300">
-              Heat Rooms ({heatRoomCount})
+              Time-Trial Standings ({sortedPlayers.length}/{totalCount})
             </h2>
             <span className="font-mono text-[10.5px] text-slate-400">
-              All rooms share seed <strong className="text-amber-300">{activeConfig.seed}</strong>
+              Ranked by fastest Clear Time, fewest Wall Bumps, highest Mapped %
             </span>
           </div>
-          <button
-            type="button"
-            disabled={heatRoomCount >= 12}
-            onClick={handleAddHeatRoom}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 font-mono text-[10.5px] font-extrabold text-slate-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add Heat Room
-          </button>
+          <span className="font-mono text-[10.5px] text-slate-400">
+            Channel <code className="text-slate-200">MZ_TOURN_{tid}</code>
+          </span>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-4">
-          {Array.from({ length: heatRoomCount }, (_, i) => {
-            const roomCode = getMazeHeatRoomCode(slotId, i);
-            return (
-              <MazeBotHeatRoomCard
-                key={roomCode}
-                index={i}
-                roomCode={roomCode}
-                config={activeConfig}
-                canRemove={heatRoomCount > 1}
-                onRemove={handleRemoveHeatRoom}
-              />
-            );
-          })}
-        </div>
-      </section>
-
-      {/* LIVE HEAT STANDINGS TABLE */}
-      <section className="flex flex-col gap-2.5 rounded-2xl border border-white/[0.09] bg-[#070d19]/90 p-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] pb-2">
-          <div className="flex items-center gap-2">
-            <h2 className="font-mono text-xs font-extrabold uppercase tracking-[0.2em] text-amber-300">
-              Live Heat Standings ({sortedHeats.length})
-            </h2>
-            <span className="font-mono text-[10.5px] text-slate-400">
-              Synced from <code className="text-slate-300">mazebot_heats_v1</code>
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 font-mono text-[10.5px]">
-            <button
-              type="button"
-              onClick={() => setHeats(loadMazeHeatsFromStorage())}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/10 px-2.5 py-1.5 font-bold text-cyan-200 transition-colors hover:bg-cyan-500/20"
-            >
-              <RefreshCw className="h-3 w-3" />
-              Refresh
-            </button>
-            {confirmReset ? (
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={handleResetHeats}
-                  className="cursor-pointer rounded-lg bg-rose-500 px-2.5 py-1.5 font-extrabold text-white hover:bg-rose-400"
-                >
-                  Confirm Reset
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(false)}
-                  className="cursor-pointer rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 font-bold text-slate-300 hover:bg-slate-800"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={sortedHeats.length === 0}
-                onClick={() => setConfirmReset(true)}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 font-bold text-rose-200 transition-colors hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <RotateCcw className="h-3 w-3" />
-                Reset
-              </button>
-            )}
-          </div>
-        </div>
-
-        {sortedHeats.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 bg-[#060d19]/70 px-4 py-8 text-center font-mono text-xs text-slate-400">
-            No completed MazeBot heats recorded yet. Launch a pilot run or scan a Heat Room QR to populate live standings.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] border-collapse text-left font-mono text-xs">
-              <thead>
-                <tr className="border-b border-white/[0.08] text-[10px] uppercase tracking-wider text-slate-400">
-                  <th className="px-3 py-2">Rank</th>
-                  <th className="px-3 py-2">Pilot</th>
-                  <th className="px-3 py-2">Difficulty</th>
-                  <th className="px-3 py-2">Seed</th>
-                  <th className="px-3 py-2">Time</th>
-                  <th className="px-3 py-2">Wall Bumps</th>
-                  <th className="px-3 py-2">Mapped %</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sortedHeats.map((h, idx) => {
-                  const rank = idx + 1;
-                  return (
-                    <tr
-                      key={`${h.name}-${h.at}-${idx}`}
-                      className="border-b border-white/[0.05] text-slate-200 transition-colors hover:bg-white/[0.03]"
-                    >
-                      <td className="px-3 py-2 font-extrabold">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[820px] border-collapse text-left font-mono text-xs">
+            <thead>
+              <tr className="border-b border-white/[0.09] bg-[#0b1324]/70 text-[10px] uppercase tracking-wider text-slate-400">
+                <th className="px-3 py-2.5">Rank</th>
+                <th className="px-3 py-2.5">Pilot</th>
+                <th className="px-3 py-2.5">Ready Status</th>
+                <th className="px-3 py-2.5">Run Status</th>
+                <th className="px-3 py-2.5">Mapped %</th>
+                <th className="px-3 py-2.5">Wall Bumps</th>
+                <th className="px-3 py-2.5">Clear Time</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sortedPlayers.map((p, idx) => {
+                const rank = idx + 1;
+                const isDq = p.runStatus === 'DQ';
+                const pilotRoom = `${tid}-${p.playerId}`;
+                const watchUrl = buildMazeSpectatorUrl(tid, activeConfig, pilotRoom, 'blind');
+                const godUrl = buildMazeSpectatorUrl(tid, activeConfig, pilotRoom, 'god');
+                return (
+                  <tr
+                    key={p.playerId}
+                    className={`border-b border-white/[0.05] text-slate-200 transition-colors hover:bg-white/[0.03] ${
+                      isDq ? 'opacity-60' : ''
+                    }`}
+                  >
+                    <td className="px-3 py-2.5 font-extrabold tabular-nums">
+                      {isDq ? (
+                        <span className="text-rose-400">DQ</span>
+                      ) : (
                         <span
                           className={
                             rank === 1
@@ -1210,21 +1648,155 @@ function MazeBotTournamentOpsPanel({
                         >
                           #{rank}
                         </span>
-                      </td>
-                      <td className="px-3 py-2 font-bold text-white">{h.name}</td>
-                      <td className="px-3 py-2 text-cyan-300">{getMazeDifficultyLabel(h.difficulty)}</td>
-                      <td className="px-3 py-2 text-amber-200">{h.seed}</td>
-                      <td className="px-3 py-2 font-extrabold text-emerald-300">{fmtMazeTime(h.timeMs)}</td>
-                      <td className="px-3 py-2">{h.bumps}</td>
-                      <td className="px-3 py-2">{h.mapped}%</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ${
+                            p.connected ? 'bg-emerald-400' : 'bg-slate-600'
+                          }`}
+                          title={p.connected ? 'Connected' : 'Disconnected'}
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate font-bold text-white">{p.name}</div>
+                          <div className="text-[10px] text-slate-500">{p.playerId}</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      {isDq ? (
+                        <span className="text-slate-500">—</span>
+                      ) : p.ready ? (
+                        <span className="inline-flex items-center rounded-md border border-emerald-400/50 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300">
+                          READY
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center rounded-md border border-amber-400/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold text-amber-200">
+                          NOT READY
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <span
+                        className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-extrabold ${
+                          p.runStatus === 'FINISHED'
+                            ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                            : p.runStatus === 'RACING'
+                              ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
+                              : p.runStatus === 'DQ'
+                                ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                                : 'border-slate-700 bg-slate-800/80 text-slate-300'
+                        }`}
+                      >
+                        {p.runStatus}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5 tabular-nums">
+                      <div className="flex items-center gap-2">
+                        <span className="w-9 font-bold text-slate-100">{p.mappedPct}%</span>
+                        <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-800">
+                          <div
+                            className={`h-full rounded-full ${
+                              p.runStatus === 'FINISHED' ? 'bg-emerald-400' : 'bg-cyan-400'
+                            }`}
+                            style={{ width: `${Math.max(0, Math.min(100, p.mappedPct))}%` }}
+                          />
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5 tabular-nums text-slate-200">{p.wallBumps}</td>
+                    <td className="px-3 py-2.5 font-extrabold tabular-nums">
+                      {p.clearTimeMs !== null ? (
+                        <span className="text-emerald-300">{fmtMazeTime(p.clearTimeMs)}</span>
+                      ) : p.runStatus === 'RACING' ? (
+                        <span className="text-cyan-300">{fmtMazeTime(p.elapsedMs)}</span>
+                      ) : (
+                        <span className="text-slate-500">—</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex items-center justify-end gap-1.5 text-[10px] font-bold">
+                        <a
+                          href={watchUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 rounded-md border border-cyan-400/40 bg-cyan-500/15 px-2 py-1 text-cyan-200 transition-colors hover:bg-cyan-500/25"
+                        >
+                          <Eye className="h-3 w-3" />
+                          Watch
+                        </a>
+                        <a
+                          href={godUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-1 text-amber-200 transition-colors hover:bg-amber-500/25"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          God View
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleDq(p.playerId)}
+                          className={`cursor-pointer rounded-md border px-2 py-1 transition-colors ${
+                            isDq
+                              ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                              : 'border-rose-500/45 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20'
+                          }`}
+                        >
+                          {isDq ? 'Undo DQ' : 'DQ'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePlayer(p.playerId)}
+                          title="Remove pilot"
+                          aria-label={`Remove ${p.name}`}
+                          className="cursor-pointer rounded-md border border-slate-700 bg-slate-900 p-1 text-slate-400 transition-colors hover:border-rose-500/50 hover:text-rose-300"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+
+              {Array.from({ length: openSlotCount }, (_, i) => {
+                const slotNum = sortedPlayers.length + i + 1;
+                return (
+                  <tr
+                    key={`open-slot-${slotNum}`}
+                    className="border-b border-white/[0.04] bg-[#060d19]/40 text-slate-500"
+                  >
+                    <td className="px-3 py-2.5 tabular-nums">#{slotNum}</td>
+                    <td className="px-3 py-2.5">
+                      <span className="inline-flex items-center gap-2 font-bold tracking-wider text-slate-500">
+                        <span className="h-2 w-2 rounded-full border border-slate-700 bg-transparent" />
+                        OPEN SLOT
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5">—</td>
+                    <td className="px-3 py-2.5">—</td>
+                    <td className="px-3 py-2.5">—</td>
+                    <td className="px-3 py-2.5">—</td>
+                    <td className="px-3 py-2.5">—</td>
+                    <td className="px-3 py-2.5 text-right">—</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </section>
+
+      <MazeBotJoinQrModal
+        open={qrModalOpen}
+        slotId={tid}
+        eventName={eventMeta.eventName}
+        config={activeConfig}
+        controlPolicy={controlPolicy}
+        onClose={() => setQrModalOpen(false)}
+      />
     </div>
   );
 }
@@ -1512,7 +2084,6 @@ export function TournamentHubPage() {
   const [newMazeConfig, setNewMazeConfig] = useState<MazeTournamentConfig>(() =>
     createDefaultMazeConfig(),
   );
-  const [newMazeHeatRooms, setNewMazeHeatRooms] = useState<number>(2);
   const [roomsFullNotice, setRoomsFullNotice] = useState<string | null>(null);
 
   // Management Bracket Team vs Team Modal + Drag-and-Drop Team Switcher
@@ -2227,7 +2798,6 @@ export function TournamentHubPage() {
     });
     setNewTournamentGameType('soccer');
     setNewMazeConfig(createDefaultMazeConfig());
-    setNewMazeHeatRooms(2);
     setNewTournamentRule('score');
     setNewTournamentScore(String(defaultRaceTargetForMode(defaultFmt)));
     setNewTournamentRooms(4);
@@ -2253,6 +2823,7 @@ export function TournamentHubPage() {
             ...newMazeConfig,
             seed: newMazeConfig.seed.trim().toUpperCase().slice(0, 24) || generateMazeSeed(),
             sensorRangeCm: Math.max(80, Math.min(150, Math.round(newMazeConfig.sensorRangeCm || 110))),
+            targetPlayers: resolveMazeTargetPlayers(newMazeConfig),
           }
         : undefined;
     const res = createNewTournamentSlot(
@@ -2278,8 +2849,18 @@ export function TournamentHubPage() {
         controlPolicy: newTournamentControlPolicy,
       },
     );
-    if (gameType === 'mazebot') {
-      saveMazeHeatRoomCount(res.activeTournamentId, newMazeHeatRooms);
+    if (gameType === 'mazebot' && cleanedMaze) {
+      const initialSnap = createInitialMazeSnapshot(
+        res.activeTournamentId,
+        {
+          ...newTournamentDraft,
+          gameType: 'mazebot',
+          mazeConfig: cleanedMaze,
+        },
+        cleanedMaze,
+        newTournamentControlPolicy,
+      );
+      saveMazeTournamentSnapshot(initialSnap);
     }
     const patched = persistSlotGameMetadata(
       res.activeTournamentId,
@@ -2296,7 +2877,6 @@ export function TournamentHubPage() {
     applySwitchedTournamentState,
     buildCurrentSavedState,
     newMazeConfig,
-    newMazeHeatRooms,
     newTournamentBreakdownAttackers,
     newTournamentControlPolicy,
     newTournamentDraft,
@@ -10685,9 +11265,9 @@ export function TournamentHubPage() {
 
                         <div className="flex flex-col gap-1">
                           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                            Sensor Range ({newMazeConfig.sensorRangeCm} cm) · Heat Rooms
+                            Sensor Range ({newMazeConfig.sensorRangeCm} cm)
                           </span>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 pt-2">
                             <input
                               type="range"
                               min={80}
@@ -10703,23 +11283,31 @@ export function TournamentHubPage() {
                               aria-label="MazeBot ultrasonic sensor range in cm"
                               className="h-2 min-w-0 flex-1 cursor-pointer accent-cyan-400"
                             />
-                            <div className="flex items-center gap-1">
-                              {[2, 3, 4].map((cnt) => (
-                                <button
-                                  key={cnt}
-                                  type="button"
-                                  onClick={() => setNewMazeHeatRooms(cnt)}
-                                  className={`cursor-pointer rounded-lg border px-2 py-1 text-[10px] font-extrabold ${
-                                    newMazeHeatRooms === cnt
-                                      ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
-                                      : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
-                                  }`}
-                                >
-                                  {cnt}R
-                                </button>
-                              ))}
-                            </div>
                           </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Player Slots ({resolveMazeTargetPlayers(newMazeConfig)} players must ready up)
+                        </span>
+                        <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-8">
+                          {MAZE_PLAYER_SLOT_PRESETS.map((cnt) => (
+                            <button
+                              key={cnt}
+                              type="button"
+                              onClick={() =>
+                                setNewMazeConfig((p) => ({ ...p, targetPlayers: cnt }))
+                              }
+                              className={`cursor-pointer rounded-xl border py-2 text-[10.5px] font-extrabold tabular-nums transition-colors ${
+                                resolveMazeTargetPlayers(newMazeConfig) === cnt
+                                  ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                                  : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-white'
+                              }`}
+                            >
+                              {cnt}
+                            </button>
+                          ))}
                         </div>
                       </div>
 
@@ -10833,7 +11421,7 @@ export function TournamentHubPage() {
                         · <strong className="text-cyan-300">{getMazeDifficultyLabel(newMazeConfig.difficulty)}</strong>{' '}
                         · {getMazeAlgorithmLabel(newMazeConfig.algorithm)}{' '}
                         · Seed {newMazeConfig.seed || 'AUTO'}{' '}
-                        · {newMazeHeatRooms} Heat Rooms ·{' '}
+                        · {resolveMazeTargetPlayers(newMazeConfig)} Player Slots ·{' '}
                       </>
                     ) : (
                       <>
@@ -10970,7 +11558,7 @@ export function TournamentHubPage() {
                               <span>
                                 ·{' '}
                                 {slotGameType === 'mazebot'
-                                  ? `${getMazeDifficultyLabel((slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.difficulty ?? 'medium')} · Seed ${(slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.seed ?? 'AUTO'}`
+                                  ? `${getMazeDifficultyLabel((slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.difficulty ?? 'medium')} · Seed ${(slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.seed ?? 'AUTO'} · ${resolveMazeTargetPlayers(slot.mazeConfig ?? slot.eventMeta.mazeConfig)} Slots`
                                   : slotGameType === 'sumo'
                                     ? '120 cm Dohyo · 1v1'
                                     : `${slot.seedRooms.length} Room${slot.seedRooms.length === 1 ? '' : 's'}`}
