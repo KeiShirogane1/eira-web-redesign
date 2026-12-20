@@ -505,6 +505,24 @@ const MAZE_FINISH_OPTIONS: Array<{
   { id: 'center-core', label: 'Center Core' },
 ];
 
+const MAZE_VISION_OPTIONS: Array<{
+  id: NonNullable<MazeTournamentConfig['visionMode']>;
+  label: string;
+}> = [
+  { id: 'blind', label: 'Blind Mode' },
+  { id: 'open-eyes', label: 'Open Eyes Mode' },
+];
+
+function resolveMazeVisionMode(
+  cfg?: Pick<MazeTournamentConfig, 'visionMode'> | null,
+): NonNullable<MazeTournamentConfig['visionMode']> {
+  return cfg?.visionMode === 'open-eyes' ? 'open-eyes' : 'blind';
+}
+
+function getMazeVisionLabel(mode?: MazeTournamentConfig['visionMode']): string {
+  return mode === 'open-eyes' ? 'Open Eyes Mode' : 'Blind Mode';
+}
+
 function resolveMazeTargetPlayers(cfg?: MazeTournamentConfig | null): number {
   const raw = cfg?.targetPlayers;
   if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 2) {
@@ -528,6 +546,7 @@ function createDefaultMazeConfig(): MazeTournamentConfig {
     finishPlacement: 'corner-end',
     seed: generateMazeSeed(),
     sensorRangeCm: 110,
+    visionMode: 'blind',
     targetPlayers: DEFAULT_MAZE_TARGET_PLAYERS,
   };
 }
@@ -588,6 +607,7 @@ function buildMazePilotJoinUrl(
   u.searchParams.set('algo', cfg.algorithm);
   u.searchParams.set('finish', cfg.finishPlacement);
   u.searchParams.set('range', String(cfg.sensorRangeCm));
+  u.searchParams.set('vision', resolveMazeVisionMode(cfg));
   u.searchParams.set('policy', controlPolicy);
   return u.toString();
 }
@@ -637,6 +657,7 @@ function createInitialMazeSnapshot(
       algorithm: cfg.algorithm,
       finishPlacement: cfg.finishPlacement,
       sensorRangeCm: cfg.sensorRangeCm,
+      visionMode: cfg.visionMode ?? existing.visionMode ?? 'blind',
       controlPolicy,
       targetPlayers,
     };
@@ -649,6 +670,7 @@ function createInitialMazeSnapshot(
     algorithm: cfg.algorithm,
     finishPlacement: cfg.finishPlacement,
     sensorRangeCm: cfg.sensorRangeCm,
+    visionMode: resolveMazeVisionMode(cfg),
     controlPolicy,
     targetPlayers,
     phase: 'LOBBY',
@@ -866,6 +888,7 @@ function MazeBotTournamentOpsPanel({
     finishPlacement: rawCfg?.finishPlacement ?? 'corner-end',
     seed: rawCfg?.seed || 'MZ-DEMO01',
     sensorRangeCm: Math.max(80, Math.min(150, Math.round(rawCfg?.sensorRangeCm ?? 110))),
+    visionMode: resolveMazeVisionMode(rawCfg),
     targetPlayers: resolveMazeTargetPlayers(rawCfg),
   };
   const targetPlayers = resolveMazeTargetPlayers(activeConfig);
@@ -917,6 +940,7 @@ function MazeBotTournamentOpsPanel({
     activeConfig.finishPlacement,
     activeConfig.seed,
     activeConfig.sensorRangeCm,
+    activeConfig.visionMode,
     activeConfig.targetPlayers,
     controlPolicy,
     editing,
@@ -936,8 +960,12 @@ function MazeBotTournamentOpsPanel({
       (msg) => {
         if (msg.kind === 'mz_tourn_snapshot') {
           if (msg.snapshot.updatedAt > (snapshotRef.current.updatedAt ?? 0)) {
-            snapshotRef.current = msg.snapshot;
-            setSnapshot(msg.snapshot);
+            const normalized: MazeTournamentSnapshot = {
+              ...msg.snapshot,
+              visionMode: msg.snapshot.visionMode ?? 'blind',
+            };
+            snapshotRef.current = normalized;
+            setSnapshot(normalized);
           }
           return;
         }
@@ -949,7 +977,7 @@ function MazeBotTournamentOpsPanel({
           const now = Date.now();
           commitSnapshot((prev) => {
             const idx = prev.players.findIndex((p) => p.playerId === msg.playerId);
-            const cleanName = (msg.name || 'Pilot').trim().slice(0, 28) || 'Pilot';
+            const cleanName = (msg.name || 'Player').trim().slice(0, 28) || 'Player';
             if (idx >= 0) {
               const updated = [...prev.players];
               updated[idx] = {
@@ -994,7 +1022,7 @@ function MazeBotTournamentOpsPanel({
             }
             const nextRow: MazeTournamentPlayerRow = {
               playerId: msg.playerId,
-              name: (msg.name || 'Pilot').trim().slice(0, 28) || 'Pilot',
+              name: (msg.name || 'Player').trim().slice(0, 28) || 'Player',
               ready: msg.ready,
               connected: true,
               runStatus: 'STANDBY',
@@ -1046,7 +1074,7 @@ function MazeBotTournamentOpsPanel({
             } else {
               updated.push({
                 playerId: msg.playerId,
-                name: (msg.name || 'Pilot').trim().slice(0, 28) || 'Pilot',
+                name: (msg.name || 'Player').trim().slice(0, 28) || 'Player',
                 ready: true,
                 connected: true,
                 runStatus: msg.finished ? 'FINISHED' : prev.phase === 'LIVE' ? 'RACING' : 'STANDBY',
@@ -1106,6 +1134,7 @@ function MazeBotTournamentOpsPanel({
       cur.algorithm === activeConfig.algorithm &&
       cur.finishPlacement === activeConfig.finishPlacement &&
       cur.sensorRangeCm === activeConfig.sensorRangeCm &&
+      (cur.visionMode ?? 'blind') === resolveMazeVisionMode(activeConfig) &&
       cur.controlPolicy === controlPolicy &&
       cur.targetPlayers === targetPlayers
     ) {
@@ -1119,6 +1148,7 @@ function MazeBotTournamentOpsPanel({
       algorithm: activeConfig.algorithm,
       finishPlacement: activeConfig.finishPlacement,
       sensorRangeCm: activeConfig.sensorRangeCm,
+      visionMode: resolveMazeVisionMode(activeConfig),
       controlPolicy,
       targetPlayers,
     }));
@@ -1128,6 +1158,7 @@ function MazeBotTournamentOpsPanel({
     activeConfig.finishPlacement,
     activeConfig.seed,
     activeConfig.sensorRangeCm,
+    activeConfig.visionMode,
     commitSnapshot,
     controlPolicy,
     eventMeta.eventName,
@@ -1239,6 +1270,7 @@ function MazeBotTournamentOpsPanel({
         ...draft,
         seed: cleanedSeed,
         sensorRangeCm: cleanedRange,
+        visionMode: resolveMazeVisionMode(draft),
         targetPlayers: cleanedPlayers,
       },
       draftPolicy,
@@ -1306,6 +1338,18 @@ function MazeBotTournamentOpsPanel({
               </span>
               <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
                 Range: <strong className="text-cyan-200">{activeConfig.sensorRangeCm} cm</strong>
+              </span>
+              <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
+                Vision:{' '}
+                <strong
+                  className={
+                    resolveMazeVisionMode(activeConfig) === 'open-eyes'
+                      ? 'text-cyan-300'
+                      : 'text-[#fb923c]'
+                  }
+                >
+                  {getMazeVisionLabel(activeConfig.visionMode)}
+                </strong>
               </span>
               <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
                 Controls: <strong className="text-emerald-200">{getMazeControlPolicyLabel(controlPolicy)}</strong>
@@ -1553,6 +1597,33 @@ function MazeBotTournamentOpsPanel({
               />
             </label>
 
+            <div className="flex flex-col gap-1 sm:col-span-2 lg:col-span-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Vision Mode
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                {MAZE_VISION_OPTIONS.map((opt) => {
+                  const selected = resolveMazeVisionMode(draft) === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setDraft((p) => ({ ...p, visionMode: opt.id }))}
+                      className={`w-full cursor-pointer whitespace-nowrap rounded-xl border px-3 py-2 text-[11px] font-extrabold transition-colors ${
+                        selected
+                          ? opt.id === 'blind'
+                            ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-[#fb923c]'
+                            : 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                          : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <label className="flex flex-col gap-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Control Policy</span>
               <select
@@ -1566,7 +1637,7 @@ function MazeBotTournamentOpsPanel({
               </select>
             </label>
 
-            <div className="flex items-end justify-end gap-2">
+            <div className="flex items-end justify-end gap-2 sm:col-span-1 lg:col-span-3">
               <button
                 type="button"
                 onClick={() => setEditing(false)}
@@ -1608,7 +1679,7 @@ function MazeBotTournamentOpsPanel({
             <thead>
               <tr className="border-b border-white/[0.09] bg-[#0b1324]/70 text-[10px] uppercase tracking-wider text-slate-400">
                 <th className="px-3 py-2.5">Rank</th>
-                <th className="px-3 py-2.5">Pilot</th>
+                <th className="px-3 py-2.5">Player</th>
                 <th className="px-3 py-2.5">Ready Status</th>
                 <th className="px-3 py-2.5">Run Status</th>
                 <th className="px-3 py-2.5">Mapped %</th>
@@ -1749,7 +1820,7 @@ function MazeBotTournamentOpsPanel({
                         <button
                           type="button"
                           onClick={() => handleRemovePlayer(p.playerId)}
-                          title="Remove pilot"
+                          title="Remove player"
                           aria-label={`Remove ${p.name}`}
                           className="cursor-pointer rounded-md border border-slate-700 bg-slate-900 p-1 text-slate-400 transition-colors hover:border-rose-500/50 hover:text-rose-300"
                         >
@@ -2825,6 +2896,7 @@ export function TournamentHubPage() {
             ...newMazeConfig,
             seed: newMazeConfig.seed.trim().toUpperCase().slice(0, 24) || generateMazeSeed(),
             sensorRangeCm: Math.max(80, Math.min(150, Math.round(newMazeConfig.sensorRangeCm || 110))),
+            visionMode: resolveMazeVisionMode(newMazeConfig),
             targetPlayers: resolveMazeTargetPlayers(newMazeConfig),
           }
         : undefined;
@@ -11389,6 +11461,35 @@ export function TournamentHubPage() {
 
                       <div className="flex flex-col gap-1.5">
                         <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Vision Mode
+                        </span>
+                        <div className="grid grid-cols-2 gap-2">
+                          {MAZE_VISION_OPTIONS.map((opt) => {
+                            const selected = resolveMazeVisionMode(newMazeConfig) === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() =>
+                                  setNewMazeConfig((p) => ({ ...p, visionMode: opt.id }))
+                                }
+                                className={`w-full cursor-pointer whitespace-nowrap rounded-xl border px-3 py-2 text-[10.5px] font-extrabold transition-colors ${
+                                  selected
+                                    ? opt.id === 'blind'
+                                      ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-[#fb923c]'
+                                      : 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                                    : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-white'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                           Control Policy
                         </span>
                         <div className="grid grid-cols-3 gap-2">
@@ -11496,6 +11597,7 @@ export function TournamentHubPage() {
                       <>
                         · <strong className="text-cyan-300">{getMazeDifficultyLabel(newMazeConfig.difficulty)}</strong>{' '}
                         · {getMazeAlgorithmLabel(newMazeConfig.algorithm)}{' '}
+                        · {getMazeVisionLabel(newMazeConfig.visionMode)}{' '}
                         · Seed {newMazeConfig.seed || 'AUTO'}{' '}
                         · {resolveMazeTargetPlayers(newMazeConfig)} Player Slots ·{' '}
                       </>

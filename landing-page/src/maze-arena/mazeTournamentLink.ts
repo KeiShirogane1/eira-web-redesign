@@ -1,5 +1,5 @@
 import { getActiveRelayWsBase } from '../soccer-arena/wirelessLink';
-import type { FinishPlacement, MazeAlgorithm, MazeDifficulty } from './types';
+import type { FinishPlacement, MazeAlgorithm, MazeDifficulty, MazeVisionMode } from './types';
 
 export type MazeTournamentPhase = 'LOBBY' | 'COUNTDOWN' | 'LIVE' | 'FINISHED';
 export type MazePlayerRunStatus = 'STANDBY' | 'RACING' | 'FINISHED' | 'DQ';
@@ -25,6 +25,7 @@ export interface MazeTournamentSnapshot {
   algorithm: MazeAlgorithm;
   finishPlacement: FinishPlacement;
   sensorRangeCm: number;
+  visionMode?: MazeVisionMode;
   controlPolicy: 'any' | 'joystick' | 'erovoutika';
   targetPlayers: number;
   phase: MazeTournamentPhase;
@@ -138,11 +139,14 @@ function readSnapshotMap(): Record<string, MazeTournamentSnapshot> {
 export function loadMazeTournamentSnapshot(tournamentId: string): MazeTournamentSnapshot | null {
   const key = sanitizeMazeTournamentId(tournamentId);
   const map = readSnapshotMap();
-  return map[key] ?? null;
+  const snap = map[key];
+  return snap ? { ...snap, visionMode: snap.visionMode ?? 'blind' } : null;
 }
 
 export function listMazeTournamentSnapshots(): MazeTournamentSnapshot[] {
-  return Object.values(readSnapshotMap()).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  return Object.values(readSnapshotMap())
+    .map((snap) => ({ ...snap, visionMode: snap.visionMode ?? 'blind' }))
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
 export function saveMazeTournamentSnapshot(snapshot: MazeTournamentSnapshot): void {

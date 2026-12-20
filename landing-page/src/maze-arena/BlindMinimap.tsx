@@ -228,7 +228,7 @@ export function BlindMinimap({
       type="button"
       onClick={onOpen}
       aria-label={`Open full map. ${data.mappedPct}% mapped`}
-      className="group relative h-[112px] w-[112px] shrink-0 cursor-pointer overflow-hidden rounded-full border border-slate-500/40 bg-[#020408] shadow-[0_0_24px_rgba(2,4,8,0.85)] transition-colors hover:border-cyan-400/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#F05A1A] sm:h-[164px] sm:w-[164px] [@media(max-height:500px)]:h-[104px] [@media(max-height:500px)]:w-[104px]"
+      className="group relative h-[124px] w-[124px] shrink-0 cursor-pointer overflow-hidden rounded-full border border-slate-500/40 bg-[#020408] shadow-[0_0_24px_rgba(2,4,8,0.85)] transition-colors hover:border-cyan-400/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#F05A1A] sm:h-[196px] sm:w-[196px] [@media(max-height:500px)]:h-[112px] [@media(max-height:500px)]:w-[112px]"
     >
       <canvas ref={ref} className="absolute inset-0 h-full w-full" />
       <span className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-[#020408]/90 px-2 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-cyan-300 sm:text-[10px]">

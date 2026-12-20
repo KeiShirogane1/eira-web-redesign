@@ -2,12 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Camera,
   Check,
   Compass,
   Copy,
   Eye,
+  Menu,
+  Pause,
+  QrCode,
   Radio,
-  RefreshCw,
+  RotateCcw,
   Settings,
   Swords,
   Trophy,
@@ -60,6 +64,7 @@ import type {
   MazeDriveInput,
   MazeOptions,
   MazeRunStats,
+  MazeVisionMode,
 } from './types';
 
 /* ───────────────────────── constants & small helpers ───────────────────────── */
@@ -92,12 +97,14 @@ const CAMERAS: Array<{ id: MazeCameraMode; label: string; short: string }> = [
 ];
 const MENU_VIEW_IDS = ['practice', 'pvp-queue', 'tournament', 'spectator'] as const;
 type MenuView = 'roles' | (typeof MENU_VIEW_IDS)[number];
-const SENSOR_LABELS: Record<string, string> = {
-  L: 'L -90°',
-  FL: 'FL -48°',
-  F: 'FRONT 0°',
-  FR: 'FR +48°',
-  R: 'R +90°',
+
+const BLIND_ALERT_ORDER = ['L', 'FL', 'F', 'FR', 'R'] as const;
+const BLIND_ALERT_POS: Record<(typeof BLIND_ALERT_ORDER)[number], { left: string; top: string }> = {
+  L: { left: '14%', top: '64%' },
+  FL: { left: '29%', top: '37%' },
+  F: { left: '50%', top: '27%' },
+  FR: { left: '71%', top: '37%' },
+  R: { left: '86%', top: '64%' },
 };
 
 const OPT_KEY = 'mazebot_options_v3';
@@ -116,6 +123,7 @@ const DEFAULT_OPTS: MazeOptions = {
   speedLevel: 5,
   sensorRangeCm: DEFAULT_SENSOR_RANGE_CM,
   soundFx: true,
+  visionMode: 'blind',
 };
 
 const btn =
@@ -146,7 +154,7 @@ function saveStr(key: string, v: string) {
 
 /**
  * Reads a plain string from localStorage and safely unwraps any repeated
- * JSON-quoted/escaped layers (e.g. `""""""Pilot 1""""""` or `\"Pilot 1\"`)
+ * JSON-quoted/escaped layers (e.g. `""""""Player 1""""""` or `\"Player 1\"`)
  * left behind by an earlier `saveJson` bug.
  */
 function loadCleanStr(key: string, fallback: string): string {
@@ -198,7 +206,8 @@ function sanitizeOptions(raw: Partial<MazeOptions> | null | undefined, forceDefa
       ? Math.min(SENSOR_RANGE_MAX_CM, Math.max(SENSOR_RANGE_MIN_CM, Math.round(src.sensorRangeCm / 5) * 5))
       : DEFAULT_OPTS.sensorRangeCm;
   const soundFx = typeof src.soundFx === 'boolean' ? src.soundFx : DEFAULT_OPTS.soundFx;
-  return { robotModel, cameraMode: cam, controlMode, speedLevel, sensorRangeCm, soundFx };
+  const visionMode: MazeVisionMode = src.visionMode === 'open-eyes' ? 'open-eyes' : 'blind';
+  return { robotModel, cameraMode: cam, controlMode, speedLevel, sensorRangeCm, soundFx, visionMode };
 }
 
 function loadOptions(): MazeOptions {
@@ -240,7 +249,6 @@ function fmtTime(ms: number) {
   return `${String(m).padStart(2, '0')}:${(s - m * 60).toFixed(1).padStart(4, '0')}`;
 }
 const algoLabel = (a: MazeAlgorithm) => ALGORITHMS.find((x) => x.id === a)?.label ?? a;
-const finishLabel = (f: FinishPlacement) => FINISHES.find((x) => x.id === f)?.label ?? f;
 const cameraMeta = (c: MazeCameraMode) => CAMERAS.find((x) => x.id === c) ?? CAMERAS[0];
 const nextCamera = (c: MazeCameraMode): MazeCameraMode => {
   const idx = CAMERAS.findIndex((x) => x.id === c);
@@ -260,19 +268,42 @@ function computeMinSensorCm(sensors: MazeStepResult['sensors']): number | null {
 }
 
 function sensorColor(cm: number | null) {
-  if (cm === null) return '#334155';
-  if (cm < 16) return '#EF4444';
-  if (cm < 30) return '#F59E0B';
-  return '#06B6D4';
+  if (cm === null) return '#10B981';
+  if (cm <= 28) return '#EF4444';
+  if (cm <= 55) return '#F97316';
+  return '#EAB308';
+}
+
+function interpolateAlertColor(t: number): string {
+  const clamp = Math.max(0, Math.min(1, t));
+  if (clamp <= 0.45) {
+    const u = clamp / 0.45;
+    const r = Math.round(148 + (245 - 148) * u);
+    const g = Math.round(163 + (158 - 163) * u);
+    const b = Math.round(184 + (11 - 184) * u);
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+  const u = (clamp - 0.45) / 0.55;
+  const r = Math.round(245 + (239 - 245) * u);
+  const g = Math.round(158 + (68 - 158) * u);
+  const b = Math.round(11 + (68 - 11) * u);
+  return `rgb(${r}, ${g}, ${b})`;
 }
 
 function copyText(text: string) {
   void navigator.clipboard?.writeText(text).catch(() => undefined);
 }
 
-function sanitizePilotName(raw: string, fallback = ''): string {
+function sanitizePlayerName(raw: string, fallback = ''): string {
   const cleaned = raw.replace(/\\"/g, '').replace(/"/g, '').replace(/[\r\n\t]+/g, ' ').slice(0, 14);
-  return cleaned || fallback;
+  return cleaned.trim() ? cleaned : fallback;
+}
+
+function loadInitialPlayerName(): string {
+  const saved = sanitizePlayerName(loadCleanStr(NAME_KEY, ''), '');
+  const lowered = saved.trim().toLowerCase();
+  if (!lowered || lowered === 'pilot 1' || lowered === 'player 1') return '';
+  return saved;
 }
 
 interface DiscoveredMazeTournament {
@@ -505,6 +536,8 @@ function createSfx() {
   return {
     ping: () => tone(1250, 0.22, 'sine', 0.032, 0, 900),
     bump: () => tone(110, 0.16, 'square', 0.07, 0, 60),
+    countdown: (final: boolean) =>
+      tone(final ? 880 : 520, final ? 0.24 : 0.11, 'triangle', final ? 0.08 : 0.055),
     setBoost: (on: boolean, energyPct = 100) => {
       if (!on && !boostActive) return;
       if (on && !ensureBoostNodes()) return;
@@ -912,6 +945,7 @@ function autopilot(sim: MazeSim, speedLevel: number): MazeDriveInput {
 /* ───────────────────────── types for local state ───────────────────────── */
 
 type RunKind = 'practice' | 'pvp' | 'spectator' | 'tournament';
+type ReadyStage = 'standby' | 'countdown' | 'live';
 type TouchControlMode = 'erovoutika' | 'joystick';
 type BoostMode = 'hold' | 'toggle';
 interface RunConfig {
@@ -923,6 +957,7 @@ interface RunConfig {
   roomCode?: string;
   tournamentId?: string;
   sensorRangeCm?: number;
+  visionMode?: MazeVisionMode;
   pvpRole?: 'host' | 'guest';
   opponent?: string;
   reveal?: boolean;
@@ -1014,6 +1049,8 @@ export function MazeBotGame() {
   const tournTransportRef = useRef<MazeTournamentTransport | null>(null);
   const lastLaunchedTournRunRef = useRef<string | null>(null);
   const lastTournProgressAtRef = useRef(0);
+  const readyTimerRef = useRef<number | null>(null);
+  const prevPhoneReadyRef = useRef(false);
   const playerId = useMemo(() => getOrCreateMazePlayerId(), []);
   const phoneDrive = useRef<DriveRefState>({ throttle: 0, turn: 0, speedLevel: 5, boost: false, active: false, at: 0 });
   const touchDriveRef = useRef<DriveRefState>({ throttle: 0, turn: 0, speedLevel: 5, boost: false, active: false, at: 0 });
@@ -1047,11 +1084,13 @@ export function MazeBotGame() {
     seedKey: '',
   });
 
-  const [name, setName] = useState(() => loadCleanStr(NAME_KEY, 'Pilot 1').slice(0, 14));
+  const [name, setName] = useState<string>(loadInitialPlayerName);
   const [difficulty, setDifficulty] = useState<MazeDifficulty>(
     () => urlInit.difficulty ?? loadDifficulty(DIFF_KEY, 'easy'),
   );
   const [opts, setOpts] = useState<MazeOptions>(loadOptions);
+  const [readyStage, setReadyStage] = useState<ReadyStage>('live');
+  const [readyCountdown, setReadyCountdown] = useState<3 | 2 | 1 | 0 | null>(null);
   const [touchMode, setTouchMode] = useState<TouchControlMode>(() =>
     loadCleanStr(TOUCH_MODE_KEY, 'erovoutika') === 'joystick' ? 'joystick' : 'erovoutika',
   );
@@ -1086,11 +1125,10 @@ export function MazeBotGame() {
   // relay status
   const [relayStatus, setRelayStatus] = useState<'idle' | 'connecting' | 'online' | 'offline'>('idle');
   const [viewerCount, setViewerCount] = useState(0);
-  const [specRemotePilot, setSpecRemotePilot] = useState<string | null>(null);
+  const [specRemotePlayer, setSpecRemotePlayer] = useState<string | null>(null);
   const [opponentLive, setOpponentLive] = useState<OpponentLive | null>(null);
 
   // pvp
-  const [pvpSeed, setPvpSeed] = useState(urlInit.menuView === 'pvp-queue' && urlInit.seed ? urlInit.seed : '');
   const [queueState, setQueueState] = useState<'idle' | 'searching' | 'error'>('idle');
   const [queueMsg, setQueueMsg] = useState('');
   // spectator
@@ -1126,10 +1164,41 @@ export function MazeBotGame() {
   });
 
   // latest-value mirror for event handlers and the animation loop
-  const live = useRef({ screen, paused, run, opts, victory, showOptions, showQr, showMap, godView, name, difficulty });
-  live.current = { screen, paused, run, opts, victory, showOptions, showQr, showMap, godView, name, difficulty };
+  const live = useRef({
+    screen,
+    paused,
+    run,
+    opts,
+    victory,
+    showOptions,
+    showQr,
+    showMap,
+    godView,
+    name,
+    difficulty,
+    readyStage,
+  });
+  live.current = {
+    screen,
+    paused,
+    run,
+    opts,
+    victory,
+    showOptions,
+    showQr,
+    showMap,
+    godView,
+    name,
+    difficulty,
+    readyStage,
+  };
   const speedLevelRef = useRef(opts.speedLevel);
   speedLevelRef.current = opts.speedLevel;
+  const activeVisionMode: MazeVisionMode =
+    run?.kind === 'tournament' && run.visionMode ? run.visionMode : opts.visionMode;
+  const activeSensorRangeCm =
+    run?.kind === 'tournament' && run.sensorRangeCm ? run.sensorRangeCm : opts.sensorRangeCm;
+  const effectivePlayerName = sanitizePlayerName(name, 'Player 1');
 
   /* persistence */
   useEffect(() => saveStr(NAME_KEY, name), [name]);
@@ -1138,8 +1207,61 @@ export function MazeBotGame() {
   useEffect(() => saveStr(BOOST_MODE_KEY, boostMode), [boostMode]);
   useEffect(() => {
     saveJson(OPT_KEY, opts);
-    sceneRef.current?.setOptions(opts);
   }, [opts]);
+  useEffect(() => {
+    sceneRef.current?.setOptions({ ...opts, visionMode: activeVisionMode });
+  }, [opts, activeVisionMode]);
+
+  const clearReadyTimer = useCallback(() => {
+    if (readyTimerRef.current !== null) {
+      window.clearTimeout(readyTimerRef.current);
+      readyTimerRef.current = null;
+    }
+  }, []);
+
+  const syncHostPhase = useCallback((phase: 'READY' | 'PLAYING') => {
+    const host = hostRef.current;
+    if (!host) return;
+    const hostLabel = sanitizePlayerName(live.current.name, 'Player 1').toUpperCase().slice(0, 14);
+    host.updateLobbyMeta('1v1-cpu', { home: hostLabel, away: 'MAZE' }, phase);
+  }, []);
+
+  const triggerPracticeReady = useCallback(() => {
+    const L = live.current;
+    if (L.screen !== 'play' || L.run?.kind !== 'practice' || L.readyStage !== 'standby') return;
+    clearReadyTimer();
+    setReadyStage('countdown');
+    live.current.readyStage = 'countdown';
+    setReadyCountdown(3);
+    if (L.opts.soundFx) sfx.current?.countdown(false);
+
+    const step = (next: 2 | 1 | 0) => {
+      readyTimerRef.current = window.setTimeout(() => {
+        if (live.current.screen !== 'play' || live.current.run?.kind !== 'practice') {
+          clearReadyTimer();
+          return;
+        }
+        setReadyCountdown(next);
+        if (live.current.opts.soundFx) sfx.current?.countdown(next === 0);
+        if (next === 2) {
+          step(1);
+        } else if (next === 1) {
+          step(0);
+        } else {
+          readyTimerRef.current = window.setTimeout(() => {
+            readyTimerRef.current = null;
+            setReadyCountdown(null);
+            setReadyStage('live');
+            live.current.readyStage = 'live';
+            syncHostPhase('PLAYING');
+          }, 450);
+        }
+      }, 750);
+    };
+    step(2);
+  }, [clearReadyTimer, syncHostPhase]);
+
+  useEffect(() => () => clearReadyTimer(), [clearReadyTimer]);
 
   const stopRelay = useCallback(() => {
     relayRef.current?.close();
@@ -1156,13 +1278,14 @@ export function MazeBotGame() {
     };
     setRelayStatus('idle');
     setViewerCount(0);
-    setSpecRemotePilot(null);
+    setSpecRemotePlayer(null);
     setOpponentLive(null);
     setRemoteMinCm(null);
   }, []);
 
   /* ── run lifecycle ── */
   const startRun = useCallback((cfg: RunConfig) => {
+    clearReadyTimer();
     stopRelay();
     touchDriveRef.current = { ...touchDriveRef.current, throttle: 0, turn: 0, boost: false, active: false };
     eroDriveRef.current = { throttle: 0, turn: 0, throttleActive: false, turnActive: false };
@@ -1185,6 +1308,9 @@ export function MazeBotGame() {
     mazeRef.current = maze;
     simRef.current = sim;
     lastRes.current = null;
+    const effectiveVision: MazeVisionMode =
+      cfg.kind === 'tournament' && cfg.visionMode ? cfg.visionMode : live.current.opts.visionMode;
+    sceneRef.current?.setOptions({ ...live.current.opts, visionMode: effectiveVision });
     sceneRef.current?.loadMaze(maze);
     const rev = cfg.kind === 'spectator' ? !!cfg.reveal : false;
     sceneRef.current?.setRevealAll(rev);
@@ -1197,6 +1323,11 @@ export function MazeBotGame() {
     setSensors([]);
     setStats(null);
     setHud(null);
+    const nextStage: ReadyStage = cfg.kind === 'practice' ? 'standby' : 'live';
+    setReadyStage(nextStage);
+    live.current.readyStage = nextStage;
+    setReadyCountdown(null);
+    syncHostPhase(nextStage === 'standby' ? 'READY' : 'PLAYING');
     setScreen('play');
 
     // Attach lightweight relay for remote spectator / live practice broadcast / PvP progress
@@ -1237,7 +1368,7 @@ export function MazeBotGame() {
               }
             }
             if (typeof pkt.viewers === 'number') setViewerCount(pkt.viewers);
-            setSpecRemotePilot(pkt.name || 'Remote Pilot');
+            setSpecRemotePlayer(pkt.name || 'Remote Player');
             setRemoteMinCm(pkt.minCm ?? null);
           },
         });
@@ -1276,7 +1407,7 @@ export function MazeBotGame() {
         });
       }
     }
-  }, [stopRelay]);
+  }, [clearReadyTimer, stopRelay, syncHostPhase]);
 
   const loadPreview = useCallback(() => {
     const maze = generateMaze({ difficulty: 'easy' });
@@ -1288,6 +1419,7 @@ export function MazeBotGame() {
   }, []);
 
   const resetSame = useCallback(() => {
+    clearReadyTimer();
     touchDriveRef.current = { ...touchDriveRef.current, throttle: 0, turn: 0, boost: false, active: false };
     eroDriveRef.current = { throttle: 0, turn: 0, throttleActive: false, turnActive: false };
     boostRef.current = false;
@@ -1302,7 +1434,12 @@ export function MazeBotGame() {
     lastRes.current = null;
     setVictory(null);
     setPaused(false);
-  }, []);
+    const nextStage: ReadyStage = live.current.run?.kind === 'practice' ? 'standby' : 'live';
+    setReadyStage(nextStage);
+    live.current.readyStage = nextStage;
+    setReadyCountdown(null);
+    syncHostPhase(nextStage === 'standby' ? 'READY' : 'PLAYING');
+  }, [clearReadyTimer, syncHostPhase]);
 
   const newMaze = useCallback(() => {
     const r = live.current.run;
@@ -1315,6 +1452,7 @@ export function MazeBotGame() {
   }, [startRun]);
 
   const toMenu = useCallback(() => {
+    clearReadyTimer();
     queueRef.current?.cancel();
     queueRef.current = null;
     stopRelay();
@@ -1331,9 +1469,12 @@ export function MazeBotGame() {
     setMenuView('roles');
     setPaused(false);
     setVictory(null);
+    setReadyStage('live');
+    live.current.readyStage = 'live';
+    setReadyCountdown(null);
     setRun(null);
     loadPreview();
-  }, [loadPreview, stopRelay]);
+  }, [clearReadyTimer, loadPreview, stopRelay]);
 
   const exitGame = () => {
     stopRelay();
@@ -1366,7 +1507,7 @@ export function MazeBotGame() {
       const L = live.current;
       const playing = L.screen === 'play';
 
-      // Remote live spectator mode (smoothly interpolates live pilot packets when available)
+      // Remote live spectator mode (smoothly interpolates live player packets when available)
       const rs = remoteSpecRef.current;
       const isRemoteLive =
         playing &&
@@ -1438,7 +1579,7 @@ export function MazeBotGame() {
       const sim = simRef.current;
       if (!sim) return;
       const auto = !playing || L.run?.kind === 'spectator';
-      const running = !L.paused && !L.victory && (!playing || !sim.finished || auto);
+      const running = !L.paused && !L.victory && L.readyStage === 'live' && (!playing || !sim.finished || auto);
 
       if (auto && sim.finished && running) {
         if (!playing) loadPreview();
@@ -1524,7 +1665,7 @@ export function MazeBotGame() {
           kind: 'mz_tourn_progress',
           tournamentId: L.run.tournamentId,
           playerId,
-          name: sanitizePilotName(L.name, 'Pilot 1'),
+          name: sanitizePlayerName(L.name, 'Player 1'),
           mappedPct: mappedPct(res.stats),
           wallBumps: res.stats.wallBumps,
           elapsedMs: Math.round(res.stats.elapsedMs),
@@ -1541,7 +1682,7 @@ export function MazeBotGame() {
         const maze = mazeRef.current;
         if (maze) {
           const heat: Heat = {
-            name: L.name,
+            name: sanitizePlayerName(L.name, 'Player 1'),
             difficulty: maze.difficulty,
             seed: maze.seed,
             timeMs: res.stats.elapsedMs,
@@ -1571,7 +1712,7 @@ export function MazeBotGame() {
           relayRef.current.sendState({
             kind: 'maze_state',
             role: L.run.pvpRole === 'guest' ? 'guest' : 'host',
-            name: L.name,
+            name: sanitizePlayerName(L.name, 'Player 1'),
             room: L.run.roomCode,
             seed: maze.seed,
             difficulty: maze.difficulty,
@@ -1760,6 +1901,7 @@ export function MazeBotGame() {
       algorithm: tournSnapshot.algorithm,
       finishPlacement: tournSnapshot.finishPlacement,
       sensorRangeCm: tournSnapshot.sensorRangeCm,
+      visionMode: tournSnapshot.visionMode ?? 'blind',
     });
   }, [tournSnapshot, screen, menuView, playerId, startRun]);
 
@@ -1784,8 +1926,20 @@ export function MazeBotGame() {
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k) || e.code === 'Space') {
         e.preventDefault();
       }
+      if (
+        L.run?.kind === 'practice' &&
+        L.readyStage === 'standby' &&
+        !L.showQr &&
+        !L.showOptions &&
+        !L.showMap &&
+        (e.code === 'Space' || k === ' ' || k === 'enter')
+      ) {
+        e.preventDefault();
+        triggerPracticeReady();
+        return;
+      }
       if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'Space') {
-        boostCodes.current.add(e.code);
+        if (L.readyStage === 'live') boostCodes.current.add(e.code);
         return;
       }
       if (/^[1-9]$/.test(k)) {
@@ -1821,11 +1975,11 @@ export function MazeBotGame() {
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', blur);
     };
-  }, [resetSame]);
+  }, [resetSame, triggerPracticeReady]);
 
-  /* ── clear stuck touch input on pause / victory / mode switch ── */
+  /* ── clear stuck touch input on pause / victory / ready gate / mode switch ── */
   useEffect(() => {
-    if (paused || victory || screen !== 'play') {
+    if (paused || victory || screen !== 'play' || readyStage !== 'live') {
       touchDriveRef.current = { ...touchDriveRef.current, throttle: 0, turn: 0, boost: false, active: false };
       eroDriveRef.current = { throttle: 0, turn: 0, throttleActive: false, turnActive: false };
       boostRef.current = false;
@@ -1834,7 +1988,7 @@ export function MazeBotGame() {
       setBoostingUi(false);
       sfx.current?.setBoost(false);
     }
-  }, [paused, victory, screen, touchMode]);
+  }, [paused, victory, screen, readyStage, touchMode]);
 
   /* ── phone controller link ── */
   useEffect(() => {
@@ -1843,10 +1997,30 @@ export function MazeBotGame() {
     try {
       const host = createArenaWirelessHost({
         initialMode: '1v1-cpu',
-        initialTeamNames: { home: live.current.name.toUpperCase().slice(0, 14), away: 'MAZE' },
-        initialMatchPhase: 'PLAYING',
-        onStatus: (s) =>
-          setPhone((p) => ({ ...p, connected: !!s.connectedSlots.p1, error: s.error })),
+        initialTeamNames: {
+          home: sanitizePlayerName(live.current.name, 'Player 1').toUpperCase().slice(0, 14),
+          away: 'MAZE',
+        },
+        initialMatchPhase:
+          live.current.screen === 'play' &&
+          live.current.run?.kind === 'practice' &&
+          live.current.readyStage !== 'live'
+            ? 'READY'
+            : 'PLAYING',
+        onStatus: (s) => {
+          const isReady = Boolean(s.readySlots.p1);
+          if (isReady && !prevPhoneReadyRef.current) {
+            if (
+              live.current.screen === 'play' &&
+              live.current.run?.kind === 'practice' &&
+              live.current.readyStage === 'standby'
+            ) {
+              triggerPracticeReady();
+            }
+          }
+          prevPhoneReadyRef.current = isReady;
+          setPhone((p) => ({ ...p, connected: !!s.connectedSlots.p1, error: s.error }));
+        },
         onProfileChange: () => undefined,
         onDrive: (pkt) => {
           const rawBoost = Boolean((pkt as { boost?: unknown }).boost) || pkt.speedLevel >= 10;
@@ -1863,6 +2037,9 @@ export function MazeBotGame() {
         onAction: (pkt) => {
           if (pkt.action === 'pause') setPaused((p) => !p);
           else if (pkt.action === 'restart') resetSame();
+          else if ((pkt.action as string) === 'ready' || pkt.action === 'start') {
+            triggerPracticeReady();
+          }
         },
       });
       hostRef.current = host;
@@ -1877,7 +2054,7 @@ export function MazeBotGame() {
     return () => {
       cancelled = true;
     };
-  }, [showQr, resetSame]);
+  }, [showQr, resetSame, triggerPracticeReady]);
 
   /* ── tournament lobby actions ── */
   const connectToTournament = useCallback(
@@ -1904,7 +2081,7 @@ export function MazeBotGame() {
     const tid = sanitizeMazeTournamentId(activeTournId);
     const transport = tournTransportRef.current;
     if (!tid || tid === 'DEFAULT' || !transport) return;
-    const cleanName = sanitizePilotName(name, 'Pilot 1');
+    const cleanName = sanitizePlayerName(name, 'Player 1');
     const me = tournSnapshot?.players.find((pl) => pl.playerId === playerId);
     const nextReady = !me?.ready;
     const now = Date.now();
@@ -2010,6 +2187,7 @@ export function MazeBotGame() {
   }, [tournJoined, activeTournId, tournSnapshot?.phase, playerId]);
 
   const backToTournamentLobby = useCallback(() => {
+    clearReadyTimer();
     stopRelay();
     touchDriveRef.current = { ...touchDriveRef.current, throttle: 0, turn: 0, boost: false, active: false };
     eroDriveRef.current = { throttle: 0, turn: 0, throttleActive: false, turnActive: false };
@@ -2023,9 +2201,12 @@ export function MazeBotGame() {
     setMenuView('tournament');
     setPaused(false);
     setVictory(null);
+    setReadyStage('live');
+    live.current.readyStage = 'live';
+    setReadyCountdown(null);
     setRun(null);
     loadPreview();
-  }, [loadPreview, stopRelay]);
+  }, [clearReadyTimer, loadPreview, stopRelay]);
 
   /* ── pvp queue ── */
   const joinQueue = () => {
@@ -2033,7 +2214,7 @@ export function MazeBotGame() {
     setQueueState('searching');
     setQueueMsg('Connecting to matchmaking…');
     queueRef.current = connectMatchmakingQueue({
-      playerName: name,
+      playerName: effectivePlayerName,
       bodyColor: '#F05A1A',
       armColor: '#06B6D4',
       onConnected: () => setQueueMsg('Searching for an opponent…'),
@@ -2053,7 +2234,11 @@ export function MazeBotGame() {
       },
       onDisconnected: (reason) => {
         setQueueState('error');
-        setQueueMsg(reason ? `Disconnected: ${reason}` : 'Matchmaking is offline. Use a shared seed below instead.');
+        setQueueMsg(
+          reason
+            ? `Disconnected: ${reason}`
+            : 'Matchmaking server is offline right now. Try Practice or Tournament mode.',
+        );
       },
     });
   };
@@ -2155,9 +2340,11 @@ export function MazeBotGame() {
             setMenuView(v);
           }}
           name={name}
-          setName={(raw) => setName(sanitizePilotName(raw, ''))}
+          setName={(raw) => setName(sanitizePlayerName(raw, ''))}
           difficulty={difficulty}
           setDifficulty={setDifficulty}
+          visionMode={opts.visionMode}
+          setVisionMode={(v) => setOpts((o) => ({ ...o, visionMode: v }))}
           urlSeed={urlInit.seed}
           urlRoom={urlInit.room}
           onStart={() => {
@@ -2187,19 +2374,10 @@ export function MazeBotGame() {
           onOptions={() => setShowOptions(true)}
           onExit={exitGame}
           pvp={{
-            seed: pvpSeed,
-            setSeed: setPvpSeed,
             queueState,
             queueMsg,
             join: joinQueue,
             cancel: cancelQueue,
-            race: () =>
-              startRun({
-                kind: 'pvp',
-                seed: pvpSeed.trim() || randomSeed(),
-                difficulty,
-                opponent: 'Shared seed',
-              }),
           }}
           spec={{ code: specCode, setCode: setSpecCode, god: godView, setGod: setGodView }}
           tourn={{
@@ -2242,70 +2420,142 @@ export function MazeBotGame() {
 
       {screen === 'play' && run && mazeMeta && (
         <>
-          {/* top-left telemetry & quick controls */}
+          {/* 5 Screen-Space Circular `!` Sensor Indicators — BLIND MODE ONLY */}
+          {activeVisionMode === 'blind' && !revealAllNow && readyStage === 'live' && !paused && !victory && (
+            <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-20">
+              {BLIND_ALERT_ORDER.map((id) => {
+                const s = sensors.find((x) => x.id === id);
+                const cm = s?.distanceCm ?? null;
+                if (cm === null) return null;
+                const t = Math.max(0, Math.min(1, 1 - (cm - 12) / Math.max(10, activeSensorRangeCm - 12)));
+                const color = interpolateAlertColor(t);
+                const pos = BLIND_ALERT_POS[id];
+                const pulse = cm < 22;
+                return (
+                  <div
+                    key={id}
+                    className={`pointer-events-none fixed z-20 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-[2.5px] bg-[#010205]/88 transition-[transform,opacity] duration-100 sm:h-12 sm:w-12 ${
+                      pulse ? 'animate-pulse' : ''
+                    }`}
+                    style={{
+                      left: pos.left,
+                      top: pos.top,
+                      borderColor: color,
+                      color,
+                      opacity: Math.max(0.62, 0.72 + t * 0.28),
+                      transform: `translate(-50%, -50%) scale(${(0.94 + t * 0.16).toFixed(3)})`,
+                      boxShadow: t > 0.6 ? `0 0 20px rgba(239, 68, 68, ${(0.38 + (t - 0.6) * 1.1).toFixed(2)})` : undefined,
+                    }}
+                  >
+                    <span className="font-display text-xl font-black leading-none">!</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Practice Pre-Start Ready Gate Overlay */}
+          {run.kind === 'practice' && readyStage === 'standby' && !paused && !victory && (
+            <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center px-4 pb-16">
+              <div className="pointer-events-auto flex w-full max-w-xs flex-col items-center gap-3 rounded-2xl border border-white/15 bg-[#070d19]/92 px-5 py-5 text-center shadow-2xl">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider ${
+                    activeVisionMode === 'blind'
+                      ? 'border-cyan-400/35 bg-cyan-500/12 text-cyan-300'
+                      : 'border-amber-400/35 bg-amber-500/12 text-amber-300'
+                  }`}
+                >
+                  {activeVisionMode === 'blind' ? 'Blind Mode' : 'Open Eyes'} · {diffLabel?.label} {diffLabel?.size}
+                </span>
+                <button
+                  type="button"
+                  onClick={triggerPracticeReady}
+                  className={`${btnPrimary} min-h-[48px] w-full text-base font-bold tracking-wide shadow-[0_0_24px_rgba(240,90,26,0.35)]`}
+                >
+                  READY
+                </button>
+                <span className="font-mono text-[10px] text-slate-400">
+                  Click READY or press Space / Enter
+                </span>
+                {phone.connected ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/12 px-2.5 py-1.5 font-mono text-[10px] font-semibold text-emerald-300">
+                    <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
+                    Phone Connected — tap READY on phone or screen
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowQr(true)}
+                    className={`${btnGhost} ${btnSm} w-full gap-1.5`}
+                  >
+                    <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Pair QR Phone</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {run.kind === 'practice' && readyStage === 'countdown' && readyCountdown !== null && !paused && !victory && (
+            <div
+              className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center pb-10"
+              role="status"
+              aria-live="assertive"
+            >
+              <div
+                className={`font-display text-[92px] font-bold leading-none tracking-[-0.04em] drop-shadow-[0_10px_28px_rgba(0,0,0,0.95)] sm:text-[120px] ${
+                  readyCountdown === 0 ? 'text-[#10B981]' : 'text-[#f1f5fb]'
+                }`}
+              >
+                {readyCountdown === 0 ? 'GO!' : readyCountdown}
+              </div>
+            </div>
+          )}
+
+          {/* compact 2-row top-left HUD */}
           <div
-            className={`${card} absolute top-[max(0.5rem,env(safe-area-inset-top))] z-30 p-2.5 sm:top-4 sm:p-3 ${
+            className={`${card} absolute top-[max(0.5rem,env(safe-area-inset-top))] z-30 w-auto min-w-[15.5rem] max-w-[21rem] px-2.5 py-2 sm:top-4 ${
               touchMode === 'erovoutika' && run.kind !== 'spectator' && !paused && !victory
-                ? 'left-[108px] w-[min(15.5rem,calc(100vw-224px))] sm:left-[142px] sm:w-[17rem] [@media(pointer:fine)]:left-4 [@media(pointer:fine)]:w-[17.5rem]'
-                : 'left-[max(0.5rem,env(safe-area-inset-left))] w-[min(16.75rem,calc(100vw-8.5rem))] sm:left-4 sm:w-[17.5rem]'
+                ? 'left-[108px] sm:left-[142px] [@media(pointer:fine)]:left-4'
+                : 'left-[max(0.5rem,env(safe-area-inset-left))] sm:left-4'
             }`}
           >
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="truncate font-['Space_Grotesk'] text-sm font-semibold text-white">
-                {run.kind === 'spectator'
-                  ? specRemotePilot ?? (relayStatus === 'connecting' ? 'Connecting…' : 'Autopilot heat')
-                  : name}
-              </span>
-              <span className="font-mono text-lg font-bold tabular-nums text-[#F05A1A]">
+            {/* Row 1: Player name + compact mode badge + live timer */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="max-w-[7.5rem] truncate font-['Space_Grotesk'] text-[13px] font-semibold text-white">
+                  {run.kind === 'spectator'
+                    ? specRemotePlayer ?? (relayStatus === 'connecting' ? 'Connecting…' : 'Auto heat')
+                    : effectivePlayerName}
+                </span>
+                <span
+                  className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wide ${
+                    activeVisionMode === 'blind' && !revealAllNow
+                      ? 'bg-cyan-500/15 text-cyan-300'
+                      : 'bg-amber-500/15 text-amber-300'
+                  }`}
+                >
+                  {revealAllNow ? 'GOD' : activeVisionMode === 'blind' ? 'BLIND' : 'OPEN'} · {diffLabel?.size}
+                </span>
+              </div>
+              <span className="shrink-0 font-mono text-base font-bold leading-none tabular-nums text-[#F05A1A]">
                 {fmtTime(stats?.elapsedMs ?? 0)}
               </span>
             </div>
 
-            <div className="mt-1 flex flex-wrap gap-1 font-mono text-[10px] text-slate-300">
-              <Chip>{diffLabel?.label} {diffLabel?.size}</Chip>
-              <Chip>{algoLabel(mazeMeta.algorithm)}</Chip>
-              <Chip>{finishLabel(mazeMeta.finishPlacement)}</Chip>
-              <Chip>SPD {opts.speedLevel}</Chip>
-              {run.kind === 'tournament' && run.tournamentId && (
-                <Chip>
-                  <span className="inline-flex items-center gap-1 text-amber-300">
-                    <Trophy className="h-2.5 w-2.5" aria-hidden="true" />
-                    {run.tournamentId}
-                  </span>
-                </Chip>
-              )}
-              {run.roomCode && (
-                <Chip>
-                  <span className="inline-flex items-center gap-1 text-cyan-300">
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        relayStatus === 'online'
-                          ? 'bg-emerald-400'
-                          : relayStatus === 'connecting'
-                            ? 'bg-amber-400'
-                            : 'bg-slate-500'
-                      }`}
-                    />
-                    {run.roomCode}
-                    {viewerCount > 0 ? ` · ${viewerCount} watching` : ''}
-                  </span>
-                </Chip>
-              )}
-            </div>
-
             {run.kind === 'spectator' && run.roomCode && (
-              <p className="mt-1 font-mono text-[10px] text-slate-400">
-                {specRemotePilot
-                  ? `Live feed · ${specRemotePilot}${viewerCount > 0 ? ` · ${viewerCount} viewer${viewerCount === 1 ? '' : 's'}` : ''}`
+              <p className="mt-1 truncate font-mono text-[10px] text-slate-400">
+                {specRemotePlayer
+                  ? `Live · ${specRemotePlayer}${viewerCount > 0 ? ` · ${viewerCount} watching` : ''}`
                   : relayStatus === 'connecting'
-                    ? `Connecting to room ${run.roomCode}…`
-                    : `No live host on ${run.roomCode} — showing autopilot preview`}
+                    ? `Connecting ${run.roomCode}…`
+                    : `No host on ${run.roomCode} — autopilot`}
               </p>
             )}
 
             {run.kind === 'pvp' && (
-              <div className="mt-2 rounded-lg border border-cyan-500/20 bg-[#020408]/80 px-2 py-1.5">
-                <div className="flex items-center justify-between font-mono text-[10px]">
+              <div className="mt-1.5 rounded-md border border-cyan-500/20 bg-[#020408]/80 px-2 py-1">
+                <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
                   <span className="truncate text-cyan-300">
                     vs {opponentFresh ? opponentLive.name : run.opponent}
                   </span>
@@ -2314,11 +2564,11 @@ export function MazeBotGame() {
                       {opponentLive.finished ? 'FINISHED!' : `${opponentLive.mappedPct}% · ${fmtTime(opponentLive.elapsedMs)}`}
                     </span>
                   ) : (
-                    <span className="text-slate-500">seed {mazeMeta.seed}</span>
+                    <span className="text-slate-500">live sync…</span>
                   )}
                 </div>
                 {opponentFresh && (
-                  <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-white/10">
+                  <div className="mt-1 h-1 overflow-hidden rounded-full bg-white/10">
                     <div
                       className={`h-full rounded-full transition-[width] duration-150 ${opponentLive.finished ? 'bg-emerald-400' : 'bg-[#06B6D4]'}`}
                       style={{ width: `${Math.min(100, Math.max(2, opponentLive.mappedPct))}%` }}
@@ -2328,37 +2578,75 @@ export function MazeBotGame() {
               </div>
             )}
 
-            {run.kind === 'spectator' && (
-              <div className="mt-2 flex gap-1">
-                <button type="button" className={`${godView ? btnGhost : btnPrimary} ${btnSm}`} onClick={() => toggleGod(false)}>
-                  Blind
-                </button>
-                <button type="button" className={`${godView ? btnPrimary : btnGhost} ${btnSm}`} onClick={() => toggleGod(true)}>
-                  God view
-                </button>
-              </div>
-            )}
-
-            <div className="mt-2 flex flex-wrap gap-1">
+            {/* Row 2: Single non-wrapping row of compact pill/icon controls */}
+            <div className="mt-1.5 flex items-center gap-1 whitespace-nowrap">
               <button
                 type="button"
-                className={`${btn} ${btnSm} border border-cyan-400/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25`}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-cyan-400/40 bg-cyan-500/15 px-2 font-mono text-[10px] font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/25"
                 onClick={cycleCamera}
                 title="Cycle camera (C)"
               >
-                Cam: {activeCam.short}
+                <Camera className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>Cam: {activeCam.short}</span>
               </button>
-              <button type="button" className={`${btnGhost} ${btnSm}`} onClick={() => setPaused(true)}>Pause</button>
-              {run.kind !== 'spectator' && (
-                <button type="button" className={`${btnGhost} ${btnSm}`} onClick={resetSame}>Reset</button>
+              {run.kind === 'spectator' && (
+                <button
+                  type="button"
+                  onClick={() => toggleGod(!godView)}
+                  className={`inline-flex h-7 shrink-0 items-center rounded-md border px-2 font-mono text-[10px] font-semibold transition-colors ${
+                    godView
+                      ? 'border-[#F05A1A] bg-[#F05A1A] text-white'
+                      : 'border-white/15 bg-white/5 text-slate-200 hover:bg-white/10'
+                  }`}
+                  title="Toggle Blind / God view"
+                >
+                  {godView ? 'God' : 'Blind'}
+                </button>
               )}
-              <button type="button" className={`${btnGhost} ${btnSm} gap-1.5`} onClick={() => setShowQr(true)}>
-                <span>QR Phone</span>
+              <button
+                type="button"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-white/15 bg-white/5 text-slate-200 transition-colors hover:bg-white/10"
+                onClick={() => setPaused(true)}
+                aria-label="Pause"
+                title="Pause (P)"
+              >
+                <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              {run.kind !== 'spectator' && (
+                <button
+                  type="button"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-white/15 bg-white/5 text-slate-200 transition-colors hover:bg-white/10"
+                  onClick={resetSame}
+                  aria-label="Reset maze"
+                  title="Reset (R)"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-white/15 bg-white/5 text-slate-200 transition-colors hover:bg-white/10"
+                onClick={() => setShowQr(true)}
+                aria-label="Pair QR Phone"
+                title="QR Phone controller"
+              >
+                <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
                 {phone.connected && (
-                  <span aria-label="Phone connected" className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
+                  <span
+                    aria-label="Phone connected"
+                    className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.95)]"
+                  />
                 )}
               </button>
-              <button type="button" className={`${btnGhost} ${btnSm}`} onClick={toMenu}>Menu</button>
+              <button
+                type="button"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-white/15 bg-white/5 text-slate-200 transition-colors hover:bg-white/10"
+                onClick={toMenu}
+                aria-label="Menu"
+                title="Menu"
+              >
+                <Menu className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
             </div>
           </div>
 
@@ -2429,15 +2717,15 @@ export function MazeBotGame() {
                 : 'inset-x-2 bottom-[calc(env(safe-area-inset-bottom)+10.5rem)] sm:inset-x-[172px] sm:bottom-[calc(env(safe-area-inset-bottom)+0.75rem)]'
             }`}
           >
-            <div className={`${card} pointer-events-auto flex w-full max-w-[44rem] flex-col gap-1 p-1.5 sm:gap-1.5 sm:p-2 [@media(pointer:fine)]:p-2.5 [@media(max-height:500px)]:p-1.5`}>
-              {/* Top Row: Live 60Hz Boost Bar + Quick Speed Tier Pills (LO 3 / MD 6 / HI 9) */}
-              <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap sm:gap-3">
-                <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] font-black uppercase tracking-wider text-amber-300">
-                    <Zap className={`h-3.5 w-3.5 ${boostingUi ? 'fill-amber-300 text-amber-200' : 'fill-amber-400/25 text-amber-400'}`} />
-                    BOOST
-                  </span>
-                  <div className="relative h-2.5 min-w-[4.5rem] flex-1 overflow-hidden rounded-full border border-white/10 bg-[#020408]">
+            <div className={`${card} pointer-events-auto flex w-full max-w-[33rem] flex-col gap-1 px-2.5 py-1.5`}>
+              {/* Row 1: Ultra-compact Boost Bar + Speed Tier Pills */}
+              <div className="flex items-center gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <Zap
+                    aria-hidden="true"
+                    className={`h-3 w-3 shrink-0 ${boostingUi ? 'fill-amber-300 text-amber-200' : 'fill-amber-400/25 text-amber-400'}`}
+                  />
+                  <div className="relative h-2 min-w-[3.5rem] flex-1 overflow-hidden rounded-full border border-white/10 bg-[#020408]">
                     <div
                       ref={boostFillRef}
                       className="h-full rounded-full"
@@ -2449,14 +2737,14 @@ export function MazeBotGame() {
                   </div>
                   <span
                     ref={boostTextRef}
-                    className="w-10 shrink-0 text-right font-mono text-[10px] font-extrabold tabular-nums text-slate-200 sm:text-[11px]"
+                    className="w-9 shrink-0 text-right font-mono text-[10px] font-extrabold tabular-nums text-slate-200"
                   >
                     100%
                   </span>
                 </div>
 
                 {run.kind !== 'spectator' && (
-                  <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-white/10 bg-[#020408]/90 p-0.5 font-mono text-[9px] font-extrabold sm:text-[10px]">
+                  <div className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-white/10 bg-[#020408]/90 p-0.5 font-mono text-[9px] font-extrabold">
                     {QUICK_SPEED_TIERS.map((tier) => {
                       const active =
                         tier.id === 'lo'
@@ -2470,7 +2758,7 @@ export function MazeBotGame() {
                           type="button"
                           onClick={() => handleMobileSpeed(tier.level)}
                           aria-pressed={active}
-                          className={`rounded-md px-1.5 py-0.5 tracking-wider transition-colors sm:px-2 ${
+                          className={`rounded px-1.5 py-0.5 text-[9px] tracking-wider transition-colors ${
                             active
                               ? 'bg-[#F05A1A] text-white shadow-[0_0_8px_rgba(240,90,26,0.45)]'
                               : 'text-slate-400 hover:text-slate-200'
@@ -2484,37 +2772,33 @@ export function MazeBotGame() {
                 )}
               </div>
 
-              {/* Middle Row: 5 Ultrasonic Distance Readouts */}
-              <div className="grid grid-cols-5 gap-1 sm:gap-2">
-                {['L', 'FL', 'F', 'FR', 'R'].map((id) => {
+              {/* Row 2: 5 Compact Sensor Bars (green full line when clear; yellow -> orange -> red when wall detected) */}
+              <div className="grid grid-cols-5 gap-1.5">
+                {BLIND_ALERT_ORDER.map((id) => {
                   const s = sensors.find((x) => x.id === id);
                   const cm = s?.distanceCm ?? null;
-                  const pct = cm === null ? 0 : Math.max(6, 100 - (cm / opts.sensorRangeCm) * 100);
+                  const fillPct =
+                    cm === null
+                      ? 100
+                      : Math.max(20, Math.min(100, Math.round(100 - (cm / Math.max(20, activeSensorRangeCm)) * 80)));
+                  const col = sensorColor(cm);
                   return (
-                    <div key={id} className="min-w-0 text-center">
-                      <div className="truncate font-mono text-[8px] text-slate-400 sm:text-[9px] [@media(pointer:fine)]:text-[10px]">{SENSOR_LABELS[id]}</div>
-                      <div className="font-mono text-[10px] font-bold tabular-nums sm:text-xs [@media(pointer:fine)]:text-sm" style={{ color: sensorColor(cm) }}>
-                        {cm === null ? '—' : `${cm.toFixed(1)} cm`}
+                    <div key={id} className="min-w-0">
+                      <div className="flex items-baseline justify-between gap-0.5 font-mono text-[9px] leading-tight">
+                        <span className="font-semibold text-slate-400">{id}</span>
+                        <span className="truncate font-bold tabular-nums" style={{ color: col }}>
+                          {cm === null ? 'OK' : `${Math.round(cm)}cm`}
+                        </span>
                       </div>
                       <div className="mt-0.5 h-1.5 overflow-hidden rounded-full bg-white/10">
-                        <div className="h-full rounded-full transition-[width] duration-100" style={{ width: `${pct}%`, background: sensorColor(cm) }} />
+                        <div
+                          className="h-full rounded-full transition-[width] duration-100"
+                          style={{ width: `${fillPct}%`, backgroundColor: col }}
+                        />
                       </div>
                     </div>
                   );
                 })}
-              </div>
-
-              {/* Bottom Row: Concise PC Key Legend (hidden on short landscape screens to keep robot visible) */}
-              <div className="hidden items-center justify-center gap-3 border-t border-white/10 pt-1 font-mono text-[10px] text-slate-400 [@media(pointer:fine)_and_(min-height:520px)]:flex">
-                <span>WASD / Arrows Drive</span>
-                <span className="text-slate-600">·</span>
-                <span className="text-amber-300/90">SHIFT / SPACE Boost</span>
-                <span className="text-slate-600">·</span>
-                <span>1–9 Speed</span>
-                <span className="text-slate-600">·</span>
-                <span>C Cam</span>
-                <span className="text-slate-600">·</span>
-                <span>M Map</span>
               </div>
             </div>
           </div>
@@ -2593,7 +2877,6 @@ export function MazeBotGame() {
             <Stat k="Walls mapped" v={`${mappedPct(victory)}%`} />
             <Stat k="Wall bumps" v={String(victory.wallBumps)} />
             <Stat k="Distance" v={`${victory.distanceTraveledM.toFixed(1)} m`} />
-            <Stat k="Map seed" v={mazeMeta?.seed ?? ''} />
             {run?.kind === 'tournament' && run.tournamentId && (
               <Stat k="Tournament" v={run.tournamentId} />
             )}
@@ -2612,7 +2895,7 @@ export function MazeBotGame() {
             )}
           </dl>
           {run?.kind === 'pvp' && !opponentLive && (
-            <p className="text-xs text-slate-400">Share your time with your opponent. Both of you raced seed {mazeMeta?.seed}.</p>
+            <p className="text-xs text-slate-400">Share your clear time with your opponent.</p>
           )}
           {run?.kind === 'tournament' ? (
             <>
@@ -2623,7 +2906,7 @@ export function MazeBotGame() {
           ) : (
             <>
               <button type="button" className={btnPrimary} onClick={newMaze}>New Random Maze</button>
-              <button type="button" className={btnGhost} onClick={replaySeed}>Replay Same Seed</button>
+              <button type="button" className={btnGhost} onClick={replaySeed}>Replay Same Maze</button>
               <button type="button" className={btnGhost} onClick={toMenu}>Menu</button>
             </>
           )}
@@ -2711,10 +2994,6 @@ function readInput(
 
 /* ───────────────────────── presentational pieces ───────────────────────── */
 
-function Chip({ children }: { children: React.ReactNode }) {
-  return <span className="rounded bg-white/5 px-1.5 py-0.5">{children}</span>;
-}
-
 function Stat({ k, v }: { k: string; v: string }) {
   return (
     <>
@@ -2784,6 +3063,33 @@ function Seg<T extends string | number>({
   );
 }
 
+function VisionModeField({
+  value,
+  onChange,
+}: {
+  value: MazeVisionMode;
+  onChange: (v: MazeVisionMode) => void;
+}) {
+  return (
+    <div>
+      <span className={label}>Vision Mode</span>
+      <Seg
+        value={value}
+        onChange={onChange}
+        items={[
+          { id: 'blind', label: 'Blind Mode' },
+          { id: 'open-eyes', label: 'Open Eyes Mode' },
+        ]}
+      />
+      <p className="mt-1 text-xs text-slate-400">
+        {value === 'blind'
+          ? '0.3 m under-car glow with screen-space sonar alert markers.'
+          : '1.5 m corridor lighting for clearer navigation and practice.'}
+      </p>
+    </div>
+  );
+}
+
 function OptionsModal({
   opts,
   setOpts,
@@ -2796,6 +3102,7 @@ function OptionsModal({
   const set = <K extends keyof MazeOptions>(k: K, v: MazeOptions[K]) => setOpts((o) => ({ ...o, [k]: v }));
   return (
     <Modal title="Options" onClose={onClose}>
+      <VisionModeField value={opts.visionMode} onChange={(v) => set('visionMode', v)} />
       <div>
         <span className={label}>Robot model</span>
         <Seg
@@ -2880,19 +3187,18 @@ interface MenuProps {
   setName: (n: string) => void;
   difficulty: MazeDifficulty;
   setDifficulty: (d: MazeDifficulty) => void;
+  visionMode: MazeVisionMode;
+  setVisionMode: (v: MazeVisionMode) => void;
   urlSeed: string | null;
   urlRoom: string | null;
   onStart: () => void;
   onOptions: () => void;
   onExit: () => void;
   pvp: {
-    seed: string;
-    setSeed: (s: string) => void;
     queueState: 'idle' | 'searching' | 'error';
     queueMsg: string;
     join: () => void;
     cancel: () => void;
-    race: () => void;
   };
   spec: { code: string; setCode: (s: string) => void; god: boolean; setGod: (b: boolean) => void };
   tourn: {
@@ -2913,15 +3219,14 @@ function MenuScreen(p: MenuProps) {
   const diffItems = DIFFICULTIES.map((d) => ({ id: d.id, label: `${d.label} ${d.size}` }));
   const nameField = (
     <div>
-      <label className={label} htmlFor="player-name">Pilot name</label>
+      <label className={label} htmlFor="player-name">Player Name</label>
       <input
         id="player-name"
         className={field}
         value={p.name}
         maxLength={14}
-        placeholder="Pilot 1"
+        placeholder="Player 1"
         onChange={(e) => p.setName(e.target.value)}
-        onBlur={() => !p.name.trim() && p.setName('Pilot 1')}
       />
     </div>
   );
@@ -2930,6 +3235,9 @@ function MenuScreen(p: MenuProps) {
       <span className={label}>Difficulty</span>
       <Seg value={p.difficulty} items={diffItems} onChange={p.setDifficulty} />
     </div>
+  );
+  const visionField = (
+    <VisionModeField value={p.visionMode} onChange={p.setVisionMode} />
   );
 
   const isRoles = p.menuView === 'roles';
@@ -3066,7 +3374,7 @@ function MenuScreen(p: MenuProps) {
               </h1>
 
               <p className="mt-3 max-w-[44ch] text-[15px] leading-relaxed text-[#a4b6cf]">
-                Drive blind through pitch-black corridors with five ultrasonic sensors, 1.5 m aura light, and turbo boost.
+                Choose Blind Mode (0.3 m under-car glow + sonar alerts) or Open Eyes Mode (1.5 m corridor lighting) with five ultrasonic sensors and turbo boost.
               </p>
 
               {/* Real 3D Robot Showcase Frame (no caption below visual) */}
@@ -3121,7 +3429,7 @@ function MenuScreen(p: MenuProps) {
                         PVP Online
                       </h3>
                       <p className="mt-1.5 text-[14px] leading-[1.55] text-[#a4b6cf]">
-                        Race another pilot head-to-head on a shared maze seed with live telemetry.
+                        Match head-to-head against another online player with live progress.
                       </p>
                     </div>
                     <div className="mt-5">
@@ -3245,10 +3553,10 @@ function MenuScreen(p: MenuProps) {
                   </h1>
                 </div>
                 <p className="mt-1 text-sm text-[#9eb0c9]">
-                  {p.menuView === 'pvp-queue' && 'Match against another online pilot or race a shared seed.'}
-                  {p.menuView === 'tournament' && 'Ready up with every pilot to unlock the live countdown.'}
+                  {p.menuView === 'pvp-queue' && 'Match head-to-head against another online player with live progress.'}
+                  {p.menuView === 'tournament' && 'Ready up with every player to unlock the live countdown.'}
                   {p.menuView === 'spectator' && 'Watch live MazeBot rooms in Blind or God View.'}
-                  {p.menuView === 'practice' && 'Drive blind in the dark using your five ultrasonic sensors.'}
+                  {p.menuView === 'practice' && 'Choose Blind Mode or Open Eyes Mode and test your ultrasonic navigation.'}
                 </p>
               </div>
               {p.menuView === 'tournament' && p.tourn.activeId && (
@@ -3272,9 +3580,10 @@ function MenuScreen(p: MenuProps) {
               <div className="space-y-3">
                 {nameField}
                 {diffField}
+                {visionField}
                 {(p.urlSeed || p.urlRoom) && (
                   <p className="font-mono text-xs text-cyan-300">
-                    Room link loaded{p.urlRoom ? ` · room ${p.urlRoom}` : ''}{p.urlSeed ? ` · seed ${p.urlSeed}` : ''}
+                    Room link loaded{p.urlRoom ? ` · room ${p.urlRoom}` : ''}
                   </p>
                 )}
                 <button type="button" className={`${btnPrimary} w-full`} onClick={p.onStart}>
@@ -3288,6 +3597,7 @@ function MenuScreen(p: MenuProps) {
               <div className="space-y-3">
                 {nameField}
                 {diffField}
+                {visionField}
                 <div className="flex gap-2">
                   {p.pvp.queueState === 'searching' ? (
                     <button type="button" className={`${btnGhost} flex-1`} onClick={p.pvp.cancel}>Cancel search</button>
@@ -3298,29 +3608,7 @@ function MenuScreen(p: MenuProps) {
                 {p.pvp.queueMsg && (
                   <p className={`font-mono text-xs ${p.pvp.queueState === 'error' ? 'text-amber-400' : 'text-cyan-300'}`}>{p.pvp.queueMsg}</p>
                 )}
-                <div className="border-t border-white/[0.08] pt-3">
-                  <label className={label} htmlFor="pvp-seed">Shared seed (both players enter the same code)</label>
-                  <div className="flex gap-2">
-                    <input
-                      id="pvp-seed"
-                      className={`${field} font-mono`}
-                      value={p.pvp.seed}
-                      maxLength={24}
-                      placeholder="e.g. RACE42"
-                      onChange={(e) => p.pvp.setSeed(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className={`${btnGhost} ${btnSm} gap-1`}
-                      onClick={() => p.pvp.setSeed(randomSeed())}
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Random</span>
-                    </button>
-                  </div>
-                  <button type="button" className={`${btnGhost} mt-2 w-full`} onClick={p.pvp.race}>Race this seed</button>
-                </div>
-                <p className="text-xs text-slate-500">Matched players stream live progress (% mapped, time, finish) over the relay. Shared seed works offline too.</p>
+                <p className="text-xs text-slate-500">Matched players stream live progress (% mapped, time, finish) over the relay.</p>
               </div>
             )}
 
@@ -3353,7 +3641,7 @@ function MenuScreen(p: MenuProps) {
                 <button type="button" className={`${btnPrimary} w-full`} onClick={p.onStart}>
                   Watch heat
                 </button>
-                <p className="text-xs text-slate-500">Connects to the room relay to watch a live pilot. Falls back smoothly to local autopilot if no host is live.</p>
+                <p className="text-xs text-slate-500">Connects to the room relay to watch a live player. Falls back smoothly to local autopilot if no host is live.</p>
               </div>
             )}
 
@@ -3433,6 +3721,9 @@ function MenuScreen(p: MenuProps) {
                           {algoLabel(p.tourn.snapshot.algorithm)}
                         </span>
                         <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
+                          {p.tourn.snapshot.visionMode === 'open-eyes' ? 'Open Eyes' : 'Blind Mode'}
+                        </span>
+                        <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
                           {p.tourn.snapshot.sensorRangeCm} cm
                         </span>
                         <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1 capitalize">
@@ -3473,8 +3764,8 @@ function MenuScreen(p: MenuProps) {
                             }`}
                           >
                             {tournCounts.allReady
-                              ? 'All pilots ready! Waiting for Management to start.'
-                              : 'Waiting for all pilots to ready up'}
+                              ? 'All players ready! Waiting for Management to start.'
+                              : 'Waiting for all players to ready up'}
                           </div>
                         </div>
                       </div>
@@ -3506,7 +3797,7 @@ function MenuScreen(p: MenuProps) {
                           <thead className="sticky top-0 border-b border-white/10 bg-[#0a1222] text-[11px] uppercase tracking-wider text-slate-400">
                             <tr>
                               <th className="w-10 px-3 py-2">#</th>
-                              <th className="px-3 py-2">Pilot</th>
+                              <th className="px-3 py-2">Player</th>
                               <th className="px-3 py-2">Status</th>
                               <th className="px-3 py-2 text-right">Mapped %</th>
                               <th className="px-3 py-2 text-right">Time</th>
