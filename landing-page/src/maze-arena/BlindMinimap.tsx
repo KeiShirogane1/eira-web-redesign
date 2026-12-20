@@ -14,6 +14,7 @@ export interface MinimapData {
 const BRIGHT_RECENT = 14;
 const CLOSE_WARN_M = 0.28;
 const CLOSE_DANGER_M = 0.17;
+const LOCAL_RADAR_DIAMETER_M = 5.2;
 
 function pointSegDist(px: number, pz: number, x1: number, z1: number, x2: number, z2: number): number {
   const sx = x2 - x1;
@@ -85,12 +86,17 @@ function drawMap(
     ctx.fillRect(0, 0, cssW, cssH);
   }
 
-  // Fit: circular radar fits the maze diagonal, modal fits the bounding box.
+  // Circular radar uses a robot-centered local window (~5.2m diameter) so corridors stay
+  // crisp on larger mazes; modal fits the full maze bounding box.
   const scale = circular
-    ? (radius * 2 * 0.92) / Math.hypot(maze.width, maze.height)
+    ? (radius * 2) / LOCAL_RADAR_DIAMETER_M
     : Math.min((cssW * 0.92) / maze.width, (cssH * 0.92) / maze.height);
-  const px = (x: number) => cx + x * scale;
-  const py = (z: number) => cy + z * scale;
+  const px = circular
+    ? (x: number) => cx + (x - state.x) * scale
+    : (x: number) => cx + x * scale;
+  const py = circular
+    ? (z: number) => cy + (z - state.z) * scale
+    : (z: number) => cy + z * scale;
 
   // Muted slate radar rings + crosshair
   ctx.strokeStyle = 'rgba(148,163,184,0.10)';
@@ -115,18 +121,59 @@ function drawMap(
   }
 
   // Discovered walls: muted slate for older walls, crisp cyan for recently sensed walls.
-  const ids = revealAll ? maze.walls.map((w) => w.id) : data.discoveredWallIds;
-  const recentFrom = Math.max(0, ids.length - BRIGHT_RECENT);
+  const localHalfSpan = circular ? LOCAL_RADAR_DIAMETER_M * 0.6 : Infinity;
   ctx.lineCap = 'round';
   const wallPass = (bright: boolean) => {
     ctx.beginPath();
-    for (let i = 0; i < ids.length; i++) {
-      const isBright = revealAll || i >= recentFrom;
-      if (isBright !== bright) continue;
-      const w = wallIndex.get(ids[i]);
-      if (!w) continue;
-      ctx.moveTo(px(w.x1), py(w.z1));
-      ctx.lineTo(px(w.x2), py(w.z2));
+    if (revealAll) {
+      if (!bright) {
+        ctx.shadowBlur = 0;
+        return;
+      }
+      for (let i = 0; i < maze.walls.length; i++) {
+        const w = maze.walls[i];
+        if (circular) {
+          const minX = Math.min(w.x1, w.x2);
+          const maxX = Math.max(w.x1, w.x2);
+          const minZ = Math.min(w.z1, w.z2);
+          const maxZ = Math.max(w.z1, w.z2);
+          if (
+            maxX < state.x - localHalfSpan ||
+            minX > state.x + localHalfSpan ||
+            maxZ < state.z - localHalfSpan ||
+            minZ > state.z + localHalfSpan
+          ) {
+            continue;
+          }
+        }
+        ctx.moveTo(px(w.x1), py(w.z1));
+        ctx.lineTo(px(w.x2), py(w.z2));
+      }
+    } else {
+      const ids = data.discoveredWallIds;
+      const recentFrom = Math.max(0, ids.length - BRIGHT_RECENT);
+      for (let i = 0; i < ids.length; i++) {
+        const isBright = i >= recentFrom;
+        if (isBright !== bright) continue;
+        const w = wallIndex.get(ids[i]);
+        if (!w) continue;
+        if (circular) {
+          const minX = Math.min(w.x1, w.x2);
+          const maxX = Math.max(w.x1, w.x2);
+          const minZ = Math.min(w.z1, w.z2);
+          const maxZ = Math.max(w.z1, w.z2);
+          if (
+            maxX < state.x - localHalfSpan ||
+            minX > state.x + localHalfSpan ||
+            maxZ < state.z - localHalfSpan ||
+            minZ > state.z + localHalfSpan
+          ) {
+            continue;
+          }
+        }
+        ctx.moveTo(px(w.x1), py(w.z1));
+        ctx.lineTo(px(w.x2), py(w.z2));
+      }
     }
     if (bright) {
       ctx.strokeStyle = '#06B6D4';
@@ -226,7 +273,7 @@ export function BlindMinimap({
       type="button"
       onClick={onOpen}
       aria-label={`Open full map. ${data.mappedPct}% mapped`}
-      className={`group relative h-[108px] w-[108px] shrink-0 cursor-pointer overflow-hidden rounded-full border bg-[#020408] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#F05A1A] sm:h-[148px] sm:w-[148px] ${ringClass}`}
+      className={`group relative h-[112px] w-[112px] shrink-0 cursor-pointer overflow-hidden rounded-full border bg-[#020408] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#F05A1A] sm:h-[164px] sm:w-[164px] [@media(max-height:500px)]:h-[104px] [@media(max-height:500px)]:w-[104px] ${ringClass}`}
     >
       <canvas ref={ref} className="absolute inset-0 h-full w-full" />
       <span

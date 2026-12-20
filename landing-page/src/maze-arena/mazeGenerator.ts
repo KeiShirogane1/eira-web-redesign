@@ -7,9 +7,9 @@ import type {
 } from './types';
 
 export const MAZE_GRID: Record<MazeDifficulty, { cols: number; rows: number; cellSize: number }> = {
-  easy: { cols: 7, rows: 7, cellSize: 0.6 },
-  medium: { cols: 11, rows: 11, cellSize: 0.52 },
-  hard: { cols: 15, rows: 15, cellSize: 0.46 },
+  easy: { cols: 10, rows: 10, cellSize: 0.72 },
+  medium: { cols: 15, rows: 15, cellSize: 0.68 },
+  hard: { cols: 21, rows: 21, cellSize: 0.64 },
 };
 
 const ALGORITHMS: MazeAlgorithm[] = ['dfs-corridor', 'prim-branching', 'braided-loops'];

@@ -49,6 +49,8 @@ export interface MazeBotState {
   vz: number;
   omega: number;
   speedLevel: number;
+  boostEnergy: number;
+  boosting: boolean;
 }
 
 export interface MazeRunStats {
@@ -84,4 +86,5 @@ export interface MazeDriveInput {
   turn: number;
   speedLevel: number;
   controlMode?: MazeControlMode;
+  boost?: boolean;
 }

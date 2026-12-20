@@ -22,8 +22,9 @@ const C = {
   emissiveAmber: 0x78350f,
   emissiveCrimsonDark: 0x991b1b,
   emissiveCrimsonBright: 0xef4444,
-  flashlight: 0xdbeafe,
-  rimLight: 0xcbd5e1,
+  bodyAtmo: 0xcbd5e1,
+  bodyAtmoBoost: 0xf59e0b,
+  chassisDeck: 0xf1f5f9,
   dangerRed: 0xef4444,
   emerald: 0x10b981,
   amber: 0xf59e0b,
@@ -32,18 +33,28 @@ const C = {
 };
 
 const ROBOT_WIDTH_M = 0.155;
+const GLB_WHEEL_RADIUS_LOCAL = 0.0172;
+const WHEEL_HALF_TRACK_M = 0.068;
+const FALLBACK_WHEEL_RADIUS_M = 0.025;
 const WALL_HEIGHT = 0.2;
 const WALL_THICK = 0.018;
 const ACTIVE_FADE_S = 0.45;
 const CHASE_BACK_M = 0.42;
-const CHASE_HEIGHT_M = 0.20;
-const CHASE_MAX_HEIGHT_M = 0.25;
+const CHASE_HEIGHT_M = 0.22;
+const CHASE_MAX_HEIGHT_M = 0.27;
 const CHASE_MIN_BACK_M = 0.18;
 const CHASE_WALL_PAD_M = 0.045;
-const CHASE_LOOK_FORWARD_M = 0.42;
-const CHASE_LOOK_Y_M = 0.018;
+const CHASE_LOOK_FORWARD_M = 0.40;
+const CHASE_LOOK_Y_M = -0.01;
 const CHASE_FOV = 58;
+const CHASE_BOOST_FOV = 63.5;
 const DEFAULT_FOV = 50;
+const FLOOR_SIZE_M = 24;
+const FLOOR_TEX_REPEAT = 30;
+const ATMO_DIST_NORMAL_M = 1.5;
+const ATMO_DIST_BOOST_M = 1.72;
+const ATMO_INTENSITY_NORMAL = 2.2;
+const ATMO_INTENSITY_BOOST = 2.7;
 
 export interface MazeSceneController {
   loadMaze(maze: MazeData): void;
@@ -53,7 +64,7 @@ export interface MazeSceneController {
   updateFrame(
     state: MazeBotState,
     sensors: SensorReading[],
-    discoveredWallIds: Iterable<string>,
+    discoveredWallIds: ReadonlySet<string> | Iterable<string>,
     lastHitTimes: Record<string, number>,
     finishDiscovered: boolean,
     trail: Array<{ x: number; z: number }>,
@@ -73,6 +84,9 @@ interface WallVisual {
   z1: number;
   x2: number;
   z2: number;
+  cx: number;
+  cz: number;
+  halfLen: number;
   glow: number;
   opacity: number;
 }
@@ -113,7 +127,7 @@ function createConcreteFloorTexture(): THREE.CanvasTexture {
   }
   ctx.putImageData(img, 0, 0);
 
-  // Broad organic mottling patches so movement reads smoothly inside the headlight beam.
+  // Broad organic mottling patches so movement reads smoothly inside the atmosphere pool.
   for (let i = 0; i < 42; i++) {
     const x = rand() * size;
     const y = rand() * size;
@@ -128,7 +142,7 @@ function createConcreteFloorTexture(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(20, 20);
+  tex.repeat.set(FLOOR_TEX_REPEAT, FLOOR_TEX_REPEAT);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   return tex;
@@ -193,8 +207,12 @@ export function createMazeScene(
   let disposed = false;
   let maze: MazeData | null = null;
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  const renderer = new THREE.WebGLRenderer({
+    antialias: true,
+    alpha: false,
+    powerPreference: 'high-performance',
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.setClearColor(C.bg, 1);
   renderer.domElement.style.display = 'block';
   renderer.domElement.style.width = '100%';
@@ -203,8 +221,8 @@ export function createMazeScene(
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(C.bg);
-  const normalFog = new THREE.Fog(C.bg, 0.38, 2.15);
-  const godFog = new THREE.Fog(C.bg, 3.0, 14.0);
+  const normalFog = new THREE.Fog(C.bg, 0.30, 1.92);
+  const godFog = new THREE.Fog(C.bg, 4.0, 22.0);
   scene.fog = normalFog;
 
   const initialFov = options.cameraMode === 'chase' ? CHASE_FOV : DEFAULT_FOV;
@@ -219,7 +237,7 @@ export function createMazeScene(
     roughness: 0.94,
     metalness: 0.04,
   });
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), floorMat);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(FLOOR_SIZE_M, FLOOR_SIZE_M), floorMat);
   floor.rotation.x = -Math.PI / 2;
   scene.add(floor);
 
@@ -231,47 +249,92 @@ export function createMazeScene(
   godOverhead.position.set(3, 8, 2);
   scene.add(godOverhead);
 
-  // Forward ~2m cool eerie flashlight headlight mounted at robot front.
-  const headlight = new THREE.SpotLight(
-    C.flashlight,
-    3.6,
-    2.05,
-    Math.PI * 0.34,
-    0.72,
-    1.75,
+  // Primary 1.5m radial body atmosphere light centered on the robot.
+  const bodyAtmoLight = new THREE.PointLight(
+    C.bodyAtmo,
+    ATMO_INTENSITY_NORMAL,
+    ATMO_DIST_NORMAL_M,
+    1.85,
   );
-  const headlightTarget = new THREE.Object3D();
-  scene.add(headlightTarget);
-  headlight.target = headlightTarget;
-  scene.add(headlight);
+  scene.add(bodyAtmoLight);
+  const cAtmoNormal = new THREE.Color(C.bodyAtmo);
+  const cAtmoBoost = new THREE.Color(C.bodyAtmoBoost);
 
-  // Subtle rear chassis rim light so orange wheels, motors, battery, and blue PCB stay legible in Chase view.
-  const rearRimLight = new THREE.PointLight(C.rimLight, 0.55, 0.55, 2.0);
-  scene.add(rearRimLight);
+  // Subtle chassis deck light so wheels, motors, battery, and blue PCB stay crisp without blowing out walls.
+  const chassisDeckLight = new THREE.PointLight(C.chassisDeck, 0.45, 0.42, 2.0);
+  scene.add(chassisDeckLight);
 
   // Close-wall horror proximity danger pulse light.
-  const dangerLight = new THREE.PointLight(C.dangerRed, 0, 0.75, 2.0);
+  const dangerLight = new THREE.PointLight(C.dangerRed, 0, 0.85, 2.0);
   scene.add(dangerLight);
 
   // ---- robot
   const robotPivot = new THREE.Group();
   scene.add(robotPivot);
+
+  // Soft radial atmospheric boost underglow sitting flat under the robot.
+  const boostGlowCanvas = document.createElement('canvas');
+  boostGlowCanvas.width = boostGlowCanvas.height = 128;
+  {
+    const g = boostGlowCanvas.getContext('2d')!;
+    const grad = g.createRadialGradient(64, 64, 6, 64, 64, 62);
+    grad.addColorStop(0, 'rgba(255, 160, 72, 0.95)');
+    grad.addColorStop(0.38, 'rgba(240, 90, 26, 0.52)');
+    grad.addColorStop(0.72, 'rgba(240, 90, 26, 0.16)');
+    grad.addColorStop(1, 'rgba(240, 90, 26, 0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 128, 128);
+  }
+  const boostGlowTex = new THREE.CanvasTexture(boostGlowCanvas);
+  boostGlowTex.colorSpace = THREE.SRGBColorSpace;
+  const boostRingMat = new THREE.MeshBasicMaterial({
+    map: boostGlowTex,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const boostRing = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.42), boostRingMat);
+  boostRing.rotation.x = -Math.PI / 2;
+  boostRing.position.y = 0.005;
+  boostRing.visible = false;
+  robotPivot.add(boostRing);
+
   const fallback = new THREE.Group();
+  const fallbackLeftWheelPivot = new THREE.Group();
+  const fallbackRightWheelPivot = new THREE.Group();
   {
     const body = new THREE.Mesh(
-      new THREE.BoxGeometry(ROBOT_WIDTH_M, 0.05, 0.17),
+      new THREE.BoxGeometry(ROBOT_WIDTH_M - 0.032, 0.045, 0.165),
       new THREE.MeshStandardMaterial({ color: C.orange, roughness: 0.5 }),
     );
     body.position.y = 0.04;
     const nose = new THREE.Mesh(
-      new THREE.BoxGeometry(0.05, 0.03, 0.03),
+      new THREE.BoxGeometry(0.05, 0.028, 0.028),
       new THREE.MeshStandardMaterial({ color: C.white, roughness: 0.4 }),
     );
-    nose.position.set(0, 0.05, -0.09); // front is local -Z
-    fallback.add(body, nose);
+    nose.position.set(0, 0.05, -0.088); // front is local -Z
+
+    const wheelGeo = new THREE.CylinderGeometry(FALLBACK_WHEEL_RADIUS_M, FALLBACK_WHEEL_RADIUS_M, 0.018, 16);
+    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 });
+    const leftMesh = new THREE.Mesh(wheelGeo, wheelMat);
+    leftMesh.rotation.z = Math.PI / 2;
+    fallbackLeftWheelPivot.position.set(-WHEEL_HALF_TRACK_M, FALLBACK_WHEEL_RADIUS_M, 0.01);
+    fallbackLeftWheelPivot.add(leftMesh);
+
+    const rightMesh = new THREE.Mesh(wheelGeo.clone(), wheelMat.clone());
+    rightMesh.rotation.z = Math.PI / 2;
+    fallbackRightWheelPivot.position.set(WHEEL_HALF_TRACK_M, FALLBACK_WHEEL_RADIUS_M, 0.01);
+    fallbackRightWheelPivot.add(rightMesh);
+
+    fallback.add(body, nose, fallbackLeftWheelPivot, fallbackRightWheelPivot);
   }
   robotPivot.add(fallback);
   let robotModelRoot: THREE.Object3D | null = null;
+  let modelLeftWheel: THREE.Object3D | null = null;
+  let modelRightWheel: THREE.Object3D | null = null;
+  let scaledWheelRadius = FALLBACK_WHEEL_RADIUS_M;
 
   const dracoLoader = new DRACOLoader();
   dracoLoader.setDecoderPath(`${import.meta.env.BASE_URL}draco/`);
@@ -300,6 +363,14 @@ export function createMazeScene(
         root.position.x -= center.x;
         root.position.z -= center.z;
         root.position.y -= box2.min.y;
+
+        let foundL: THREE.Object3D | null = null;
+        let foundR: THREE.Object3D | null = null;
+        root.traverse((obj) => {
+          if (!foundL && /wheel_l$/i.test(obj.name)) foundL = obj;
+          else if (!foundR && /wheel_r$/i.test(obj.name)) foundR = obj;
+        });
+
         const wrapper = new THREE.Group();
         wrapper.add(root);
         if (robotModelRoot) {
@@ -307,6 +378,9 @@ export function createMazeScene(
           disposeObject(robotModelRoot);
         }
         robotModelRoot = wrapper;
+        modelLeftWheel = foundL;
+        modelRightWheel = foundR;
+        scaledWheelRadius = Math.max(0.005, GLB_WHEEL_RADIUS_LOCAL * k);
         robotPivot.add(wrapper);
         fallback.visible = false;
       },
@@ -361,6 +435,7 @@ export function createMazeScene(
   const lookTarget = new THREE.Vector3();
   let firstFrame = true;
   let clock = 0;
+  let boostGlow = 0;
 
   const resize = () => {
     const w = Math.max(1, container.clientWidth);
@@ -383,9 +458,12 @@ export function createMazeScene(
     for (const w of m.walls) {
       const dx = w.x2 - w.x1;
       const dz = w.z2 - w.z1;
-      const len = Math.hypot(dx, dz) + WALL_THICK;
+      const segLen = Math.hypot(dx, dz);
+      const len = segLen + WALL_THICK;
+      const cx = (w.x1 + w.x2) * 0.5;
+      const cz = (w.z1 + w.z2) * 0.5;
       const group = new THREE.Group();
-      group.position.set((w.x1 + w.x2) / 2, 0, (w.z1 + w.z2) / 2);
+      group.position.set(cx, 0, cz);
       group.rotation.y = Math.atan2(-dz, dx);
       const faceMat = new THREE.MeshStandardMaterial({
         color: C.wallBase,
@@ -427,6 +505,9 @@ export function createMazeScene(
         z1: w.z1,
         x2: w.x2,
         z2: w.z2,
+        cx,
+        cz,
+        halfLen: segLen * 0.5,
         glow: 0,
         opacity: 0,
       });
@@ -521,6 +602,8 @@ export function createMazeScene(
       const now = performance.now();
       const sinYaw = Math.sin(state.yaw);
       const cosYaw = Math.cos(state.yaw);
+      const mode = options.cameraMode;
+      const boosting = Boolean(state.boosting);
 
       applyRevealLighting();
 
@@ -528,55 +611,71 @@ export function createMazeScene(
       robotPivot.position.set(state.x, 0, state.z);
       robotPivot.rotation.y = state.yaw + Math.PI;
 
-      // Forward ~2m flashlight headlight locked tightly to chassis nose.
-      // Clamp reach and taper intensity against the front sensor hit to prevent
-      // blown-out white hotspots at close range and beam bleed behind walls.
-      let frontDistM = 2.05;
-      for (const s of sensors) {
-        if (s && s.id === 'F' && s.distanceCm !== null) {
-          frontDistM = Math.max(0.05, s.distanceCm / 100);
-          break;
-        }
+      // Differential-drive wheel spin (GLB nose is -Z, so negative rotation.x rolls forward).
+      const forwardV = state.vx * sinYaw + state.vz * cosYaw;
+      const vL = forwardV - state.omega * WHEEL_HALF_TRACK_M;
+      const vR = forwardV + state.omega * WHEEL_HALF_TRACK_M;
+      if (modelLeftWheel && modelRightWheel) {
+        modelLeftWheel.rotation.x -= (vL / scaledWheelRadius) * dt;
+        modelRightWheel.rotation.x -= (vR / scaledWheelRadius) * dt;
+      } else {
+        fallbackLeftWheelPivot.rotation.x -= (vL / FALLBACK_WHEEL_RADIUS_M) * dt;
+        fallbackRightWheelPivot.rotation.x -= (vR / FALLBACK_WHEEL_RADIUS_M) * dt;
       }
-      const closeFactor = Math.min(1, Math.max(0, (frontDistM - 0.10) / 0.50));
-      headlight.distance = Math.min(2.05, frontDistM + 0.14);
-      headlight.intensity = revealAll ? 2.4 : 0.45 + 3.15 * closeFactor * closeFactor;
-      headlight.position.set(state.x + sinYaw * 0.075, 0.088, state.z + cosYaw * 0.075);
-      headlightTarget.position.set(
-        state.x + sinYaw * Math.min(1.65, Math.max(0.35, frontDistM + 0.15)),
-        0.025,
-        state.z + cosYaw * Math.min(1.65, Math.max(0.35, frontDistM + 0.15)),
-      );
 
-      // Subtle rear chassis rim light so wheels, motors, battery, and blue PCB stay legible in Chase view.
-      rearRimLight.position.set(
-        state.x - sinYaw * 0.12,
-        0.16,
-        state.z - cosYaw * 0.12,
-      );
+      // Smooth boost state for atmosphere light, underglow ring, and chase FOV kick.
+      const boostLerp = firstFrame ? 1 : 1 - Math.exp(-dt * 10);
+      boostGlow += ((boosting ? 1 : 0) - boostGlow) * boostLerp;
+      if (boostGlow < 0.004 && !boosting) boostGlow = 0;
 
-      // Close-wall horror proximity danger light driven by ultrasonic sensors.
+      // 1.5m radial body atmosphere light (expands and warms slightly while boosting).
+      bodyAtmoLight.position.set(state.x, 0.22, state.z);
+      bodyAtmoLight.color.copy(cAtmoNormal).lerp(cAtmoBoost, boostGlow);
+      bodyAtmoLight.intensity =
+        ATMO_INTENSITY_NORMAL + (ATMO_INTENSITY_BOOST - ATMO_INTENSITY_NORMAL) * boostGlow;
+      bodyAtmoLight.distance =
+        ATMO_DIST_NORMAL_M + (ATMO_DIST_BOOST_M - ATMO_DIST_NORMAL_M) * boostGlow;
+
+      // Subtle chassis deck light keeps wheels, motors, battery, and blue PCB legible.
+      chassisDeckLight.position.set(state.x, 0.14, state.z);
+
+      // Boost chassis underglow ring under the robot.
+      if (boostGlow > 0.004) {
+        const ringPulse = 0.88 + 0.12 * Math.sin(clock * 16);
+        boostRingMat.opacity = boostGlow * 0.72 * ringPulse;
+        boostRing.visible = true;
+      } else {
+        boostRingMat.opacity = 0;
+        boostRing.visible = false;
+      }
+
+      // Close-wall horror proximity danger light driven by ultrasonic sensors (< 30 cm).
       let minDistCm = 999;
-      for (const s of sensors) {
+      for (let i = 0; i < sensors.length; i++) {
+        const s = sensors[i];
         if (s && s.distanceCm !== null && s.distanceCm < minDistCm) {
           minDistCm = s.distanceCm;
         }
       }
       dangerLight.position.set(state.x, 0.12, state.z);
-      if (!revealAll && minDistCm < 32) {
-        const proximity = Math.min(1, Math.max(0, (32 - minDistCm) / (32 - 10)));
+      if (!revealAll && minDistCm < 30) {
+        const proximity = Math.min(1, Math.max(0, (30 - minDistCm) / (30 - 10)));
         const pulse = 0.8 + 0.2 * Math.sin(clock * (5.5 + proximity * 8.5));
-        dangerLight.intensity = 0.95 * proximity * pulse;
+        dangerLight.intensity = 0.9 * proximity * pulse;
       } else {
         dangerLight.intensity = 0;
       }
 
       // Walls: undiscovered stay hidden until sensed (unless God View).
-      const discovered = new Set(discoveredWallIds);
+      const discovered: ReadonlySet<string> =
+        discoveredWallIds instanceof Set
+          ? discoveredWallIds
+          : new Set(discoveredWallIds);
       const crimsonPulse = 0.5 + 0.5 * Math.sin(clock * 8.5);
       const fadeStep = firstFrame ? 1 : 1 - Math.exp(-dt * 5.5);
+      const baseCullR = boosting ? 1.92 : 1.70;
 
-      wallVisuals.forEach((v, id) => {
+      for (const [id, v] of wallVisuals) {
         const known = discovered.has(id);
         if (!known && !revealAll) {
           v.group.visible = false;
@@ -585,8 +684,29 @@ export function createMazeScene(
           v.edgeMat.opacity = 0;
           v.faceMat.depthWrite = false;
           v.edgeMat.depthWrite = false;
-          return;
+          continue;
         }
+
+        if (!revealAll) {
+          // 1. Squared-distance cull beyond atmosphere radius.
+          const maxR = baseCullR + v.halfLen;
+          const dcx = v.cx - state.x;
+          const dcz = v.cz - state.z;
+          if (dcx * dcx + dcz * dcz > maxR * maxR) {
+            v.group.visible = false;
+            continue;
+          }
+          // 2. Chase-mode behind-the-back cull using both endpoints so long side walls never pop.
+          if (mode === 'chase') {
+            const fwd1 = (v.x1 - state.x) * sinYaw + (v.z1 - state.z) * cosYaw;
+            const fwd2 = (v.x2 - state.x) * sinYaw + (v.z2 - state.z) * cosYaw;
+            if (fwd1 < -0.06 && fwd2 < -0.06) {
+              v.group.visible = false;
+              continue;
+            }
+          }
+        }
+
         v.group.visible = true;
 
         const t = lastHitTimes[id];
@@ -606,10 +726,10 @@ export function createMazeScene(
           v.edgeMat.opacity = known ? 0.92 : 0.55;
           v.faceMat.depthWrite = known;
           v.edgeMat.depthWrite = known;
-          return;
+          continue;
         }
 
-        // Smooth fade-in up to 1.0 once discovered; fog hides walls beyond ~2m.
+        // Smooth fade-in up to 1.0 once discovered; fog hides walls beyond ~1.5m.
         v.opacity = Math.min(1, v.opacity + (1 - v.opacity) * fadeStep);
         if (v.opacity > 0.985) v.opacity = 1;
 
@@ -621,11 +741,11 @@ export function createMazeScene(
           const danger = Math.min(1, Math.max(0, (0.18 - dist) / 0.12));
           tmpColor.copy(cCrimsonDark).lerp(cCrimsonBright, 0.2 + 0.55 * crimsonPulse);
           v.faceMat.emissive.copy(tmpColor);
-          v.faceMat.emissiveIntensity = 0.22 + 0.22 * (danger * 0.6 + crimsonPulse * 0.4);
+          v.faceMat.emissiveIntensity = Math.min(0.42, 0.2 + 0.22 * (danger * 0.6 + crimsonPulse * 0.4));
           v.edgeMat.emissive.copy(tmpColor);
           v.edgeMat.emissiveIntensity = v.faceMat.emissiveIntensity * 0.65;
-        } else if (dist < 0.32) {
-          const warn = (0.32 - dist) / (0.32 - 0.18);
+        } else if (dist < 0.30) {
+          const warn = (0.30 - dist) / (0.30 - 0.18);
           v.faceMat.emissive.copy(cEmissiveAmber);
           v.faceMat.emissiveIntensity = 0.15 + 0.24 * warn;
           v.edgeMat.emissive.copy(cEmissiveAmber);
@@ -646,7 +766,7 @@ export function createMazeScene(
         v.edgeMat.opacity = v.opacity;
         v.faceMat.depthWrite = v.opacity > 0.5;
         v.edgeMat.depthWrite = v.opacity > 0.5;
-      });
+      }
 
       // Finish zone: hidden until discovered/revealAll (or faint floor pulse when < 0.55m).
       if (maze) {
@@ -662,8 +782,10 @@ export function createMazeScene(
       }
 
       // Camera modes: low rear 'chase' (default), 'overhead', 'top'.
-      const mode = options.cameraMode;
-      const targetFov = mode === 'chase' ? CHASE_FOV : DEFAULT_FOV;
+      const targetFov =
+        mode === 'chase'
+          ? CHASE_FOV + (CHASE_BOOST_FOV - CHASE_FOV) * boostGlow
+          : DEFAULT_FOV;
       if (Math.abs(camera.fov - targetFov) > 0.05) {
         camera.fov = firstFrame
           ? targetFov
@@ -674,17 +796,17 @@ export function createMazeScene(
 
       const span = maze ? Math.max(maze.width, maze.height) : 4;
       const topCamY = Math.max(1.6, span * 0.55);
-      // Scale fog distance to active camera altitude so Top/Overhead views keep
-      // the ~2m robot light pool crystal clear instead of blacking out behind fog.
+      // Scale fog distance to active camera altitude so the 1.5m robot atmosphere
+      // pool cuts off cleanly around the robot across every camera mode.
       if (mode === 'top') {
         normalFog.near = topCamY - 0.15;
-        normalFog.far = topCamY + 1.2;
+        normalFog.far = topCamY + 1.35;
       } else if (mode === 'overhead') {
-        normalFog.near = 1.25;
-        normalFog.far = 3.0;
+        normalFog.near = 1.15;
+        normalFog.far = 2.65;
       } else {
-        normalFog.near = 0.38;
-        normalFog.far = 2.15;
+        normalFog.near = 0.30;
+        normalFog.far = 1.92;
       }
 
       if (mode === 'top') {
@@ -775,6 +897,7 @@ export function createMazeScene(
       });
       floorTex.dispose();
       wallTex.dispose();
+      boostGlowTex.dispose();
       renderer.dispose();
       renderer.domElement.remove();
     },

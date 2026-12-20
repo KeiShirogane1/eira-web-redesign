@@ -473,9 +473,9 @@ const MAZE_DIFFICULTY_OPTIONS: Array<{
   label: string;
   size: string;
 }> = [
-  { id: 'easy', label: 'Easy', size: '7×7' },
-  { id: 'medium', label: 'Medium', size: '11×11' },
-  { id: 'hard', label: 'Hard', size: '15×15' },
+  { id: 'easy', label: 'Easy', size: '10×10' },
+  { id: 'medium', label: 'Medium', size: '15×15' },
+  { id: 'hard', label: 'Hard', size: '21×21' },
 ];
 
 const MAZE_ALGORITHM_OPTIONS: Array<{
@@ -519,7 +519,7 @@ function createDefaultMazeConfig(): MazeTournamentConfig {
     algorithm: 'dfs-corridor',
     finishPlacement: 'corner-end',
     seed: generateMazeSeed(),
-    sensorRangeCm: 80,
+    sensorRangeCm: 110,
   };
 }
 
@@ -805,7 +805,7 @@ function MazeBotTournamentOpsPanel({
     algorithm: 'dfs-corridor',
     finishPlacement: 'corner-end',
     seed: 'MZ-DEMO01',
-    sensorRangeCm: 80,
+    sensorRangeCm: 110,
   };
   const [heatRoomCount, setHeatRoomCount] = useState<number>(() => loadMazeHeatRoomCount(slotId));
   const [heats, setHeats] = useState<MazeHeatEntry[]>(() => loadMazeHeatsFromStorage());
@@ -871,7 +871,7 @@ function MazeBotTournamentOpsPanel({
 
   const handleSaveEdit = () => {
     const cleanedSeed = draft.seed.trim().toUpperCase().slice(0, 24) || generateMazeSeed();
-    const cleanedRange = Math.max(60, Math.min(100, Math.round(draft.sensorRangeCm || 80)));
+    const cleanedRange = Math.max(80, Math.min(150, Math.round(draft.sensorRangeCm || 110)));
     onUpdateConfig(
       { ...draft, seed: cleanedSeed, sensorRangeCm: cleanedRange },
       draftPolicy,
@@ -1037,8 +1037,8 @@ function MazeBotTournamentOpsPanel({
               </span>
               <input
                 type="range"
-                min={60}
-                max={100}
+                min={80}
+                max={150}
                 step={5}
                 value={draft.sensorRangeCm}
                 onChange={(e) => setDraft((p) => ({ ...p, sensorRangeCm: Number(e.target.value) }))}
@@ -2252,7 +2252,7 @@ export function TournamentHubPage() {
         ? {
             ...newMazeConfig,
             seed: newMazeConfig.seed.trim().toUpperCase().slice(0, 24) || generateMazeSeed(),
-            sensorRangeCm: Math.max(60, Math.min(100, Math.round(newMazeConfig.sensorRangeCm || 80))),
+            sensorRangeCm: Math.max(80, Math.min(150, Math.round(newMazeConfig.sensorRangeCm || 110))),
           }
         : undefined;
     const res = createNewTournamentSlot(
@@ -10690,8 +10690,8 @@ export function TournamentHubPage() {
                           <div className="flex items-center gap-2">
                             <input
                               type="range"
-                              min={60}
-                              max={100}
+                              min={80}
+                              max={150}
                               step={5}
                               value={newMazeConfig.sensorRangeCm}
                               onChange={(e) =>

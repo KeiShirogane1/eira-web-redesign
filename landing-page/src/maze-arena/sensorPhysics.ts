@@ -1,3 +1,8 @@
+import {
+  BOOST_DRAIN_PER_SEC,
+  BOOST_RECHARGE_PER_SEC,
+  BOOST_SPEED_LEVEL,
+} from '../soccer-arena/physics';
 import type {
   MazeBotState,
   MazeData,
@@ -12,8 +17,11 @@ export const ROBOT_RADIUS_M = 0.085;
 export const SWEEP_RAY_COUNT = 37;
 export const BUMP_COOLDOWN_MS = 350;
 export const TRAIL_STEP_M = 0.06;
-export const DEFAULT_SENSOR_RANGE_CM = 80;
+export const DEFAULT_SENSOR_RANGE_CM = 110;
 export const WARN_DISTANCE_CM = 22;
+
+const WALL_INDEX_PAD_M = 0.02;
+const BOOST_LOCKOUT_CLEAR_ENERGY = 8;
 
 const SENSOR_DEFS: Array<{ id: SensorReading['id']; label: string; angleDeg: number }> = [
   { id: 'L', label: 'Left', angleDeg: -90 },
@@ -52,13 +60,24 @@ function raySegment(
 }
 
 export function createInitialBotState(maze: MazeData, speedLevel = 5): MazeBotState {
-  return { x: maze.start.x, z: maze.start.z, yaw: maze.start.yaw, vx: 0, vz: 0, omega: 0, speedLevel };
+  return {
+    x: maze.start.x,
+    z: maze.start.z,
+    yaw: maze.start.yaw,
+    vx: 0,
+    vz: 0,
+    omega: 0,
+    speedLevel,
+    boostEnergy: 100,
+    boosting: false,
+  };
 }
 
 export interface MazeStepResult {
   state: MazeBotState;
   sensors: SensorReading[];
   stats: MazeRunStats;
+  discovered: ReadonlySet<string>;
   discoveredWallIds: string[];
   /** wall id -> timestamp (ms, same clock as `nowMs` passed to step) of the last sensor hit */
   lastHitTimes: Record<string, number>;
@@ -82,20 +101,96 @@ export class MazeSim {
   sensorRangeCm = DEFAULT_SENSOR_RANGE_CM;
   private lastBumpMs = -Infinity;
   private lastTrail: { x: number; z: number };
+  private boostLockout = false;
+  private cachedDiscoveredIds: string[] = [];
+  private discoveredDirty = true;
+
+  private readonly gridCellSize: number;
+  private readonly gridCols: number;
+  private readonly gridRows: number;
+  private readonly gridOriginX: number;
+  private readonly gridOriginZ: number;
+  private readonly wallGrid: number[][];
+  private readonly overflowWalls: number[] = [];
+  private readonly wallStamp: Int32Array;
+  private stampCounter = 0;
 
   constructor(maze: MazeData, speedLevel = 5) {
     this.maze = maze;
+    this.gridCellSize = Math.max(1e-3, maze.cellSize);
+    this.gridCols = Math.max(1, maze.cols);
+    this.gridRows = Math.max(1, maze.rows);
+    this.gridOriginX = -maze.width / 2;
+    this.gridOriginZ = -maze.height / 2;
+    this.wallGrid = Array.from({ length: this.gridCols * this.gridRows }, () => []);
+    this.wallStamp = new Int32Array(maze.walls.length);
+    this.buildSpatialIndex();
+
     this.state = createInitialBotState(maze, speedLevel);
     this.lastTrail = { x: this.state.x, z: this.state.z };
     this.trail = [{ ...this.lastTrail }];
     this.scan(0);
   }
 
+  private buildSpatialIndex(): void {
+    const pad = WALL_INDEX_PAD_M;
+    const minGridX = this.gridOriginX - pad;
+    const maxGridX = this.gridOriginX + this.gridCols * this.gridCellSize + pad;
+    const minGridZ = this.gridOriginZ - pad;
+    const maxGridZ = this.gridOriginZ + this.gridRows * this.gridCellSize + pad;
+
+    for (let i = 0; i < this.maze.walls.length; i++) {
+      const w = this.maze.walls[i];
+      const minX = Math.min(w.x1, w.x2) - pad;
+      const maxX = Math.max(w.x1, w.x2) + pad;
+      const minZ = Math.min(w.z1, w.z2) - pad;
+      const maxZ = Math.max(w.z1, w.z2) + pad;
+
+      if (maxX < minGridX || minX > maxGridX || maxZ < minGridZ || minZ > maxGridZ) {
+        this.overflowWalls.push(i);
+        continue;
+      }
+
+      const c0 = this.toCol(minX);
+      const c1 = this.toCol(maxX);
+      const r0 = this.toRow(minZ);
+      const r1 = this.toRow(maxZ);
+      for (let r = r0; r <= r1; r++) {
+        const rowOffset = r * this.gridCols;
+        for (let c = c0; c <= c1; c++) {
+          this.wallGrid[rowOffset + c].push(i);
+        }
+      }
+    }
+  }
+
+  private toCol(x: number): number {
+    const c = Math.floor((x - this.gridOriginX) / this.gridCellSize);
+    return c < 0 ? 0 : c >= this.gridCols ? this.gridCols - 1 : c;
+  }
+
+  private toRow(z: number): number {
+    const r = Math.floor((z - this.gridOriginZ) / this.gridCellSize);
+    return r < 0 ? 0 : r >= this.gridRows ? this.gridRows - 1 : r;
+  }
+
+  private nextStamp(): number {
+    if (this.stampCounter === 0x7fffffff) {
+      this.wallStamp.fill(0);
+      this.stampCounter = 1;
+      return 1;
+    }
+    return ++this.stampCounter;
+  }
+
   reset(): void {
     const lvl = this.state.speedLevel;
     this.state = createInitialBotState(this.maze, lvl);
+    this.boostLockout = false;
     this.sensors = [];
     this.discovered.clear();
+    this.cachedDiscoveredIds = [];
+    this.discoveredDirty = true;
     this.lastHitTimes = {};
     this.finishDiscovered = false;
     this.finished = false;
@@ -113,13 +208,41 @@ export class MazeSim {
     if (sensorRangeCm !== undefined) this.sensorRangeCm = sensorRangeCm;
     dt = Math.min(Math.max(dt, 0), 0.05);
     const s = this.state;
-    s.speedLevel = Math.min(9, Math.max(1, Math.round(input.speedLevel || s.speedLevel)));
+    const baseSpeedLevel = Math.min(
+      9,
+      Math.max(
+        1,
+        Math.round(
+          input.speedLevel >= BOOST_SPEED_LEVEL ? s.speedLevel : input.speedLevel || s.speedLevel,
+        ),
+      ),
+    );
+    s.speedLevel = baseSpeedLevel;
     let bumped = false;
 
     if (!this.finished && dt > 0) {
       this.elapsedMs += dt * 1000;
-      const maxV = 0.1 + s.speedLevel * 0.04;
-      const maxW = 1.5 + s.speedLevel * 0.22;
+      const wantBoost =
+        (Boolean(input.boost) || input.speedLevel >= BOOST_SPEED_LEVEL) &&
+        !this.boostLockout &&
+        s.boostEnergy > 0;
+      if (wantBoost) {
+        s.boosting = true;
+        s.boostEnergy = Math.max(0, s.boostEnergy - BOOST_DRAIN_PER_SEC * dt);
+        if (s.boostEnergy === 0) {
+          this.boostLockout = true;
+          s.boosting = false;
+        }
+      } else {
+        s.boosting = false;
+        s.boostEnergy = Math.min(100, s.boostEnergy + BOOST_RECHARGE_PER_SEC * dt);
+        if (s.boostEnergy >= BOOST_LOCKOUT_CLEAR_ENERGY) {
+          this.boostLockout = false;
+        }
+      }
+
+      const maxV = (0.22 + baseSpeedLevel * 0.065) * (s.boosting ? 1.48 : 1.0);
+      const maxW = (1.7 + baseSpeedLevel * 0.25) * (s.boosting ? 1.15 : 1.0);
       const throttle = clamp(input.throttle, -1, 1);
       const turn = clamp(input.turn, -1, 1);
       const mode = input.controlMode ?? 'car';
@@ -145,7 +268,7 @@ export class MazeSim {
 
       // Smooth acceleration (differential-drive feel)
       const curV = s.vx * Math.sin(s.yaw) + s.vz * Math.cos(s.yaw);
-      const accel = 1.6 + s.speedLevel * 0.35;
+      const accel = (2.3 + baseSpeedLevel * 0.45) * (s.boosting ? 1.45 : 1.0);
       const nextV = approach(curV, wantV, accel * dt * (wantV === 0 ? 1.6 : 1));
       s.omega = approach(s.omega, wantW, 14 * dt);
       s.yaw = normAngle(s.yaw + s.omega * dt);
@@ -167,6 +290,8 @@ export class MazeSim {
         }
       }
       this.distanceM += Math.hypot(s.x - px, s.z - pz);
+    } else if (this.finished) {
+      s.boosting = false;
     }
     this.scan(nowMs);
 
@@ -178,6 +303,7 @@ export class MazeSim {
     if (!this.finished && Math.hypot(s.x - f.x, s.z - f.z) < f.radius + 0.04) {
       this.finished = true;
       this.finishDiscovered = true;
+      s.boosting = false;
       s.vx = 0;
       s.vz = 0;
       s.omega = 0;
@@ -185,43 +311,70 @@ export class MazeSim {
     return { ...this.snapshotFull(), bumpedThisStep: bumped };
   }
 
+  private resolveWallCollision(w: WallSegment): boolean {
+    const s = this.state;
+    const sx = w.x2 - w.x1;
+    const sz = w.z2 - w.z1;
+    const len2 = sx * sx + sz * sz;
+    let t = ((s.x - w.x1) * sx + (s.z - w.z1) * sz) / len2;
+    t = Math.min(1, Math.max(0, t));
+    const cx = w.x1 + sx * t;
+    const cz = w.z1 + sz * t;
+    let dx = s.x - cx;
+    let dz = s.z - cz;
+    const d = Math.hypot(dx, dz);
+    if (d >= ROBOT_RADIUS_M) return false;
+    if (d < 1e-6) {
+      // centre exactly on the wall: push along the wall normal
+      dx = -sz;
+      dz = sx;
+      const n = Math.hypot(dx, dz);
+      dx /= n;
+      dz /= n;
+    } else {
+      dx /= d;
+      dz /= d;
+    }
+    const push = ROBOT_RADIUS_M - d;
+    s.x += dx * push;
+    s.z += dz * push;
+    // remove velocity into the wall so it slides
+    const vn = s.vx * dx + s.vz * dz;
+    if (vn < 0) {
+      s.vx -= vn * dx;
+      s.vz -= vn * dz;
+    }
+    return push > 0.002;
+  }
+
   private resolveCollisions(nowMs: number): boolean {
     const s = this.state;
+    const pad = ROBOT_RADIUS_M + WALL_INDEX_PAD_M;
+    const walls = this.maze.walls;
     let hit = false;
     for (let iter = 0; iter < 2; iter++) {
-      for (const w of this.maze.walls) {
-        const sx = w.x2 - w.x1;
-        const sz = w.z2 - w.z1;
-        const len2 = sx * sx + sz * sz;
-        let t = ((s.x - w.x1) * sx + (s.z - w.z1) * sz) / len2;
-        t = Math.min(1, Math.max(0, t));
-        const cx = w.x1 + sx * t;
-        const cz = w.z1 + sz * t;
-        let dx = s.x - cx;
-        let dz = s.z - cz;
-        const d = Math.hypot(dx, dz);
-        if (d >= ROBOT_RADIUS_M) continue;
-        if (d < 1e-6) {
-          // centre exactly on the wall: push along the wall normal
-          dx = -sz;
-          dz = sx;
-          const n = Math.hypot(dx, dz);
-          dx /= n;
-          dz /= n;
-        } else {
-          dx /= d;
-          dz /= d;
+      const stamp = this.nextStamp();
+      const c0 = this.toCol(s.x - pad);
+      const c1 = this.toCol(s.x + pad);
+      const r0 = this.toRow(s.z - pad);
+      const r1 = this.toRow(s.z + pad);
+      for (let r = r0; r <= r1; r++) {
+        const rowOffset = r * this.gridCols;
+        for (let c = c0; c <= c1; c++) {
+          const bucket = this.wallGrid[rowOffset + c];
+          for (let k = 0; k < bucket.length; k++) {
+            const wi = bucket[k];
+            if (this.wallStamp[wi] === stamp) continue;
+            this.wallStamp[wi] = stamp;
+            if (this.resolveWallCollision(walls[wi])) hit = true;
+          }
         }
-        const push = ROBOT_RADIUS_M - d;
-        s.x += dx * push;
-        s.z += dz * push;
-        // remove velocity into the wall so it slides
-        const vn = s.vx * dx + s.vz * dz;
-        if (vn < 0) {
-          s.vx -= vn * dx;
-          s.vz -= vn * dz;
-        }
-        if (push > 0.002) hit = true;
+      }
+      for (let k = 0; k < this.overflowWalls.length; k++) {
+        const wi = this.overflowWalls[k];
+        if (this.wallStamp[wi] === stamp) continue;
+        this.wallStamp[wi] = stamp;
+        if (this.resolveWallCollision(walls[wi])) hit = true;
       }
     }
     if (hit && nowMs - this.lastBumpMs >= BUMP_COOLDOWN_MS) {
@@ -235,12 +388,46 @@ export class MazeSim {
   private cast(ox: number, oz: number, ang: number, rangeM: number): { t: number; wall: WallSegment } | null {
     const dx = Math.sin(ang);
     const dz = Math.cos(ang);
-    let best: { t: number; wall: WallSegment } | null = null;
-    for (const w of this.maze.walls) {
-      const t = raySegment(ox, oz, dx, dz, w);
-      if (t !== null && t <= rangeM && (!best || t < best.t)) best = { t, wall: w };
+    const ex = ox + dx * rangeM;
+    const ez = oz + dz * rangeM;
+    const c0 = this.toCol(Math.min(ox, ex));
+    const c1 = this.toCol(Math.max(ox, ex));
+    const r0 = this.toRow(Math.min(oz, ez));
+    const r1 = this.toRow(Math.max(oz, ez));
+    const stamp = this.nextStamp();
+    const walls = this.maze.walls;
+    let bestT = rangeM;
+    let bestWall: WallSegment | null = null;
+
+    for (let r = r0; r <= r1; r++) {
+      const rowOffset = r * this.gridCols;
+      for (let c = c0; c <= c1; c++) {
+        const bucket = this.wallGrid[rowOffset + c];
+        for (let k = 0; k < bucket.length; k++) {
+          const wi = bucket[k];
+          if (this.wallStamp[wi] === stamp) continue;
+          this.wallStamp[wi] = stamp;
+          const w = walls[wi];
+          const t = raySegment(ox, oz, dx, dz, w);
+          if (t !== null && t <= bestT && (bestWall === null || t < bestT)) {
+            bestT = t;
+            bestWall = w;
+          }
+        }
+      }
     }
-    return best;
+    for (let k = 0; k < this.overflowWalls.length; k++) {
+      const wi = this.overflowWalls[k];
+      if (this.wallStamp[wi] === stamp) continue;
+      this.wallStamp[wi] = stamp;
+      const w = walls[wi];
+      const t = raySegment(ox, oz, dx, dz, w);
+      if (t !== null && t <= bestT && (bestWall === null || t < bestT)) {
+        bestT = t;
+        bestWall = w;
+      }
+    }
+    return bestWall ? { t: bestT, wall: bestWall } : null;
   }
 
   private scan(nowMs: number): void {
@@ -251,7 +438,10 @@ export class MazeSim {
       const rel = (-90 + (180 * i) / (SWEEP_RAY_COUNT - 1)) * DEG;
       const hit = this.cast(s.x, s.z, s.yaw - rel, rangeM);
       if (hit) {
-        this.discovered.add(hit.wall.id);
+        if (!this.discovered.has(hit.wall.id)) {
+          this.discovered.add(hit.wall.id);
+          this.discoveredDirty = true;
+        }
         this.lastHitTimes[hit.wall.id] = nowMs;
       }
     }
@@ -286,6 +476,14 @@ export class MazeSim {
     }
   }
 
+  private getDiscoveredWallIds(): string[] {
+    if (this.discoveredDirty) {
+      this.cachedDiscoveredIds = Array.from(this.discovered);
+      this.discoveredDirty = false;
+    }
+    return this.cachedDiscoveredIds;
+  }
+
   stats(): MazeRunStats {
     return {
       elapsedMs: this.elapsedMs,
@@ -303,7 +501,7 @@ export class MazeSim {
       state: { ...this.state },
       sensors: this.sensors,
       stats: this.stats(),
-      discoveredWallIds: Array.from(this.discovered),
+      discoveredWallIds: this.getDiscoveredWallIds(),
       trail: this.trail,
       finishDiscovered: this.finishDiscovered,
     };
@@ -314,7 +512,8 @@ export class MazeSim {
       state: this.state,
       sensors: this.sensors,
       stats: this.stats(),
-      discoveredWallIds: Array.from(this.discovered),
+      discovered: this.discovered,
+      discoveredWallIds: this.getDiscoveredWallIds(),
       lastHitTimes: this.lastHitTimes,
       trail: this.trail,
       finishDiscovered: this.finishDiscovered,
