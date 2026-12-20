@@ -1,5 +1,7 @@
 export type TeamSide = 'home' | 'away';
 
+export type CpuStrategy = 'aggressive' | 'flanker' | 'counter' | 'balanced' | 'sweeper';
+
 export type TournamentControlPolicy = 'any' | 'joystick' | 'erovoutika';
 
 export type RobotColor = string;
@@ -167,6 +169,9 @@ export interface RobotState {
   boostHitTimestamps?: Record<string, number>;
   /** Internal timer for CPU auto-repair so CPU bots don't stay disabled forever */
   cpuRepairTimer?: number;
+  /** Per-robot tactical personality & random seed for varied, realistic CPU play */
+  aiStrategy?: CpuStrategy;
+  aiSeed?: number;
 }
 
 export interface BallState {
@@ -216,6 +221,8 @@ export interface MatchState {
   targetScore: number | null;
   /** AI difficulty level when playing against CPU opponents ('easy' | 'medium' | 'hard') */
   cpuDifficulty?: CpuDifficulty;
+  /** Per-match seed so simultaneous CPU matches take distinct kickoffs & strategies */
+  aiMatchSeed?: number;
   /** Whether the wall-slam Breakdown Challenge is active (default true) */
   breakdownEnabled?: boolean;
   /** Optional Management override for breakdown probability percentage (0–100); defaults to 30% 1v1 / 40% 2v2 / 50% 3v3 */

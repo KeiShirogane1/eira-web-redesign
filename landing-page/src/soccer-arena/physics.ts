@@ -4,6 +4,7 @@ import {
   type ArenaDimensions,
   type BallState,
   type CpuDifficulty,
+  type CpuStrategy,
   type DriveInput,
   type GameMode,
   type MatchState,
@@ -187,47 +188,82 @@ function createRobot(
     wheelAngleLeft: 0,
     wheelAngleRight: 0,
     boostEnergy: 100,
+    aiSeed: Math.random() * 1000,
   };
+}
+
+const AI_ATTACK_STRATEGIES: readonly CpuStrategy[] = [
+  'aggressive',
+  'flanker',
+  'counter',
+  'balanced',
+];
+const AI_ALL_STRATEGIES: readonly CpuStrategy[] = [
+  'aggressive',
+  'flanker',
+  'counter',
+  'balanced',
+  'sweeper',
+];
+
+function assignDiverseTeamStrategies(robots: RobotState[]): RobotState[] {
+  const usedBySide: Record<TeamSide, Set<CpuStrategy>> = {
+    home: new Set(),
+    away: new Set(),
+  };
+  const countBySide: Record<TeamSide, number> = { home: 0, away: 0 };
+
+  for (const r of robots) {
+    const idx = countBySide[r.team]++;
+    const pool = idx === 0 ? AI_ATTACK_STRATEGIES : AI_ALL_STRATEGIES;
+    const unused = pool.filter((s) => !usedBySide[r.team].has(s));
+    const candidates = unused.length > 0 ? unused : pool;
+    const picked = candidates[Math.floor(Math.random() * candidates.length)];
+    r.aiStrategy = picked;
+    r.aiSeed = Math.random() * 1000;
+    usedBySide[r.team].add(picked);
+  }
+  return robots;
 }
 
 function createRobotsForMode(mode: GameMode): RobotState[] {
   if (mode === '2p-1v1') {
     // 1v1 2-Player: Orange body + Orange arm vs Blue body + Blue arm
-    return [
+    return assignDiverseTeamStrategies([
       createRobot('p1', 'p1', 'home', 'orange', 'orange', 'player1', 'striker', -1.65, 0, 0),
       createRobot('p2', 'p2', 'away', 'blue', 'blue', 'player2', 'striker', 1.65, 0, Math.PI),
-    ];
+    ]);
   }
 
   if (mode === '2v2-cpu') {
     // 2v2 Arena (+10% expanded field):
     // Home (Blue Body Team): Orange arm (striker), Red arm (defender)
     // Away (Orange Body Team): Orange arm (striker), Blue arm (defender)
-    return [
+    return assignDiverseTeamStrategies([
       createRobot('blue-orange-arm', 'p1', 'home', 'blue', 'orange', 'player1', 'striker', -1.26, -0.5, 0),
       createRobot('blue-red-arm', 'p2', 'home', 'blue', 'red', 'cpu', 'defender', -2.2, 0.5, 0),
       createRobot('orange-orange-arm', 'p3', 'away', 'orange', 'orange', 'cpu', 'striker', 1.26, 0.5, Math.PI),
       createRobot('orange-blue-arm', 'p4', 'away', 'orange', 'blue', 'cpu', 'defender', 2.2, -0.5, Math.PI),
-    ];
+    ]);
   }
 
   if (mode === '3v3-cpu') {
     // 3v3 Arena (+20% expanded field):
     // Home (Blue Body Team): Orange arm, Red arm, Blue arm
     // Away (Orange Body Team): Orange arm, Red arm, Blue arm
-    return [
+    return assignDiverseTeamStrategies([
       createRobot('blue-orange-arm', 'p1', 'home', 'blue', 'orange', 'player1', 'striker', -1.26, 0, 0),
       createRobot('blue-red-arm', 'p2', 'home', 'blue', 'red', 'cpu', 'wing', -2.04, -1.14, 0),
       createRobot('blue-blue-arm', 'p3', 'home', 'blue', 'blue', 'cpu', 'defender', -2.7, 0.66, 0),
       createRobot('orange-orange-arm', 'p4', 'away', 'orange', 'orange', 'cpu', 'striker', 1.26, 0, Math.PI),
       createRobot('orange-red-arm', 'p5', 'away', 'orange', 'red', 'cpu', 'wing', 2.04, 1.14, Math.PI),
       createRobot('orange-blue-arm', 'p6', 'away', 'orange', 'blue', 'cpu', 'defender', 2.7, -0.66, Math.PI),
-    ];
+    ]);
   }
 
   if (mode === '5v5-cpu') {
     // 5v5 Arena (+50% width, +40% height over 3v3, fixed goals):
-    return [
+    return assignDiverseTeamStrategies([
       createRobot('blue-orange-arm', 'p1', 'home', 'blue', 'orange', 'player1', 'striker', -1.65, 0, 0),
       createRobot('blue-red-arm', 'p2', 'home', 'blue', 'red', 'cpu', 'wing', -2.85, -1.75, 0),
       createRobot('blue-blue-arm', 'p3', 'home', 'blue', 'blue', 'cpu', 'wing', -2.85, 1.75, 0),
@@ -238,14 +274,14 @@ function createRobotsForMode(mode: GameMode): RobotState[] {
       createRobot('orange-blue-arm', 'p8', 'away', 'orange', 'blue', 'cpu', 'wing', 2.85, -1.75, Math.PI),
       createRobot('orange-green-arm', 'p9', 'away', 'orange', 'green', 'cpu', 'defender', 4.35, 1.05, Math.PI),
       createRobot('orange-yellow-arm', 'p10', 'away', 'orange', 'yellow', 'cpu', 'defender', 4.35, -1.05, Math.PI),
-    ];
+    ]);
   }
 
   // Default: 1v1 vs CPU (Orange body + Orange arm vs Blue body + Blue arm)
-  return [
+  return assignDiverseTeamStrategies([
     createRobot('p1', 'p1', 'home', 'orange', 'orange', 'player1', 'striker', -1.65, 0, 0),
     createRobot('cpu-1', 'p2', 'away', 'blue', 'blue', 'cpu', 'striker', 1.65, 0, Math.PI),
-  ];
+  ]);
 }
 
 function createBall(): BallState {
@@ -285,6 +321,7 @@ export function createInitialMatchState(
     goalRespawnTimer: 0,
     targetScore: DEFAULT_TARGET_SCORE,
     cpuDifficulty: DEFAULT_CPU_DIFFICULTY,
+    aiMatchSeed: Math.random() * 1000,
     elapsedTime: 0,
     robots: createRobotsForMode(mode),
     ball: createBall(),
@@ -863,14 +900,38 @@ function computeCpuInput(
   state: MatchState,
   index: number,
   overrideDifficulty?: CpuDifficulty,
+  hasHumanHomeTeammate = false,
 ): DriveInput {
   const ball = state.ball;
   const difficulty: CpuDifficulty = overrideDifficulty ?? state.cpuDifficulty ?? DEFAULT_CPU_DIFFICULTY;
-  const tuning = getCpuTuning(
-    difficulty,
-    robot.team === 'home' &&
-      (state.mode === '3v3-cpu' || state.mode === '2v2-cpu' || state.mode === '5v5-cpu'),
-  );
+  // Fair CPU-vs-CPU parity: only soften Home AI teammates when a real human is playing on Home (Practice mode)!
+  const tuning = getCpuTuning(difficulty, hasHumanHomeTeammate && robot.team === 'home');
+
+  // Per-robot & per-match seed + score-adaptive tactical personality (eliminates cloned rooms!)
+  const seed = (robot.aiSeed ?? index * 13.37) + (state.aiMatchSeed ?? 0) * 0.37;
+  const baseStrategy: CpuStrategy = robot.aiStrategy ?? 'balanced';
+  const myScore = robot.team === 'home' ? state.scoreHome : state.scoreAway;
+  const oppScore = robot.team === 'home' ? state.scoreAway : state.scoreHome;
+  const scoreDiff = myScore - oppScore;
+  const shiftPeriod = 10 + (seed % 4.5);
+  const shiftSlot = Math.floor((state.elapsedTime + (seed % 7.3)) / shiftPeriod) % 4;
+  let effStrategy: CpuStrategy = baseStrategy;
+  if (scoreDiff <= -2) {
+    effStrategy = shiftSlot === 0 ? 'flanker' : 'aggressive';
+  } else if (scoreDiff >= 2 && state.matchTimeRemaining < 65) {
+    effStrategy = shiftSlot === 0 ? 'sweeper' : 'counter';
+  } else if (shiftSlot === 3) {
+    effStrategy = AI_ALL_STRATEGIES[(Math.floor(seed) + Math.floor(state.elapsedTime / shiftPeriod)) % AI_ALL_STRATEGIES.length];
+  }
+
+  const stratLeadMult = effStrategy === 'counter' ? 1.24 : effStrategy === 'aggressive' ? 1.08 : 1;
+  const stratFlankMult = effStrategy === 'flanker' ? 1.18 : effStrategy === 'aggressive' ? 0.9 : 1;
+  const stratCornerMult = effStrategy === 'flanker' ? 1.15 : effStrategy === 'sweeper' ? 0.85 : 1;
+  const stratBoostDutyBonus =
+    effStrategy === 'aggressive' ? 0.07 : effStrategy === 'counter' ? 0.04 : 0;
+  const effectiveBoostDuty = clamp(tuning.boostDuty + stratBoostDutyBonus, 0.12, 0.62);
+  const effectiveCornerAim = clamp(tuning.cornerAimWeight * stratCornerMult, 0, 1);
+  const effectiveFlankDist = tuning.flankDist * stratFlankMult;
 
   const attackDir = robot.team === 'home' ? 1 : -1; // home attacks +X, away attacks -X
   const attackGoalX = attackDir * activeDim.pitchHalfX;
@@ -890,7 +951,7 @@ function computeCpuInput(
 
   // Fade lookahead down to 0 when close to the ball so close-range shooting NEVER overshoots or triggers false wrong-side retreats!
   const leadScale = rawDistToBall < 0.55 ? 0 : clamp((rawDistToBall - 0.55) / 1.4, 0, 1.0);
-  const dynamicLead = clamp(tuning.leadSec * leadScale, 0, 0.24);
+  const dynamicLead = clamp(tuning.leadSec * stratLeadMult * leadScale, 0, 0.28);
   const predBallX = clamp(
     ball.x + ball.vx * dynamicLead,
     -activeDim.pitchHalfX + 0.18,
@@ -912,7 +973,10 @@ function computeCpuInput(
       .map((tm) => {
         const d = Math.hypot(ball.x - tm.x, ball.z - tm.z);
         const wrongSide = attackDir === 1 ? tm.x > ball.x + 0.18 : tm.x < ball.x - 0.18;
-        const roleBias = tm.role === 'striker' ? -0.14 : tm.role === 'defender' ? 0.18 : 0;
+        const tmStrat = tm.aiStrategy ?? 'balanced';
+        const stratBias =
+          tmStrat === 'aggressive' ? -0.16 : tmStrat === 'sweeper' ? 0.2 : tmStrat === 'flanker' ? -0.05 : 0;
+        const roleBias = (tm.role === 'striker' ? -0.12 : tm.role === 'defender' ? 0.14 : 0) + stratBias;
         return { id: tm.id, score: d + (wrongSide ? 0.48 : 0) + roleBias };
       })
       .sort((a, b) => a.score - b.score);
@@ -927,7 +991,7 @@ function computeCpuInput(
 
   // Nearest opponent to target goal -> aim into the open corner away from the defender
   let aimGoalZ = 0;
-  if (tuning.cornerAimWeight > 0 && visibleOpponents.length > 0) {
+  if (effectiveCornerAim > 0 && visibleOpponents.length > 0) {
     let oppGoalie = visibleOpponents[0];
     let bestOppGoalDist = Math.hypot(oppGoalie.x - attackGoalX, oppGoalie.z);
     for (let i = 1; i < visibleOpponents.length; i++) {
@@ -940,7 +1004,7 @@ function computeCpuInput(
     }
     if (bestOppGoalDist < 2.2) {
       const openCornerZ = oppGoalie.z >= 0 ? -0.34 : 0.34;
-      aimGoalZ = openCornerZ * tuning.cornerAimWeight;
+      aimGoalZ = openCornerZ * effectiveCornerAim;
     }
   }
 
@@ -983,7 +1047,8 @@ function computeCpuInput(
       };
     }
   } else if (isSweeper && !ballInDangerBox) {
-    const guardDepth = ballInOwnHalf ? 0.58 : 0.92;
+    const guardBase = ballInOwnHalf ? 0.58 : 0.92;
+    const guardDepth = effStrategy === 'sweeper' ? guardBase * 0.85 : guardBase;
     targetX = defendGoalX + attackDir * guardDepth;
     targetZ = clamp(predBallZ * tuning.defendTrackScale, -0.62, 0.62);
     holdStation = true;
@@ -993,11 +1058,19 @@ function computeCpuInput(
     targetZ = clamp(predBallZ * 0.75, -1.35, 1.35);
     holdStation = true;
   } else if (isSupport && !ballInDangerBox && rawDistToBall > 1.05) {
-    const baseLaneZ = predBallZ >= 0 ? -0.92 : 0.92;
+    const baseLaneZ =
+      effStrategy === 'flanker'
+        ? predBallZ >= 0
+          ? -1.18
+          : 1.18
+        : predBallZ >= 0
+          ? -0.92
+          : 0.92;
     const oppLaneZ = myRank === 2 ? -baseLaneZ * 1.45 : baseLaneZ * (visibleTeammates.length >= 5 ? 1.45 : 1);
+    const supportShiftX = effStrategy === 'counter' ? -0.25 : 0;
     const supportX = ballInOwnHalf
-      ? clamp(predBallX + attackDir * 0.35, -activeDim.pitchHalfX + 0.85, activeDim.pitchHalfX - 0.85)
-      : clamp(predBallX - attackDir * 0.42, -activeDim.pitchHalfX + 0.75, activeDim.pitchHalfX - 0.65);
+      ? clamp(predBallX + attackDir * (0.35 + supportShiftX), -activeDim.pitchHalfX + 0.85, activeDim.pitchHalfX - 0.85)
+      : clamp(predBallX - attackDir * (0.42 - supportShiftX), -activeDim.pitchHalfX + 0.75, activeDim.pitchHalfX - 0.65);
     targetX = supportX;
     targetZ = oppLaneZ;
     holdStation = true;
@@ -1010,7 +1083,14 @@ function computeCpuInput(
       // Flank cleanly around the ball to get goal-side (between ball and own goal), then immediately attack forward!
       let flankSign = ball.z >= 0 ? -1 : 1;
       if (Math.abs(ball.z) < 0.45) {
-        flankSign = robot.z >= ball.z ? 1 : -1;
+        flankSign =
+          effStrategy === 'flanker'
+            ? Math.sin(seed) >= 0
+              ? 1
+              : -1
+            : robot.z >= ball.z
+              ? 1
+              : -1;
       }
       targetX = clamp(
         ball.x - attackDir * 0.52,
@@ -1018,7 +1098,7 @@ function computeCpuInput(
         activeDim.pitchHalfX - 0.45,
       );
       targetZ = clamp(
-        ball.z + flankSign * tuning.flankDist,
+        ball.z + flankSign * effectiveFlankDist,
         -activeDim.pitchHalfZ + 0.45,
         activeDim.pitchHalfZ - 0.45,
       );
@@ -1054,14 +1134,26 @@ function computeCpuInput(
       const dirZ = gz / gLen;
 
       if (isKickoffBall && myRank === 0) {
-        // Direct kickoff sprint straight through the ball toward opponent's goal!
-        targetX = ball.x + attackDir * 0.35;
-        targetZ = ball.z;
+        // Seeded kickoff micro-strategy: direct power burst, angled cut-in, or subtle spin edge so every room breaks differently!
+        const kickoffStyle = Math.sin(seed + state.scoreHome * 2.3 + state.scoreAway * 3.1);
+        const kickoffZOffset =
+          effStrategy === 'flanker'
+            ? kickoffStyle * 0.24
+            : effStrategy === 'aggressive'
+              ? kickoffStyle * 0.16
+              : kickoffStyle * 0.18;
+        targetX = ball.x + attackDir * (effStrategy === 'counter' ? 0.2 : 0.35);
+        targetZ = clamp(
+          ball.z + kickoffZOffset,
+          -activeDim.pitchHalfZ + 0.4,
+          activeDim.pitchHalfZ - 0.4,
+        );
         alignedForShot = true;
-        wantBoost = true;
+        wantBoost = effStrategy !== 'counter' || rawDistToBall < 0.95;
       } else if (rawDistToBall > 0.62) {
         // Approach behind the ball along the forward shot vector
-        const approachOffset = clamp(rawDistToBall * 0.3, 0.3, 0.5);
+        const baseOffset = effStrategy === 'aggressive' ? 0.26 : 0.3;
+        const approachOffset = clamp(rawDistToBall * baseOffset, baseOffset, 0.5);
         targetX = clamp(
           predBallX + dirX * approachOffset,
           -activeDim.pitchHalfX + 0.42,
@@ -1102,7 +1194,7 @@ function computeCpuInput(
 
   // Clamp final target inside playable bounds + scaled aim jitter
   // When aligned for a shot into the goal mouth, allow targetX past the goal line so CPU finishes pushing the ball into the net!
-  targetZ += Math.sin(state.elapsedTime * 1.45 + index * 1.7) * tuning.aimJitter;
+  targetZ += Math.sin(state.elapsedTime * (1.2 + (seed % 0.65)) + seed) * tuning.aimJitter;
   if (alignedForShot && Math.abs(targetZ) < activeDim.goalHalfZ + 0.15) {
     targetX = clamp(targetX, -(activeDim.pitchHalfX + 0.45), activeDim.pitchHalfX + 0.45);
   } else {
@@ -1151,8 +1243,8 @@ function computeCpuInput(
         : tuning.minThrottle;
 
   // 5. Realistic Tactical Turbo Boost Energy Rhythm (prevents robotic infinite boost; fires hard when it counts!)
-  const phaseTime = (state.elapsedTime + index * 0.93) % tuning.boostCycleSec;
-  const boostAvailable = phaseTime < tuning.boostCycleSec * tuning.boostDuty;
+  const phaseTime = (state.elapsedTime + (seed % 9.7)) % tuning.boostCycleSec;
+  const boostAvailable = phaseTime < tuning.boostCycleSec * effectiveBoostDuty;
   const canOverrideBoost = (urgentDefense || isKickoffBall) && difficulty !== 'easy';
   const wellAlignedForBoost = absAngleErr < 0.38 && alignment > 0.84;
 
@@ -1926,11 +2018,15 @@ export function stepMatchPhysics(
       if (!options.cpuControlledSlots?.[robot.slot]) {
         return { pwmLeft: 0, pwmRight: 0, speedPwm: 0 };
       }
+      const hasHumanHome = state.robots.some(
+        (r) => !r.hidden && r.team === 'home' && Boolean(remoteInputs?.[r.slot]),
+      );
       const cpuIn = computeCpuInput(
         robot,
         state,
         idx,
         options.cpuDifficultyBySide?.[robot.team],
+        hasHumanHome,
       );
       const cpuPwm = computeDifferentialPwm(cpuIn.throttle, cpuIn.turn, cpuIn.speedLevel, false);
       if (Math.max(Math.abs(cpuPwm.pwmLeft), Math.abs(cpuPwm.pwmRight)) >= 230) {
@@ -1954,6 +2050,7 @@ export function stepMatchPhysics(
       state,
       idx,
       options?.cpuDifficultyBySide?.[robot.team],
+      state.mode === '3v3-cpu' || state.mode === '2v2-cpu' || state.mode === '5v5-cpu',
     );
     const cpuPwm = computeDifferentialPwm(cpuIn.throttle, cpuIn.turn, cpuIn.speedLevel, false);
     if (Math.max(Math.abs(cpuPwm.pwmLeft), Math.abs(cpuPwm.pwmRight)) >= 230) {

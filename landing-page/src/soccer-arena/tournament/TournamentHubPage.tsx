@@ -719,6 +719,7 @@ export function TournamentHubPage() {
   );
   const [exportModalTab, setExportModalTab] = useState<'standings' | 'matches'>('standings');
   const [mobilePanel, setMobilePanel] = useState<'bracket' | 'live' | 'rooms'>('bracket');
+  const [roomsPanelTab, setRoomsPanelTab] = useState<'active' | 'finished'>('active');
   const [confirmDialog, setConfirmDialog] = useState<{
     eyebrow: string;
     title: string;
@@ -1211,6 +1212,7 @@ export function TournamentHubPage() {
       tournamentCreatedRef.current = nextCreated;
       setTournamentCreated(nextCreated);
       setActiveSlotId(nextSlotId);
+      setRoomsPanelTab('active');
       setTournamentSlots(nextSlots);
       setRoomsFullNotice(null);
       setBracketMatchModalId(null);
@@ -6332,6 +6334,25 @@ export function TournamentHubPage() {
       (r.teamHome !== 'TBD' && r.teamHome !== 'BYE') ||
       (r.teamAway !== 'TBD' && r.teamAway !== 'BYE'),
   );
+  const bracketStatusById = new Map(bracket.map((bm) => [bm.id, bm.status]));
+  const isRoomFinished = (r: RoomRuntimeSummary): boolean =>
+    bracketStatusById.get(r.matchId) === 'FINISHED' || r.phase === 'GAME_OVER';
+  const activeTabRank = (r: RoomRuntimeSummary): number => {
+    if ((r.phase === 'PLAYING' || r.phase === 'COUNTDOWN') && !r.waitingForOpponent) return 0;
+    if (r.phase === 'PAUSED') return 1;
+    if (r.phase === 'READY' && !r.waitingForOpponent) return 2;
+    return 3;
+  };
+  const activeVisibleRooms = visibleRooms
+    .filter((r) => !isRoomFinished(r))
+    .sort((a, b) => activeTabRank(a) - activeTabRank(b) || a.roomId - b.roomId);
+  const finishedVisibleRooms = visibleRooms
+    .filter((r) => isRoomFinished(r))
+    .sort((a, b) => a.roomId - b.roomId);
+  const hasLivePlayingRoom = activeVisibleRooms.some(
+    (r) => (r.phase === 'PLAYING' || r.phase === 'COUNTDOWN') && !r.waitingForOpponent,
+  );
+  const displayedRooms = roomsPanelTab === 'active' ? activeVisibleRooms : finishedVisibleRooms;
   const lockedTournamentFormat: GameMode =
     eventMeta.format ?? seedRooms[0]?.mode ?? '2v2-cpu';
 
@@ -6929,7 +6950,7 @@ export function TournamentHubPage() {
           }`}
         >
           <Users className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">Rooms ({visibleRooms.length})</span>
+          <span className="truncate">Rooms ({activeVisibleRooms.length})</span>
         </button>
       </div>
 
@@ -7673,12 +7694,40 @@ export function TournamentHubPage() {
               mobilePanel === 'rooms' ? 'flex min-h-[68dvh]' : 'hidden xl:flex'
             } min-h-0 flex-1 flex-col gap-2 overflow-hidden rounded-2xl border border-slate-800 bg-slate-950/75 p-3 xl:min-h-0`}
           >
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
-              <div className="flex items-center gap-2">
-                <h2 className="font-mono text-xs font-extrabold uppercase tracking-[0.2em] text-[#F05A1A]">
-                  Management · {visibleRooms.length} Active Room{visibleRooms.length === 1 ? '' : 's'}
-                </h2>
-                <span className="hidden font-mono text-[10px] text-slate-400 sm:inline">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center rounded-xl border border-slate-800 bg-slate-900/90 p-0.5 font-mono text-[10.5px]">
+                  <button
+                    type="button"
+                    onClick={() => setRoomsPanelTab('active')}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 font-extrabold uppercase tracking-wider transition-colors ${
+                      roomsPanelTab === 'active'
+                        ? 'bg-[#D94A10] text-white shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        hasLivePlayingRoom
+                          ? 'animate-pulse bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.85)]'
+                          : 'bg-slate-500'
+                      }`}
+                    />
+                    <span>Live / Active ({activeVisibleRooms.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRoomsPanelTab('finished')}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 font-extrabold uppercase tracking-wider transition-colors ${
+                      roomsPanelTab === 'finished'
+                        ? 'bg-slate-700 text-white shadow'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <span>Finished ({finishedVisibleRooms.length})</span>
+                  </button>
+                </div>
+                <span className="hidden font-mono text-[10px] text-slate-400 2xl:inline">
                   Auto-Starts on all READY · Winners auto-move to Waiting Area
                 </span>
               </div>
@@ -7693,16 +7742,36 @@ export function TournamentHubPage() {
               </button>
             </div>
 
-            {visibleRooms.length === 0 ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-4 text-center">
-                <p className="font-mono text-xs text-slate-400">
-                  No active rooms. Click <strong className="text-emerald-300">+ Add New Room</strong>{' '}
-                  to create a room.
-                </p>
+            {displayedRooms.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-4 text-center">
+                {roomsPanelTab === 'active' && finishedVisibleRooms.length > 0 ? (
+                  <>
+                    <p className="font-mono text-xs text-slate-300">
+                      All current matches have finished.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setRoomsPanelTab('finished')}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-1.5 font-mono text-[11px] font-bold text-white hover:border-sky-400 hover:bg-slate-700"
+                    >
+                      View Finished Rooms ({finishedVisibleRooms.length})
+                    </button>
+                  </>
+                ) : roomsPanelTab === 'finished' ? (
+                  <p className="font-mono text-xs text-slate-400">
+                    No finished matches yet — active &amp; live games appear under{' '}
+                    <strong className="text-white">Live / Active</strong>.
+                  </p>
+                ) : (
+                  <p className="font-mono text-xs text-slate-400">
+                    No active rooms. Click <strong className="text-emerald-300">+ Add New Room</strong>{' '}
+                    to create a room.
+                  </p>
+                )}
               </div>
             ) : (
             <div className="grid min-h-0 flex-1 auto-rows-max grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2 lg:grid-cols-3">
-              {visibleRooms.map((summary) => {
+              {displayedRooms.map((summary) => {
                 const isSpot = spotlightRoomId === summary.roomId;
                 const isPlaying = summary.phase === 'PLAYING' || summary.phase === 'COUNTDOWN';
                 const isPaused = summary.phase === 'PAUSED';
