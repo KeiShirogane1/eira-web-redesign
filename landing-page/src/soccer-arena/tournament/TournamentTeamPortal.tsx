@@ -77,6 +77,7 @@ import {
 } from '../wirelessLink';
 import {
   SF_AI_HARD_NAME,
+  describeMatchStakes,
   formatOrdinalPlacement,
   getTournamentStorageKey,
   getTournamentSyncChannel,
@@ -476,6 +477,9 @@ export function TournamentTeamPortal({
     teamHome: string;
     teamAway: string;
     spectatorCount: number;
+    matchTitle?: string;
+    matchStakes?: string;
+    matchTone?: 'gold' | 'bronze' | 'emerald' | 'sky';
   } | null>(null);
   const [liveBrokenAllies, setLiveBrokenAllies] = useState<
     Array<{
@@ -1729,14 +1733,15 @@ export function TournamentTeamPortal({
                   ? '7th / 8th Place'
                   : destMatch?.roundTitle ?? 'Placement';
 
+    const destStakes = destMatch ? describeMatchStakes(destMatch, formatBracket) : undefined;
     const subtitle = isChamp
       ? `${myResolvedName} won the Tournament!`
       : didWin
         ? destMatch
-          ? `Proceeding to ${destMatch.label} (${destMatch.roundTitle}) — stay in your arena, match transfers automatically!`
+          ? `${destStakes?.title ?? destMatch.label} — ${destStakes?.stakesLine ?? 'Proceeding to the next round!'}. Stay in your arena!`
           : 'Advancing to the next round!'
         : destMatch
-          ? `Do not exit! You will fight for ${placementTargetText} in ${destMatch.label} — proceeding to your placement arena now!`
+          ? `Do not exit! ${destStakes?.title ?? `Fight for ${placementTargetText}`} — ${destStakes?.stakesLine ?? 'proceeding to your placement arena now!'}`
           : 'Eliminated from the bracket. You can spectate live matches or view the bracket.';
 
     setPcOutcomeModal({
@@ -1877,7 +1882,10 @@ export function TournamentTeamPortal({
             prev.overtime === Boolean(frame.overtime) &&
             prev.teamHome === fHome &&
             prev.teamAway === fAway &&
-            prev.spectatorCount === specCount
+            prev.spectatorCount === specCount &&
+            prev.matchTitle === frame.matchTitle &&
+            prev.matchStakes === frame.matchStakes &&
+            prev.matchTone === frame.matchTone
               ? prev
               : {
                   scoreHome: frame.scoreHome,
@@ -1887,6 +1895,9 @@ export function TournamentTeamPortal({
                   teamHome: fHome,
                   teamAway: fAway,
                   spectatorCount: specCount,
+                  matchTitle: frame.matchTitle,
+                  matchStakes: frame.matchStakes,
+                  matchTone: frame.matchTone,
                 },
           );
         },
@@ -4196,30 +4207,66 @@ export function TournamentTeamPortal({
                       {leftScore}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <div className="rounded-xl border border-white/15 bg-slate-950/92 px-3.5 py-1.5 font-mono text-xs font-extrabold text-white shadow-lg">
-                      {liveDuelHud.overtime
-                        ? 'OT · GOLDEN GOAL'
-                        : `${Math.floor(liveDuelHud.timeRemaining / 60)}:${String(
-                            Math.floor(liveDuelHud.timeRemaining % 60),
-                          ).padStart(2, '0')}`}
-                    </div>
-                    <div
-                      title="Live spectators watching this match"
-                      className="inline-flex items-center gap-1 rounded-xl border border-sky-400/35 bg-slate-950/92 px-2.5 py-1.5 font-mono text-[11px] font-extrabold text-sky-300 shadow-lg"
-                    >
-                      <Eye className="h-3.5 w-3.5" />
-                      <span>{liveDuelHud.spectatorCount}</span>
-                    </div>
-                    {isByeTeam && byeAiChoice === 'ai' && (
-                      <button
-                        type="button"
-                        onClick={() => handleSetByeAi(false)}
-                        className="pointer-events-auto cursor-pointer rounded-xl border border-amber-400/60 bg-amber-950/92 px-3 py-1.5 font-mono text-[10px] font-extrabold uppercase text-amber-200 shadow-lg hover:bg-amber-900/95"
+                  <div className="flex flex-col items-center gap-1">
+                    <div className="flex items-center gap-2">
+                      <div className="rounded-xl border border-white/15 bg-slate-950/92 px-3.5 py-1.5 font-mono text-xs font-extrabold text-white shadow-lg">
+                        {liveDuelHud.overtime
+                          ? 'OT · GOLDEN GOAL'
+                          : `${Math.floor(liveDuelHud.timeRemaining / 60)}:${String(
+                              Math.floor(liveDuelHud.timeRemaining % 60),
+                            ).padStart(2, '0')}`}
+                      </div>
+                      <div
+                        title="Live spectators watching this match"
+                        className="inline-flex items-center gap-1 rounded-xl border border-sky-400/35 bg-slate-950/92 px-2.5 py-1.5 font-mono text-[11px] font-extrabold text-sky-300 shadow-lg"
                       >
-                        Stop AI · Keep Waiting
-                      </button>
-                    )}
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>
+                          {liveDuelHud.spectatorCount}{' '}
+                          {liveDuelHud.spectatorCount === 1 ? 'Viewer' : 'Viewers'}
+                        </span>
+                      </div>
+                      {isByeTeam && byeAiChoice === 'ai' && (
+                        <button
+                          type="button"
+                          onClick={() => handleSetByeAi(false)}
+                          className="pointer-events-auto cursor-pointer rounded-xl border border-amber-400/60 bg-amber-950/92 px-3 py-1.5 font-mono text-[10px] font-extrabold uppercase text-amber-200 shadow-lg hover:bg-amber-900/95"
+                        >
+                          Stop AI · Keep Waiting
+                        </button>
+                      )}
+                    </div>
+                    {(() => {
+                      const fallbackStakes = progress?.currentMatch
+                        ? describeMatchStakes(progress.currentMatch, formatBracket)
+                        : undefined;
+                      const mTitle = liveDuelHud.matchTitle || fallbackStakes?.title;
+                      const mStakes = liveDuelHud.matchStakes || fallbackStakes?.stakesLine;
+                      const mTone = liveDuelHud.matchTone || fallbackStakes?.tone || 'sky';
+                      if (!mTitle) return null;
+                      return (
+                        <div
+                          className={`flex max-w-[440px] flex-col items-center rounded-lg border px-2.5 py-0.5 text-center shadow-lg backdrop-blur-sm ${
+                            mTone === 'gold'
+                              ? 'border-amber-400/50 bg-slate-950/90 text-amber-200'
+                              : mTone === 'bronze'
+                                ? 'border-orange-400/50 bg-slate-950/90 text-orange-200'
+                                : mTone === 'emerald'
+                                  ? 'border-emerald-400/50 bg-slate-950/90 text-emerald-200'
+                                  : 'border-sky-400/40 bg-slate-950/90 text-sky-200'
+                          }`}
+                        >
+                          <span className="font-mono text-[9.5px] font-extrabold uppercase tracking-[0.14em]">
+                            {mTitle}
+                          </span>
+                          {mStakes && (
+                            <span className="font-mono text-[8.5px] font-semibold text-slate-300">
+                              {mStakes}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                   <div
                     className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-xs font-extrabold shadow-lg ${

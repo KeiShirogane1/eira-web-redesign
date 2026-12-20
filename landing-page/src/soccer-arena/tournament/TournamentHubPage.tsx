@@ -8,6 +8,8 @@ import {
   Camera,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   Crown,
@@ -108,6 +110,7 @@ import {
   computeAutoTopPlacers,
   countJoinedTournamentTeams,
   DEFAULT_TOP_PLACERS,
+  describeMatchStakes,
   formatNamedCpuTeam,
   getNextNamedCpuIndex,
   getPlacementVisualStyle,
@@ -380,6 +383,7 @@ function buildBracketDirectory(
 function buildSnapshot(
   rt: RoomRuntime,
   matchNode?: BracketMatch,
+  bracketList?: BracketMatch[],
 ): SpectatorStateSnapshot {
   const s = rt.match;
   const avail = activeSlotsForMode(s.mode);
@@ -395,9 +399,14 @@ function buildSnapshot(
         : matchNode.awayTeam
       : null;
 
+  const stakes = matchNode ? describeMatchStakes(matchNode, bracketList ?? [matchNode]) : undefined;
+
   return {
     roomCode: rt.host.roomCode,
     roomLabel: rt.label,
+    matchTitle: stakes?.title,
+    matchStakes: stakes?.stakesLine,
+    matchTone: stakes?.tone,
     waitingForOpponent: rt.waitingForOpponent,
     mode: s.mode,
     phase: s.phase,
@@ -2225,7 +2234,7 @@ export function TournamentHubPage() {
             }
             if (rt.host.getTotalConnectionCount() > 0) {
               rt.lastBroadcastAt = performance.now();
-              rt.host.broadcastSpectatorFrame(buildSnapshot(rt, bm));
+              rt.host.broadcastSpectatorFrame(buildSnapshot(rt, bm, bracketRef.current));
             }
           }
           return;
@@ -2903,7 +2912,7 @@ export function TournamentHubPage() {
           existing.match.phase = 'READY';
           existing.lastLobbyPhase = 'READY';
           for (const r of existing.match.robots) {
-            r.isReady = false;
+            r.isReady = Boolean(existing.cpuFilledSlots[r.slot]);
           }
           const newlyArrivedSide: 'home' | 'away' | null =
             homeWasTbd && m.homeTeam !== 'TBD'
@@ -2913,7 +2922,8 @@ export function TournamentHubPage() {
                 : null;
           if (newlyArrivedSide) {
             const sideSlots = teamSlotsForSide(existing.match.mode, newlyArrivedSide);
-            const alreadyConnected = sideSlots.some((s) => Boolean(existing.status?.connectedSlots[s]));
+            const effNow = getEffectiveSlotFlags(existing);
+            const alreadyConnected = sideSlots.some((s) => Boolean(effNow.connectedSlots[s]));
             existing.awaitingNewSideFirstConnect = alreadyConnected ? null : newlyArrivedSide;
           }
           existing.host.resetReadyStates();
@@ -2922,16 +2932,20 @@ export function TournamentHubPage() {
             playOpponentArrived();
           }
         }
+        const existingStakes = describeMatchStakes(m, bracketRef.current);
         setTargetScore(existing.match, m.targetScore !== undefined ? m.targetScore : targetScoreRef.current);
         existing.host.updateLobbyMeta(existing.match.mode, existing.teamNames, existing.match.phase, {
           waitingForOpponent,
           roomLabel: m.label,
+          matchTitle: existingStakes.title,
+          matchStakes: existingStakes.stakesLine,
+          matchTone: existingStakes.tone,
           allowPlayerPause: true,
           tournamentStarted: tournamentStatusRef.current === 'STARTED',
           tournamentCountdown: tournamentCountdownRef.current,
         });
         if (enemyJustArrived || hiddenChanged) {
-          existing.host.broadcastSpectatorFrame(buildSnapshot(existing, m));
+          existing.host.broadcastSpectatorFrame(buildSnapshot(existing, m, bracketRef.current));
         }
         scheduleAutoStartIfReady(existing);
         return existing;
@@ -3472,9 +3486,13 @@ export function TournamentHubPage() {
         },
       });
 
+      const initStakes = describeMatchStakes(m, bracketRef.current);
       rt.host.updateLobbyMeta(m.mode, initTeams, 'READY', {
         waitingForOpponent,
         roomLabel: m.label,
+        matchTitle: initStakes.title,
+        matchStakes: initStakes.stakesLine,
+        matchTone: initStakes.tone,
         allowPlayerPause: true,
         controlPolicy: controlPolicyRef.current,
       });
@@ -3524,21 +3542,21 @@ export function TournamentHubPage() {
       const loserPlayers =
         winner === 'home' ? finishedMatch.awayPlayers : finishedMatch.homePlayers;
 
-      // Semifinals Exclusive Hard-Mode AI BYE Mechanics:
-      // - If EIRA AI (HARD) wins SF, AI does NOT move to Grand Final!
+      // Semifinals Exclusive Hard-Mode AI BYE Mechanics (STRICTLY scoped to actual isSfAiBye matches!):
+      // - If bare auto-BYE "CPU" wins SF, AI does NOT move to Grand Final!
       //   Instead: Grand Final's AI side becomes BYE (the other SF winner automatically wins 1st Place!),
-      //   and the 3rd Place Match adjusts into a 2nd Place Match (2nd / 3rd) between both SF human losers!
-      // - If Human wins SF vs AI HARD, Human advances to Grand Final normally and AI does NOT enter 3rd Place Match.
-      const isSfAiMatch = Boolean(
-        finishedMatch.isSfAiBye ||
-          isSfAutoByeAiName(finishedMatch.awayTeam) ||
-          isSfAutoByeAiName(finishedMatch.homeTeam),
-      );
-      const aiSide: 'home' | 'away' | null = isSfAutoByeAiName(finishedMatch.awayTeam)
-        ? 'away'
-        : isSfAutoByeAiName(finishedMatch.homeTeam)
-          ? 'home'
-          : null;
+      //   and the conditional 3rd Place Match adjusts into a 2nd Place Match (2nd / 3rd) between both SF losers!
+      // - If real team/test-CPU beats auto-BYE "CPU" in SF, winner advances to Grand Final normally and
+      //   the other SF loser secures 3rd Place immediately (zero hanging TBD!).
+      // - Manually added numbered test CPUs (Erovoutika AI Easy/Medium/Hard <N>) advance normally like real teams!
+      const isSfAiMatch = Boolean(finishedMatch.isSfAiBye);
+      const aiSide: 'home' | 'away' | null = isSfAiMatch
+        ? isSfAutoByeAiName(finishedMatch.awayTeam)
+          ? 'away'
+          : isSfAutoByeAiName(finishedMatch.homeTeam)
+            ? 'home'
+            : null
+        : null;
       const aiWonSemifinal = Boolean(isSfAiMatch && aiSide && winner === aiSide);
       const humanBeatSfAi = Boolean(isSfAiMatch && aiSide && winner !== aiSide);
       const winnerCpuDiff: CpuDifficulty | undefined = isNamedAddedCpu(winnerName)
@@ -3586,7 +3604,7 @@ export function TournamentHubPage() {
                 : { ...m, awayTeam: 'BYE', awayClientId: undefined, awayPlayers: undefined };
             const otherSide: 'home' | 'away' = destSide === 'home' ? 'away' : 'home';
             const otherTeam = otherSide === 'home' ? updatedGf.homeTeam : updatedGf.awayTeam;
-            if (!isPlaceholderTeamName(otherTeam) && otherTeam !== 'BYE' && !isAiOpponentName(otherTeam)) {
+            if (!isPlaceholderTeamName(otherTeam) && otherTeam !== 'BYE' && !isSfAutoByeAiName(otherTeam)) {
               autoChampionGrandFinal = { matchId: m.id, champSide: otherSide, champName: otherTeam };
               return { ...updatedGf, status: 'FINISHED', winner: otherSide };
             }
@@ -3621,34 +3639,85 @@ export function TournamentHubPage() {
           return updatedDestNode;
         }
         if (loserDestMatch && loserDestSide && m.id === loserDestMatch.id) {
-          if (humanBeatSfAi || options?.skipLoserPlacement) {
-            // AI loser or Disqualified team never enters human placement bracket
+          if (options?.skipLoserPlacement) {
+            // Disqualified team never enters placement bracket
             return m;
+          }
+          if (humanBeatSfAi) {
+            // Auto-BYE SF AI lost -> no real loser enters conditional 3rd/2nd decider.
+            // Mark AI side as BYE; if the other SF loser is already here, immediately award them 3rd Place!
+            const updatedThird =
+              loserDestSide === 'home'
+                ? { ...m, homeTeam: 'BYE', homeClientId: undefined, homePlayers: undefined }
+                : { ...m, awayTeam: 'BYE', awayClientId: undefined, awayPlayers: undefined };
+            const otherSide: 'home' | 'away' = loserDestSide === 'home' ? 'away' : 'home';
+            const otherTeam = otherSide === 'home' ? updatedThird.homeTeam : updatedThird.awayTeam;
+            if (!isPlaceholderTeamName(otherTeam) && otherTeam !== 'BYE' && !isSfAutoByeAiName(otherTeam)) {
+              return {
+                ...updatedThird,
+                label: '3rd Place (Secured)',
+                placementBadge: '3RD PLACE SECURED',
+                winnerPlacement: 3,
+                loserPlacement: undefined,
+                status: 'FINISHED',
+                winner: otherSide,
+              };
+            }
+            return {
+              ...updatedThird,
+              label: '3rd Place (Secured)',
+              placementBadge: '3RD PLACE SECURED',
+              winnerPlacement: 3,
+              loserPlacement: undefined,
+            };
           }
           const upgradedTier = aiWonSemifinal && m.placementTier === '3rd-place' ? '2nd-place' : m.placementTier;
           const upgradedLabel = aiWonSemifinal && m.placementTier === '3rd-place' ? '2nd Place Match' : m.label;
           const upgradedBadge = aiWonSemifinal && m.placementTier === '3rd-place' ? '2ND / 3RD' : m.placementBadge;
-          return loserDestSide === 'home'
-            ? {
-                ...m,
-                placementTier: upgradedTier,
-                label: upgradedLabel,
-                placementBadge: upgradedBadge,
-                homeTeam: loserNameForBracket,
-                homeClientId: loserClientId,
-                homePlayers: loserPlayers,
-                homeCpuDifficulty: loserCpuDiff,
-              }
-            : {
-                ...m,
-                placementTier: upgradedTier,
-                label: upgradedLabel,
-                placementBadge: upgradedBadge,
-                awayTeam: loserNameForBracket,
-                awayClientId: loserClientId,
-                awayPlayers: loserPlayers,
-                awayCpuDifficulty: loserCpuDiff,
-              };
+          const upgradedWinnerPlace = aiWonSemifinal && m.placementTier === '3rd-place' ? 2 : m.winnerPlacement;
+          const upgradedLoserPlace = aiWonSemifinal && m.placementTier === '3rd-place' ? 3 : m.loserPlacement;
+          const updatedLoserNode: BracketMatch =
+            loserDestSide === 'home'
+              ? {
+                  ...m,
+                  placementTier: upgradedTier,
+                  label: upgradedLabel,
+                  placementBadge: upgradedBadge,
+                  winnerPlacement: upgradedWinnerPlace,
+                  loserPlacement: upgradedLoserPlace,
+                  homeTeam: loserNameForBracket,
+                  homeClientId: loserClientId,
+                  homePlayers: loserPlayers,
+                  homeCpuDifficulty: loserCpuDiff,
+                }
+              : {
+                  ...m,
+                  placementTier: upgradedTier,
+                  label: upgradedLabel,
+                  placementBadge: upgradedBadge,
+                  winnerPlacement: upgradedWinnerPlace,
+                  loserPlacement: upgradedLoserPlace,
+                  awayTeam: loserNameForBracket,
+                  awayClientId: loserClientId,
+                  awayPlayers: loserPlayers,
+                  awayCpuDifficulty: loserCpuDiff,
+                };
+          // If the opposing slot on conditional 3rd Place Match is already BYE (because the other SF winner beat SF AI),
+          // immediately award this SF loser 3rd Place with no hanging TBD!
+          const oppOnLoserDest =
+            loserDestSide === 'home' ? updatedLoserNode.awayTeam : updatedLoserNode.homeTeam;
+          if (m.placementTier === '3rd-place' && oppOnLoserDest === 'BYE') {
+            return {
+              ...updatedLoserNode,
+              label: '3rd Place (Secured)',
+              placementBadge: '3RD PLACE SECURED',
+              winnerPlacement: 3,
+              loserPlacement: undefined,
+              status: 'FINISHED',
+              winner: loserDestSide,
+            };
+          }
+          return updatedLoserNode;
         }
         return m;
       });
@@ -3735,7 +3804,7 @@ export function TournamentHubPage() {
         !humanBeatSfAi && !options?.skipLoserPlacement && loserDestMatch
           ? nextBracket.find((m) => m.id === loserDestMatch.id) ?? null
           : null;
-      if (updatedLoserDest && loserDestSide && updatedLoserDest.roomId !== null) {
+      if (updatedLoserDest && loserDestSide && updatedLoserDest.roomId !== null && updatedLoserDest.status !== 'FINISHED') {
         loserDestRt = ensureRoomRuntime(updatedLoserDest);
       }
 
@@ -3795,22 +3864,29 @@ export function TournamentHubPage() {
         loserDestRt.match.phase = 'READY';
         loserDestRt.lastLobbyPhase = 'READY';
         for (const s of ALL_SLOTS) loserDestRt.relayedReadySlots[s] = false;
-        for (const r of loserDestRt.match.robots) r.isReady = false;
+        for (const r of loserDestRt.match.robots) {
+          r.isReady = Boolean(loserDestRt.cpuFilledSlots[r.slot]);
+        }
         loserDestRt.host.resetReadyStates();
+        const loserStakes = describeMatchStakes(updatedLoserDest, nextBracket);
         loserDestRt.host.updateLobbyMeta(loserDestRt.match.mode, loserDestRt.teamNames, 'READY', {
           waitingForOpponent: loserDestRt.waitingForOpponent,
           roomLabel: loserDestRt.label,
+          matchTitle: loserStakes.title,
+          matchStakes: loserStakes.stakesLine,
+          matchTone: loserStakes.tone,
           allowPlayerPause: true,
           tournamentStarted: tournamentStatusRef.current === 'STARTED',
           tournamentCountdown: tournamentCountdownRef.current,
         });
+        scheduleAutoStartIfReady(loserDestRt);
 
         const loserOppRaw =
           loserDestSide === 'home' ? updatedLoserDest.awayTeam : updatedLoserDest.homeTeam;
         const loserOppHere = loserOppRaw !== 'TBD';
         const loserBanner = loserOppHere
-          ? `⚔️ MOVING TO ${updatedLoserDest.label.toUpperCase()} (${updatedLoserDest.placementBadge ?? 'PLACEMENT'}) — opponent is ready!`
-          : `⚔️ MOVING TO ${updatedLoserDest.label.toUpperCase()} (${updatedLoserDest.placementBadge ?? 'PLACEMENT'}) — wait in arena for your opponent!`;
+          ? `⚔️ ${loserStakes.title} — ${loserStakes.stakesLine}. Moving to ${updatedLoserDest.label}!`
+          : `⚔️ ${loserStakes.title} — ${loserStakes.stakesLine}. Standby in ${updatedLoserDest.label}!`;
 
         const loserTransferMeta: TransferSlotMeta = {
           sourceMatchId: finishedMatch.id,
@@ -3881,24 +3957,31 @@ export function TournamentHubPage() {
         destRt.match.phase = 'READY';
         destRt.lastLobbyPhase = 'READY';
         for (const s of ALL_SLOTS) destRt.relayedReadySlots[s] = false;
-        for (const r of destRt.match.robots) r.isReady = false;
+        for (const r of destRt.match.robots) {
+          r.isReady = Boolean(destRt.cpuFilledSlots[r.slot]);
+        }
         destRt.host.resetReadyStates();
+        const destStakes = describeMatchStakes(updatedDest, nextBracket);
         destRt.host.updateLobbyMeta(destRt.match.mode, destRt.teamNames, 'READY', {
           waitingForOpponent: destRt.waitingForOpponent,
           roomLabel: destRt.label,
+          matchTitle: destStakes.title,
+          matchStakes: destStakes.stakesLine,
+          matchTone: destStakes.tone,
           allowPlayerPause: true,
           tournamentStarted: tournamentStatusRef.current === 'STARTED',
           tournamentCountdown: tournamentCountdownRef.current,
         });
+        scheduleAutoStartIfReady(destRt);
 
         const opponentNameRaw = destSide === 'home' ? updatedDest.awayTeam : updatedDest.homeTeam;
         const opponentAlreadyHere = opponentNameRaw !== 'TBD';
         const banner =
           passedByeIds.length > 0
-            ? `🏆 BYE ADVANCE! Joined ${updatedDest.label} — drive while waiting!`
+            ? `🏆 BYE ADVANCE · ${destStakes.title} — ${destStakes.stakesLine}`
             : opponentAlreadyHere
-              ? `🏆 YOU WON! Joined ${updatedDest.label} — opponent is ready!`
-              : `🏆 YOU WON! Moved to ${updatedDest.label} — drive while waiting!`;
+              ? `🏆 ${destStakes.title} — ${destStakes.stakesLine}. Moving to ${updatedDest.label}!`
+              : `🏆 YOU WON! Advancing to ${updatedDest.label} — ${destStakes.stakesLine}`;
 
         const transferMeta: TransferSlotMeta = {
           sourceMatchId: finishedMatch.id,
@@ -3951,7 +4034,13 @@ export function TournamentHubPage() {
           if (curSource && curSource.match.phase === 'GAME_OVER') {
             curSource.host.transferSpectators(nextCode, nextLabel);
             if (spotlightRoomRef.current === roomId) {
-              setSpotlightRoomId(targetRoomId);
+              const liveOther = Array.from(roomsRef.current.values()).find(
+                (r) =>
+                  r.roomId !== roomId &&
+                  !r.waitingForOpponent &&
+                  (r.match.phase === 'PLAYING' || r.match.phase === 'COUNTDOWN'),
+              );
+              setSpotlightRoomId(liveOther ? liveOther.roomId : targetRoomId);
             }
           }
         }, 2200);
@@ -3967,19 +4056,21 @@ export function TournamentHubPage() {
               !bm.isBye &&
               bm.status !== 'FINISHED' &&
               bm.roomId !== null &&
-              bm.homeTeam !== 'TBD' &&
-              bm.awayTeam === 'TBD' &&
+              ((bm.homeTeam !== 'TBD' && bm.awayTeam === 'TBD') ||
+                (bm.homeTeam === 'TBD' && bm.awayTeam !== 'TBD')) &&
               resolveDestinationAfterWin(bracketRef.current, bm.id).destMatch?.id === updatedDest.id,
           );
           if (soloByeFeeder && soloByeFeeder.roomId !== null) {
             const byeRoomId = soloByeFeeder.roomId;
+            const byeWinnerSide: 'home' | 'away' =
+              soloByeFeeder.homeTeam !== 'TBD' ? 'home' : 'away';
             const byeRt = roomsRef.current.get(byeRoomId);
             if (byeRt) {
               byeRt.byeAiActive = false;
               byeRt.match.cpuDifficulty = 'medium';
             }
             window.setTimeout(() => {
-              handleMatchComplete(byeRoomId, 0, 0, 'home');
+              handleMatchComplete(byeRoomId, 0, 0, byeWinnerSide);
             }, 150);
           }
         }
@@ -4004,7 +4095,7 @@ export function TournamentHubPage() {
           }
           if (sourceRt.host.getTotalConnectionCount() > 0) {
             sourceRt.lastBroadcastAt = performance.now();
-            sourceRt.host.broadcastSpectatorFrame(buildSnapshot(sourceRt, updatedFinished));
+            sourceRt.host.broadcastSpectatorFrame(buildSnapshot(sourceRt, updatedFinished, nextBracket));
           }
           if (spotlightRoomRef.current === roomId) {
             playChampionFanfare();
@@ -4047,7 +4138,13 @@ export function TournamentHubPage() {
               if (curSource && curSource.match.phase === 'GAME_OVER') {
                 curSource.host.transferSpectators(nextCode, nextLabel);
                 if (spotlightRoomRef.current === roomId) {
-                  setSpotlightRoomId(targetRoomId);
+                  const liveOther = Array.from(roomsRef.current.values()).find(
+                    (r) =>
+                      r.roomId !== roomId &&
+                      !r.waitingForOpponent &&
+                      (r.match.phase === 'PLAYING' || r.match.phase === 'COUNTDOWN'),
+                  );
+                  setSpotlightRoomId(liveOther ? liveOther.roomId : targetRoomId);
                 }
               }
             }, isGrandFinalMatch ? 4200 : 2400);
@@ -4350,7 +4447,7 @@ export function TournamentHubPage() {
           rt.lastBroadcastAt = now;
           const matchNode =
             bracketById.get(rt.matchId) ?? bracketRef.current.find((bm) => bm.id === rt.matchId);
-          rt.host.broadcastSpectatorFrame(buildSnapshot(rt, matchNode));
+          rt.host.broadcastSpectatorFrame(buildSnapshot(rt, matchNode, bracketRef.current));
         }
 
         // Send tournament directory + bracket metadata ONLY on real state change (plus 15s keepalive — stops 900ms JSON flood!)
@@ -4436,8 +4533,9 @@ export function TournamentHubPage() {
             isAiOpponentName(m.awayTeam) || aSlots.every((s) => eff.connectedSlots[s]);
           const connectedCount = avail.filter((s) => eff.connectedSlots[s]).length;
           const readyCount = avail.filter((s) => eff.connectedSlots[s] && eff.readySlots[s]).length;
+          const mStakes = describeMatchStakes(m, bracketRef.current);
           const sec = Math.floor(rt.match.matchTimeRemaining);
-          sig += `${rt.roomId}:${rt.match.phase}:${rt.match.scoreHome}-${rt.match.scoreAway}:${sec}:${connectedCount}/${readyCount}:${homeAllConnected ? 1 : 0}${awayAllConnected ? 1 : 0}:${rt.teamNames.home}:${rt.teamNames.away}:${rt.host.getSpectatorCount()}|`;
+          sig += `${rt.roomId}:${rt.match.phase}:${rt.match.scoreHome}-${rt.match.scoreAway}:${sec}:${connectedCount}/${readyCount}:${homeAllConnected ? 1 : 0}${awayAllConnected ? 1 : 0}:${rt.teamNames.home}:${rt.teamNames.away}:${mStakes.title}:${rt.host.getSpectatorCount()}|`;
           summaries.push({
             roomId: rt.roomId,
             roomCode: rt.host.roomCode,
@@ -4460,6 +4558,9 @@ export function TournamentHubPage() {
             spectatorCount: rt.host.getSpectatorCount(),
             homeAllConnected,
             awayAllConnected,
+            matchTitle: mStakes.title,
+            matchStakes: mStakes.stakesLine,
+            matchTone: mStakes.tone,
           });
         }
         if (sig !== lastSummariesSig) {
@@ -4925,7 +5026,7 @@ export function TournamentHubPage() {
                 brokenSlots: {},
               });
               const matchNode = bracketRef.current.find((bm) => bm.id === rt.matchId);
-              rt.host.broadcastSpectatorFrame(buildSnapshot(rt, matchNode));
+              rt.host.broadcastSpectatorFrame(buildSnapshot(rt, matchNode, bracketRef.current));
             }
           }
         }
@@ -5304,6 +5405,9 @@ export function TournamentHubPage() {
   const spotSummary = roomSummaries.find((r) => r.roomId === spotlightRoomId);
   const spotMatchState = roomsRef.current.get(spotlightRoomId)?.match;
   const spotBracketMatch = bracket.find((m) => m.roomId === spotlightRoomId);
+  const spotStakes = spotBracketMatch
+    ? describeMatchStakes(spotBracketMatch, bracket)
+    : undefined;
   const spotIsGrandFinal = Boolean(spotBracketMatch && spotBracketMatch.nextMatchId === null);
   const spotChampionName =
     spotIsGrandFinal && spotBracketMatch?.status === 'FINISHED' && spotBracketMatch.winner
@@ -5311,6 +5415,74 @@ export function TournamentHubPage() {
         ? spotBracketMatch.homeTeam
         : spotBracketMatch.awayTeam
       : null;
+
+  // Live-priority Spectator arrow stepping: prioritize active IN-GAME rooms over standby/waiting/finished rooms
+  const roomPriorityRank = (r: RoomRuntimeSummary): number => {
+    if ((r.phase === 'PLAYING' || r.phase === 'COUNTDOWN') && !r.waitingForOpponent) return 0;
+    if (r.phase === 'PAUSED') return 1;
+    if (r.phase === 'READY' && !r.waitingForOpponent) return 2;
+    if (r.phase === 'READY' && r.waitingForOpponent) return 3;
+    return 4;
+  };
+  const prioritizedWatchRooms = [...roomSummaries].sort(
+    (a, b) => roomPriorityRank(a) - roomPriorityRank(b) || a.roomId - b.roomId,
+  );
+  const liveInGameRooms = prioritizedWatchRooms.filter(
+    (r) => (r.phase === 'PLAYING' || r.phase === 'COUNTDOWN') && !r.waitingForOpponent,
+  );
+  const nonFinishedWatchRooms = prioritizedWatchRooms.filter((r) => r.phase !== 'GAME_OVER');
+  const stepTargetRooms =
+    liveInGameRooms.length > 0
+      ? liveInGameRooms
+      : nonFinishedWatchRooms.length > 0
+        ? nonFinishedWatchRooms
+        : prioritizedWatchRooms;
+  const stepCurrentIdx = stepTargetRooms.findIndex((r) => r.roomId === spotlightRoomId);
+  const canStepSpotlight =
+    stepTargetRooms.length > 1 ||
+    (liveInGameRooms.length >= 1 && !liveInGameRooms.some((r) => r.roomId === spotlightRoomId));
+
+  const handleStepSpotlightRoom = useCallback(
+    (delta: -1 | 1) => {
+      if (stepTargetRooms.length === 0) return;
+      if (
+        liveInGameRooms.length >= 1 &&
+        !liveInGameRooms.some((r) => r.roomId === spotlightRoomId)
+      ) {
+        setSpotlightRoomId(
+          delta === 1
+            ? liveInGameRooms[0].roomId
+            : liveInGameRooms[liveInGameRooms.length - 1].roomId,
+        );
+        return;
+      }
+      if (stepTargetRooms.length <= 1) return;
+      const base = stepCurrentIdx >= 0 ? stepCurrentIdx : 0;
+      const nextIdx = (base + delta + stepTargetRooms.length) % stepTargetRooms.length;
+      const nextRoom = stepTargetRooms[nextIdx];
+      if (nextRoom) setSpotlightRoomId(nextRoom.roomId);
+    },
+    [liveInGameRooms, spotlightRoomId, stepCurrentIdx, stepTargetRooms],
+  );
+
+  useEffect(() => {
+    if (!liveCameraOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleStepSpotlightRoom(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleStepSpotlightRoom(1);
+      } else if (e.key === 'Escape' && !confirmDialog && !slotActionModal) {
+        setLiveCameraOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmDialog, handleStepSpotlightRoom, liveCameraOpen, slotActionModal]);
 
   const screenedBracket =
     bracketCategoryFilter === 'all'
@@ -5787,7 +5959,7 @@ export function TournamentHubPage() {
           tournamentCountdown: tournamentCountdownRef.current,
           controlPolicy: controlPolicyRef.current,
         });
-        rt.host.broadcastSpectatorFrame(buildSnapshot(rt, updatedMatch));
+        rt.host.broadcastSpectatorFrame(buildSnapshot(rt, updatedMatch, nextBracket));
         scheduleAutoStartIfReady(rt);
       }
 
@@ -5854,7 +6026,7 @@ export function TournamentHubPage() {
             tournamentCountdown: tournamentCountdownRef.current,
             controlPolicy: controlPolicyRef.current,
           });
-          rt.host.broadcastSpectatorFrame(buildSnapshot(rt, updatedMatch));
+          rt.host.broadcastSpectatorFrame(buildSnapshot(rt, updatedMatch, nextBracket));
         }
       }
 
@@ -5947,7 +6119,7 @@ export function TournamentHubPage() {
             tournamentCountdown: tournamentCountdownRef.current,
             controlPolicy: controlPolicyRef.current,
           });
-          rt.host.broadcastSpectatorFrame(buildSnapshot(rt, updatedMatch));
+          rt.host.broadcastSpectatorFrame(buildSnapshot(rt, updatedMatch, nextBracket));
         }
       }
 
@@ -6551,7 +6723,19 @@ export function TournamentHubPage() {
 
             <button
               type="button"
-              onClick={() => setLiveCameraOpen((o) => !o)}
+              onClick={() => {
+                setLiveCameraOpen((o) => {
+                  const nextOpen = !o;
+                  if (
+                    nextOpen &&
+                    liveInGameRooms.length > 0 &&
+                    !liveInGameRooms.some((r) => r.roomId === spotlightRoomId)
+                  ) {
+                    setSpotlightRoomId(liveInGameRooms[0].roomId);
+                  }
+                  return nextOpen;
+                });
+              }}
               className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 font-mono text-[10.5px] font-bold transition-colors ${
                 liveCameraOpen
                   ? 'border-sky-400 bg-sky-500 text-slate-950 shadow-sm'
@@ -6988,15 +7172,52 @@ export function TournamentHubPage() {
               className="flex h-[78dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-sky-500/50 bg-slate-950 shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
             >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-3 py-2">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
-                  <Eye className="h-3 w-3" />
-                  SPECTATOR · {spotSummary?.label ?? `Room ${spotlightRoomId}`}
-                </span>
-                {spotSummary && (
-                  <span className="font-mono text-[11px] font-bold text-slate-300">
-                    CODE: <strong className="text-amber-300">{spotSummary.roomCode}</strong>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 rounded-xl border border-slate-700/90 bg-slate-950 p-0.5 font-mono text-[10px]">
+                  <button
+                    type="button"
+                    disabled={!canStepSpotlight}
+                    onClick={() => handleStepSpotlightRoom(-1)}
+                    aria-label="Previous live match"
+                    title="Previous Live Match (←)"
+                    className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-slate-200 transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-35"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="inline-flex items-center gap-1.5 px-1.5 font-extrabold uppercase tracking-wider text-sky-300">
+                    <Eye className="h-3 w-3" />
+                    <span>{spotSummary?.label ?? `Room ${spotlightRoomId}`}</span>
+                    {liveInGameRooms.length > 0 && stepCurrentIdx >= 0 && (
+                      <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] text-emerald-300">
+                        LIVE {stepCurrentIdx + 1}/{liveInGameRooms.length}
+                      </span>
+                    )}
                   </span>
+                  <button
+                    type="button"
+                    disabled={!canStepSpotlight}
+                    onClick={() => handleStepSpotlightRoom(1)}
+                    aria-label="Next live match"
+                    title="Next Live Match (→)"
+                    className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-slate-200 transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-35"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {spotSummary && (
+                  <>
+                    <span className="font-mono text-[11px] font-bold text-slate-300">
+                      CODE: <strong className="text-amber-300">{spotSummary.roomCode}</strong>
+                    </span>
+                    <span
+                      className="inline-flex items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/12 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-200"
+                      title="Live spectators watching this room"
+                    >
+                      <Eye className="h-3 w-3" />
+                      {spotSummary.spectatorCount}{' '}
+                      {spotSummary.spectatorCount === 1 ? 'Viewer' : 'Viewers'}
+                    </span>
+                  </>
                 )}
               </div>
 
@@ -7118,32 +7339,98 @@ export function TournamentHubPage() {
             >
               <div ref={setSpectatorCanvasEl} className="h-full w-full" />
 
-              {spotSummary && (
-                <div className="pointer-events-none absolute inset-x-0 top-2.5 z-20 flex items-center justify-between px-3">
-                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-950/85 px-2.5 py-1 font-mono text-xs font-extrabold text-sky-300 backdrop-blur-sm">
-                    <span>{spotSummary.teamHome}</span>
-                    <span className="text-white">{spotSummary.scoreHome}</span>
-                  </div>
-                  <div
-                    className={`rounded-lg border px-3 py-1 font-mono text-xs font-extrabold backdrop-blur-sm ${
-                      spotSummary.overtime && spotSummary.phase === 'PLAYING'
-                        ? 'animate-pulse border-amber-400/80 bg-amber-500/25 text-amber-200'
-                        : !spotSummary.overtime &&
-                            spotSummary.phase === 'PLAYING' &&
-                            spotSummary.timeRemaining <= 10
-                          ? 'animate-pulse border-red-500/80 bg-red-950/90 text-red-200'
-                          : 'border-white/15 bg-slate-950/85 text-white'
-                    }`}
+              {canStepSpotlight && (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleStepSpotlightRoom(-1);
+                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    aria-label="Previous live match"
+                    title="Previous Live Match (←)"
+                    className="absolute left-3 top-1/2 z-30 flex h-10 w-10 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-slate-950/75 text-white shadow-xl backdrop-blur-md transition-colors hover:border-sky-400 hover:bg-sky-500/25"
                   >
-                    {spotSummary.waitingForOpponent
-                      ? 'WAITING AREA'
-                      : spotSummary.overtime && spotSummary.phase === 'PLAYING'
-                        ? 'OT · GOLDEN GOAL'
-                        : formatClock(spotSummary.timeRemaining)}
-                  </div>
-                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#F05A1A]/45 bg-[#26120b]/85 px-2.5 py-1 font-mono text-xs font-extrabold text-[#F05A1A] backdrop-blur-sm">
-                    <span className="text-white">{spotSummary.scoreAway}</span>
-                    <span>{spotSummary.teamAway}</span>
+                    <ChevronLeft className="h-5 w-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleStepSpotlightRoom(1);
+                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    aria-label="Next live match"
+                    title="Next Live Match (→)"
+                    className="absolute right-3 top-1/2 z-30 flex h-10 w-10 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-slate-950/75 text-white shadow-xl backdrop-blur-md transition-colors hover:border-sky-400 hover:bg-sky-500/25"
+                  >
+                    <ChevronRight className="h-5 w-5" />
+                  </button>
+                </>
+              )}
+
+              {spotSummary && (
+                <div className="pointer-events-none absolute inset-x-0 top-2.5 z-20 flex flex-col gap-1.5 px-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-950/85 px-2.5 py-1 font-mono text-xs font-extrabold text-sky-300 backdrop-blur-sm">
+                      <span className="max-w-[160px] truncate">{spotSummary.teamHome}</span>
+                      <span className="text-white">{spotSummary.scoreHome}</span>
+                    </div>
+
+                    <div className="flex flex-col items-center gap-1">
+                      <div className="flex items-center gap-1.5">
+                        <div
+                          className={`rounded-lg border px-3 py-1 font-mono text-xs font-extrabold backdrop-blur-sm ${
+                            spotSummary.overtime && spotSummary.phase === 'PLAYING'
+                              ? 'animate-pulse border-amber-400/80 bg-amber-500/25 text-amber-200'
+                              : !spotSummary.overtime &&
+                                  spotSummary.phase === 'PLAYING' &&
+                                  spotSummary.timeRemaining <= 10
+                                ? 'animate-pulse border-red-500/80 bg-red-950/90 text-red-200'
+                                : 'border-white/15 bg-slate-950/85 text-white'
+                          }`}
+                        >
+                          {spotSummary.waitingForOpponent
+                            ? 'WAITING AREA'
+                            : spotSummary.overtime && spotSummary.phase === 'PLAYING'
+                              ? 'OT · GOLDEN GOAL'
+                              : formatClock(spotSummary.timeRemaining)}
+                        </div>
+                        <div
+                          className="inline-flex items-center gap-1 rounded-lg border border-sky-400/40 bg-slate-950/85 px-2 py-1 font-mono text-[10px] font-bold text-sky-300 backdrop-blur-sm"
+                          title="Live spectators watching this room"
+                        >
+                          <Eye className="h-3 w-3" />
+                          <span>{spotSummary.spectatorCount}</span>
+                        </div>
+                      </div>
+                      {spotStakes && (
+                        <div
+                          className={`flex max-w-[460px] flex-col items-center rounded-lg border px-2.5 py-0.5 text-center shadow-lg backdrop-blur-sm ${
+                            spotStakes.tone === 'gold'
+                              ? 'border-amber-400/50 bg-slate-950/88 text-amber-200'
+                              : spotStakes.tone === 'bronze'
+                                ? 'border-orange-400/50 bg-slate-950/88 text-orange-200'
+                                : spotStakes.tone === 'emerald'
+                                  ? 'border-emerald-400/50 bg-slate-950/88 text-emerald-200'
+                                  : 'border-sky-400/40 bg-slate-950/88 text-sky-200'
+                          }`}
+                        >
+                          <span className="font-mono text-[9.5px] font-extrabold uppercase tracking-[0.14em]">
+                            {spotStakes.title}
+                          </span>
+                          <span className="font-mono text-[8.5px] font-semibold text-slate-300">
+                            {spotStakes.stakesLine}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#F05A1A]/45 bg-[#26120b]/85 px-2.5 py-1 font-mono text-xs font-extrabold text-[#F05A1A] backdrop-blur-sm">
+                      <span className="text-white">{spotSummary.scoreAway}</span>
+                      <span className="max-w-[160px] truncate">{spotSummary.teamAway}</span>
+                    </div>
                   </div>
                 </div>
               )}
@@ -7152,7 +7439,7 @@ export function TournamentHubPage() {
               {spotSummary &&
                 !spotSummary.waitingForOpponent &&
                 spotMatchState?.phase === 'READY' && (
-                  <div className="pointer-events-none absolute inset-x-0 top-12 z-20 flex justify-center px-3">
+                  <div className="pointer-events-none absolute inset-x-0 top-24 z-20 flex justify-center px-3">
                     <div
                       className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider shadow-lg backdrop-blur-md ${
                         spotSummary.autoStartPending
@@ -7176,7 +7463,7 @@ export function TournamentHubPage() {
                 spotMatchState.goalBannerTimer <= 0 &&
                 spotMatchState.deadlockCount === null &&
                 spotMatchState.idleCountdown === null && (
-                  <div className="pointer-events-none absolute inset-x-0 top-12 z-20 flex justify-center px-3">
+                  <div className="pointer-events-none absolute inset-x-0 top-24 z-20 flex justify-center px-3">
                     <div className="animate-pulse rounded-full border border-amber-400/80 bg-amber-500/25 px-4 py-1 font-mono text-[11px] font-extrabold uppercase tracking-[0.18em] text-amber-200 shadow-xl backdrop-blur-md">
                       OVERTIME · GOLDEN GOAL — NEXT GOAL WINS!
                     </div>
@@ -10418,7 +10705,7 @@ export function TournamentHubPage() {
           const bm = bracketRef.current.find((m) => m.id === rt.matchId);
           if (rt.host.getTotalConnectionCount() > 0) {
             rt.lastBroadcastAt = performance.now();
-            rt.host.broadcastSpectatorFrame(buildSnapshot(rt, bm));
+            rt.host.broadcastSpectatorFrame(buildSnapshot(rt, bm, bracketRef.current));
           }
           setCpuModalNonce((n) => n + 1);
         };

@@ -125,6 +125,13 @@ export function getNextNamedCpuIndex(
   return idx;
 }
 
+export interface MatchStakesInfo {
+  title: string;
+  stakesLine: string;
+  badge: string;
+  tone: 'gold' | 'bronze' | 'emerald' | 'sky';
+}
+
 export interface RoomRuntimeSummary {
   roomId: number;
   roomCode: string;
@@ -147,6 +154,140 @@ export interface RoomRuntimeSummary {
   spectatorCount: number;
   homeAllConnected?: boolean;
   awayAllConnected?: boolean;
+  matchTitle?: string;
+  matchStakes?: string;
+  matchTone?: 'gold' | 'bronze' | 'emerald' | 'sky';
+}
+
+export function describeMatchStakes(
+  match: BracketMatch | undefined | null,
+  bracket: BracketMatch[],
+): MatchStakesInfo {
+  if (!match) {
+    return {
+      title: 'TOURNAMENT ARENA',
+      stakesLine: 'Live match in progress',
+      badge: 'LIVE MATCH',
+      tone: 'sky',
+    };
+  }
+
+  const byId = new Map(bracket.map((m) => [m.id, m]));
+  const traceNext = (startId: string | null | undefined): BracketMatch | null => {
+    let curId = startId;
+    const seen = new Set<string>();
+    while (curId && !seen.has(curId)) {
+      seen.add(curId);
+      const node = byId.get(curId);
+      if (!node) return null;
+      if (!node.isBye) return node;
+      curId = node.nextMatchId;
+    }
+    return null;
+  };
+
+  const nextDest = traceNext(match.nextMatchId);
+  const loserDest = traceNext(match.loserNextMatchId);
+  const isGrandFinal =
+    match.placementTier === 'grand-final' ||
+    (!match.placementTier && !match.nextMatchId);
+
+  if (isGrandFinal) {
+    return {
+      title: 'GRAND FINAL · CHAMPIONSHIP MATCH',
+      stakesLine: 'Winner crowned Champion (1st) · Loser finishes Runner-Up (2nd)',
+      badge: '1ST / 2ND',
+      tone: 'gold',
+    };
+  }
+
+  if (match.placementTier === '2nd-place') {
+    return {
+      title: 'RUNNER-UP DECIDER · FIGHT FOR 2ND PLACE',
+      stakesLine: 'Winner claims 2nd Place (Silver) · Loser finishes 3rd Place (Bronze)',
+      badge: '2ND / 3RD',
+      tone: 'gold',
+    };
+  }
+
+  if (match.winnerPlacement === 3 && match.loserPlacement !== undefined) {
+    const isConditional = Boolean(
+      match.placementBadge && /IF\s+AI\s+WINS/i.test(match.placementBadge),
+    );
+    return {
+      title: isConditional
+        ? 'BRONZE / RUNNER-UP DECIDER · FIGHT FOR 3RD PLACE'
+        : 'BRONZE MEDAL MATCH · FIGHT FOR 3RD PLACE',
+      stakesLine: isConditional
+        ? 'Winner claims 3rd Place (Bronze) · Shifts to 2nd Place Decider if AI wins SF'
+        : `Winner claims 3rd Place (Bronze) · Loser finishes ${formatOrdinalPlacement(match.loserPlacement)} Place`,
+      badge: match.placementBadge || '3RD / 4TH',
+      tone: 'bronze',
+    };
+  }
+
+  if (match.winnerPlacement !== undefined && match.loserPlacement !== undefined) {
+    const wOrd = formatOrdinalPlacement(match.winnerPlacement);
+    const lOrd = formatOrdinalPlacement(match.loserPlacement);
+    return {
+      title: `PLACEMENT DECIDER · FIGHT FOR ${wOrd} PLACE`,
+      stakesLine: `Winner claims ${wOrd} Place · Loser finishes ${lOrd} Place`,
+      badge: match.placementBadge || `${wOrd} / ${lOrd}`,
+      tone: match.winnerPlacement <= 4 ? 'bronze' : 'emerald',
+    };
+  }
+
+  if (match.placementTier) {
+    const band = match.placementGroup || match.placementBadge || match.label.toUpperCase();
+    const winText = nextDest ? `Winner advances to ${nextDest.label}` : 'Winner advances';
+    const loseText = loserDest
+      ? `Loser drops to ${loserDest.label}`
+      : match.loserPlacement !== undefined
+        ? `Loser finishes ${formatOrdinalPlacement(match.loserPlacement)} Place`
+        : 'Loser is eliminated';
+    return {
+      title: `${band} CONSOLATION · PLACEMENT PLAYOFF`,
+      stakesLine: `${winText} · ${loseText}`,
+      badge: match.placementBadge || band,
+      tone: 'emerald',
+    };
+  }
+
+  if (match.isSfAiBye) {
+    return {
+      title: 'SEMIFINAL CHALLENGE · VS CPU',
+      stakesLine: 'Winner advances to Grand Final · Loser drops to 2nd Place Decider',
+      badge: 'SEMIFINALS',
+      tone: 'gold',
+    };
+  }
+
+  if (match.roundTitle.toLowerCase().includes('semi')) {
+    const loseText = loserDest
+      ? `Loser drops to ${loserDest.label}`
+      : match.loserPlacement !== undefined
+        ? `Loser finishes ${formatOrdinalPlacement(match.loserPlacement)} Place`
+        : 'Loser finishes 3rd Place';
+    return {
+      title: 'SEMIFINALS · ROAD TO THE GRAND FINAL',
+      stakesLine: `Winner advances to Grand Final · ${loseText}`,
+      badge: 'SEMIFINALS',
+      tone: 'gold',
+    };
+  }
+
+  const winText = nextDest ? `Winner advances to ${nextDest.label}` : 'Winner advances';
+  const loseText = loserDest
+    ? `Loser drops to ${loserDest.label}`
+    : match.loserPlacement !== undefined
+      ? `Loser finishes ${formatOrdinalPlacement(match.loserPlacement)} Place`
+      : 'Single-elimination knockout';
+  return {
+    title: `${match.roundTitle.toUpperCase()} · ${match.label.toUpperCase()}`,
+    stakesLine: `${winText} · ${loseText}`,
+    badge: match.roundTitle.toUpperCase(),
+    tone: 'sky',
+  };
 }
 
 function getRoundTitle(roundIndex: number, totalRounds: number): string {
@@ -293,7 +434,7 @@ export function countJoinedTournamentTeams(
   const addIfReal = (name?: string | null) => {
     if (!name) return;
     const clean = name.trim().toUpperCase();
-    if (!clean || clean === 'BYE' || isAiOpponentName(clean) || isPlaceholderTeamName(clean)) {
+    if (!clean || clean === 'BYE' || isSfAutoByeAiName(clean) || isPlaceholderTeamName(clean)) {
       return;
     }
     seen.add(clean);
@@ -561,6 +702,9 @@ export function buildDynamicBracket(
     const pairs = Math.ceil(feeders.length / 2);
     const isLegacyFifthSplit = startRank === 5 && pairs === 2 && roundIdxBase === totalRounds - 2;
     const layerMatches: BracketMatch[] = [];
+    const bandTop = startRank + feeders.length - 1;
+    const ordStart = formatOrdinalPlacement(startRank);
+    const ordTop = formatOrdinalPlacement(bandTop);
 
     for (let p = 0; p < pairs; p++) {
       const leftFeeder = feeders[p * 2];
@@ -570,19 +714,34 @@ export function buildDynamicBracket(
         ? `placement-5th-sf${p + 1}`
         : `placement-c-${startRank}-r${roundIdxBase}-m${p}`;
       const matchId = claimUniqueId(preferredId);
-      const label = isLegacyFifthSplit
-        ? isBye
-          ? `5th SF ${p + 1} · BYE`
-          : `5th SF ${p + 1}`
-        : isBye
-          ? `${formatOrdinalPlacement(startRank)} Playoff ${p + 1} · BYE`
-          : `${formatOrdinalPlacement(startRank)} Playoff ${p + 1}`;
+
+      let label: string;
+      let roundTitle: string;
+      let badge: string;
+      if (isLegacyFifthSplit) {
+        label = isBye ? `5th SF ${p + 1} · BYE` : `5th SF ${p + 1}`;
+        roundTitle = '5th Place Playoff';
+        badge = '5TH PLAYOFF';
+      } else if (feeders.length === 3) {
+        label = isBye ? `${ordStart} Place Semifinal · BYE` : `${ordStart} Place Semifinal`;
+        roundTitle = `${ordStart}–${ordTop} Semifinal`;
+        badge = `${ordStart}–${ordTop} SEMIFINAL`;
+      } else if (feeders.length === 4) {
+        label = isBye ? `${ordStart} Place SF ${p + 1} · BYE` : `${ordStart} Place SF ${p + 1}`;
+        roundTitle = `${ordStart}–${ordTop} Semifinal`;
+        badge = `${ordStart}–${ordTop} SEMIFINAL`;
+      } else {
+        label = isBye
+          ? `${ordStart}–${ordTop} Playoff ${p + 1} · BYE`
+          : `${ordStart}–${ordTop} Playoff ${p + 1}`;
+        roundTitle = `${ordStart}–${ordTop} Playoff`;
+        badge = `${ordStart}–${ordTop} PLAYOFF`;
+      }
+
       const matchNode: BracketMatch = {
         id: matchId,
         roundIndex: roundIdxBase,
-        roundTitle: isLegacyFifthSplit
-          ? '5th Place Playoff'
-          : `${formatOrdinalPlacement(startRank)} Place Playoff`,
+        roundTitle,
         roomId: isBye ? null : nextStageRoomId++,
         label,
         mode: baseMode,
@@ -599,9 +758,7 @@ export function buildDynamicBracket(
         loserNextMatchId: null,
         loserNextSide: null,
         placementTier: isLegacyFifthSplit ? '5th-sf' : 'classification-round',
-        placementBadge: isLegacyFifthSplit
-          ? '5TH PLAYOFF'
-          : `${formatOrdinalPlacement(startRank)}–${formatOrdinalPlacement(startRank + feeders.length - 1)} PLAYOFF`,
+        placementBadge: badge,
         placementGroup: groupLabel,
       };
       wireFeeder(leftFeeder, matchId, 'home');
@@ -636,14 +793,57 @@ export function buildDynamicBracket(
     }
   };
 
-  // Start immediately after Grand Final (1st & 2nd) so every band is strictly contiguous
-  // even when a Semifinal AI BYE injects a CPU entrant into the bracket.
+  // Start immediately after Grand Final (1st & 2nd). When the Semifinal round has an AI BYE slot
+  // (e.g. 6, 10, or 12 teams), only 3 real teams enter SF+Final (1st, 2nd, 3rd), so QF losers start
+  // at 4th Place (never inventing a phantom N+1 rank!).
+  const sfRoundIndex = totalRounds >= 2 ? totalRounds - 2 : -1;
+  const sfHasAutoAiBye =
+    sfRoundIndex >= 0 && (roundsByIndex[sfRoundIndex] ?? []).some((m) => m.isSfAiBye);
+
   let nextBandStart = 3;
   for (let r = totalRounds - 2; r >= 0; r--) {
     const roundLoserFeeders: PlacementFeeder[] = (roundsByIndex[r] ?? [])
       .filter((m) => !m.isBye)
       .map((m) => ({ match: m, via: 'loser' as const }));
     if (roundLoserFeeders.length === 0) continue;
+
+    if (r === sfRoundIndex && sfHasAutoAiBye && roundLoserFeeders.length === 2) {
+      // Only 3 real teams in SF+Final (1st–3rd). Wire the conditional 3rd/2nd decider so if SF AI wins,
+      // both real SF losers battle for 2nd/3rd; if human beats SF AI, the other SF loser secures 3rd!
+      nextBandStart = 4;
+      if (placers >= 3) {
+        const matchId = claimUniqueId('placement-3rd');
+        const decider: BracketMatch = {
+          id: matchId,
+          roundIndex: r + 1,
+          roundTitle: 'Placement Matches',
+          roomId: nextStageRoomId++,
+          label: '3rd Place / 2nd Decider',
+          mode: baseMode,
+          targetScore: baseTarget,
+          homeTeam: 'TBD',
+          awayTeam: 'TBD',
+          scoreHome: 0,
+          scoreAway: 0,
+          isBye: false,
+          status: 'WAITING',
+          winner: null,
+          nextMatchId: null,
+          nextSide: null,
+          loserNextMatchId: null,
+          loserNextSide: null,
+          placementTier: '3rd-place',
+          placementBadge: '2ND / 3RD (IF AI WINS SF)',
+          winnerPlacement: 3,
+          loserPlacement: 4,
+          placementGroup: '2ND / 3RD',
+        };
+        wireFeeder(roundLoserFeeders[0], matchId, 'home');
+        wireFeeder(roundLoserFeeders[1], matchId, 'away');
+        allMatches.push(decider);
+      }
+      continue;
+    }
 
     const bandStart = nextBandStart;
     const bandEnd = bandStart + roundLoserFeeders.length - 1;
@@ -727,6 +927,7 @@ export function syncPlacementMatchesLive(
     if (isMainMatch(ref)) continue;
     const existing = currentById.get(ref.id);
     if (existing) {
+      const keepUpgraded2nd = existing.placementTier === '2nd-place';
       merged.push({
         ...existing,
         homePlayers: existing.homePlayers ? [...existing.homePlayers] : undefined,
@@ -735,9 +936,12 @@ export function syncPlacementMatchesLive(
         nextSide: ref.nextSide,
         loserNextMatchId: ref.loserNextMatchId ?? null,
         loserNextSide: ref.loserNextSide ?? null,
-        winnerPlacement: ref.winnerPlacement,
-        loserPlacement: ref.loserPlacement,
-        placementGroup: ref.placementGroup,
+        label: keepUpgraded2nd ? existing.label : ref.label,
+        roundTitle: keepUpgraded2nd ? existing.roundTitle : ref.roundTitle,
+        placementBadge: keepUpgraded2nd ? existing.placementBadge : ref.placementBadge,
+        winnerPlacement: keepUpgraded2nd ? existing.winnerPlacement : ref.winnerPlacement,
+        loserPlacement: keepUpgraded2nd ? existing.loserPlacement : ref.loserPlacement,
+        placementGroup: keepUpgraded2nd ? existing.placementGroup : ref.placementGroup,
       });
     } else {
       merged.push({
@@ -753,7 +957,7 @@ export function syncPlacementMatchesLive(
   const canPlaceRealTeam = (name?: string | null): boolean => {
     if (!name) return false;
     const clean = name.trim().toUpperCase();
-    return Boolean(clean && clean !== 'BYE' && !isAiOpponentName(clean) && !isPlaceholderTeamName(clean));
+    return Boolean(clean && clean !== 'BYE' && !isSfAutoByeAiName(clean) && !isPlaceholderTeamName(clean));
   };
 
   const assignIfOpen = (
@@ -1122,6 +1326,76 @@ export function isPlaceholderTeamName(name: string): boolean {
   return !n || n === 'TBD' || n === 'WAITING' || n === 'HOME' || n === 'AWAY' || /^TEAM\s+\d+$/.test(n);
 }
 
+/**
+ * Migrates cached legacy plain "CPU" / "EIRA AI" entries in seed rooms and non-SF-auto-BYE matches
+ * to numbered "Erovoutika AI Hard <N>" teams so they advance properly through brackets and placements.
+ */
+function upgradeLegacyPlainCpuTeams(
+  seedRooms: SeedRoomConfig[],
+  bracket: BracketMatch[],
+): { seedRooms: SeedRoomConfig[]; bracket: BracketMatch[] } {
+  const used = new Set<number>();
+  const scan = (n?: string | null) => {
+    const p = parseNamedCpuTeam(n);
+    if (p) used.add(p.index);
+  };
+  for (const sr of seedRooms) {
+    scan(sr.homeTeam);
+    scan(sr.awayTeam);
+  }
+  for (const bm of bracket) {
+    scan(bm.homeTeam);
+    scan(bm.awayTeam);
+  }
+  const claimNext = (): string => {
+    let idx = 1;
+    while (used.has(idx)) idx++;
+    used.add(idx);
+    return formatNamedCpuTeam('hard', idx);
+  };
+
+  const roomSideMap = new Map<string, string>();
+  const nextSeeds = seedRooms.map((sr) => {
+    let homeTeam = sr.homeTeam;
+    let awayTeam = sr.awayTeam;
+    if (isSfAutoByeAiName(homeTeam)) {
+      homeTeam = claimNext();
+      roomSideMap.set(`${sr.roomId}:home`, homeTeam);
+    }
+    if (isSfAutoByeAiName(awayTeam)) {
+      awayTeam = claimNext();
+      roomSideMap.set(`${sr.roomId}:away`, awayTeam);
+    }
+    return homeTeam === sr.homeTeam && awayTeam === sr.awayTeam
+      ? sr
+      : { ...sr, homeTeam, awayTeam };
+  });
+
+  const nextBracket = bracket.map((bm) => {
+    if (bm.isSfAiBye) return bm;
+    let homeTeam = bm.homeTeam;
+    let awayTeam = bm.awayTeam;
+    let homeCpuDifficulty = bm.homeCpuDifficulty;
+    let awayCpuDifficulty = bm.awayCpuDifficulty;
+    if (isSfAutoByeAiName(homeTeam)) {
+      homeTeam =
+        (bm.roundIndex === 0 && bm.roomId !== null ? roomSideMap.get(`${bm.roomId}:home`) : undefined) ??
+        claimNext();
+      homeCpuDifficulty = homeCpuDifficulty ?? 'hard';
+    }
+    if (isSfAutoByeAiName(awayTeam)) {
+      awayTeam =
+        (bm.roundIndex === 0 && bm.roomId !== null ? roomSideMap.get(`${bm.roomId}:away`) : undefined) ??
+        claimNext();
+      awayCpuDifficulty = awayCpuDifficulty ?? 'hard';
+    }
+    if (homeTeam === bm.homeTeam && awayTeam === bm.awayTeam) return bm;
+    return { ...bm, homeTeam, awayTeam, homeCpuDifficulty, awayCpuDifficulty };
+  });
+
+  return { seedRooms: nextSeeds, bracket: nextBracket };
+}
+
 export function loadSavedTournamentState(
   defaultTargetScore: number | null = 5,
   tournamentId?: string | null,
@@ -1145,20 +1419,21 @@ export function loadSavedTournamentState(
         const cleanSeeds = allLegacyTeamPlaceholders ? [] : parsed.seedRooms;
         const topPlacers = parsed.topPlacersCount;
         const freshCount = buildDynamicBracket(cleanSeeds, topPlacers).length;
-        const bracket =
+        const rawBracket =
           !allLegacyTeamPlaceholders &&
           Array.isArray(parsed.bracket) &&
           parsed.bracket.length === freshCount
             ? parsed.bracket
             : buildDynamicBracket(cleanSeeds, topPlacers);
+        const migrated = upgradeLegacyPlainCpuTeams(cleanSeeds, rawBracket);
         const inferredFormat: GameMode =
-          parsed.eventMeta?.format ?? cleanSeeds[0]?.mode ?? '2v2-cpu';
+          parsed.eventMeta?.format ?? migrated.seedRooms[0]?.mode ?? '2v2-cpu';
         return {
           tournamentId: parsed.tournamentId ?? tid ?? undefined,
-          tournamentStatus: cleanSeeds.length === 0 ? 'STANDBY' : (parsed.tournamentStatus ?? 'STANDBY'),
-          tournamentCountdown: cleanSeeds.length === 0 ? null : (parsed.tournamentCountdown ?? null),
-          seedRooms: cleanSeeds,
-          bracket,
+          tournamentStatus: migrated.seedRooms.length === 0 ? 'STANDBY' : (parsed.tournamentStatus ?? 'STANDBY'),
+          tournamentCountdown: migrated.seedRooms.length === 0 ? null : (parsed.tournamentCountdown ?? null),
+          seedRooms: migrated.seedRooms,
+          bracket: migrated.bracket,
           targetScore: parsed.targetScore !== undefined ? parsed.targetScore : defaultTargetScore,
           topPlacersCount: topPlacers,
           placersAutoMode: parsed.placersAutoMode ?? true,

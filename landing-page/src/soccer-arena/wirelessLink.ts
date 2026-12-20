@@ -183,6 +183,9 @@ export interface LobbySnapshot {
   teamNames: { home: string; away: string };
   waitingForOpponent?: boolean;
   roomLabel?: string;
+  matchTitle?: string;
+  matchStakes?: string;
+  matchTone?: 'gold' | 'bronze' | 'emerald' | 'sky';
   allowPlayerPause?: boolean;
   /** Live post-match multi-player restart vote (e.g. 5/6 agreed · 8s left) */
   restartVote?: RestartVoteInfo | null;
@@ -308,6 +311,9 @@ export interface SpectatorBracketItem {
 export interface SpectatorStateSnapshot {
   roomCode: string;
   roomLabel?: string;
+  matchTitle?: string;
+  matchStakes?: string;
+  matchTone?: 'gold' | 'bronze' | 'emerald' | 'sky';
   waitingForOpponent?: boolean;
   availableRooms?: SpectatorRoomDirectoryItem[];
   bracket?: SpectatorBracketItem[];
@@ -473,6 +479,9 @@ export interface ArenaWirelessHost {
     options?: {
       waitingForOpponent?: boolean;
       roomLabel?: string;
+      matchTitle?: string;
+      matchStakes?: string;
+      matchTone?: 'gold' | 'bronze' | 'emerald' | 'sky';
       allowPlayerPause?: boolean;
       restartVote?: RestartVoteInfo | null;
       tournamentStarted?: boolean;
@@ -937,6 +946,9 @@ export function createArenaWirelessHost(callbacks: {
   let currentMatchPhase: MatchPhase = callbacks.initialMatchPhase ?? 'READY';
   let waitingForOpponent = false;
   let roomLabel: string | undefined;
+  let matchTitle: string | undefined;
+  let matchStakes: string | undefined;
+  let matchTone: 'gold' | 'bronze' | 'emerald' | 'sky' | undefined;
   let allowPlayerPause: boolean | undefined;
   let restartVote: RestartVoteInfo | null = null;
   let tournamentStarted: boolean | undefined;
@@ -1036,6 +1048,9 @@ export function createArenaWirelessHost(callbacks: {
       teamNames: { ...teamNames },
       waitingForOpponent,
       roomLabel,
+      matchTitle,
+      matchStakes,
+      matchTone,
       allowPlayerPause,
       restartVote,
       tournamentStarted,
@@ -1501,6 +1516,15 @@ export function createArenaWirelessHost(callbacks: {
       }
       if (opts?.roomLabel !== undefined) {
         roomLabel = opts.roomLabel;
+      }
+      if (opts?.matchTitle !== undefined) {
+        matchTitle = opts.matchTitle;
+      }
+      if (opts?.matchStakes !== undefined) {
+        matchStakes = opts.matchStakes;
+      }
+      if (opts?.matchTone !== undefined) {
+        matchTone = opts.matchTone;
       }
       if (opts?.allowPlayerPause !== undefined) {
         allowPlayerPause = opts.allowPlayerPause;

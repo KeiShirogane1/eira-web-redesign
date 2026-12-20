@@ -4157,12 +4157,21 @@ export function PhoneControllerPage({
 
         {/* Team & Slot Badge (hidden on compact phones & fullscreen so Live Arena + Boost never clip!) */}
         {!isFullscreen && !isCompactControls && (
-          <div className="flex shrink-0 items-center justify-between rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[8.5px] uppercase text-slate-300">
+          <div className="flex shrink-0 items-center justify-between gap-2 rounded-lg bg-slate-900/90 px-2 py-0.5 font-mono text-[8.5px] uppercase text-slate-300">
             <span className="truncate">
-              {lobby?.roomLabel ? `${lobby.roomLabel} · ` : ''}
+              {lobby?.matchTitle
+                ? `${lobby.matchTitle} · `
+                : lobby?.roomLabel
+                  ? `${lobby.roomLabel} · `
+                  : ''}
               {isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel}
             </span>
             <span className="shrink-0 font-bold text-sky-300">{selectedSlot.toUpperCase()}</span>
+          </div>
+        )}
+        {!isFullscreen && !isCompactControls && lobby?.matchStakes && effectiveMatchPhase === 'READY' && (
+          <div className="shrink-0 truncate rounded-md border border-white/10 bg-slate-950/80 px-2 py-0.5 text-center font-mono text-[8px] font-semibold text-amber-200">
+            {lobby.matchStakes}
           </div>
         )}
 

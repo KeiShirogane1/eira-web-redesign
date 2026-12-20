@@ -250,6 +250,8 @@ function computeHudSignature(f: SpectatorStateSnapshot): string {
   return [
     f.roomCode,
     f.roomLabel ?? '',
+    f.matchTitle ?? '',
+    f.matchStakes ?? '',
     f.mode,
     f.phase,
     f.overtime ? 1 : 0,
@@ -1231,17 +1233,38 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     };
   }, [clearPendingTimers]);
 
-  // Filter out empty TBD vs TBD rooms when stepping with Prev / Next arrows
+  // Prioritize live IN-GAME rooms when stepping with Prev / Next arrows; exclude finished rooms while others are live
   const watchableRooms = availableRooms.filter(
     (r) =>
       r.roomCode === activeRoomCode || !(isTbdTeam(r.teamHome) && isTbdTeam(r.teamAway)),
   );
-  const stepRooms = watchableRooms.length > 0 ? watchableRooms : availableRooms;
+  const rankRoom = (phase: string) =>
+    phase === 'PLAYING' || phase === 'COUNTDOWN' ? 0 : phase === 'PAUSED' ? 1 : phase === 'READY' ? 2 : 3;
+  const prioritizedWatchable = [...watchableRooms].sort((a, b) => rankRoom(a.phase) - rankRoom(b.phase));
+  const liveInGame = prioritizedWatchable.filter(
+    (r) => r.phase === 'PLAYING' || r.phase === 'COUNTDOWN',
+  );
+  const nonFinishedWatchable = prioritizedWatchable.filter((r) => r.phase !== 'GAME_OVER');
+  const stepRooms =
+    liveInGame.length > 0
+      ? liveInGame
+      : nonFinishedWatchable.length > 0
+        ? nonFinishedWatchable
+        : prioritizedWatchable.length > 0
+          ? prioritizedWatchable
+          : availableRooms;
   const currentRoomIdx = stepRooms.findIndex((r) => r.roomCode === activeRoomCode);
 
   const handleStepRoom = useCallback(
     (delta: -1 | 1) => {
-      if (stepRooms.length <= 1) return;
+      if (stepRooms.length === 0) return;
+      if (stepRooms.length === 1) {
+        const only = stepRooms[0];
+        if (only && only.roomCode !== activeRoomCode) {
+          connectToRoom(only.roomCode, { label: only.label });
+        }
+        return;
+      }
       const base = currentRoomIdx >= 0 ? currentRoomIdx : 0;
       const nextIdx = (base + delta + stepRooms.length) % stepRooms.length;
       const target = stepRooms[nextIdx];
@@ -2665,7 +2688,12 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                   title="Live Spectators Watching"
                 >
                   <Eye className="h-3.5 w-3.5 shrink-0" />
-                  <span>{frameHud.spectatorCount ?? 1}</span>
+                  <span>
+                    {frameHud.spectatorCount ?? 1}{' '}
+                    <span className="hidden sm:inline">
+                      {(frameHud.spectatorCount ?? 1) === 1 ? 'Viewer' : 'Viewers'}
+                    </span>
+                  </span>
                 </div>
 
                 {isOvertimePlaying && (
@@ -2675,6 +2703,29 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                   </span>
                 )}
               </div>
+
+              {frameHud.matchTitle && (
+                <div
+                  className={`flex max-w-[440px] flex-col items-center rounded-lg border px-2.5 py-0.5 text-center shadow-lg backdrop-blur-md ${
+                    frameHud.matchTone === 'gold'
+                      ? 'border-amber-400/55 bg-slate-950/88 text-amber-200'
+                      : frameHud.matchTone === 'bronze'
+                        ? 'border-orange-400/55 bg-slate-950/88 text-orange-200'
+                        : frameHud.matchTone === 'emerald'
+                          ? 'border-emerald-400/55 bg-slate-950/88 text-emerald-200'
+                          : 'border-sky-400/45 bg-slate-950/88 text-sky-200'
+                  }`}
+                >
+                  <span className="font-mono text-[9.5px] font-extrabold uppercase tracking-[0.14em]">
+                    {frameHud.matchTitle}
+                  </span>
+                  {frameHud.matchStakes && (
+                    <span className="font-mono text-[8.5px] font-semibold text-slate-300">
+                      {frameHud.matchStakes}
+                    </span>
+                  )}
+                </div>
+              )}
 
               <span className="rounded-full border border-white/10 bg-slate-950/80 px-2.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-amber-300">
                 {isOvertimePlaying
@@ -2710,7 +2761,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
           bracketView === 'hidden' &&
           !switchingTo &&
           reconnectAttempt === 0 && (
-            <div className="pointer-events-none absolute inset-x-0 top-20 z-20 flex justify-center px-4">
+            <div className="pointer-events-none absolute inset-x-0 top-28 z-20 flex justify-center px-4">
               <div className="inline-flex items-center gap-2 rounded-full border border-sky-400/45 bg-slate-950/85 px-4 py-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-sky-200 shadow-xl backdrop-blur-md">
                 <span
                   className={`h-2 w-2 rounded-full ${
