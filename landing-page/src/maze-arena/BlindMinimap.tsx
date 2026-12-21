@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Pause, Play, RotateCcw, X } from 'lucide-react';
 import { generateMaze } from './mazeGenerator';
 import type { MazeAlgorithm, MazeBotState, MazeData } from './types';
 
@@ -332,7 +332,99 @@ export function MazeAlgoPreview({
   );
 }
 
-function drawTrailHistory(canvas: HTMLCanvasElement, data: MinimapData, finished: boolean) {
+const REPLAY_SPEEDS = [0.5, 1, 1.5, 2] as const;
+
+function computeReplayDurationSec(elapsedMs: number): number {
+  const runSec = Math.max(0, elapsedMs) / 1000;
+  if (runSec <= 15) return Math.max(4, Math.min(6, runSec * 0.6));
+  if (runSec <= 60) return 6 + ((runSec - 15) / 45) * 4;
+  if (runSec <= 120) return 10 + ((runSec - 60) / 60) * 5;
+  return Math.min(20, 15 + ((runSec - 120) / 120) * 5);
+}
+
+function fmtReplayClock(ms: number): string {
+  const s = Math.max(0, ms) / 1000;
+  const m = Math.floor(s / 60);
+  return `${String(m).padStart(2, '0')}:${(s - m * 60).toFixed(1).padStart(4, '0')}`;
+}
+
+interface TrailPolyline {
+  pts: Array<{ x: number; z: number }>;
+  cumDist: number[];
+  totalDist: number;
+}
+
+function buildTrailPolyline(data: MinimapData): TrailPolyline {
+  const pts = [
+    { x: data.maze.start.x, z: data.maze.start.z },
+    ...data.trail,
+    { x: data.state.x, z: data.state.z },
+  ];
+  const cumDist: number[] = [0];
+  let totalDist = 0;
+  for (let i = 1; i < pts.length; i++) {
+    totalDist += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+    cumDist.push(totalDist);
+  }
+  return { pts, cumDist, totalDist };
+}
+
+function sampleTrailAt(
+  poly: TrailPolyline,
+  progress: number,
+  fallbackYaw: number,
+): { activePts: Array<{ x: number; z: number }>; hx: number; hz: number } {
+  const { pts, cumDist, totalDist } = poly;
+  if (pts.length <= 1 || totalDist <= 1e-6) {
+    return { activePts: pts, hx: Math.sin(fallbackYaw), hz: Math.cos(fallbackYaw) };
+  }
+  const clamped = Math.max(0, Math.min(1, progress));
+  if (clamped >= 0.9999) {
+    return { activePts: pts, hx: Math.sin(fallbackYaw), hz: Math.cos(fallbackYaw) };
+  }
+  const targetD = clamped * totalDist;
+  const activePts: Array<{ x: number; z: number }> = [pts[0]];
+  let hx = Math.sin(fallbackYaw);
+  let hz = Math.cos(fallbackYaw);
+
+  for (let i = 1; i < pts.length; i++) {
+    const prevD = cumDist[i - 1];
+    const curD = cumDist[i];
+    if (curD <= targetD) {
+      activePts.push(pts[i]);
+      const dx = pts[i].x - pts[i - 1].x;
+      const dz = pts[i].z - pts[i - 1].z;
+      const segLen = Math.hypot(dx, dz);
+      if (segLen > 1e-5) {
+        hx = dx / segLen;
+        hz = dz / segLen;
+      }
+    } else {
+      const segLen = Math.max(1e-6, curD - prevD);
+      const t = (targetD - prevD) / segLen;
+      const ix = pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t;
+      const iz = pts[i - 1].z + (pts[i].z - pts[i - 1].z) * t;
+      activePts.push({ x: ix, z: iz });
+      const dx = pts[i].x - pts[i - 1].x;
+      const dz = pts[i].z - pts[i - 1].z;
+      const d = Math.hypot(dx, dz);
+      if (d > 1e-5) {
+        hx = dx / d;
+        hz = dz / d;
+      }
+      break;
+    }
+  }
+  return { activePts, hx, hz };
+}
+
+function drawTrailHistory(
+  canvas: HTMLCanvasElement,
+  data: MinimapData,
+  poly: TrailPolyline,
+  finished: boolean,
+  progress: number,
+) {
   const cssW = canvas.clientWidth;
   const cssH = canvas.clientHeight;
   if (!cssW || !cssH) return;
@@ -341,9 +433,9 @@ function drawTrailHistory(canvas: HTMLCanvasElement, data: MinimapData, finished
   const { maze, state } = data;
   ctx.fillStyle = '#020408';
   ctx.fillRect(0, 0, cssW, cssH);
-  const scale = Math.min((cssW * 0.92) / maze.width, (cssH * 0.92) / maze.height);
+  const scale = Math.min((cssW * 0.84) / maze.width, (cssH * 0.72) / maze.height);
   const px = (x: number) => cssW / 2 + x * scale;
-  const py = (z: number) => cssH / 2 + z * scale;
+  const py = (z: number) => cssH / 2 + 10 + z * scale;
 
   ctx.strokeStyle = '#334155';
   ctx.lineWidth = 1;
@@ -355,18 +447,31 @@ function drawTrailHistory(canvas: HTMLCanvasElement, data: MinimapData, finished
   );
   strokeWalls(ctx, maze, px, py, '#38bdf8', Math.max(1.4, Math.min(2.4, scale * 0.06)));
 
-  const pts = [{ x: maze.start.x, z: maze.start.z }, ...data.trail, { x: state.x, z: state.z }];
   const endColor = finished ? '#10B981' : '#38bdf8';
-  if (pts.length > 1) {
-    const a = pts[0];
-    const b = pts[pts.length - 1];
+
+  // Subtle ghost preview of the complete route so the fast-forward replay feels anchored
+  if (poly.pts.length > 1) {
+    ctx.beginPath();
+    poly.pts.forEach((p, i) => (i === 0 ? ctx.moveTo(px(p.x), py(p.z)) : ctx.lineTo(px(p.x), py(p.z))));
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(148,163,184,0.14)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  // Active traced trail up to current replay progress
+  const { activePts, hx, hz } = sampleTrailAt(poly, progress, state.yaw);
+  if (activePts.length > 1) {
+    const a = poly.pts[0];
+    const b = poly.pts[poly.pts.length - 1];
     const grad = ctx.createLinearGradient(px(a.x), py(a.z), px(b.x), py(b.z));
     grad.addColorStop(0, '#F05A1A');
     grad.addColorStop(0.5, '#F59E0B');
     grad.addColorStop(1, endColor);
     const trace = () => {
       ctx.beginPath();
-      pts.forEach((p, i) => (i === 0 ? ctx.moveTo(px(p.x), py(p.z)) : ctx.lineTo(px(p.x), py(p.z))));
+      activePts.forEach((p, i) => (i === 0 ? ctx.moveTo(px(p.x), py(p.z)) : ctx.lineTo(px(p.x), py(p.z))));
     };
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
@@ -376,7 +481,7 @@ function drawTrailHistory(canvas: HTMLCanvasElement, data: MinimapData, finished
     ctx.stroke();
     trace();
     ctx.strokeStyle = grad;
-    ctx.lineWidth = 2.4;
+    ctx.lineWidth = 2.6;
     ctx.stroke();
   }
 
@@ -397,7 +502,7 @@ function drawTrailHistory(canvas: HTMLCanvasElement, data: MinimapData, finished
 
   // Start marker
   ctx.beginPath();
-  ctx.arc(px(maze.start.x), py(maze.start.z), 5, 0, Math.PI * 2);
+  ctx.arc(px(maze.start.x), py(maze.start.z), 4.5, 0, Math.PI * 2);
   ctx.fillStyle = '#F05A1A';
   ctx.fill();
   ctx.strokeStyle = '#020408';
@@ -405,17 +510,20 @@ function drawTrailHistory(canvas: HTMLCanvasElement, data: MinimapData, finished
   ctx.stroke();
   ctx.fillStyle = '#F05A1A';
   ctx.textBaseline = 'top';
-  ctx.fillText('START', px(maze.start.x), py(maze.start.z) + 8);
+  ctx.fillText('START', px(maze.start.x), py(maze.start.z) + 7);
 
-  // Final robot arrow
-  const rx = px(state.x);
-  const ry = py(state.z);
-  const hx = Math.sin(state.yaw);
-  const hz = Math.cos(state.yaw);
-  const len = 10;
-  ctx.fillStyle = endColor;
+  // Animated robot arrow at current replay head
+  const head = activePts[activePts.length - 1] ?? state;
+  const rx = px(head.x);
+  const ry = py(head.z);
+  const len = 10.5;
+  ctx.beginPath();
+  ctx.arc(rx, ry, 8.5, 0, Math.PI * 2);
+  ctx.fillStyle = finished && progress >= 0.999 ? 'rgba(16,185,129,0.22)' : 'rgba(240,90,26,0.18)';
+  ctx.fill();
+  ctx.fillStyle = progress >= 0.999 ? endColor : '#fb923c';
   ctx.strokeStyle = '#020408';
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.moveTo(rx + hx * len, ry + hz * len);
   ctx.lineTo(rx - hx * len * 0.55 - hz * len * 0.5, ry - hz * len * 0.55 + hx * len * 0.5);
@@ -425,28 +533,222 @@ function drawTrailHistory(canvas: HTMLCanvasElement, data: MinimapData, finished
   ctx.stroke();
 }
 
-export function TrailHistoryMap({ data, finished }: { data: MinimapData; finished: boolean }) {
+export function TrailHistoryMap({
+  data,
+  finished,
+  elapsedMs = 0,
+}: {
+  data: MinimapData;
+  finished: boolean;
+  elapsedMs?: number;
+}) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const replayKey = `${data.maze.seed}|${data.maze.cols}x${data.maze.rows}|${Math.round(elapsedMs)}|${finished}`;
+  const [frozen, setFrozen] = useState<{ key: string; data: MinimapData }>(() => ({
+    key: replayKey,
+    data,
+  }));
+  const activeData = frozen.key === replayKey ? frozen.data : data;
+
+  const poly = useMemo(() => buildTrailPolyline(activeData), [activeData]);
+  const baseDurationSec = useMemo(() => computeReplayDurationSec(elapsedMs), [elapsedMs]);
+  const runSec = Math.max(0, elapsedMs) / 1000;
+
+  const [playing, setPlaying] = useState(true);
+  const [progress, setProgress] = useState(0);
+  const [speed, setSpeed] = useState<(typeof REPLAY_SPEEDS)[number]>(1);
+
+  const progressRef = useRef(0);
+  const playingRef = useRef(true);
+  const speedRef = useRef<(typeof REPLAY_SPEEDS)[number]>(1);
+  speedRef.current = speed;
+  playingRef.current = playing;
+
+  // Reset & auto-play ONLY when the run identity (replayKey) actually changes
+  useEffect(() => {
+    setFrozen({ key: replayKey, data });
+    progressRef.current = 0;
+    playingRef.current = true;
+    setProgress(0);
+    setPlaying(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [replayKey]);
+
+  // Keep canvas crisp on resize even while paused/ended
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
-    drawTrailHistory(canvas, data, finished);
+    drawTrailHistory(canvas, activeData, poly, finished, progressRef.current);
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => drawTrailHistory(canvas, data, finished));
+    const ro = new ResizeObserver(() =>
+      drawTrailHistory(canvas, activeData, poly, finished, progressRef.current),
+    );
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [data, finished]);
+  }, [activeData, poly, finished]);
+
+  // Smooth 60 FPS fast-forward replay loop
+  useEffect(() => {
+    if (!playing) return;
+    let raf = 0;
+    let lastT = performance.now();
+    let lastUiT = 0;
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0, (now - lastT) / 1000));
+      lastT = now;
+      const next = Math.min(1, progressRef.current + (dt * speedRef.current) / baseDurationSec);
+      progressRef.current = next;
+
+      const canvas = ref.current;
+      if (canvas) drawTrailHistory(canvas, activeData, poly, finished, next);
+
+      if (next >= 1) {
+        playingRef.current = false;
+        setProgress(1);
+        setPlaying(false);
+        return;
+      }
+      if (now - lastUiT >= 45) {
+        lastUiT = now;
+        setProgress(next);
+      }
+      raf = requestAnimationFrame(tick);
+    };
+
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing, activeData, poly, finished, baseDurationSec]);
+
+  const handleRestart = () => {
+    progressRef.current = 0;
+    playingRef.current = true;
+    setProgress(0);
+    setPlaying(true);
+    const canvas = ref.current;
+    if (canvas) drawTrailHistory(canvas, activeData, poly, finished, 0);
+  };
+
+  const handleTogglePlay = () => {
+    if (progressRef.current >= 0.999) {
+      handleRestart();
+      return;
+    }
+    setPlaying((p) => !p);
+  };
+
+  const handleScrub = (val: number) => {
+    const next = Math.max(0, Math.min(1, val / 1000));
+    progressRef.current = next;
+    setProgress(next);
+    const canvas = ref.current;
+    if (canvas) drawTrailHistory(canvas, activeData, poly, finished, next);
+  };
+
+  const isEnded = progress >= 0.999 && !playing;
+  const effRate = runSec > 0.2 ? runSec / (baseDurationSec / speed) : speed;
+  const simElapsedMs = elapsedMs * progress;
+  const replayElapsedSec = progress * baseDurationSec;
   const chip =
-    'inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-0.5';
+    'inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-0.5';
+
   return (
-    <div className="w-full">
-      <canvas
-        ref={ref}
-        role="img"
-        aria-label="Full maze with your complete path trail"
-        className="mx-auto block aspect-square max-h-[260px] w-full rounded-xl border border-white/12 bg-[#020408]"
-      />
-      <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5 font-mono text-[10px] text-slate-300">
+    <div className="w-full space-y-2">
+      {/* Replay Viewport */}
+      <div className="relative overflow-hidden rounded-xl border border-white/12 bg-[#020408]">
+        <canvas
+          ref={ref}
+          role="img"
+          aria-label="Fast-forward replay of your full maze run"
+          className="block h-[248px] w-full bg-[#020408]"
+        />
+
+        {/* Top-left Replay status & fast-forward multiplier badge */}
+        <div className="pointer-events-none absolute top-2 left-2 inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-[#040914]/90 px-2.5 py-0.5 font-mono text-[10px] font-bold tracking-wider">
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              playing ? 'animate-pulse bg-[#F05A1A]' : isEnded ? 'bg-emerald-400' : 'bg-amber-400'
+            }`}
+          />
+          <span className="text-slate-100">
+            {playing ? 'REPLAY' : isEnded ? 'ENDED' : 'PAUSED'}
+          </span>
+          <span className="text-cyan-300">{effRate.toFixed(1)}×</span>
+        </div>
+
+        {/* Top-right live simulated run clock */}
+        <div className="pointer-events-none absolute top-2 right-2 rounded-full border border-white/12 bg-[#040914]/90 px-2.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-slate-200">
+          {fmtReplayClock(simElapsedMs)}
+          <span className="text-slate-500"> / {fmtReplayClock(elapsedMs)}</span>
+        </div>
+
+        {/* End-of-video floating Restart Video button */}
+        {isEnded && (
+          <button
+            type="button"
+            onClick={handleRestart}
+            className="absolute bottom-3 left-1/2 inline-flex -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border border-[#F05A1A]/70 bg-[#040914]/95 px-4 py-1.5 font-mono text-xs font-extrabold text-white shadow-[0_8px_24px_rgba(0,0,0,0.8)] transition-colors hover:bg-[#F05A1A]"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Restart Video</span>
+          </button>
+        )}
+      </div>
+
+      {/* Compact Video Control Bar */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.1] bg-[#040914] px-2.5 py-1.5 font-mono text-[10px]">
+        <button
+          type="button"
+          onClick={handleTogglePlay}
+          aria-label={isEnded ? 'Restart video' : playing ? 'Pause replay' : 'Play replay'}
+          title={isEnded ? 'Restart video' : playing ? 'Pause' : 'Play'}
+          className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-white/[0.06] text-white transition-colors hover:border-[#F05A1A]/60 hover:bg-[#F05A1A]/20"
+        >
+          {isEnded ? (
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : playing ? (
+            <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <Play className="h-3.5 w-3.5 translate-x-[0.5px]" aria-hidden="true" />
+          )}
+        </button>
+
+        <input
+          type="range"
+          min={0}
+          max={1000}
+          value={Math.round(progress * 1000)}
+          onChange={(e) => handleScrub(Number(e.target.value))}
+          aria-label="Replay timeline scrubber"
+          className="h-1.5 min-w-[80px] flex-1 cursor-pointer accent-[#F05A1A]"
+        />
+
+        <span className="shrink-0 tabular-nums text-slate-300">
+          {replayElapsedSec.toFixed(0).padStart(2, '0')}s
+          <span className="text-slate-500"> / {Math.round(baseDurationSec)}s</span>
+        </span>
+
+        <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-white/10 bg-[#020408] p-0.5">
+          {REPLAY_SPEEDS.map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setSpeed(s)}
+              aria-pressed={speed === s}
+              className={`cursor-pointer rounded px-1.5 py-0.5 text-[9.5px] font-bold transition-colors ${
+                speed === s
+                  ? 'bg-[#F05A1A] text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              {s}×
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Compact Unclipped Legend Row */}
+      <div className="flex flex-wrap items-center justify-center gap-1.5 font-mono text-[10px] text-slate-300">
         <span className={chip}>
           <i className="inline-block h-0.5 w-3 bg-[#38bdf8]" />All Walls
         </span>

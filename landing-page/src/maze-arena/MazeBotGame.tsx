@@ -3161,7 +3161,12 @@ export function MazeBotGame() {
             </div>
             {hud && (
               <div className="overflow-hidden rounded-lg border border-white/10 bg-[#020408]">
-                <TrailHistoryMap data={hud} finished={runOutcome.status === 'win'} />
+                <TrailHistoryMap
+                  key={`${hud.maze.seed}-${Math.round(runOutcome.stats.elapsedMs)}-${runOutcome.status}`}
+                  data={hud}
+                  finished={runOutcome.status === 'win'}
+                  elapsedMs={runOutcome.stats.elapsedMs}
+                />
               </div>
             )}
             <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5 font-mono text-sm">
