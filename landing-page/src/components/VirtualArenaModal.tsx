@@ -125,7 +125,7 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
                 </div>
               </motion.a>
 
-              {/* Card 2: Ero-MazeBot (Editorial Typography Card — Poster Pending) */}
+              {/* Card 2: Ero-MazeBot (Rendered 3D Poster) */}
               <motion.a
                 href={`${base}maze.html`}
                 onClick={onClose}
@@ -134,36 +134,22 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
                 transition={{ delay: 0.09, duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
                 whileHover={{ y: -6, transition: CARD_SPRING }}
                 whileTap={{ scale: 0.985 }}
-                className="group relative flex aspect-[3/4] max-h-[440px] w-full flex-col justify-between overflow-hidden rounded-2xl border border-[#06B6D4]/30 bg-[#060D19] p-4 shadow-[0_12px_36px_rgba(0,0,0,0.5)] transition-[border-color,box-shadow] duration-300 hover:border-[#06B6D4] hover:shadow-[0_20px_50px_rgba(6,182,212,0.24)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4]"
+                className="group relative flex aspect-[3/4] max-h-[440px] w-full flex-col justify-between overflow-hidden rounded-2xl border border-[#06B6D4]/35 bg-[#060D19] shadow-[0_12px_36px_rgba(0,0,0,0.5)] transition-[border-color,box-shadow] duration-300 hover:border-[#06B6D4] hover:shadow-[0_20px_50px_rgba(6,182,212,0.28)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4]"
               >
-                {/* Atmospheric Cyan Sonar Glow & Blueprint Lines */}
+                <img
+                  src={`${base}posters/ero-mazebot-poster.webp`}
+                  alt="Ero-MazeBot Labyrinth Blind Sensor Time Trial"
+                  className="absolute inset-0 h-full w-full object-cover object-center transition-transform duration-500 ease-out group-hover:scale-[1.04]"
+                />
+                {/* Subtle bottom gradient for CTA legibility */}
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0"
-                  style={{
-                    backgroundImage:
-                      'radial-gradient(circle at 50% 42%, rgba(6, 182, 212, 0.16) 0%, rgba(6, 182, 212, 0.04) 45%, transparent 75%)',
-                  }}
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#020408]/95 via-[#020408]/55 to-transparent"
                 />
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 300 400"
-                  className="pointer-events-none absolute inset-0 h-full w-full opacity-[0.14] transition-opacity duration-300 group-hover:opacity-[0.24]"
-                  fill="none"
-                >
-                  <circle cx="150" cy="175" r="56" stroke="#22d3ee" strokeWidth="1" />
-                  <circle cx="150" cy="175" r="96" stroke="#22d3ee" strokeWidth="1" strokeDasharray="5 7" />
-                  <circle cx="150" cy="175" r="136" stroke="#22d3ee" strokeWidth="0.75" />
-                  <path
-                    d="M36 96H92V148H150 M264 112H214V186H150 M54 276H118V224H182V292H252 M36 224V340H120"
-                    stroke="#22d3ee"
-                    strokeWidth="1.25"
-                  />
-                </svg>
 
                 {/* Top Badge Row */}
-                <div className="relative z-10 flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/45 bg-[#020408]/80 px-2.5 py-1 font-mono text-[9.5px] font-bold uppercase tracking-widest text-emerald-300">
+                <div className="relative z-10 flex items-center justify-between p-3.5">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/45 bg-[#020408]/85 px-2.5 py-1 font-mono text-[9.5px] font-bold uppercase tracking-widest text-emerald-300">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                     Live
                   </span>
@@ -172,38 +158,15 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
                   </span>
                 </div>
 
-                {/* Center Wordmark */}
-                <div className="relative z-10 my-auto py-4 text-center">
-                  <span className="font-mono text-[10px] font-bold uppercase tracking-[0.24em] text-[#06B6D4]">
-                    Blind Labyrinth
-                  </span>
-                  <h3 className="mt-2 font-display text-3xl font-extrabold leading-[1.02] tracking-tight text-white">
-                    ERO-
-                    <span className="block text-[#22d3ee]">MAZEBOT</span>
-                  </h3>
-                  <p className="mx-auto mt-3 max-w-[210px] text-xs leading-relaxed text-slate-400">
-                    180° ultrasonic blind-sensor maze &amp; live time-trial heats.
-                  </p>
-                  <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 font-mono text-[9.5px] font-semibold text-cyan-200/90">
-                    <span className="rounded-md border border-[#06B6D4]/30 bg-[#06B6D4]/10 px-2 py-0.5">
-                      9×9–21×21
-                    </span>
-                    <span className="rounded-md border border-[#06B6D4]/30 bg-[#06B6D4]/10 px-2 py-0.5">
-                      Sonar Blackout
-                    </span>
-                    <span className="rounded-md border border-[#06B6D4]/30 bg-[#06B6D4]/10 px-2 py-0.5">
-                      Open Spotlight
-                    </span>
-                  </div>
-                </div>
-
                 {/* Bottom Action Bar */}
-                <div className="relative z-10 flex items-center justify-between rounded-xl border border-[#06B6D4]/55 bg-[#06B6D4]/15 px-3.5 py-2.5 text-sm font-bold text-cyan-100 transition-colors duration-200 group-hover:bg-[#06B6D4] group-hover:text-[#020408]">
-                  <span>Play Ero-MazeBot</span>
-                  <ArrowUpRight
-                    className="h-4 w-4 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-                    strokeWidth={2}
-                  />
+                <div className="relative z-10 p-3.5">
+                  <div className="flex items-center justify-between rounded-xl border border-[#06B6D4]/60 bg-[#06B6D4] px-3.5 py-2.5 text-sm font-bold text-[#020408] shadow-[0_8px_24px_rgba(6,182,212,0.35)] transition-all duration-200 group-hover:bg-[#22D3EE] sm:translate-y-1 sm:opacity-95 sm:group-hover:translate-y-0 sm:group-hover:opacity-100">
+                    <span>Play Ero-MazeBot</span>
+                    <ArrowUpRight
+                      className="h-4 w-4 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                      strokeWidth={2}
+                    />
+                  </div>
                 </div>
               </motion.a>
 
