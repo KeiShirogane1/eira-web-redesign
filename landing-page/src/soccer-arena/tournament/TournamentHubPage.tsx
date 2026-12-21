@@ -1564,12 +1564,18 @@ function MazeBotTournamentOpsPanel({
   slotId,
   eventMeta,
   controlPolicy,
+  isTournamentArchived = false,
   onUpdateConfig,
+  onFinishArchiveTournament,
+  onReopenTournamentForNextRound,
 }: {
   slotId: string;
   eventMeta: TournamentEventSchedule;
   controlPolicy: TournamentControlPolicy;
+  isTournamentArchived?: boolean;
   onUpdateConfig: (nextConfig: MazeTournamentConfig, nextPolicy?: TournamentControlPolicy) => void;
+  onFinishArchiveTournament?: (championName: string, snapshot: MazeTournamentSnapshot) => void;
+  onReopenTournamentForNextRound?: () => void;
 }) {
   const tid = sanitizeMazeTournamentId(slotId);
   const rawCfg = eventMeta.mazeConfig;
@@ -1609,7 +1615,33 @@ function MazeBotTournamentOpsPanel({
     activeConfig.difficulty,
   );
   const [cameraFilterTab, setCameraFilterTab] = useState<'active' | 'finished'>('active');
-  const [archivedBadge, setArchivedBadge] = useState(false);
+  const [archivedBadge, setArchivedBadge] = useState<boolean>(() =>
+    Boolean(snapshot.archived || isTournamentArchived),
+  );
+  useEffect(() => {
+    setArchivedBadge(Boolean(snapshot.archived || isTournamentArchived));
+  }, [snapshot.archived, isTournamentArchived, tid]);
+
+  // Automatic pre-save every 1.5s + synchronous beforeunload/pagehide flush so sudden shutdowns
+  // or refreshes never lose AI runners, player slots, or round progress.
+  useEffect(() => {
+    const flushNow = () => {
+      try {
+        saveMazeTournamentSnapshot(snapshotRef.current);
+      } catch {
+        /* ignore */
+      }
+    };
+    const iv = window.setInterval(flushNow, 1500);
+    window.addEventListener('beforeunload', flushNow);
+    window.addEventListener('pagehide', flushNow);
+    return () => {
+      window.clearInterval(iv);
+      window.removeEventListener('beforeunload', flushNow);
+      window.removeEventListener('pagehide', flushNow);
+      flushNow();
+    };
+  }, [tid]);
   const prevPhaseRef = useRef<MazeTournamentSnapshot['phase']>(snapshot.phase);
   const [viewPlayerId, setViewPlayerId] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<{
@@ -2170,6 +2202,7 @@ function MazeBotTournamentOpsPanel({
     commitSnapshot((prev) => ({
       ...prev,
       phase: 'LOBBY',
+      archived: false,
       paused: false,
       countdown: null,
       startedAt: null,
@@ -2345,14 +2378,21 @@ function MazeBotTournamentOpsPanel({
     }
     clearCountdownTimers();
     countdownLaunchedRef.current = false;
-    commitSnapshot((prev) => ({ ...prev, phase: 'FINISHED', paused: false, countdown: null }));
+    commitSnapshot((prev) => ({
+      ...prev,
+      phase: 'FINISHED',
+      archived: true,
+      paused: false,
+      countdown: null,
+    }));
     sendNotice({
       title: 'Tournament Finished',
       message: 'Management finished and archived this tournament. Thanks for playing!',
       tone: 'info',
     });
     setArchivedBadge(true);
-    setResultsModalOpen(true);
+    setResultsModalOpen(false);
+    onFinishArchiveTournament?.(champ, snapshotRef.current);
   };
 
   const handleStartNextRound = () => {
@@ -2399,6 +2439,7 @@ function MazeBotTournamentOpsPanel({
       difficulty: nextRoundDifficulty,
       seed: nextSeed,
       phase: 'LOBBY',
+      archived: false,
       paused: false,
       countdown: null,
       startedAt: null,
@@ -2420,6 +2461,8 @@ function MazeBotTournamentOpsPanel({
       })),
     }));
 
+    setArchivedBadge(false);
+    onReopenTournamentForNextRound?.();
     sendNotice({
       title: `Round ${nextRoundNum} Ready`,
       message: `Round ${nextRoundNum} (${getMazeDifficultyLabel(nextRoundDifficulty, activeConfig.visionMode)}) created with a new maze. Same room code ${shortCode}!`,
@@ -3589,36 +3632,43 @@ function MazeBotTournamentOpsPanel({
                   <Trophy className="h-3.5 w-3.5" />
                   Results &amp; Export
                 </button>
-                <button
-                  type="button"
-                  disabled={!allPlayersFinished}
-                  onClick={() =>
-                    setConfirmAction({
-                      eyebrow: 'Finish Tournament',
-                      title: `Finish "${eventMeta.eventName}"?`,
-                      message:
-                        'This ends the tournament, saves the final standings and round history to the archive, and tells every player it is over.',
-                      confirmLabel: 'Finish & Archive',
-                      onConfirm: executeFinishArchive,
-                    })
-                  }
-                  className={`group relative inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 font-bold transition-colors ${
-                    allPlayersFinished
-                      ? 'cursor-pointer border-rose-500/45 bg-rose-500/12 text-rose-200 hover:bg-rose-500/22'
-                      : 'cursor-not-allowed border-slate-700 bg-slate-900 text-slate-500'
-                  }`}
-                >
-                  <ActionTooltip
-                    label={
-                      allPlayersFinished
-                        ? 'Finalize standings and archive this tournament'
-                        : 'All players must finish or reach the time limit before archiving'
+                {archivedBadge ? (
+                  <span className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#10B981]/45 bg-[#10B981]/12 px-3.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-[#6ee7b7]">
+                    <Crown className="h-3.5 w-3.5 text-[#fcd34d]" />
+                    Finished
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!allPlayersFinished}
+                    onClick={() =>
+                      setConfirmAction({
+                        eyebrow: 'Finish Tournament',
+                        title: `Finish "${eventMeta.eventName}"?`,
+                        message:
+                          'This ends the tournament, saves the final standings and round history to the archive, and tells every player it is over.',
+                        confirmLabel: 'Finish & Archive',
+                        onConfirm: executeFinishArchive,
+                      })
                     }
-                    align="right"
-                  />
-                  <Flag className="h-3.5 w-3.5" />
-                  Finish &amp; Archive
-                </button>
+                    className={`group relative inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 font-bold transition-colors ${
+                      allPlayersFinished
+                        ? 'cursor-pointer border-rose-500/45 bg-rose-500/12 text-rose-200 hover:bg-rose-500/22'
+                        : 'cursor-not-allowed border-slate-700 bg-slate-900 text-slate-500'
+                    }`}
+                  >
+                    <ActionTooltip
+                      label={
+                        allPlayersFinished
+                          ? 'Finalize standings and archive this tournament'
+                          : 'All players must finish or reach the time limit before archiving'
+                      }
+                      align="right"
+                    />
+                    <Flag className="h-3.5 w-3.5" />
+                    Finish &amp; Archive
+                  </button>
+                )}
               </>
             ) : (
               <button
@@ -4823,24 +4873,31 @@ function MazeBotTournamentOpsPanel({
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    setConfirmAction({
-                      eyebrow: 'Finish & Archive Tournament',
-                      title: `Finish & archive "${eventMeta.eventName}"?`,
-                      message: `This locks the tournament and archives Round ${roundNumber}${
-                        roundHistory.length > 0 ? ` along with ${roundHistory.length} previous round(s)` : ''
-                      } permanently.`,
-                      confirmLabel: 'Finish & Archive',
-                      onConfirm: executeFinishArchive,
-                    })
-                  }
-                  className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/12 px-3.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-rose-200 transition-colors hover:bg-rose-500/22"
-                >
-                  <Flag className="h-3.5 w-3.5" />
-                  Finish &amp; Archive
-                </button>
+                {archivedBadge ? (
+                  <span className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#10B981]/45 bg-[#10B981]/12 px-3.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-[#6ee7b7]">
+                    <Crown className="h-3.5 w-3.5 text-[#fcd34d]" />
+                    Finished &amp; Archived
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfirmAction({
+                        eyebrow: 'Finish & Archive Tournament',
+                        title: `Finish & archive "${eventMeta.eventName}"?`,
+                        message: `This locks the tournament and archives Round ${roundNumber}${
+                          roundHistory.length > 0 ? ` along with ${roundHistory.length} previous round(s)` : ''
+                        } permanently.`,
+                        confirmLabel: 'Finish & Archive',
+                        onConfirm: executeFinishArchive,
+                      })
+                    }
+                    className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/12 px-3.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-rose-200 transition-colors hover:bg-rose-500/22"
+                  >
+                    <Flag className="h-3.5 w-3.5" />
+                    Finish &amp; Archive
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -11659,7 +11716,53 @@ export function TournamentHubPage() {
           slotId={activeSlotId}
           eventMeta={eventMeta}
           controlPolicy={controlPolicy}
+          isTournamentArchived={tournamentStatus === 'FINISHED'}
           onUpdateConfig={handleUpdateActiveMazeConfig}
+          onFinishArchiveTournament={(champName) => {
+            tournamentStatusRef.current = 'FINISHED';
+            tournamentCountdownRef.current = null;
+            tournamentLockedRef.current = true;
+            setTournamentStatus('FINISHED');
+            setTournamentCountdown(null);
+            setTournamentLocked(true);
+
+            const baseState = buildCurrentSavedState();
+            baseState.tournamentStatus = 'FINISHED';
+            baseState.tournamentCountdown = null;
+            baseState.tournamentLocked = true;
+
+            const archivedState = archiveCurrentTournament(baseState, champName, true);
+            if (
+              archivedState.archivedTournaments &&
+              archivedState.archivedTournaments.length !== archivedTournamentsRef.current.length
+            ) {
+              archivedTournamentsRef.current = archivedState.archivedTournaments;
+              setArchivedTournaments(archivedState.archivedTournaments);
+            }
+            const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, archivedState);
+            tournamentSlotsRef.current = updatedBundle.slots;
+            setTournamentSlots(updatedBundle.slots);
+            archivedState.availableTournaments = buildPublicTournamentSummaries(
+              updatedBundle.slots,
+              activeSlotIdRef.current,
+            );
+            lastSelfBroadcastAtRef.current = Date.now();
+            mgmtHubServerRef.current?.broadcastState(archivedState);
+            saveAndBroadcastTournamentState(archivedState, tournamentId);
+          }}
+          onReopenTournamentForNextRound={() => {
+            tournamentStatusRef.current = 'STANDBY';
+            tournamentLockedRef.current = false;
+            setTournamentStatus('STANDBY');
+            setTournamentLocked(false);
+            const baseState = buildCurrentSavedState();
+            baseState.tournamentStatus = 'STANDBY';
+            baseState.tournamentLocked = false;
+            const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, baseState);
+            tournamentSlotsRef.current = updatedBundle.slots;
+            setTournamentSlots(updatedBundle.slots);
+            saveAndBroadcastTournamentState(baseState, tournamentId);
+          }}
         />
       ) : activeGameType === 'sumo' ? (
         <SumoScheduledEventPanel

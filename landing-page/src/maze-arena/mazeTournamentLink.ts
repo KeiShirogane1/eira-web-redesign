@@ -74,6 +74,7 @@ export interface MazeTournamentSnapshot {
   players: MazeTournamentPlayerRow[];
   updatedAt: number;
   paused?: boolean;
+  archived?: boolean;
   notice?: MazeTournamentNotice | null;
   roundNumber?: number;
   roundHistory?: MazeTournamentRoundRecord[];
