@@ -1844,7 +1844,7 @@ export function MazeBotGame() {
     if (r && mazeRef.current) startRun({ ...r, seed: mazeRef.current.seed });
   }, [startRun]);
 
-  const toMenu = useCallback(() => {
+  const toMenu = useCallback((targetView: MenuView = 'roles') => {
     clearReadyTimer();
     queueRef.current?.cancel();
     queueRef.current = null;
@@ -1859,9 +1859,10 @@ export function MazeBotGame() {
     sfx.current?.setBoost(false);
     setShowSettings(false);
     setConfirmAction(null);
+    setSpecRoomMenuOpen(false);
     setQueueState('idle');
     setScreen('menu');
-    setMenuView('roles');
+    setMenuView(targetView);
     setPaused(false);
     setRunOutcome(null);
     setRemovedFromTourn(null);
@@ -3849,8 +3850,13 @@ export function MazeBotGame() {
                 <button
                   type="button"
                   onClick={() => {
-                    if (run.kind === 'spectator' || runOutcome) toMenu();
-                    else setConfirmAction('leave');
+                    if (run.kind === 'spectator') {
+                      toMenu(run.tournamentId || specTournId ? 'spectator' : 'roles');
+                    } else if (runOutcome) {
+                      toMenu('roles');
+                    } else {
+                      setConfirmAction('leave');
+                    }
                   }}
                   className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 bg-[#0a1324] px-2.5 font-mono text-[11px] font-bold text-slate-200 transition-colors hover:border-white/30 hover:bg-[#111d36] hover:text-white"
                   title="Leave run (asks confirmation)"
@@ -4088,19 +4094,21 @@ export function MazeBotGame() {
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => setShowQr(true)}
-                  title="Connect Phone Controller via QR"
-                  className={`relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 font-mono text-[10px] font-semibold transition-colors ${
-                    phone.connected
-                      ? 'border-emerald-400/55 bg-emerald-500/18 text-emerald-300'
-                      : 'border-[#F05A1A]/45 bg-[#F05A1A]/12 text-[#ffb490] hover:bg-[#F05A1A]/22'
-                  }`}
-                >
-                  <QrCode className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="hidden md:inline">Phone QR</span>
-                </button>
+                {run.kind !== 'spectator' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowQr(true)}
+                    title="Connect Phone Controller via QR"
+                    className={`relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 font-mono text-[10px] font-semibold transition-colors ${
+                      phone.connected
+                        ? 'border-emerald-400/55 bg-emerald-500/18 text-emerald-300'
+                        : 'border-[#F05A1A]/45 bg-[#F05A1A]/12 text-[#ffb490] hover:bg-[#F05A1A]/22'
+                    }`}
+                  >
+                    <QrCode className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="hidden md:inline">Phone QR</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -4146,6 +4154,30 @@ export function MazeBotGame() {
               </div>
             </div>
           </div>
+
+          {/* Floating Left / Right Spectator Camera Switcher Arrows on 3D viewport edges */}
+          {run.kind === 'spectator' && activePlaySpecSnap && activePlaySpecPlayers.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={() => stepPlaySpecRoom(-1)}
+                aria-label="Previous player camera"
+                title="Previous player camera"
+                className="fixed left-3 top-1/2 z-30 inline-flex h-12 w-12 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-[#050a14]/80 text-white shadow-xl transition-all hover:border-cyan-400/70 hover:bg-[#081326] hover:text-cyan-200 active:scale-95"
+              >
+                <ChevronLeft className="h-6 w-6" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => stepPlaySpecRoom(1)}
+                aria-label="Next player camera"
+                title="Next player camera"
+                className="fixed right-3 top-1/2 z-30 inline-flex h-12 w-12 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-[#050a14]/80 text-white shadow-xl transition-all hover:border-cyan-400/70 hover:bg-[#081326] hover:text-cyan-200 active:scale-95"
+              >
+                <ChevronRight className="h-6 w-6" aria-hidden="true" />
+              </button>
+            </>
+          )}
 
           {/* top-right minimap + mobile control-style & boost-mode pills */}
           <div
@@ -4786,13 +4818,13 @@ export function MazeBotGame() {
                   {runOutcome.status === 'ended' && (
                     <button type="button" className={btnGhost} onClick={resetSame}>Replay Same Maze</button>
                   )}
-                  <button type="button" className={btnGhost} onClick={toMenu}>Menu</button>
+                  <button type="button" className={btnGhost} onClick={() => toMenu('roles')}>Menu</button>
                 </>
               ) : (
                 <>
                   <button type="button" className={btnPrimary} onClick={newMaze}>New Random Maze</button>
                   <button type="button" className={btnGhost} onClick={replaySeed}>Replay Same Maze</button>
-                  <button type="button" className={btnGhost} onClick={toMenu}>Menu</button>
+                  <button type="button" className={btnGhost} onClick={() => toMenu('roles')}>Menu</button>
                 </>
               )}
             </div>

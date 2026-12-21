@@ -2192,10 +2192,37 @@ function MazeBotTournamentOpsPanel({
         bc = null;
       }
       const seedMix = (Math.imul(mazeHash32(row.playerId) ^ heatSeed, 2654435761) + (idx + 1) * 7919) >>> 0;
+      const sim = new MazeSim(maze, speedLevel);
+      // Restore saved progress on page reload so live AIs never reset back to 00:00.0
+      if (
+        row.elapsedMs > 0 &&
+        typeof row.posX === 'number' &&
+        Number.isFinite(row.posX) &&
+        typeof row.posZ === 'number' &&
+        Number.isFinite(row.posZ)
+      ) {
+        sim.state.x = row.posX;
+        sim.state.z = row.posZ;
+        if (typeof row.yaw === 'number' && Number.isFinite(row.yaw)) {
+          sim.state.yaw = row.yaw;
+        }
+        sim.elapsedMs = row.elapsedMs;
+        sim.wallBumps = row.wallBumps ?? 0;
+        if (Array.isArray(row.trail) && row.trail.length > 0) {
+          sim.trail = row.trail
+            .filter((pt): pt is [number, number] => Array.isArray(pt) && pt.length >= 2)
+            .map(([tx, tz]) => ({ x: tx, z: tz }));
+        } else {
+          sim.trail = [{ x: row.posX, z: row.posZ }];
+        }
+        if (Array.isArray(row.wallIds)) {
+          for (const wid of row.wallIds) sim.discovered.add(wid);
+        }
+      }
       const runner: AiRunner = {
         row,
         slotRoomCode,
-        sim: new MazeSim(maze, speedLevel),
+        sim,
         bc,
         ws: null,
         lastPkt: null,
