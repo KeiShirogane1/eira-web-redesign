@@ -58,6 +58,7 @@ import {
   matchesMazeTournamentCode,
   MAZE_TOURNAMENT_CHANNEL,
   mazeRoomBroadcastChannel,
+  pruneMazeTournamentSnapshots,
   sanitizeMazeTournamentId,
   saveMazeTournamentSnapshot,
   sortMazeTournamentPlayers,
@@ -397,8 +398,27 @@ function resolveMazeTournamentInput(raw: string): { id: string; snapshot: MazeTo
 function discoverMazeTournaments(): DiscoveredMazeTournament[] {
   const byId = new Map<string, DiscoveredMazeTournament>();
 
+  // If Management's tournament list exists on this browser, treat it as the source of truth
+  // and auto-prune orphaned snapshots from previously deleted tournaments.
+  let validLocalMazeIds: Set<string> | null = null;
+  let localMazeSlots: SavedTournamentSlot[] = [];
+  try {
+    const raw = window.localStorage.getItem(TOURNAMENTS_LIST_STORAGE_KEY);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw) as { slots?: SavedTournamentSlot[] };
+      if (Array.isArray(parsed.slots)) {
+        localMazeSlots = parsed.slots.filter((slot) => slot?.gameType === 'mazebot');
+        validLocalMazeIds = new Set(localMazeSlots.map((slot) => sanitizeMazeTournamentId(slot.id)));
+        pruneMazeTournamentSnapshots(validLocalMazeIds);
+      }
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+
   for (const snap of listMazeTournamentSnapshots()) {
     const id = sanitizeMazeTournamentId(snap.tournamentId);
+    if (validLocalMazeIds && !validLocalMazeIds.has(id)) continue;
     const counts = getMazeTournamentReadyCounts(snap);
     byId.set(id, {
       tournamentId: id,
@@ -414,39 +434,28 @@ function discoverMazeTournaments(): DiscoveredMazeTournament[] {
     });
   }
 
-  try {
-    const raw = window.localStorage.getItem(TOURNAMENTS_LIST_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as { slots?: SavedTournamentSlot[] };
-      if (Array.isArray(parsed.slots)) {
-        for (const slot of parsed.slots) {
-          if (slot?.gameType !== 'mazebot') continue;
-          const id = sanitizeMazeTournamentId(slot.id);
-          if (byId.has(id)) continue;
-          const target = Math.max(1, Math.round(slot.mazeConfig?.targetPlayers ?? 10));
-          const shortCode = getMazeTournamentShortCode(id);
-          byId.set(id, {
-            tournamentId: id,
-            shortCode,
-            eventName: slot.eventMeta?.eventName || `MazeBot ${shortCode}`,
-            seed: slot.mazeConfig?.seed || 'MAZE',
-            difficulty: slot.mazeConfig?.difficulty || 'medium',
-            visionMode: slot.mazeConfig?.visionMode ?? 'blind',
-            targetPlayers: target,
-            phase:
-              slot.tournamentStatus === 'STARTED'
-                ? 'LIVE'
-                : slot.tournamentStatus === 'FINISHED'
-                  ? 'FINISHED'
-                  : 'LOBBY',
-            readyCount: 0,
-            totalCount: target,
-          });
-        }
-      }
-    }
-  } catch {
-    /* ignore storage errors */
+  for (const slot of localMazeSlots) {
+    const id = sanitizeMazeTournamentId(slot.id);
+    if (byId.has(id)) continue;
+    const target = Math.max(1, Math.round(slot.mazeConfig?.targetPlayers ?? 10));
+    const shortCode = getMazeTournamentShortCode(id);
+    byId.set(id, {
+      tournamentId: id,
+      shortCode,
+      eventName: slot.eventMeta?.eventName || `MazeBot ${shortCode}`,
+      seed: slot.mazeConfig?.seed || 'MAZE',
+      difficulty: slot.mazeConfig?.difficulty || 'medium',
+      visionMode: slot.mazeConfig?.visionMode ?? 'blind',
+      targetPlayers: target,
+      phase:
+        slot.tournamentStatus === 'STARTED'
+          ? 'LIVE'
+          : slot.tournamentStatus === 'FINISHED'
+            ? 'FINISHED'
+            : 'LOBBY',
+      readyCount: 0,
+      totalCount: target,
+    });
   }
 
   return Array.from(byId.values());
@@ -2158,19 +2167,24 @@ export function MazeBotGame() {
   useEffect(() => {
     if (screen !== 'menu' || (menuView !== 'tournament' && menuView !== 'spectator')) return;
     const refresh = () => {
+      const list = discoverMazeTournaments();
+      setDiscoveredTournaments(list);
+      const validIds = new Set(list.map((d) => sanitizeMazeTournamentId(d.tournamentId)));
       const snaps = listMazeTournamentSnapshots();
       setLiveSnapshots((prev) => {
-        const next: Record<string, MazeTournamentSnapshot> = { ...prev };
+        const next: Record<string, MazeTournamentSnapshot> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (validIds.has(k)) next[k] = v;
+        }
         for (const snap of snaps) {
           const id = sanitizeMazeTournamentId(snap.tournamentId);
+          if (!validIds.has(id)) continue;
           if (!next[id] || (snap.updatedAt ?? 0) >= (next[id].updatedAt ?? 0)) {
             next[id] = snap;
           }
         }
         return next;
       });
-      const list = discoverMazeTournaments();
-      setDiscoveredTournaments(list);
     };
     refresh();
     const onStorage = (e: StorageEvent) => {
@@ -2186,7 +2200,20 @@ export function MazeBotGame() {
         bc = new BroadcastChannel(MAZE_TOURNAMENT_CHANNEL);
         bc.onmessage = (ev) => {
           const data: unknown = ev.data;
-          if (!isMazeTournamentMessage(data) || data.kind !== 'mz_tourn_snapshot') return;
+          if (!isMazeTournamentMessage(data)) return;
+          if (data.kind === 'mz_tourn_deleted') {
+            const delId = sanitizeMazeTournamentId(data.tournamentId);
+            setLiveSnapshots((prev) => {
+              if (!(delId in prev)) return prev;
+              const next = { ...prev };
+              delete next[delId];
+              return next;
+            });
+            setActiveTournId((cur) => (sanitizeMazeTournamentId(cur) === delId ? '' : cur));
+            setDiscoveredTournaments(discoverMazeTournaments());
+            return;
+          }
+          if (data.kind !== 'mz_tourn_snapshot') return;
           const snap = data.snapshot;
           const id = sanitizeMazeTournamentId(snap.tournamentId);
           saveMazeTournamentSnapshot(snap);

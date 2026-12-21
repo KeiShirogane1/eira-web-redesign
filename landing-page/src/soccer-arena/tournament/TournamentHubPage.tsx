@@ -178,12 +178,14 @@ import {
 } from './tournamentExport';
 import {
   connectMazeTournamentTransport,
+  deleteMazeTournamentSnapshot,
   generateMazeShortCode,
   getMazeTournamentReadyCounts,
   getMazeTournamentSetupCounts,
   getMazeTournamentShortCode,
   loadMazeTournamentSnapshot,
   mazeRoomBroadcastChannel,
+  pruneMazeTournamentSnapshots,
   sanitizeMazeTournamentId,
   saveMazeTournamentSnapshot,
   sortMazeTournamentPlayers,
@@ -4061,6 +4063,7 @@ export function TournamentHubPage() {
             tournamentId,
           );
           if (!res) return;
+          deleteMazeTournamentSnapshot(slot.id);
           if (slot.id === activeSlotIdRef.current) {
             applySwitchedTournamentState(res.activeTournamentId, res.slots, res.nextState);
           } else {
@@ -4078,6 +4081,14 @@ export function TournamentHubPage() {
     },
     [applySwitchedTournamentState, buildCurrentSavedState, tournamentId, tournamentSlots.length],
   );
+
+  // Keep MazeBot snapshot storage in sync with Management's saved list (auto-prune deleted orphans).
+  useEffect(() => {
+    const validMazeIds = tournamentSlots
+      .filter((s) => (s.gameType ?? s.eventMeta.gameType) === 'mazebot')
+      .map((s) => s.id);
+    pruneMazeTournamentSnapshots(validMazeIds);
+  }, [tournamentSlots]);
 
   const toggleGlobalVisibility = useCallback(
     (key: keyof TournamentVisibilitySettings) => {

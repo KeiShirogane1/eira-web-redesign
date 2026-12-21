@@ -78,7 +78,8 @@ export type MazeTournamentMessage =
       posZ?: number;
       yaw?: number;
     }
-  | { kind: 'mz_tourn_leave'; tournamentId: string; playerId: string };
+  | { kind: 'mz_tourn_leave'; tournamentId: string; playerId: string }
+  | { kind: 'mz_tourn_deleted'; tournamentId: string };
 
 const MAZE_SHORT_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MAZE_SHORT_CODE_RE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$/;
@@ -273,6 +274,48 @@ export function saveMazeTournamentSnapshot(snapshot: MazeTournamentSnapshot): vo
   }
 }
 
+export function deleteMazeTournamentSnapshot(tournamentId: string): void {
+  const key = sanitizeMazeTournamentId(tournamentId);
+  try {
+    const map = readSnapshotMap();
+    if (key in map) {
+      delete map[key];
+      window.localStorage.setItem(MAZE_TOURNAMENT_STORAGE_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bc = new BroadcastChannel(MAZE_TOURNAMENT_CHANNEL);
+      bc.postMessage({ kind: 'mz_tourn_deleted', tournamentId: key });
+      bc.close();
+    }
+  } catch {
+    // ignore channel errors
+  }
+}
+
+export function pruneMazeTournamentSnapshots(validIds: Iterable<string>): void {
+  try {
+    const keep = new Set<string>();
+    for (const id of validIds) keep.add(sanitizeMazeTournamentId(id));
+    const map = readSnapshotMap();
+    let changed = false;
+    for (const key of Object.keys(map)) {
+      if (!keep.has(sanitizeMazeTournamentId(key))) {
+        delete map[key];
+        changed = true;
+      }
+    }
+    if (changed) {
+      window.localStorage.setItem(MAZE_TOURNAMENT_STORAGE_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function isMazeTournamentMessage(v: unknown): v is MazeTournamentMessage {
   if (!v || typeof v !== 'object') return false;
   const o = v as Record<string, unknown>;
@@ -284,7 +327,8 @@ export function isMazeTournamentMessage(v: unknown): v is MazeTournamentMessage 
     o.kind === 'mz_tourn_ready' ||
     o.kind === 'mz_tourn_setup' ||
     o.kind === 'mz_tourn_progress' ||
-    o.kind === 'mz_tourn_leave'
+    o.kind === 'mz_tourn_leave' ||
+    o.kind === 'mz_tourn_deleted'
   );
 }
 
