@@ -72,6 +72,7 @@ export interface MazeOptions {
   sensorRangeCm: number;
   soundFx: boolean;
   visionMode: MazeVisionMode;
+  bodyColor?: string;
 }
 
 export interface MazeHudSnapshot {

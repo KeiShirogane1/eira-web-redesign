@@ -94,6 +94,8 @@ interface WallVisual {
   halfLen: number;
 }
 
+const DEFAULT_BODY_COLOR = '#181c24';
+
 const DEFAULT_OPTIONS: MazeOptions = {
   robotModel: 'v2',
   cameraMode: 'chase',
@@ -102,6 +104,7 @@ const DEFAULT_OPTIONS: MazeOptions = {
   sensorRangeCm: 80,
   soundFx: true,
   visionMode: 'blind',
+  bodyColor: DEFAULT_BODY_COLOR,
 };
 
 function pointSegDistSq(
@@ -325,10 +328,15 @@ export function createMazeScene(
   const fallback = new THREE.Group();
   const fallbackLeftWheelPivot = new THREE.Group();
   const fallbackRightWheelPivot = new THREE.Group();
+  const fallbackBodyMat = new THREE.MeshStandardMaterial({
+    color: options.bodyColor ?? DEFAULT_BODY_COLOR,
+    roughness: 0.45,
+    metalness: 0.12,
+  });
   {
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(ROBOT_WIDTH_M - 0.032, 0.045, 0.165),
-      new THREE.MeshStandardMaterial({ color: C.orange, roughness: 0.5 }),
+      fallbackBodyMat,
     );
     body.position.y = 0.04;
     const nose = new THREE.Mesh(
@@ -355,7 +363,17 @@ export function createMazeScene(
   let robotModelRoot: THREE.Object3D | null = null;
   let modelLeftWheel: THREE.Object3D | null = null;
   let modelRightWheel: THREE.Object3D | null = null;
+  let chassisMats: THREE.MeshStandardMaterial[] = [];
   let scaledWheelRadius = FALLBACK_WHEEL_RADIUS_M;
+
+  const applyBodyColor = (hex: string | undefined) => {
+    const clean = hex && /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : DEFAULT_BODY_COLOR;
+    fallbackBodyMat.color.set(clean);
+    for (const mat of chassisMats) {
+      mat.color.set(clean);
+      mat.needsUpdate = true;
+    }
+  };
 
   const dracoLoader = new DRACOLoader();
   dracoLoader.setDecoderPath(`${import.meta.env.BASE_URL}draco/`);
@@ -387,9 +405,28 @@ export function createMazeScene(
 
         let foundL: THREE.Object3D | null = null;
         let foundR: THREE.Object3D | null = null;
+        const nextChassisMats: THREE.MeshStandardMaterial[] = [];
         root.traverse((obj) => {
           if (!foundL && /wheel_l$/i.test(obj.name)) foundL = obj;
           else if (!foundR && /wheel_r$/i.test(obj.name)) foundR = obj;
+          if (!(obj instanceof THREE.Mesh)) return;
+          // Restrict color swap STRICTLY to the black PLA chassis body mesh (never motors, sensors, wheels, PCB, or wires).
+          const isChassisNode =
+            /chassis/i.test(obj.name) || /chassis/i.test(obj.parent?.name ?? '');
+          if (!isChassisNode) return;
+          const cloneIfBlackPla = (m: THREE.Material): THREE.Material => {
+            if (m instanceof THREE.MeshStandardMaterial && m.name === 'MAT_Maze_Black_PLA') {
+              const cloned = m.clone();
+              nextChassisMats.push(cloned);
+              return cloned;
+            }
+            return m;
+          };
+          if (Array.isArray(obj.material)) {
+            obj.material = obj.material.map(cloneIfBlackPla);
+          } else if (obj.material) {
+            obj.material = cloneIfBlackPla(obj.material);
+          }
         });
 
         const wrapper = new THREE.Group();
@@ -401,7 +438,9 @@ export function createMazeScene(
         robotModelRoot = wrapper;
         modelLeftWheel = foundL;
         modelRightWheel = foundR;
+        chassisMats = nextChassisMats;
         scaledWheelRadius = Math.max(0.005, GLB_WHEEL_RADIUS_LOCAL * k);
+        applyBodyColor(options.bodyColor);
         robotPivot.add(wrapper);
         fallback.visible = false;
       },
@@ -736,8 +775,10 @@ export function createMazeScene(
     },
     setOptions(opts) {
       const prevModel = options.robotModel;
+      const prevBody = options.bodyColor;
       options = { ...options, ...opts };
       if (options.robotModel !== prevModel) loadRobot(options.robotModel);
+      if (options.bodyColor !== prevBody) applyBodyColor(options.bodyColor);
     },
     setRevealAll(reveal) {
       revealAll = reveal;

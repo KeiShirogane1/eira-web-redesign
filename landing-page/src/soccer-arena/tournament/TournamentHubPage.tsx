@@ -39,6 +39,7 @@ import {
   Shuffle,
   SlidersHorizontal,
   Smartphone,
+  Square,
   Trash2,
   Trophy,
   Unlock,
@@ -188,7 +189,7 @@ import {
   type MazeTournamentTransport,
 } from '../../maze-arena/mazeTournamentLink';
 import { MazeAlgoPreview } from '../../maze-arena/BlindMinimap';
-import { generateMaze } from '../../maze-arena/mazeGenerator';
+import { computeShortestPathToFinish, generateMaze } from '../../maze-arena/mazeGenerator';
 import { MazeSim } from '../../maze-arena/sensorPhysics';
 
 const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10'];
@@ -1239,6 +1240,11 @@ function MazeBotTournamentOpsPanel({
                     ? Math.max(0, Math.round(msg.clearTimeMs))
                     : elapsedMs
                   : cur.clearTimeMs;
+                const nextDist = msg.finished
+                  ? 0
+                  : typeof msg.distanceToFinishM === 'number' && Number.isFinite(msg.distanceToFinishM)
+                    ? Math.max(0, Number(msg.distanceToFinishM.toFixed(3)))
+                    : cur.distanceToFinishM ?? null;
                 updated[idx] = {
                   ...cur,
                   name: msg.name ? msg.name.trim().slice(0, 28) || cur.name : cur.name,
@@ -1247,11 +1253,17 @@ function MazeBotTournamentOpsPanel({
                   wallBumps,
                   elapsedMs,
                   clearTimeMs: nextClear,
+                  distanceToFinishM: nextDist,
                   runStatus: nextStatus,
                   lastSeenAt: now,
                 };
               }
             } else {
+              const nextDist = msg.finished
+                ? 0
+                : typeof msg.distanceToFinishM === 'number' && Number.isFinite(msg.distanceToFinishM)
+                  ? Math.max(0, Number(msg.distanceToFinishM.toFixed(3)))
+                  : null;
               updated.push({
                 playerId: msg.playerId,
                 name: (msg.name || 'Player').trim().slice(0, 28) || 'Player',
@@ -1262,6 +1274,7 @@ function MazeBotTournamentOpsPanel({
                 wallBumps,
                 elapsedMs,
                 clearTimeMs: msg.finished ? Math.max(0, Math.round(msg.clearTimeMs ?? elapsedMs)) : null,
+                distanceToFinishM: nextDist,
                 lastSeenAt: now,
               });
             }
@@ -1389,12 +1402,22 @@ function MazeBotTournamentOpsPanel({
                 wallBumps: 0,
                 elapsedMs: 0,
                 clearTimeMs: null,
+                distanceToFinishM: null,
               }
             : p,
         ),
       }));
     }, 3450);
     countdownTimersRef.current = [t2, t1, t0, tGo];
+  };
+
+  const handleEndHeat = () => {
+    clearCountdownTimers();
+    commitSnapshot((prev) => ({
+      ...prev,
+      phase: 'FINISHED',
+      countdown: null,
+    }));
   };
 
   const handleResetHeat = () => {
@@ -1412,6 +1435,7 @@ function MazeBotTournamentOpsPanel({
         wallBumps: 0,
         elapsedMs: 0,
         clearTimeMs: null,
+        distanceToFinishM: null,
       })),
     }));
     setConfirmReset(false);
@@ -1703,11 +1727,15 @@ function MazeBotTournamentOpsPanel({
           trail: res.trail.slice(-160),
         });
 
+        const remDistM = res.stats.finished
+          ? 0
+          : computeShortestPathToFinish(maze, res.state.x, res.state.z).distanceM;
         updates.set(r.row.playerId, {
           mappedPct: pct,
           wallBumps: res.stats.wallBumps,
           elapsedMs: Math.round(res.stats.elapsedMs),
           clearTimeMs: res.stats.finished ? Math.round(res.stats.elapsedMs) : null,
+          distanceToFinishM: Number(remDistM.toFixed(3)),
           runStatus: res.stats.finished ? 'FINISHED' : 'RACING',
           lastSeenAt: Date.now(),
         });
@@ -1950,30 +1978,42 @@ function MazeBotTournamentOpsPanel({
             )}
             {snapshot.phase === 'FINISHED' && (
               <span className="font-mono text-xs font-bold text-sky-300">
-                Heat complete · Final rankings locked by fastest clear time
+                Heat complete · Ranked by fastest clear time, then closest distance to finish
               </span>
             )}
           </div>
 
-          <button
-            type="button"
-            disabled={!canStart}
-            onClick={handleStartTournament}
-            className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 font-display text-sm font-extrabold transition-colors ${
-              canStart
-                ? 'cursor-pointer bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                : 'cursor-not-allowed border border-slate-700 bg-slate-900 text-slate-500'
-            }`}
-          >
-            <Play className="h-4 w-4 fill-current" />
-            {snapshot.phase === 'COUNTDOWN'
-              ? snapshot.countdown === 0
-                ? 'GO!'
-                : `Starting in ${snapshot.countdown}…`
-              : snapshot.phase === 'LIVE'
-                ? 'Heat In Progress'
-                : 'Start Tournament'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {snapshot.phase === 'LIVE' && (
+              <button
+                type="button"
+                onClick={handleEndHeat}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-400/55 bg-rose-500/20 px-4 py-2.5 font-display text-sm font-extrabold text-rose-100 transition-colors hover:bg-rose-500/30"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                End Heat
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!canStart}
+              onClick={handleStartTournament}
+              className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 font-display text-sm font-extrabold transition-colors ${
+                canStart
+                  ? 'cursor-pointer bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                  : 'cursor-not-allowed border border-slate-700 bg-slate-900 text-slate-500'
+              }`}
+            >
+              <Play className="h-4 w-4 fill-current" />
+              {snapshot.phase === 'COUNTDOWN'
+                ? snapshot.countdown === 0
+                  ? 'GO!'
+                  : `Starting in ${snapshot.countdown}…`
+                : snapshot.phase === 'LIVE'
+                  ? 'Heat In Progress'
+                  : 'Start Tournament'}
+            </button>
+          </div>
         </div>
 
         {/* LIVE COUNTDOWN STRIP */}
@@ -2150,7 +2190,7 @@ function MazeBotTournamentOpsPanel({
               Time-Trial Standings ({sortedPlayers.length}/{totalCount})
             </h2>
             <span className="font-mono text-[10.5px] text-slate-400">
-              Ranked by fastest Clear Time, fewest Wall Bumps, highest Mapped %
+              Ranked by fastest Clear Time, then closest Distance to Finish (shortest path)
             </span>
           </div>
           <div className="flex items-center gap-2 font-mono text-[10.5px] text-slate-400">
@@ -2180,6 +2220,7 @@ function MazeBotTournamentOpsPanel({
                 <th className="px-3 py-2.5">Ready Status</th>
                 <th className="px-3 py-2.5">Run Status</th>
                 <th className="px-3 py-2.5">Mapped %</th>
+                <th className="px-3 py-2.5">To Finish</th>
                 <th className="px-3 py-2.5">Wall Bumps</th>
                 <th className="px-3 py-2.5">Clear Time</th>
                 <th className="px-3 py-2.5 text-right">Actions</th>
@@ -2286,6 +2327,15 @@ function MazeBotTournamentOpsPanel({
                         </div>
                       </div>
                     </td>
+                    <td className="px-3 py-2.5 tabular-nums">
+                      {p.runStatus === 'FINISHED' ? (
+                        <span className="font-extrabold text-emerald-300">Cleared</span>
+                      ) : typeof p.distanceToFinishM === 'number' && Number.isFinite(p.distanceToFinishM) ? (
+                        <span className="font-bold text-emerald-300">{p.distanceToFinishM.toFixed(2)} m</span>
+                      ) : (
+                        <span className="text-slate-500">—</span>
+                      )}
+                    </td>
                     <td className="px-3 py-2.5 tabular-nums text-slate-200">{p.wallBumps}</td>
                     <td className="px-3 py-2.5 font-extrabold tabular-nums">
                       {p.clearTimeMs !== null ? (
@@ -2359,6 +2409,7 @@ function MazeBotTournamentOpsPanel({
                         OPEN SLOT
                       </span>
                     </td>
+                    <td className="px-3 py-2.5">—</td>
                     <td className="px-3 py-2.5">—</td>
                     <td className="px-3 py-2.5">—</td>
                     <td className="px-3 py-2.5">—</td>

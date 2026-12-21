@@ -7,6 +7,7 @@ import {
   Compass,
   Copy,
   Eye,
+  Maximize2,
   Menu,
   Pause,
   QrCode,
@@ -39,7 +40,7 @@ import {
 } from '../soccer-arena/ErovoutikaSideDock';
 import { MobileJoystick, type JoystickOutput } from '../soccer-arena/MobileJoystick';
 import { BlindMinimap, FullMapModal, TrailHistoryMap, type MinimapData } from './BlindMinimap';
-import { generateMaze, getMazeGrid, randomSeed } from './mazeGenerator';
+import { computeShortestPathToFinish, generateMaze, getMazeGrid, randomSeed } from './mazeGenerator';
 import { createMazeScene, type MazeSceneController } from './mazeScene';
 import {
   connectMazeTournamentTransport,
@@ -124,6 +125,17 @@ const HEATS_KEY = 'mazebot_heats_v1';
 const TOUCH_MODE_KEY = 'mazebot_touch_mode_v2';
 const BOOST_MODE_KEY = 'mazebot_boost_mode_v1';
 
+const MAZE_BODY_COLORS: Array<{ hex: string; label: string }> = [
+  { hex: '#181c24', label: 'Matte Black' },
+  { hex: '#F05A1A', label: 'Erovoutika Orange' },
+  { hex: '#2563EB', label: 'Cobalt Blue' },
+  { hex: '#EF4444', label: 'Crimson Red' },
+  { hex: '#10B981', label: 'Emerald' },
+  { hex: '#06B6D4', label: 'Cyber Cyan' },
+  { hex: '#F59E0B', label: 'Solar Gold' },
+  { hex: '#E2E8F0', label: 'Arctic White' },
+];
+
 const DEFAULT_OPTS: MazeOptions = {
   robotModel: 'v2',
   cameraMode: 'chase',
@@ -132,6 +144,7 @@ const DEFAULT_OPTS: MazeOptions = {
   sensorRangeCm: DEFAULT_SENSOR_RANGE_CM,
   soundFx: true,
   visionMode: 'blind',
+  bodyColor: '#181c24',
 };
 
 const btn =
@@ -215,7 +228,11 @@ function sanitizeOptions(raw: Partial<MazeOptions> | null | undefined, forceDefa
       : DEFAULT_OPTS.sensorRangeCm;
   const soundFx = typeof src.soundFx === 'boolean' ? src.soundFx : DEFAULT_OPTS.soundFx;
   const visionMode: MazeVisionMode = src.visionMode === 'open-eyes' ? 'open-eyes' : 'blind';
-  return { robotModel, cameraMode: cam, controlMode, speedLevel, sensorRangeCm, soundFx, visionMode };
+  const bodyColor =
+    typeof src.bodyColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.bodyColor)
+      ? src.bodyColor
+      : DEFAULT_OPTS.bodyColor;
+  return { robotModel, cameraMode: cam, controlMode, speedLevel, sensorRangeCm, soundFx, visionMode, bodyColor };
 }
 
 function loadOptions(): MazeOptions {
@@ -1019,7 +1036,7 @@ interface RunOutcome {
   stats: MazeRunStats;
 }
 type ReadyStage = 'standby' | 'countdown' | 'live';
-type TouchControlMode = 'erovoutika' | 'joystick';
+type TouchControlMode = 'erovoutika' | 'joystick' | 'dpad';
 type BoostMode = 'hold' | 'toggle';
 interface RunConfig {
   kind: RunKind;
@@ -1168,9 +1185,31 @@ export function MazeBotGame() {
   const [opts, setOpts] = useState<MazeOptions>(loadOptions);
   const [readyStage, setReadyStage] = useState<ReadyStage>('live');
   const [readyCountdown, setReadyCountdown] = useState<3 | 2 | 1 | 0 | null>(null);
-  const [touchMode, setTouchMode] = useState<TouchControlMode>(() =>
-    loadCleanStr(TOUCH_MODE_KEY, 'erovoutika') === 'joystick' ? 'joystick' : 'erovoutika',
-  );
+  const [touchMode, setTouchMode] = useState<TouchControlMode>(() => {
+    const saved = loadCleanStr(TOUCH_MODE_KEY, 'erovoutika');
+    return saved === 'joystick' || saved === 'dpad' ? saved : 'erovoutika';
+  });
+  const [isMobileTouch, setIsMobileTouch] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia('(pointer: coarse)').matches;
+  });
+  const [isPortrait, setIsPortrait] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.innerHeight > window.innerWidth;
+  });
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [supportsNativeFs] = useState<boolean>(() => {
+    if (typeof document === 'undefined') return false;
+    const el = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: unknown;
+      msRequestFullscreen?: unknown;
+    };
+    return (
+      typeof el.requestFullscreen === 'function' ||
+      typeof el.webkitRequestFullscreen === 'function' ||
+      typeof el.msRequestFullscreen === 'function'
+    );
+  });
   const [boostMode, setBoostMode] = useState<BoostMode>(() =>
     loadCleanStr(BOOST_MODE_KEY, 'hold') === 'toggle' ? 'toggle' : 'hold',
   );
@@ -1315,9 +1354,84 @@ export function MazeBotGame() {
     host.updateLobbyMeta('1v1-cpu', { home: hostLabel, away: 'MAZE' }, phase);
   }, []);
 
+  const requestLandscapeFullscreen = useCallback(async () => {
+    const docEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+      msRequestFullscreen?: () => Promise<void> | void;
+    };
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      msFullscreenElement?: Element | null;
+    };
+    try {
+      const alreadyFs = Boolean(
+        doc.fullscreenElement || doc.webkitFullscreenElement || doc.msFullscreenElement,
+      );
+      if (!alreadyFs) {
+        if (typeof docEl.requestFullscreen === 'function') {
+          await docEl.requestFullscreen({ navigationUI: 'hide' });
+        } else if (typeof docEl.webkitRequestFullscreen === 'function') {
+          await docEl.webkitRequestFullscreen();
+        } else if (typeof docEl.msRequestFullscreen === 'function') {
+          await docEl.msRequestFullscreen();
+        }
+      }
+    } catch {
+      /* iOS Safari / blocked fullscreen */
+    }
+    try {
+      const orientation = window.screen.orientation as ScreenOrientation & {
+        lock?: (o: string) => Promise<void>;
+      };
+      if (orientation && typeof orientation.lock === 'function') {
+        await orientation.lock('landscape');
+      }
+    } catch {
+      /* orientation lock unsupported */
+    }
+    try {
+      window.scrollTo(0, 1);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    const updateViewport = () => {
+      setIsMobileTouch(window.matchMedia('(pointer: coarse)').matches);
+      setIsPortrait(window.innerHeight > window.innerWidth);
+    };
+    const onFsChange = () => {
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        msFullscreenElement?: Element | null;
+      };
+      setIsFullscreen(
+        Boolean(doc.fullscreenElement || doc.webkitFullscreenElement || doc.msFullscreenElement),
+      );
+    };
+    updateViewport();
+    onFsChange();
+    window.addEventListener('resize', updateViewport);
+    window.addEventListener('orientationchange', updateViewport);
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange as EventListener);
+    document.addEventListener('msfullscreenchange', onFsChange as EventListener);
+    return () => {
+      window.removeEventListener('resize', updateViewport);
+      window.removeEventListener('orientationchange', updateViewport);
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange as EventListener);
+      document.removeEventListener('msfullscreenchange', onFsChange as EventListener);
+    };
+  }, []);
+
   const triggerPracticeReady = useCallback(() => {
     const L = live.current;
     if (L.screen !== 'play' || L.run?.kind !== 'practice' || L.readyStage !== 'standby') return;
+    if (window.matchMedia('(pointer: coarse)').matches) {
+      void requestLandscapeFullscreen();
+    }
     clearReadyTimer();
     setReadyStage('countdown');
     live.current.readyStage = 'countdown';
@@ -1348,7 +1462,7 @@ export function MazeBotGame() {
       }, 750);
     };
     step(2);
-  }, [clearReadyTimer, syncHostPhase]);
+  }, [clearReadyTimer, requestLandscapeFullscreen, syncHostPhase]);
 
   useEffect(() => () => clearReadyTimer(), [clearReadyTimer]);
 
@@ -1793,6 +1907,12 @@ export function MazeBotGame() {
         (res.stats.finished || t - lastTournProgressAtRef.current >= 500)
       ) {
         lastTournProgressAtRef.current = t;
+        const mazeNow = mazeRef.current;
+        const remDistM = res.stats.finished
+          ? 0
+          : mazeNow
+            ? computeShortestPathToFinish(mazeNow, res.state.x, res.state.z).distanceM
+            : null;
         tournTransportRef.current.send({
           kind: 'mz_tourn_progress',
           tournamentId: L.run.tournamentId,
@@ -1803,6 +1923,7 @@ export function MazeBotGame() {
           elapsedMs: Math.round(res.stats.elapsedMs),
           finished: res.stats.finished,
           clearTimeMs: res.stats.finished ? Math.round(res.stats.elapsedMs) : null,
+          distanceToFinishM: remDistM !== null ? Number(remDistM.toFixed(3)) : null,
         });
       }
 
@@ -2236,7 +2357,12 @@ export function MazeBotGame() {
           prevPhoneReadyRef.current = isReady;
           setPhone((p) => ({ ...p, connected: !!s.connectedSlots.p1, error: s.error }));
         },
-        onProfileChange: () => undefined,
+        onProfileChange: (profile) => {
+          const nextCol = profile?.bodyColor;
+          if (typeof nextCol === 'string' && /^#[0-9a-fA-F]{6}$/.test(nextCol)) {
+            setOpts((o) => ({ ...o, bodyColor: nextCol }));
+          }
+        },
         onDrive: (pkt) => {
           const rawBoost = Boolean((pkt as { boost?: unknown }).boost) || pkt.speedLevel >= 10;
           const clampedBase = Math.min(9, Math.max(1, Math.round(pkt.speedLevel || speedLevelRef.current)));
@@ -2550,12 +2676,37 @@ export function MazeBotGame() {
   const endRunAndViewPath = () => {
     const sim = simRef.current;
     if (!sim || live.current.run?.kind === 'spectator') return;
+    const maze = mazeRef.current;
+    const st = sim.stats();
+    if (
+      live.current.run?.kind === 'tournament' &&
+      live.current.run.tournamentId &&
+      tournTransportRef.current
+    ) {
+      const remDistM = st.finished
+        ? 0
+        : maze
+          ? computeShortestPathToFinish(maze, sim.state.x, sim.state.z).distanceM
+          : null;
+      tournTransportRef.current.send({
+        kind: 'mz_tourn_progress',
+        tournamentId: live.current.run.tournamentId,
+        playerId,
+        name: sanitizePlayerName(live.current.name, 'Player 1'),
+        mappedPct: mappedPct(st),
+        wallBumps: st.wallBumps,
+        elapsedMs: Math.round(st.elapsedMs),
+        finished: st.finished,
+        clearTimeMs: st.finished ? Math.round(st.elapsedMs) : null,
+        distanceToFinishM: remDistM !== null ? Number(remDistM.toFixed(3)) : null,
+      });
+    }
     setPaused(false);
     finishRunWithOutcome(
       'ended',
       'Run Summary',
       'Your full maze layout and robot trail up to where you stopped.',
-      sim.stats(),
+      st,
     );
   };
   const diffLabel = DIFFICULTIES.find((d) => d.id === (mazeMeta?.difficulty ?? difficulty));
@@ -2602,6 +2753,8 @@ export function MazeBotGame() {
           setDifficulty={setDifficulty}
           visionMode={opts.visionMode}
           setVisionMode={(v) => setOpts((o) => ({ ...o, visionMode: v }))}
+          bodyColor={opts.bodyColor ?? '#181c24'}
+          setBodyColor={(c) => setOpts((o) => ({ ...o, bodyColor: c }))}
           urlSeed={urlInit.seed}
           urlRoom={urlInit.room}
           onStart={() => {
@@ -2718,12 +2871,12 @@ export function MazeBotGame() {
             </div>
           )}
 
-          {/* Practice Pre-Start Ready Gate Overlay */}
+          {/* Practice Pre-Start Ready Gate Overlay (3 Controls + Chassis Color + READY) */}
           {run.kind === 'practice' && readyStage === 'standby' && !paused && !runOutcome && (
-            <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center px-4 pb-16">
-              <div className="pointer-events-auto flex w-full max-w-xs flex-col items-center gap-3 rounded-2xl border border-white/15 bg-[#070d19]/92 px-5 py-5 text-center shadow-2xl">
+            <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center px-3 py-2 [@media(max-height:500px)]:pb-2 sm:pb-12">
+              <div className="pointer-events-auto flex w-full max-w-md flex-col items-center gap-2.5 rounded-2xl border border-white/15 bg-[#070d19]/94 px-4 py-3.5 text-center shadow-2xl">
                 <span
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider ${
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider ${
                     activeVisionMode === 'blind'
                       ? 'border-cyan-400/35 bg-cyan-500/12 text-cyan-300'
                       : 'border-amber-400/35 bg-amber-500/12 text-amber-300'
@@ -2731,31 +2884,69 @@ export function MazeBotGame() {
                 >
                   {activeVisionMode === 'blind' ? 'Sonar Blackout' : 'Open Spotlight'} · {diffLabel?.label} {mazeMeta.cols}×{mazeMeta.rows}
                 </span>
-                <button
-                  type="button"
-                  onClick={triggerPracticeReady}
-                  className={`${btnPrimary} min-h-[48px] w-full text-base font-bold tracking-wide shadow-[0_0_24px_rgba(240,90,26,0.35)]`}
-                >
-                  READY
-                </button>
-                <span className="font-mono text-[10px] text-slate-400">
-                  Click READY or press Space / Enter
-                </span>
-                {phone.connected ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/12 px-2.5 py-1.5 font-mono text-[10px] font-semibold text-emerald-300">
-                    <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
-                    Phone Connected — tap READY on phone or screen
+
+                {/* 3 Control Options */}
+                <div className="w-full space-y-1">
+                  <span className="block font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                    Controls
                   </span>
-                ) : (
+                  <div className="grid grid-cols-3 gap-1.5 font-mono text-[11px]">
+                    {(
+                      [
+                        { id: 'erovoutika', label: 'Erovoutika' },
+                        { id: 'joystick', label: 'Joystick' },
+                        { id: 'dpad', label: 'D-Pad / Keys' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setTouchMode(opt.id)}
+                        aria-pressed={touchMode === opt.id}
+                        className={`cursor-pointer rounded-lg border px-2 py-2 font-bold transition-colors ${
+                          touchMode === opt.id
+                            ? 'border-[#F05A1A] bg-[#F05A1A] text-white'
+                            : 'border-white/15 bg-[#020408] text-slate-300 hover:border-white/30 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Black Body Chassis Color Picker */}
+                <ChassisColorPicker
+                  value={opts.bodyColor ?? '#181c24'}
+                  onChange={(c) => setOpts((o) => ({ ...o, bodyColor: c }))}
+                  compact
+                />
+
+                <div className="flex w-full items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowQr(true)}
-                    className={`${btnGhost} ${btnSm} w-full gap-1.5`}
+                    onClick={triggerPracticeReady}
+                    className={`${btnPrimary} min-h-[44px] flex-1 text-base font-bold tracking-wide shadow-[0_0_24px_rgba(240,90,26,0.35)]`}
                   >
-                    <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Pair QR Phone</span>
+                    READY
                   </button>
-                )}
+                  {!phone.connected && (
+                    <button
+                      type="button"
+                      onClick={() => setShowQr(true)}
+                      className={`${btnGhost} min-h-[44px] shrink-0 gap-1.5 px-3 text-xs`}
+                    >
+                      <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>QR</span>
+                    </button>
+                  )}
+                </div>
+
+                <span className="font-mono text-[10px] text-slate-400">
+                  {phone.connected
+                    ? 'Phone connected — tap READY on phone or screen'
+                    : 'Tap READY or press Space / Enter'}
+                </span>
               </div>
             </div>
           )}
@@ -2934,21 +3125,31 @@ export function MazeBotGame() {
                     type="button"
                     onClick={() => setTouchMode('erovoutika')}
                     aria-pressed={touchMode === 'erovoutika'}
-                    className={`rounded-md px-2 py-1 font-semibold transition-colors ${
+                    className={`rounded-md px-1.5 py-1 font-semibold transition-colors ${
                       touchMode === 'erovoutika' ? 'bg-[#F05A1A] text-white' : 'text-slate-300'
                     }`}
                   >
-                    Erovoutika
+                    Ero
                   </button>
                   <button
                     type="button"
                     onClick={() => setTouchMode('joystick')}
                     aria-pressed={touchMode === 'joystick'}
-                    className={`rounded-md px-2 py-1 font-semibold transition-colors ${
+                    className={`rounded-md px-1.5 py-1 font-semibold transition-colors ${
                       touchMode === 'joystick' ? 'bg-[#F05A1A] text-white' : 'text-slate-300'
                     }`}
                   >
-                    Joystick
+                    Joy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTouchMode('dpad')}
+                    aria-pressed={touchMode === 'dpad'}
+                    className={`rounded-md px-1.5 py-1 font-semibold transition-colors ${
+                      touchMode === 'dpad' ? 'bg-[#F05A1A] text-white' : 'text-slate-300'
+                    }`}
+                  >
+                    D-Pad
                   </button>
                 </div>
                 <div className="inline-flex rounded-lg border border-white/15 bg-[#070d19]/90 p-0.5 font-mono text-[9px]">
@@ -3101,6 +3302,17 @@ export function MazeBotGame() {
                     />
                   </div>
                 </div>
+              ) : touchMode === 'dpad' ? (
+                <MobileDpadControls
+                  boosting={boostingUi}
+                  boostMode={boostMode}
+                  boostEnergy={boostEnergyUi}
+                  speedLevel={opts.speedLevel}
+                  onThrottleChange={handleEroThrottle}
+                  onTurnChange={handleEroTurn}
+                  onBoostChange={handleMobileBoost}
+                  onSpeedChange={handleMobileSpeed}
+                />
               ) : (
                 <MobileJoystick
                   darkMode
@@ -3116,6 +3328,47 @@ export function MazeBotGame() {
               )}
             </div>
           )}
+
+          {/* Mobile Always-Landscape Prompt */}
+          {isMobileTouch && isPortrait && !paused && !runOutcome && (
+            <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-[#020408]/95 px-6 text-center">
+              <div className="rounded-full border border-cyan-400/40 bg-cyan-500/12 px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-widest text-cyan-300">
+                Landscape Required
+              </div>
+              <h2 className="font-display text-xl font-bold text-white">Rotate your phone sideways</h2>
+              <p className="max-w-xs text-xs leading-relaxed text-slate-400">
+                Ero-MazeBot runs in fullscreen landscape mode for better control visibility.
+              </p>
+              <button
+                type="button"
+                onClick={() => void requestLandscapeFullscreen()}
+                className={`${btnPrimary} min-h-[48px] gap-2 px-6`}
+              >
+                <Maximize2 className="h-4 w-4" aria-hidden="true" />
+                <span>Continue Fullscreen</span>
+              </button>
+            </div>
+          )}
+
+          {/* Mobile Center Resume Fullscreen Button (if player exits native fullscreen) */}
+          {isMobileTouch &&
+            !isPortrait &&
+            supportsNativeFs &&
+            !isFullscreen &&
+            !paused &&
+            !runOutcome &&
+            readyStage === 'live' && (
+              <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center">
+                <button
+                  type="button"
+                  onClick={() => void requestLandscapeFullscreen()}
+                  className="pointer-events-auto inline-flex min-h-[48px] cursor-pointer items-center gap-2 rounded-full border border-[#F05A1A]/75 bg-[#040914]/95 px-5 py-2.5 font-mono text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_10px_32px_rgba(0,0,0,0.85)] transition-colors hover:bg-[#F05A1A]"
+                >
+                  <Maximize2 className="h-4 w-4" aria-hidden="true" />
+                  <span>Continue Fullscreen</span>
+                </button>
+              </div>
+            )}
         </>
       )}
 
@@ -3184,10 +3437,21 @@ export function MazeBotGame() {
                 <dt className="text-[10px] tracking-wider text-slate-400">Wall Bumps</dt>
                 <dd className="text-sm font-semibold tabular-nums text-white">{String(runOutcome.stats.wallBumps)}</dd>
               </div>
-              <div>
-                <dt className="text-[10px] tracking-wider text-slate-400">Distance</dt>
-                <dd className="text-sm font-semibold tabular-nums text-white">{`${runOutcome.stats.distanceTraveledM.toFixed(1)} m`}</dd>
-              </div>
+              {runOutcome.status === 'win' ? (
+                <div>
+                  <dt className="text-[10px] tracking-wider text-slate-400">Distance</dt>
+                  <dd className="text-sm font-semibold tabular-nums text-white">{`${runOutcome.stats.distanceTraveledM.toFixed(1)} m`}</dd>
+                </div>
+              ) : (
+                <div>
+                  <dt className="text-[10px] tracking-wider text-emerald-400">To Finish</dt>
+                  <dd className="text-sm font-semibold tabular-nums text-emerald-300">
+                    {hud
+                      ? `${computeShortestPathToFinish(hud.maze, hud.state.x, hud.state.z).distanceM.toFixed(2)} m`
+                      : '—'}
+                  </dd>
+                </div>
+              )}
             </dl>
             {(run?.kind === 'tournament' && run.tournamentId) || run?.kind === 'pvp' ? (
               <dl className="grid shrink-0 grid-cols-2 gap-x-6 gap-y-1 font-mono text-xs">
@@ -3411,6 +3675,148 @@ function VisionModeField({
   );
 }
 
+function ChassisColorPicker({
+  value,
+  onChange,
+  compact = false,
+}: {
+  value: string;
+  onChange: (hex: string) => void;
+  compact?: boolean;
+}) {
+  return (
+    <div className="w-full space-y-1">
+      <span className={`block font-mono uppercase tracking-wider text-slate-400 ${compact ? 'text-[10px]' : 'text-[11px]'}`}>
+        Body Color (Chassis Only)
+      </span>
+      <div className="flex flex-wrap items-center justify-center gap-1.5">
+        {MAZE_BODY_COLORS.map((sw) => {
+          const active = value.toLowerCase() === sw.hex.toLowerCase();
+          return (
+            <button
+              key={sw.hex}
+              type="button"
+              title={sw.label}
+              aria-label={`Set chassis color to ${sw.label}`}
+              aria-pressed={active}
+              onClick={() => onChange(sw.hex)}
+              style={{ backgroundColor: sw.hex }}
+              className={`cursor-pointer rounded-full border-2 transition-transform ${
+                compact ? 'h-6 w-6' : 'h-7 w-7'
+              } ${
+                active
+                  ? 'scale-110 border-white shadow-[0_0_10px_rgba(255,255,255,0.65)]'
+                  : 'border-white/25 hover:border-white/60'
+              }`}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function MobileDpadControls({
+  boosting,
+  boostMode,
+  boostEnergy,
+  speedLevel,
+  onThrottleChange,
+  onTurnChange,
+  onBoostChange,
+  onSpeedChange,
+}: {
+  boosting: boolean;
+  boostMode: BoostMode;
+  boostEnergy: number;
+  speedLevel: number;
+  onThrottleChange: (throttle: number, active: boolean) => void;
+  onTurnChange: (turn: number, active: boolean) => void;
+  onBoostChange: (boosting: boolean) => void;
+  onSpeedChange: (level: number) => void;
+}) {
+  const heldRef = useRef({ up: false, down: false, left: false, right: false });
+  const push = () => {
+    const h = heldRef.current;
+    const t = (h.up ? 1 : 0) - (h.down ? 1 : 0);
+    const turn = (h.left ? 1 : 0) - (h.right ? 1 : 0);
+    onThrottleChange(t, h.up || h.down);
+    onTurnChange(turn, h.left || h.right);
+  };
+  const bind = (dir: 'up' | 'down' | 'left' | 'right') => ({
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      heldRef.current[dir] = true;
+      push();
+    },
+    onPointerUp: () => {
+      heldRef.current[dir] = false;
+      push();
+    },
+    onPointerCancel: () => {
+      heldRef.current[dir] = false;
+      push();
+    },
+  });
+  const padBtn =
+    'flex h-12 w-12 select-none touch-none items-center justify-center rounded-xl border border-white/20 bg-[#070d19]/85 text-lg font-extrabold text-white active:border-[#F05A1A] active:bg-[#F05A1A]';
+  return (
+    <div className="pointer-events-none flex h-full w-full items-end justify-between px-3 pb-3">
+      <div className="pointer-events-auto grid grid-cols-3 gap-1.5">
+        <div />
+        <button type="button" aria-label="Drive forward" className={padBtn} {...bind('up')}>▲</button>
+        <div />
+        <button type="button" aria-label="Turn left" className={padBtn} {...bind('left')}>◀</button>
+        <button type="button" aria-label="Drive backward" className={padBtn} {...bind('down')}>▼</button>
+        <button type="button" aria-label="Turn right" className={padBtn} {...bind('right')}>▶</button>
+      </div>
+      <div className="pointer-events-auto flex flex-col items-end gap-2">
+        <div className="inline-flex gap-1 rounded-lg border border-white/15 bg-[#070d19]/85 p-1 font-mono text-[10px]">
+          {QUICK_SPEED_TIERS.map((tier) => (
+            <button
+              key={tier.id}
+              type="button"
+              onClick={() => onSpeedChange(tier.level)}
+              className={`rounded px-2 py-1 font-bold ${
+                (tier.id === 'lo' && speedLevel <= 4) ||
+                (tier.id === 'md' && speedLevel >= 5 && speedLevel <= 7) ||
+                (tier.id === 'hi' && speedLevel >= 8)
+                  ? 'bg-[#F05A1A] text-white'
+                  : 'text-slate-300'
+              }`}
+            >
+              {tier.label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            if (boostMode === 'toggle') onBoostChange(!boosting);
+            else onBoostChange(true);
+          }}
+          onPointerUp={() => {
+            if (boostMode === 'hold') onBoostChange(false);
+          }}
+          onPointerCancel={() => {
+            if (boostMode === 'hold') onBoostChange(false);
+          }}
+          className={`flex h-16 w-20 select-none touch-none flex-col items-center justify-center rounded-2xl border font-mono text-xs font-extrabold transition-colors ${
+            boosting
+              ? 'border-amber-300 bg-amber-400 text-slate-950'
+              : 'border-[#F05A1A]/60 bg-[#070d19]/90 text-amber-200'
+          }`}
+        >
+          <Zap className="h-4 w-4" aria-hidden="true" />
+          <span>BOOST</span>
+          <span className="text-[9px] tabular-nums">{Math.round(boostEnergy)}%</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function OptionsModal({
   opts,
   setOpts,
@@ -3424,6 +3830,10 @@ function OptionsModal({
   return (
     <Modal title="Options" onClose={onClose}>
       <VisionModeField value={opts.visionMode} onChange={(v) => set('visionMode', v)} />
+      <ChassisColorPicker
+        value={opts.bodyColor ?? '#181c24'}
+        onChange={(v) => set('bodyColor', v)}
+      />
       <div>
         <span className={label}>Robot model</span>
         <Seg
@@ -3512,6 +3922,8 @@ interface MenuProps {
   setDifficulty: (d: MazeDifficulty) => void;
   visionMode: MazeVisionMode;
   setVisionMode: (v: MazeVisionMode) => void;
+  bodyColor: string;
+  setBodyColor: (c: string) => void;
   urlSeed: string | null;
   urlRoom: string | null;
   onStart: () => void;
@@ -4144,7 +4556,11 @@ function MenuScreen(p: MenuProps) {
                                     }`}
                                   >
                                     {pl.runStatus === 'RACING'
-                                      ? `RACING · ${pl.mappedPct}% mapped`
+                                      ? `RACING · ${pl.mappedPct}%${
+                                          typeof pl.distanceToFinishM === 'number' && Number.isFinite(pl.distanceToFinishM)
+                                            ? ` · ${pl.distanceToFinishM.toFixed(2)}m left`
+                                            : ''
+                                        }`
                                       : pl.runStatus === 'FINISHED'
                                         ? `FINISHED · ${fmtTime(pl.clearTimeMs ?? pl.elapsedMs)}`
                                         : pl.runStatus === 'DQ'
@@ -4331,15 +4747,23 @@ function MenuScreen(p: MenuProps) {
                     </div>
 
                     {/* Live Compact Rows & Columns Roster Table */}
+                    <div className="mb-2 rounded-xl border border-white/10 bg-[#070d19] p-2.5">
+                      <ChassisColorPicker
+                        value={p.bodyColor}
+                        onChange={p.setBodyColor}
+                        compact
+                      />
+                    </div>
                     <div className="overflow-hidden rounded-xl border border-white/10 bg-[#070d19]">
                       <div className="max-h-56 overflow-x-auto overflow-y-auto">
-                        <table className="w-full min-w-[420px] text-left font-mono text-xs">
+                        <table className="w-full min-w-[480px] text-left font-mono text-xs">
                           <thead className="sticky top-0 border-b border-white/10 bg-[#0a1222] text-[11px] uppercase tracking-wider text-slate-400">
                             <tr>
                               <th className="w-10 px-3 py-2">#</th>
                               <th className="px-3 py-2">Player</th>
                               <th className="px-3 py-2">Status</th>
                               <th className="px-3 py-2 text-right">Mapped %</th>
+                              <th className="px-3 py-2 text-right">To Finish</th>
                               <th className="px-3 py-2 text-right">Time</th>
                             </tr>
                           </thead>
@@ -4379,6 +4803,17 @@ function MenuScreen(p: MenuProps) {
                                   <td className="px-3 py-2 text-right tabular-nums text-slate-300">
                                     {Math.round(pl.mappedPct)}%
                                   </td>
+                                  <td className="px-3 py-2 text-right tabular-nums">
+                                    {pl.runStatus === 'FINISHED' ? (
+                                      <span className="font-bold text-emerald-300">Cleared</span>
+                                    ) : typeof pl.distanceToFinishM === 'number' && Number.isFinite(pl.distanceToFinishM) ? (
+                                      <span className="font-semibold text-emerald-300">
+                                        {pl.distanceToFinishM.toFixed(2)} m
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-500">—</span>
+                                    )}
+                                  </td>
                                   <td className="px-3 py-2 text-right tabular-nums text-slate-200">
                                     {pl.clearTimeMs !== null
                                       ? fmtTime(pl.clearTimeMs)
@@ -4394,6 +4829,7 @@ function MenuScreen(p: MenuProps) {
                                 <td className="px-3 py-1.5">{sortedTournPlayers.length + i + 1}</td>
                                 <td className="px-3 py-1.5 italic">OPEN SLOT</td>
                                 <td className="px-3 py-1.5">—</td>
+                                <td className="px-3 py-1.5 text-right">—</td>
                                 <td className="px-3 py-1.5 text-right">—</td>
                                 <td className="px-3 py-1.5 text-right">—</td>
                               </tr>

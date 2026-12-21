@@ -14,6 +14,7 @@ export interface MazeTournamentPlayerRow {
   wallBumps: number;
   elapsedMs: number;
   clearTimeMs: number | null;
+  distanceToFinishM?: number | null;
   lastSeenAt: number;
   isAi?: boolean;
   aiDifficulty?: 'easy' | 'normal' | 'hard';
@@ -56,6 +57,7 @@ export type MazeTournamentMessage =
       elapsedMs: number;
       finished: boolean;
       clearTimeMs: number | null;
+      distanceToFinishM?: number | null;
     }
   | { kind: 'mz_tourn_leave'; tournamentId: string; playerId: string };
 
@@ -124,6 +126,15 @@ export function sortMazeTournamentPlayers(
       return b.mappedPct - a.mappedPct;
     }
     if (ga === 1) {
+      const da =
+        typeof a.distanceToFinishM === 'number' && Number.isFinite(a.distanceToFinishM)
+          ? a.distanceToFinishM
+          : Number.POSITIVE_INFINITY;
+      const db =
+        typeof b.distanceToFinishM === 'number' && Number.isFinite(b.distanceToFinishM)
+          ? b.distanceToFinishM
+          : Number.POSITIVE_INFINITY;
+      if (da !== db) return da - db;
       if (a.mappedPct !== b.mappedPct) return b.mappedPct - a.mappedPct;
       if (a.wallBumps !== b.wallBumps) return a.wallBumps - b.wallBumps;
       return a.elapsedMs - b.elapsedMs;

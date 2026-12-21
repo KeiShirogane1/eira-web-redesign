@@ -6321,6 +6321,35 @@ export function PhoneControllerPage({
         </div>
       )}
 
+      {/* CENTERED "CONTINUE FULLSCREEN" RESUME BUTTON (when mobile exits native fullscreen mid-session) */}
+      {connState === 'connected' &&
+        !isFullscreen &&
+        !isPortrait &&
+        !(
+          Boolean(lobby?.brokenSlots?.[selectedSlot]) &&
+          !repairDismissedLocally &&
+          lobby?.matchPhase !== 'GAME_OVER' &&
+          lobby?.matchPhase !== 'READY'
+        ) &&
+        typeof document !== 'undefined' &&
+        (typeof (document.documentElement as HTMLElement & { webkitRequestFullscreen?: unknown; msRequestFullscreen?: unknown }).requestFullscreen === 'function' ||
+          typeof (document.documentElement as HTMLElement & { webkitRequestFullscreen?: unknown }).webkitRequestFullscreen === 'function' ||
+          typeof (document.documentElement as HTMLElement & { msRequestFullscreen?: unknown }).msRequestFullscreen === 'function') && (
+          <div className="pointer-events-none fixed inset-0 z-[70] flex items-center justify-center p-4 [@media(pointer:fine)]:hidden">
+            <button
+              type="button"
+              onClick={() => {
+                userExitedFsRef.current = false;
+                void requestLandscapeFullscreen();
+              }}
+              className="pointer-events-auto inline-flex min-h-[48px] cursor-pointer items-center gap-2 rounded-full border border-[#F05A1A]/75 bg-[#040914]/95 px-5 py-2.5 font-mono text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_10px_32px_rgba(0,0,0,0.85)] transition-colors hover:bg-[#F05A1A]"
+            >
+              <Maximize2 className="h-4 w-4" aria-hidden="true" />
+              <span>Continue Fullscreen</span>
+            </button>
+          </div>
+        )}
+
       {/* PIT-STOP REPAIR PUZZLE OVERLAY (when this player's car broke from a boosted wall slam) */}
       {connState === 'connected' &&
         Boolean(lobby?.brokenSlots?.[selectedSlot]) &&

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, RotateCcw, X } from 'lucide-react';
-import { generateMaze } from './mazeGenerator';
+import { computeShortestPathToFinish, generateMaze, type RemainingPathResult } from './mazeGenerator';
 import type { MazeAlgorithm, MazeBotState, MazeData } from './types';
 
 export interface MinimapData {
@@ -424,6 +424,7 @@ function drawTrailHistory(
   poly: TrailPolyline,
   finished: boolean,
   progress: number,
+  remainingPath: RemainingPathResult | null,
 ) {
   const cssW = canvas.clientWidth;
   const cssH = canvas.clientHeight;
@@ -482,6 +483,26 @@ function drawTrailHistory(
     trace();
     ctx.strokeStyle = grad;
     ctx.lineWidth = 2.6;
+    ctx.stroke();
+  }
+
+  // Best possible wall-respecting remaining route to finish (for unfinished runs)
+  if (!finished && remainingPath && remainingPath.waypoints.length >= 2) {
+    const traceRem = () => {
+      ctx.beginPath();
+      remainingPath.waypoints.forEach((p, i) =>
+        i === 0 ? ctx.moveTo(px(p.x), py(p.z)) : ctx.lineTo(px(p.x), py(p.z)),
+      );
+    };
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    traceRem();
+    ctx.strokeStyle = 'rgba(34,197,94,0.28)';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+    traceRem();
+    ctx.strokeStyle = '#22c55e';
+    ctx.lineWidth = 2.4;
     ctx.stroke();
   }
 
@@ -551,6 +572,11 @@ export function TrailHistoryMap({
   const activeData = frozen.key === replayKey ? frozen.data : data;
 
   const poly = useMemo(() => buildTrailPolyline(activeData), [activeData]);
+  const remainingPath = useMemo(() => {
+    if (finished) return null;
+    const finalPt = poly.pts[poly.pts.length - 1] ?? activeData.state;
+    return computeShortestPathToFinish(activeData.maze, finalPt.x, finalPt.z);
+  }, [activeData, poly, finished]);
   const baseDurationSec = useMemo(() => computeReplayDurationSec(elapsedMs), [elapsedMs]);
   const runSec = Math.max(0, elapsedMs) / 1000;
 
@@ -578,14 +604,14 @@ export function TrailHistoryMap({
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
-    drawTrailHistory(canvas, activeData, poly, finished, progressRef.current);
+    drawTrailHistory(canvas, activeData, poly, finished, progressRef.current, remainingPath);
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() =>
-      drawTrailHistory(canvas, activeData, poly, finished, progressRef.current),
+      drawTrailHistory(canvas, activeData, poly, finished, progressRef.current, remainingPath),
     );
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [activeData, poly, finished]);
+  }, [activeData, poly, finished, remainingPath]);
 
   // Smooth 60 FPS fast-forward replay loop
   useEffect(() => {
@@ -601,7 +627,7 @@ export function TrailHistoryMap({
       progressRef.current = next;
 
       const canvas = ref.current;
-      if (canvas) drawTrailHistory(canvas, activeData, poly, finished, next);
+      if (canvas) drawTrailHistory(canvas, activeData, poly, finished, next, remainingPath);
 
       if (next >= 1) {
         playingRef.current = false;
@@ -626,7 +652,7 @@ export function TrailHistoryMap({
     setProgress(0);
     setPlaying(true);
     const canvas = ref.current;
-    if (canvas) drawTrailHistory(canvas, activeData, poly, finished, 0);
+    if (canvas) drawTrailHistory(canvas, activeData, poly, finished, 0, remainingPath);
   };
 
   const handleTogglePlay = () => {
@@ -642,7 +668,7 @@ export function TrailHistoryMap({
     progressRef.current = next;
     setProgress(next);
     const canvas = ref.current;
-    if (canvas) drawTrailHistory(canvas, activeData, poly, finished, next);
+    if (canvas) drawTrailHistory(canvas, activeData, poly, finished, next, remainingPath);
   };
 
   const isEnded = progress >= 0.999 && !playing;
@@ -679,6 +705,13 @@ export function TrailHistoryMap({
           {fmtReplayClock(simElapsedMs)}
           <span className="text-slate-500"> / {fmtReplayClock(elapsedMs)}</span>
         </div>
+
+        {/* Bottom-left shortest-path distance left badge (unfinished runs only) */}
+        {!finished && remainingPath && (
+          <div className="pointer-events-none absolute bottom-2 left-2 rounded-full border border-emerald-400/40 bg-[#040914]/92 px-2.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-emerald-300">
+            TO FINISH · {remainingPath.distanceM.toFixed(2)} m
+          </div>
+        )}
 
         {/* End-of-video floating Restart Video button */}
         {isEnded && (
@@ -783,6 +816,12 @@ export function TrailHistoryMap({
             <i className={`inline-block h-2 w-2 shrink-0 rounded-full ${finished ? 'bg-[#10B981]' : 'bg-[#38bdf8]'}`} />
             Final Spot
           </span>
+          {!finished && remainingPath && (
+            <span className="col-span-2 inline-flex items-center gap-1.5 text-emerald-300">
+              <i className="inline-block h-0.5 w-2.5 shrink-0 bg-[#22c55e]" />
+              Best Route Left ({remainingPath.distanceM.toFixed(2)} m)
+            </span>
+          )}
         </div>
       </div>
     </div>
