@@ -53,6 +53,7 @@ import { computeShortestPathToFinish, generateMaze, getMazeGrid, randomSeed } fr
 import { createMazeScene, type MazeSceneController } from './mazeScene';
 import {
   connectMazeTournamentTransport,
+  fetchMazeTournamentsFromRelay,
   getMazeTournamentReadyCounts,
   getMazeTournamentSetupCounts,
   getMazeTournamentShortCode,
@@ -71,6 +72,7 @@ import {
   type MazeTournamentNotice,
   type MazeTournamentSnapshot,
   type MazeTournamentTransport,
+  type RelayMazeTournamentEntry,
 } from './mazeTournamentLink';
 import { DEFAULT_SENSOR_RANGE_CM, MazeSim, type MazeStepResult } from './sensorPhysics';
 import type {
@@ -2254,22 +2256,51 @@ export function MazeBotGame() {
     }
   }, [urlInit, difficulty, startRun]);
 
-  /* ── refresh discovered active MazeBot tournaments when opening lobby / spectator ── */
+  /* ── refresh discovered active MazeBot tournaments (local + live Cloudflare/LAN relay) ── */
   useEffect(() => {
     if (screen !== 'menu' || (menuView !== 'tournament' && menuView !== 'spectator')) return;
-    const refresh = () => {
-      const list = discoverMazeTournaments();
-      setDiscoveredTournaments(list);
-      const validIds = new Set(list.map((d) => sanitizeMazeTournamentId(d.tournamentId)));
+    let cancelled = false;
+    let remoteEntries: RelayMazeTournamentEntry[] = [];
+
+    const mergeAndPublish = () => {
+      if (cancelled) return;
+      const localList = discoverMazeTournaments();
+      const byCode = new Map<string, DiscoveredMazeTournament>();
+      for (const item of localList) {
+        byCode.set(item.shortCode.toUpperCase(), item);
+      }
+      // Merge live remote tournaments from Cloudflare/LAN relay (works across any browser/device/phone)
+      for (const r of remoteEntries) {
+        const code = r.shortCode.toUpperCase();
+        byCode.set(code, {
+          tournamentId: r.tournamentId,
+          shortCode: code,
+          eventName: r.eventName,
+          seed: r.seed,
+          difficulty: r.difficulty,
+          visionMode: r.visionMode,
+          targetPlayers: r.targetPlayers,
+          phase: r.phase,
+          readyCount: r.readyCount,
+          totalCount: r.totalCount,
+        });
+      }
+      const merged = Array.from(byCode.values());
+      setDiscoveredTournaments(merged);
+
+      const validIds = new Set(merged.map((d) => sanitizeMazeTournamentId(d.tournamentId)));
+      const validCodes = new Set(merged.map((d) => d.shortCode.toUpperCase()));
       const snaps = listMazeTournamentSnapshots();
       setLiveSnapshots((prev) => {
         const next: Record<string, MazeTournamentSnapshot> = {};
         for (const [k, v] of Object.entries(prev)) {
-          if (validIds.has(k)) next[k] = v;
+          if (validIds.has(k) || validCodes.has(getMazeTournamentShortCode(v))) {
+            next[k] = v;
+          }
         }
         for (const snap of snaps) {
           const id = sanitizeMazeTournamentId(snap.tournamentId);
-          if (!validIds.has(id)) continue;
+          if (!validIds.has(id) && !validCodes.has(getMazeTournamentShortCode(snap))) continue;
           if (!next[id] || (snap.updatedAt ?? 0) >= (next[id].updatedAt ?? 0)) {
             next[id] = snap;
           }
@@ -2277,10 +2308,20 @@ export function MazeBotGame() {
         return next;
       });
     };
-    refresh();
+
+    const pollRelay = async () => {
+      const list = await fetchMazeTournamentsFromRelay();
+      if (cancelled) return;
+      remoteEntries = list;
+      mergeAndPublish();
+    };
+
+    mergeAndPublish();
+    void pollRelay();
+
     const onStorage = (e: StorageEvent) => {
       if (e.key === TOURNAMENTS_LIST_STORAGE_KEY || e.key === 'erovoutika_maze_tournaments_v1') {
-        refresh();
+        mergeAndPublish();
       }
     };
     window.addEventListener('storage', onStorage);
@@ -2294,14 +2335,18 @@ export function MazeBotGame() {
           if (!isMazeTournamentMessage(data)) return;
           if (data.kind === 'mz_tourn_deleted') {
             const delId = sanitizeMazeTournamentId(data.tournamentId);
+            const delCode = getMazeTournamentShortCode(delId);
+            remoteEntries = remoteEntries.filter((r) => r.shortCode.toUpperCase() !== delCode);
             setLiveSnapshots((prev) => {
               if (!(delId in prev)) return prev;
               const next = { ...prev };
               delete next[delId];
               return next;
             });
-            setActiveTournId((cur) => (sanitizeMazeTournamentId(cur) === delId ? '' : cur));
-            setDiscoveredTournaments(discoverMazeTournaments());
+            setActiveTournId((cur) =>
+              sanitizeMazeTournamentId(cur) === delId || getMazeTournamentShortCode(cur) === delCode ? '' : cur,
+            );
+            mergeAndPublish();
             return;
           }
           if (data.kind !== 'mz_tourn_snapshot') return;
@@ -2312,7 +2357,7 @@ export function MazeBotGame() {
             ...prev,
             [id]: { ...snap, visionMode: snap.visionMode ?? 'blind' },
           }));
-          setDiscoveredTournaments(discoverMazeTournaments());
+          mergeAndPublish();
         };
         bc.postMessage({ kind: 'mz_tourn_discover' });
       }
@@ -2321,14 +2366,15 @@ export function MazeBotGame() {
     }
 
     const iv = window.setInterval(() => {
-      refresh();
+      void pollRelay();
       try {
         bc?.postMessage({ kind: 'mz_tourn_discover' });
       } catch {
         /* ignore closed channel */
       }
-    }, 2000);
+    }, 3000);
     return () => {
+      cancelled = true;
       window.removeEventListener('storage', onStorage);
       window.clearInterval(iv);
       try {
@@ -2338,6 +2384,36 @@ export function MazeBotGame() {
       }
     };
   }, [screen, menuView]);
+
+  /* ── live MazeBot spectator transport (streams Management cameras across devices) ── */
+  useEffect(() => {
+    if (screen !== 'menu' || menuView !== 'spectator' || !specTournId) return;
+    const tid = sanitizeMazeTournamentId(specTournId);
+    const transport = connectMazeTournamentTransport(
+      tid,
+      'guest',
+      (msg) => {
+        if (msg.kind === 'mz_tourn_snapshot') {
+          const snap: MazeTournamentSnapshot = {
+            ...msg.snapshot,
+            shortCode: getMazeTournamentShortCode(msg.snapshot),
+            visionMode: msg.snapshot.visionMode ?? 'blind',
+          };
+          saveMazeTournamentSnapshot(snap);
+          const snapId = sanitizeMazeTournamentId(snap.tournamentId);
+          setLiveSnapshots((prev) => ({
+            ...prev,
+            [tid]: snap,
+            [snapId]: snap,
+          }));
+        }
+      },
+    );
+    transport.send({ kind: 'mz_tourn_request_snapshot', tournamentId: tid });
+    return () => {
+      transport.close();
+    };
+  }, [screen, menuView, specTournId]);
 
   /* ── live MazeBot tournament transport (persists across lobby -> countdown -> live play) ── */
   const keepTournConnected =
@@ -2353,16 +2429,26 @@ export function MazeBotGame() {
     }
 
     const tid = sanitizeMazeTournamentId(activeTournId);
-    const cached = loadMazeTournamentSnapshot(tid);
-    if (cached) setTournSnapshot(cached);
+    const shortCode = getMazeTournamentShortCode(tid);
+    const cached =
+      loadMazeTournamentSnapshot(tid) ??
+      listMazeTournamentSnapshots().find((s) => getMazeTournamentShortCode(s) === shortCode) ??
+      null;
+    setTournSnapshot(cached);
 
     const transport = connectMazeTournamentTransport(
       tid,
       'guest',
       (msg) => {
         if (msg.kind === 'mz_tourn_snapshot') {
-          setTournSnapshot(msg.snapshot);
-          const me = msg.snapshot.players.find((pl) => pl.playerId === playerId);
+          const snap: MazeTournamentSnapshot = {
+            ...msg.snapshot,
+            shortCode: getMazeTournamentShortCode(msg.snapshot),
+            visionMode: msg.snapshot.visionMode ?? 'blind',
+          };
+          saveMazeTournamentSnapshot(snap);
+          setTournSnapshot(snap);
+          const me = snap.players.find((pl) => pl.playerId === playerId);
           setTournJoined(Boolean(me));
           if (me) {
             hostSeenMeRef.current = { tid, at: Date.now() };
@@ -2379,8 +2465,8 @@ export function MazeBotGame() {
               /* ignore */
             }
           }
-          if (msg.snapshot.notice) {
-            applyTournamentNotice(msg.snapshot.notice, { dedupe: true });
+          if (snap.notice) {
+            applyTournamentNotice(snap.notice, { dedupe: true });
           }
         } else if (msg.kind === 'mz_tourn_notice') {
           applyTournamentNotice(

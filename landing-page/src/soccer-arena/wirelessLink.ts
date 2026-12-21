@@ -132,7 +132,9 @@ export async function fetchLiveRoomsFromRelay(): Promise<RelayLiveRoomEntry[]> {
     });
     if (!res.ok) return [];
     const data = (await res.json()) as { rooms?: RelayLiveRoomEntry[] };
-    return Array.isArray(data?.rooms) ? data.rooms : [];
+    return Array.isArray(data?.rooms)
+      ? data.rooms.filter((r) => (r as { category?: string })?.category !== 'mazebot')
+      : [];
   } catch {
     return [];
   }

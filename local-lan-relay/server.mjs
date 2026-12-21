@@ -293,24 +293,32 @@ const server = http.createServer((req, res) => {
         const parsed = JSON.parse(body || '{}');
         const roomCode = String(parsed.roomCode || '')
           .toUpperCase()
-          .replace(/[^A-Z0-9]/g, '')
-          .slice(0, 8);
+          .replace(/[^A-Z0-9_-]/g, '')
+          .slice(0, 16);
         if (roomCode.length < 4) {
           res.writeHead(400, { ...corsHeaders, 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: 'Invalid roomCode' }));
           return;
         }
-        const entry = {
-          roomCode,
-          category: parsed.category === 'pvp' ? 'pvp' : 'practice',
-          mode: String(parsed.mode || '2p-1v1'),
-          homeName: String(parsed.homeName || 'HOME').slice(0, 18),
-          awayName: String(parsed.awayName || 'AWAY').slice(0, 18),
-          scoreHome: Number.isFinite(Number(parsed.scoreHome)) ? Number(parsed.scoreHome) : 0,
-          scoreAway: Number.isFinite(Number(parsed.scoreAway)) ? Number(parsed.scoreAway) : 0,
-          phase: String(parsed.phase || 'READY'),
-          updatedAt: Date.now(),
-        };
+        const entry =
+          parsed.category === 'mazebot'
+            ? {
+                ...parsed,
+                roomCode,
+                category: 'mazebot',
+                updatedAt: Date.now(),
+              }
+            : {
+                roomCode,
+                category: parsed.category === 'pvp' ? 'pvp' : 'practice',
+                mode: String(parsed.mode || '2p-1v1'),
+                homeName: String(parsed.homeName || 'HOME').slice(0, 18),
+                awayName: String(parsed.awayName || 'AWAY').slice(0, 18),
+                scoreHome: Number.isFinite(Number(parsed.scoreHome)) ? Number(parsed.scoreHome) : 0,
+                scoreAway: Number.isFinite(Number(parsed.scoreAway)) ? Number(parsed.scoreAway) : 0,
+                phase: String(parsed.phase || 'READY'),
+                updatedAt: Date.now(),
+              };
         liveRooms.set(roomCode, entry);
         res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true }));
@@ -322,7 +330,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  const delMatch = reqUrl.pathname.match(/^\/api\/live-rooms\/([A-Za-z0-9]{4,8})$/);
+  const delMatch = reqUrl.pathname.match(/^\/api\/live-rooms\/([A-Za-z0-9_-]{4,16})$/);
   if (delMatch && req.method === 'DELETE') {
     liveRooms.delete(delMatch[1].toUpperCase());
     res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json' });
@@ -361,7 +369,7 @@ server.on('upgrade', (req, socket) => {
   );
 
   const url = new URL(req.url || '/', `http://localhost:${PORT}`);
-  const roomMatch = url.pathname.match(/^\/ws\/room\/([A-Za-z0-9_-]{2,12})$/);
+  const roomMatch = url.pathname.match(/^\/ws\/room\/([A-Za-z0-9_-]{2,32})$/);
   const hubMatch = url.pathname.match(/^\/ws\/hub\/([A-Za-z0-9_-]{2,48})$/);
 
   if (roomMatch) {

@@ -186,6 +186,8 @@ import {
   loadMazeTournamentSnapshot,
   mazeRoomBroadcastChannel,
   pruneMazeTournamentSnapshots,
+  publishMazeTournamentToRelay,
+  removeMazeTournamentFromRelay,
   sanitizeMazeTournamentId,
   saveMazeTournamentSnapshot,
   sortMazeTournamentPlayers,
@@ -1315,6 +1317,7 @@ function MazeBotTournamentOpsPanel({
       setSnapshot(next);
       saveMazeTournamentSnapshot(next);
       transportRef.current?.send({ kind: 'mz_tourn_snapshot', snapshot: next });
+      publishMazeTournamentToRelay(next);
     },
     [tid],
   );
@@ -1612,8 +1615,15 @@ function MazeBotTournamentOpsPanel({
     );
     transportRef.current = transport;
     transport.send({ kind: 'mz_tourn_snapshot', snapshot: initial });
+    publishMazeTournamentToRelay(initial);
+
+    // Heartbeat live MazeBot tournament listing to Cloudflare/LAN relay every 8s (TTL is 25s)
+    const relayHeartbeat = window.setInterval(() => {
+      publishMazeTournamentToRelay(snapshotRef.current);
+    }, 8000);
 
     return () => {
+      window.clearInterval(relayHeartbeat);
       clearCountdownTimers();
       transport.close();
       transportRef.current = null;
@@ -4878,6 +4888,7 @@ export function TournamentHubPage() {
           );
           if (!res) return;
           deleteMazeTournamentSnapshot(slot.id);
+          removeMazeTournamentFromRelay(slot.id);
           if (slot.id === activeSlotIdRef.current) {
             applySwitchedTournamentState(res.activeTournamentId, res.slots, res.nextState);
           } else {

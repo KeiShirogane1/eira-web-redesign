@@ -1,4 +1,4 @@
-import { getActiveRelayWsBase } from '../soccer-arena/wirelessLink';
+import { getActiveRelayHttpBase, getActiveRelayWsBase } from '../soccer-arena/wirelessLink';
 import type { FinishPlacement, MazeAlgorithm, MazeDifficulty, MazeVisionMode } from './types';
 
 export type MazeTournamentPhase = 'LOBBY' | 'READY_GATE' | 'COUNTDOWN' | 'LIVE' | 'FINISHED';
@@ -165,8 +165,131 @@ export function mazeRoomBroadcastChannel(roomCode: string): string {
   return `erovoutika-maze-room-${roomCode.trim().toUpperCase()}`;
 }
 
-export function mazeTournamentChannelName(tournamentId: string): string {
-  return `MZ_TOURN_${sanitizeMazeTournamentId(tournamentId)}`;
+export function mazeTournamentChannelName(tournamentIdOrCode: string): string {
+  // Always key the relay room by the canonical 4-char short code (`MZ_<CODE>`, 7 chars)
+  // so Management (holding an internal slot ID like TOURN_...) and remote Players/Spectators
+  // (joining via the 4-char code like 2UAN) always connect to the exact same room across
+  // both Cloudflare Relay and local-lan-relay.
+  return `MZ_${getMazeTournamentShortCode(tournamentIdOrCode)}`;
+}
+
+export interface RelayMazeTournamentEntry {
+  roomCode: string;
+  category: 'mazebot';
+  tournamentId: string;
+  shortCode: string;
+  eventName: string;
+  seed: string;
+  difficulty: MazeDifficulty;
+  visionMode: MazeVisionMode;
+  targetPlayers: number;
+  phase: MazeTournamentPhase;
+  readyCount: number;
+  connectedCount: number;
+  totalCount: number;
+  joinedCount: number;
+  updatedAt: number;
+}
+
+export function publishMazeTournamentToRelay(snapshot: MazeTournamentSnapshot): void {
+  if (typeof window === 'undefined') return;
+  const shortCode = getMazeTournamentShortCode(snapshot);
+  const ready = getMazeTournamentReadyCounts(snapshot);
+  const setup = getMazeTournamentSetupCounts(snapshot);
+  const entry: RelayMazeTournamentEntry = {
+    roomCode: `MZ${shortCode}`,
+    category: 'mazebot',
+    tournamentId: sanitizeMazeTournamentId(snapshot.tournamentId),
+    shortCode,
+    eventName: snapshot.eventName || `MazeBot ${shortCode}`,
+    seed: snapshot.seed,
+    difficulty: snapshot.difficulty,
+    visionMode: snapshot.visionMode ?? 'blind',
+    targetPlayers: setup.totalCount,
+    phase: snapshot.phase,
+    readyCount: ready.readyCount,
+    connectedCount: setup.connectedCount,
+    totalCount: setup.totalCount,
+    joinedCount: setup.joinedCount,
+    updatedAt: Date.now(),
+  };
+  try {
+    void fetch(`${getActiveRelayHttpBase()}/api/live-rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // ignore network errors
+  }
+}
+
+export function removeMazeTournamentFromRelay(tournamentIdOrCode: string): void {
+  if (typeof window === 'undefined') return;
+  const shortCode = getMazeTournamentShortCode(tournamentIdOrCode);
+  try {
+    void fetch(`${getActiveRelayHttpBase()}/api/live-rooms/${encodeURIComponent(`MZ${shortCode}`)}`, {
+      method: 'DELETE',
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // ignore network errors
+  }
+}
+
+export async function fetchMazeTournamentsFromRelay(): Promise<RelayMazeTournamentEntry[]> {
+  if (typeof window === 'undefined') return [];
+  try {
+    const res = await fetch(`${getActiveRelayHttpBase()}/api/live-rooms`, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { rooms?: Array<Record<string, unknown>> };
+    if (!Array.isArray(data?.rooms)) return [];
+    const out: RelayMazeTournamentEntry[] = [];
+    for (const raw of data.rooms) {
+      if (!raw || raw.category !== 'mazebot') continue;
+      const sc =
+        typeof raw.shortCode === 'string' && MAZE_SHORT_CODE_RE.test(raw.shortCode.trim().toUpperCase())
+          ? raw.shortCode.trim().toUpperCase()
+          : typeof raw.roomCode === 'string' && raw.roomCode.startsWith('MZ')
+            ? raw.roomCode.slice(2, 6).toUpperCase()
+            : '';
+      if (!sc || !MAZE_SHORT_CODE_RE.test(sc)) continue;
+      const tid = sanitizeMazeTournamentId(typeof raw.tournamentId === 'string' ? raw.tournamentId : sc);
+      const target = Math.max(1, Math.round(Number(raw.targetPlayers) || 10));
+      const total = Math.max(target, Math.round(Number(raw.totalCount) || target));
+      out.push({
+        roomCode: `MZ${sc}`,
+        category: 'mazebot',
+        tournamentId: tid,
+        shortCode: sc,
+        eventName: typeof raw.eventName === 'string' && raw.eventName.trim() ? raw.eventName.trim() : `MazeBot ${sc}`,
+        seed: typeof raw.seed === 'string' && raw.seed.trim() ? raw.seed.trim() : 'MAZE',
+        difficulty:
+          raw.difficulty === 'easy' || raw.difficulty === 'hard' ? raw.difficulty : 'medium',
+        visionMode: raw.visionMode === 'open-eyes' ? 'open-eyes' : 'blind',
+        targetPlayers: target,
+        phase:
+          raw.phase === 'READY_GATE' ||
+          raw.phase === 'COUNTDOWN' ||
+          raw.phase === 'LIVE' ||
+          raw.phase === 'FINISHED'
+            ? raw.phase
+            : 'LOBBY',
+        readyCount: Math.max(0, Math.round(Number(raw.readyCount) || 0)),
+        connectedCount: Math.max(0, Math.round(Number(raw.connectedCount) || 0)),
+        totalCount: total,
+        joinedCount: Math.max(0, Math.round(Number(raw.joinedCount) || 0)),
+        updatedAt: Number(raw.updatedAt) || Date.now(),
+      });
+    }
+    return out.sort((a, b) => b.updatedAt - a.updatedAt);
+  } catch {
+    return [];
+  }
 }
 
 export function getOrCreateMazePlayerId(): string {
@@ -371,7 +494,8 @@ export function connectMazeTournamentTransport(
   onStatus?: (status: 'connecting' | 'online' | 'offline') => void,
 ): MazeTournamentTransport {
   const id = sanitizeMazeTournamentId(tournamentId);
-  const roomName = mazeTournamentChannelName(id);
+  const shortCode = getMazeTournamentShortCode(id);
+  const roomName = mazeTournamentChannelName(shortCode);
   let closed = false;
   let ws: WebSocket | null = null;
   let retryTimer: number | null = null;
@@ -389,9 +513,11 @@ export function connectMazeTournamentTransport(
             if (role === 'host') onMessage(data);
             return;
           }
-          const msgTid =
-            data.kind === 'mz_tourn_snapshot' ? data.snapshot.tournamentId : data.tournamentId;
-          if (sanitizeMazeTournamentId(msgTid) === id) {
+          const msgCode =
+            data.kind === 'mz_tourn_snapshot'
+              ? getMazeTournamentShortCode(data.snapshot)
+              : getMazeTournamentShortCode(data.tournamentId);
+          if (msgCode === shortCode) {
             onMessage(data);
           }
         }
@@ -403,7 +529,10 @@ export function connectMazeTournamentTransport(
 
   const onStorage = (e: StorageEvent) => {
     if (closed || e.key !== MAZE_TOURNAMENT_STORAGE_KEY) return;
-    const snap = loadMazeTournamentSnapshot(id);
+    const snap =
+      loadMazeTournamentSnapshot(id) ??
+      listMazeTournamentSnapshots().find((s) => getMazeTournamentShortCode(s) === shortCode) ??
+      null;
     if (snap) onMessage({ kind: 'mz_tourn_snapshot', snapshot: snap });
   };
   if (typeof window !== 'undefined') {
@@ -413,7 +542,11 @@ export function connectMazeTournamentTransport(
   const sendOverWs = (msg: MazeTournamentMessage) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     try {
-      ws.send(JSON.stringify(msg));
+      // Cloudflare GameRoomDO & local-lan-relay require host broadcasts to wrap
+      // payloads in `{ _broadcast: 'all', pkt }`; clients send raw JSON which
+      // the relay wraps as `{ _from, pkt }` for the host.
+      const wire = role === 'host' ? { _broadcast: 'all', pkt: msg } : msg;
+      ws.send(JSON.stringify(wire));
     } catch {
       // ignore send errors
     }
@@ -423,7 +556,8 @@ export function connectMazeTournamentTransport(
     if (closed || typeof WebSocket === 'undefined') return;
     onStatus?.('connecting');
     try {
-      const sock = new WebSocket(`${getActiveRelayWsBase()}/ws/room/${roomName}?role=${role}`);
+      const wsRole = role === 'host' ? 'host' : 'client';
+      const sock = new WebSocket(`${getActiveRelayWsBase()}/ws/room/${roomName}?role=${wsRole}`);
       ws = sock;
       sock.onopen = () => {
         if (closed || ws !== sock) {
@@ -439,14 +573,23 @@ export function connectMazeTournamentTransport(
       sock.onmessage = (ev) => {
         if (closed || typeof ev.data !== 'string') return;
         try {
-          const parsed = JSON.parse(ev.data) as unknown;
+          const parsed = JSON.parse(ev.data) as Record<string, unknown> | null;
+          if (!parsed || typeof parsed !== 'object') return;
+          // Handle relay lifecycle events for instant sync when host/guest arrives
+          if (parsed._event === 'client_open' && role === 'host') {
+            onMessage({ kind: 'mz_tourn_request_snapshot', tournamentId: id });
+            return;
+          }
+          if (parsed._event === 'host_online' && role === 'guest') {
+            sendOverWs({ kind: 'mz_tourn_request_snapshot', tournamentId: id });
+            return;
+          }
           const inner =
-            parsed &&
-            typeof parsed === 'object' &&
-            'payload' in parsed &&
-            (parsed as Record<string, unknown>).payload
-              ? (parsed as Record<string, unknown>).payload
-              : parsed;
+            'pkt' in parsed && parsed.pkt !== undefined
+              ? parsed.pkt
+              : 'payload' in parsed && parsed.payload !== undefined
+                ? parsed.payload
+                : parsed;
           if (isMazeTournamentMessage(inner)) {
             onMessage(inner);
           }
