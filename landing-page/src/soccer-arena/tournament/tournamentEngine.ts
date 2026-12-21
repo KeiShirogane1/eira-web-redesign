@@ -415,10 +415,22 @@ export function extractChampionName(bracket: BracketMatch[]): string | null {
   return isRealCompetitor(name) ? name : null;
 }
 
-function buildSlotFromState(id: string, state: SavedTournamentState): SavedTournamentSlot {
+function buildSlotFromState(
+  id: string,
+  state: SavedTournamentState,
+  prevSlot?: SavedTournamentSlot,
+): SavedTournamentSlot {
+  const resolvedGameType = state.eventMeta?.gameType ?? prevSlot?.gameType ?? 'soccer';
+  const resolvedMazeConfig = state.eventMeta?.mazeConfig ?? prevSlot?.mazeConfig;
   return {
     id,
-    eventMeta: state.eventMeta ?? getDefaultTournamentEventMeta(),
+    gameType: resolvedGameType,
+    mazeConfig: resolvedMazeConfig,
+    eventMeta: {
+      ...(state.eventMeta ?? getDefaultTournamentEventMeta()),
+      gameType: resolvedGameType,
+      ...(resolvedMazeConfig ? { mazeConfig: resolvedMazeConfig } : {}),
+    },
     seedRooms: state.seedRooms.map((r) => ({ ...r })),
     bracket: state.bracket.map((m) => ({
       ...m,
@@ -435,7 +447,7 @@ function buildSlotFromState(id: string, state: SavedTournamentState): SavedTourn
     tournamentStatus: state.tournamentStatus ?? 'STANDBY',
     tournamentLocked: Boolean(state.tournamentLocked),
     visibility: state.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
-    championName: extractChampionName(state.bracket),
+    championName: extractChampionName(state.bracket) ?? prevSlot?.championName ?? null,
     updatedAt: Date.now(),
   };
 }
@@ -488,8 +500,9 @@ export function upsertTournamentSlot(
 ): StoredTournamentsBundle {
   const bundle = loadAllTournaments(state);
   if (!slotId) return bundle;
-  const updatedSlot = buildSlotFromState(slotId, state);
-  const exists = bundle.slots.some((s) => s.id === slotId);
+  const prevSlot = bundle.slots.find((s) => s.id === slotId);
+  const updatedSlot = buildSlotFromState(slotId, state, prevSlot);
+  const exists = Boolean(prevSlot);
   const nextSlots = exists
     ? bundle.slots.map((s) => (s.id === slotId ? updatedSlot : s))
     : [updatedSlot, ...bundle.slots];

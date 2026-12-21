@@ -1618,6 +1618,54 @@ function MazeBotTournamentOpsPanel({
   const [archivedBadge, setArchivedBadge] = useState<boolean>(() =>
     Boolean(snapshot.archived || isTournamentArchived),
   );
+  interface SavedMazeArchiveRecord {
+    tournamentId: string;
+    shortCode: string;
+    eventName: string;
+    seed: string;
+    difficulty: string;
+    visionMode: 'blind' | 'open-eyes';
+    algorithm: string;
+    finishPlacement: string;
+    roundNumber: number;
+    championName: string;
+    archivedAt: number;
+    standings: Array<{
+      rank: number;
+      name: string;
+      status: string;
+      mappedPct: number;
+      wallBumps: number;
+      clearTimeMs: number | null;
+      distanceToFinishM?: number | null;
+      timedOut?: boolean;
+    }>;
+    roundHistory?: MazeTournamentRoundRecord[];
+  }
+  const loadMazeArchives = (): SavedMazeArchiveRecord[] => {
+    try {
+      const raw = window.localStorage.getItem('erovoutika_maze_tournament_archive_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed) ? (parsed as SavedMazeArchiveRecord[]) : [];
+    } catch {
+      return [];
+    }
+  };
+  const [mazeArchiveRecords, setMazeArchiveRecords] = useState<SavedMazeArchiveRecord[]>(loadMazeArchives);
+  const [mazeHistoryOpen, setMazeHistoryOpen] = useState(false);
+  const [expandedArchiveIdx, setExpandedArchiveIdx] = useState<number | null>(0);
+  const deleteMazeArchiveRecord = (archivedAt: number) => {
+    setMazeArchiveRecords((prev) => {
+      const next = prev.filter((r) => r.archivedAt !== archivedAt);
+      try {
+        window.localStorage.setItem('erovoutika_maze_tournament_archive_v1', JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
   useEffect(() => {
     setArchivedBadge(Boolean(snapshot.archived || isTournamentArchived));
   }, [snapshot.archived, isTournamentArchived, tid]);
@@ -2373,6 +2421,7 @@ function MazeBotTournamentOpsPanel({
         roundHistory: snap.roundHistory ?? [],
       });
       window.localStorage.setItem(key, JSON.stringify(list.slice(0, 20)));
+      setMazeArchiveRecords(loadMazeArchives());
     } catch {
       // ignore storage errors
     }
@@ -3505,6 +3554,19 @@ function MazeBotTournamentOpsPanel({
               <ActionTooltip label="Full standings table" />
               <Trophy className="h-3.5 w-3.5" />
               Leaderboard
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMazeArchiveRecords(loadMazeArchives());
+                setMazeHistoryOpen(true);
+              }}
+              className="group relative inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/45 bg-amber-500/12 px-3 font-bold text-amber-200 transition-colors hover:bg-amber-500/22"
+            >
+              <ActionTooltip label="View all finished & saved MazeBot tournaments" />
+              <History className="h-3.5 w-3.5" />
+              History ({mazeArchiveRecords.length})
             </button>
 
             <button
@@ -4904,6 +4966,142 @@ function MazeBotTournamentOpsPanel({
         );
       })()}
 
+      {/* SAVED MAZEBOT TOURNAMENT HISTORY MODAL */}
+      {mazeHistoryOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="maze-history-title"
+          onClick={() => setMazeHistoryOpen(false)}
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-black/80 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[88dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-amber-400/40 bg-[#060D19] text-slate-100 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-4">
+              <div>
+                <div className="flex items-center gap-2 font-mono text-[10px] font-extrabold uppercase tracking-[0.18em] text-amber-300">
+                  <History className="h-3.5 w-3.5" />
+                  <span>Management Archive · Finished &amp; Saved Tournaments</span>
+                </div>
+                <h3 id="maze-history-title" className="mt-1 font-display text-lg font-bold text-white">
+                  MazeBot Tournament History ({mazeArchiveRecords.length})
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMazeHistoryOpen(false)}
+                aria-label="Close Tournament History"
+                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-2.5 overflow-y-auto p-4 sm:p-5">
+              {mazeArchiveRecords.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-white/15 bg-[#040914] p-8 text-center">
+                  <Trophy className="mx-auto h-7 w-7 text-slate-500" />
+                  <p className="mt-2 font-display text-sm font-semibold text-white">
+                    No finished MazeBot tournaments archived yet
+                  </p>
+                  <p className="mt-1 font-mono text-xs text-slate-400">
+                    Click Finish &amp; Archive after a completed tournament to save its standings and rounds here.
+                  </p>
+                </div>
+              ) : (
+                mazeArchiveRecords.map((rec, idx) => {
+                  const isOpen = expandedArchiveIdx === idx;
+                  return (
+                    <div
+                      key={`${rec.tournamentId}-${rec.archivedAt}`}
+                      className="rounded-xl border border-white/[0.1] bg-[#040914] p-3.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <span className="font-display text-sm font-bold text-white">{rec.eventName}</span>
+                          <span className="rounded border border-cyan-400/35 bg-cyan-500/12 px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-widest text-cyan-200">
+                            {rec.shortCode}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded border border-amber-400/40 bg-amber-500/12 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-200">
+                            <Crown className="h-3 w-3 text-[#fcd34d]" />
+                            {rec.championName}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-400">
+                            Round {rec.roundNumber ?? 1} · {rec.difficulty} · {new Date(rec.archivedAt).toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedArchiveIdx(isOpen ? null : idx)}
+                            className="cursor-pointer rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2.5 py-1 font-bold text-cyan-200 hover:bg-cyan-500/25"
+                          >
+                            {isOpen ? 'Hide Standings' : 'View Standings'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfirmAction({
+                                eyebrow: 'Delete Archived Tournament',
+                                title: `Delete "${rec.eventName}" from History?`,
+                                message: 'This permanently removes this saved MazeBot tournament record from Management history.',
+                                confirmLabel: 'Delete',
+                                onConfirm: () => deleteMazeArchiveRecord(rec.archivedAt),
+                              })
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/12 px-2 py-1 font-bold text-rose-300 hover:bg-rose-500/22"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+
+                      {isOpen && (
+                        <div className="mt-3 overflow-x-auto rounded-lg border border-white/[0.08] bg-[#060D19]">
+                          <table className="w-full text-left font-mono text-[11px]">
+                            <thead className="border-b border-white/[0.08] text-[9.5px] uppercase tracking-wider text-slate-400">
+                              <tr>
+                                <th className="px-3 py-2">#</th>
+                                <th className="px-3 py-2">Player</th>
+                                <th className="px-3 py-2">Status</th>
+                                <th className="px-3 py-2 text-right">Mapped</th>
+                                <th className="px-3 py-2 text-right">Bumps</th>
+                                <th className="px-3 py-2 text-right">Clear Time</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-white/[0.05]">
+                              {rec.standings.map((row) => (
+                                <tr key={`${rec.archivedAt}-${row.rank}-${row.name}`}>
+                                  <td className="px-3 py-1.5 font-extrabold text-amber-300">#{row.rank}</td>
+                                  <td className="px-3 py-1.5 font-bold text-white">{row.name}</td>
+                                  <td className="px-3 py-1.5 text-slate-300">{row.timedOut ? "TIME'S UP" : row.status}</td>
+                                  <td className="px-3 py-1.5 text-right text-cyan-300">{row.mappedPct}%</td>
+                                  <td className="px-3 py-1.5 text-right text-slate-400">{row.wallBumps}</td>
+                                  <td className="px-3 py-1.5 text-right font-bold text-emerald-300">
+                                    {row.clearTimeMs !== null
+                                      ? `${String(Math.floor(row.clearTimeMs / 60000)).padStart(2, '0')}:${(((row.clearTimeMs % 60000) / 1000)).toFixed(1).padStart(4, '0')}`
+                                      : typeof row.distanceToFinishM === 'number'
+                                        ? `${row.distanceToFinishM.toFixed(2)} m left`
+                                        : '—'}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* CONFIRMATION DIALOG */}
       {confirmAction && (
         <div
@@ -6174,6 +6372,7 @@ export function TournamentHubPage() {
 
   // Keep MazeBot snapshot storage in sync with Management's saved list (auto-prune deleted orphans).
   useEffect(() => {
+    if (tournamentSlots.length === 0) return;
     const validMazeIds = tournamentSlots
       .filter((s) => (s.gameType ?? s.eventMeta.gameType) === 'mazebot')
       .map((s) => s.id);
