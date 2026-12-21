@@ -24,6 +24,8 @@ export interface MazeTournamentPlayerRow {
   bodyColor?: string;
   controllerConnected?: boolean;
   controllerKind?: 'phone' | 'keyboard' | 'ai' | null;
+  /** Deterministic 4-character room code for direct spectator watching */
+  roomCode?: string;
 }
 
 export type MazeTournamentNoticeTone = 'info' | 'warn' | 'danger';
@@ -140,6 +142,20 @@ export function getMazeTournamentShortCode(
   const existing = (snapOrId.shortCode ?? '').trim().toUpperCase();
   if (MAZE_SHORT_CODE_RE.test(existing)) return existing;
   return generateMazeShortCode(sanitizeMazeTournamentId(snapOrId.tournamentId));
+}
+
+/**
+ * Deterministic 4-character room code for an individual player slot inside a MazeBot tournament.
+ * Spectators can enter this 4-char code directly to watch that player's live 3D POV stream.
+ */
+export function getMazeSlotRoomCode(
+  tournamentIdOrCode: string,
+  playerId: string,
+): string {
+  const tCode = getMazeTournamentShortCode(tournamentIdOrCode);
+  const pid = (playerId || 'P1').trim().toUpperCase();
+  const code = generateMazeShortCode(`SLOT:${tCode}:${pid}`);
+  return code === tCode ? generateMazeShortCode(`SLOT2:${tCode}:${pid}`) : code;
 }
 
 export function matchesMazeTournamentCode(

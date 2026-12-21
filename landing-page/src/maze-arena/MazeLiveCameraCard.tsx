@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, Eye } from 'lucide-react';
+import { Bot, Check, Copy, Eye } from 'lucide-react';
 import { computeShortestPathToFinish } from './mazeGenerator';
 import {
+  getMazeSlotRoomCode,
   mazeRoomBroadcastChannel,
   type MazeTournamentPlayerRow,
 } from './mazeTournamentLink';
@@ -206,13 +207,16 @@ export function MazeLiveCameraCard({
     player.yaw,
   ]);
 
+  const slotRoomCode = player.roomCode || getMazeSlotRoomCode(tournamentId, player.playerId);
+  const [copiedRoom, setCopiedRoom] = useState(false);
+
   // Subscribe to same-browser BroadcastChannel for smooth live trail & discovered walls
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return;
     let bc: BroadcastChannel | null = null;
     let lastHudSyncAt = 0;
     try {
-      bc = new BroadcastChannel(mazeRoomBroadcastChannel(`${tournamentId}-${player.playerId}`));
+      bc = new BroadcastChannel(mazeRoomBroadcastChannel(slotRoomCode));
       bc.onmessage = (ev) => {
         const pkt = ev.data as LiveFeedPacket | null;
         if (!pkt || typeof pkt !== 'object' || pkt.kind !== 'maze_state') return;
@@ -274,7 +278,7 @@ export function MazeLiveCameraCard({
         }
       }
     };
-  }, [maze, player.playerId, tournamentId]);
+  }, [maze, slotRoomCode]);
 
   drawFrameRef.current = () => {
     const canvas = canvasRef.current;
@@ -556,9 +560,33 @@ export function MazeLiveCameraCard({
             <Bot className="h-3 w-3 shrink-0 text-amber-300" aria-label="AI runner" />
           )}
         </div>
-        <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-extrabold ${statusCls}`}>
-          {statusLabel}
-        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            title={`Copy slot room code ${slotRoomCode} for Spectator`}
+            onClick={(e) => {
+              e.stopPropagation();
+              try {
+                void navigator.clipboard?.writeText(slotRoomCode);
+              } catch {
+                // ignore
+              }
+              setCopiedRoom(true);
+              window.setTimeout(() => setCopiedRoom(false), 1200);
+            }}
+            className="inline-flex cursor-pointer items-center gap-1 rounded border border-white/10 bg-[#071122] px-1.5 py-0.5 font-mono text-[9px] font-bold tracking-wider text-cyan-200 transition-colors hover:border-cyan-400/50 hover:text-white"
+          >
+            <span>{slotRoomCode}</span>
+            {copiedRoom ? (
+              <Check className="h-2.5 w-2.5 text-emerald-300" />
+            ) : (
+              <Copy className="h-2.5 w-2.5 opacity-60" />
+            )}
+          </button>
+          <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-extrabold ${statusCls}`}>
+            {statusLabel}
+          </span>
+        </div>
       </div>
 
       {/* Live 2D Canvas */}

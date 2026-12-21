@@ -5,6 +5,8 @@ import {
   ArrowRight,
   Camera,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Compass,
   Copy,
   Eye,
@@ -54,6 +56,7 @@ import { createMazeScene, type MazeSceneController } from './mazeScene';
 import {
   connectMazeTournamentTransport,
   fetchMazeTournamentsFromRelay,
+  getMazeSlotRoomCode,
   getMazeTournamentReadyCounts,
   getMazeTournamentSetupCounts,
   getMazeTournamentShortCode,
@@ -1120,6 +1123,7 @@ interface RunConfig {
   finishPlacement?: FinishPlacement;
   roomCode?: string;
   tournamentId?: string;
+  spectatorPlayerId?: string;
   sensorRangeCm?: number;
   visionMode?: MazeVisionMode;
   pvpRole?: 'host' | 'guest';
@@ -1682,7 +1686,11 @@ export function MazeBotGame() {
     mazeRef.current = maze;
     simRef.current = sim;
     lastRes.current = null;
-    sceneRef.current?.setOptions({ ...live.current.opts, visionMode: effectiveVision });
+    // Always default player & spectator POV camera to Chase (low rear) at the start of every run
+    if (live.current.opts.cameraMode !== 'chase') {
+      setOpts((o) => ({ ...o, cameraMode: 'chase' }));
+    }
+    sceneRef.current?.setOptions({ ...live.current.opts, cameraMode: 'chase', visionMode: effectiveVision });
     sceneRef.current?.loadMaze(maze);
     const rev = cfg.kind === 'spectator' ? !!cfg.reveal : false;
     sceneRef.current?.setRevealAll(rev);
@@ -2385,10 +2393,16 @@ export function MazeBotGame() {
     };
   }, [screen, menuView]);
 
-  /* ── live MazeBot spectator transport (streams Management cameras across devices) ── */
+  /* ── live MazeBot spectator transport (streams Management cameras & room list across devices) ── */
+  const activeSpecTournId =
+    screen === 'menu' && menuView === 'spectator'
+      ? specTournId
+      : screen === 'play' && run?.kind === 'spectator' && run.tournamentId
+        ? run.tournamentId
+        : '';
   useEffect(() => {
-    if (screen !== 'menu' || menuView !== 'spectator' || !specTournId) return;
-    const tid = sanitizeMazeTournamentId(specTournId);
+    if (!activeSpecTournId) return;
+    const tid = sanitizeMazeTournamentId(activeSpecTournId);
     const transport = connectMazeTournamentTransport(
       tid,
       'guest',
@@ -2413,7 +2427,7 @@ export function MazeBotGame() {
     return () => {
       transport.close();
     };
-  }, [screen, menuView, specTournId]);
+  }, [activeSpecTournId]);
 
   /* ── live MazeBot tournament transport (persists across lobby -> countdown -> live play) ── */
   const keepTournConnected =
@@ -2539,7 +2553,7 @@ export function MazeBotGame() {
       finishPlacement: tournSnapshot.finishPlacement,
       sensorRangeCm: tournSnapshot.sensorRangeCm,
       visionMode: tournSnapshot.visionMode ?? 'blind',
-      roomCode: `${tournSnapshot.tournamentId}-${playerId}`,
+      roomCode: getMazeSlotRoomCode(tournSnapshot.tournamentId, playerId),
       initialReadyStage,
     });
   }, [tournSnapshot, screen, menuView, playerId, startRun]);
@@ -3305,15 +3319,37 @@ export function MazeBotGame() {
         : [],
     [screen, menuView, liveSnapshots],
   );
+  const [specRoomMenuOpen, setSpecRoomMenuOpen] = useState(false);
+  const activePlaySpecSnap = useMemo(() => {
+    if (screen !== 'play' || run?.kind !== 'spectator' || !run.tournamentId) return null;
+    const tid = sanitizeMazeTournamentId(run.tournamentId);
+    return (
+      liveSnapshots[tid] ??
+      Object.values(liveSnapshots).find(
+        (s) =>
+          sanitizeMazeTournamentId(s.tournamentId) === tid ||
+          getMazeTournamentShortCode(s) === getMazeTournamentShortCode(tid),
+      ) ??
+      loadMazeTournamentSnapshot(tid)
+    );
+  }, [screen, run, liveSnapshots]);
+  const activePlaySpecPlayers = useMemo(
+    () => (activePlaySpecSnap ? sortMazeTournamentPlayers(activePlaySpecSnap.players) : []),
+    [activePlaySpecSnap],
+  );
   const watchTournamentPlayer = (
     snap: MazeTournamentSnapshot,
     player: MazeTournamentPlayerRow,
     god: boolean,
   ) => {
-    const room = sanitizeRoomParam(`${snap.tournamentId}-${player.playerId}`);
+    const room = player.roomCode || getMazeSlotRoomCode(snap.tournamentId, player.playerId);
     setSpecCode(room);
+    setSpecTournId(sanitizeMazeTournamentId(snap.tournamentId));
+    setSpecRoomMenuOpen(false);
     startRun({
       kind: 'spectator',
+      tournamentId: snap.tournamentId,
+      spectatorPlayerId: player.playerId,
       seed: snap.seed,
       difficulty: snap.difficulty,
       algorithm: snap.algorithm,
@@ -3322,6 +3358,15 @@ export function MazeBotGame() {
       roomCode: room,
       reveal: god,
     });
+  };
+  const stepPlaySpecRoom = (delta: -1 | 1) => {
+    if (!activePlaySpecSnap || activePlaySpecPlayers.length === 0) return;
+    const curIdx = activePlaySpecPlayers.findIndex((pl) => pl.playerId === run?.spectatorPlayerId);
+    const nextIdx =
+      curIdx < 0
+        ? 0
+        : (curIdx + delta + activePlaySpecPlayers.length) % activePlaySpecPlayers.length;
+    watchTournamentPlayer(activePlaySpecSnap, activePlaySpecPlayers[nextIdx], godView);
   };
   const endRunAndViewPath = () => {
     const sim = simRef.current;
@@ -3932,6 +3977,92 @@ export function MazeBotGame() {
                   <Camera className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>Cam: {activeCam.short}</span>
                 </button>
+
+                {run.kind === 'spectator' && activePlaySpecSnap && activePlaySpecPlayers.length > 0 && (
+                  <div className="relative flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => stepPlaySpecRoom(-1)}
+                      aria-label="Previous player room"
+                      title="Previous player room"
+                      className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0a1324] text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSpecRoomMenuOpen((v) => !v)}
+                      title="Switch player room"
+                      className="inline-flex h-7 max-w-[13rem] cursor-pointer items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/12 px-2.5 font-mono text-[10px] font-bold text-cyan-200 transition-colors hover:bg-cyan-500/20"
+                    >
+                      <span className="truncate">
+                        {(() => {
+                          const idx = activePlaySpecPlayers.findIndex(
+                            (pl) => pl.playerId === run.spectatorPlayerId,
+                          );
+                          const pl = idx >= 0 ? activePlaySpecPlayers[idx] : activePlaySpecPlayers[0];
+                          const rCode =
+                            pl.roomCode || getMazeSlotRoomCode(activePlaySpecSnap.tournamentId, pl.playerId);
+                          return `${idx >= 0 ? idx + 1 : 1}/${activePlaySpecPlayers.length} · ${pl.name} · ${rCode}`;
+                        })()}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => stepPlaySpecRoom(1)}
+                      aria-label="Next player room"
+                      title="Next player room"
+                      className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0a1324] text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    {specRoomMenuOpen && (
+                      <div className="fixed left-3 top-[92px] z-[70] w-72 max-h-[60dvh] overflow-y-auto rounded-xl border border-white/15 bg-[#060D19] p-2 shadow-2xl">
+                        <div className="mb-1.5 flex items-center justify-between px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                          <span>Rooms ({activePlaySpecPlayers.length})</span>
+                          <button
+                            type="button"
+                            onClick={() => setSpecRoomMenuOpen(false)}
+                            className="cursor-pointer text-slate-400 hover:text-white"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <div className="space-y-1">
+                          {activePlaySpecPlayers.map((pl, idx) => {
+                            const rCode =
+                              pl.roomCode || getMazeSlotRoomCode(activePlaySpecSnap.tournamentId, pl.playerId);
+                            const isCur = pl.playerId === run.spectatorPlayerId;
+                            return (
+                              <button
+                                key={pl.playerId}
+                                type="button"
+                                onClick={() => watchTournamentPlayer(activePlaySpecSnap, pl, godView)}
+                                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left font-mono text-[11px] transition-colors ${
+                                  isCur
+                                    ? 'border-cyan-400/70 bg-cyan-500/15 text-white'
+                                    : 'border-white/10 bg-[#040914] text-slate-300 hover:border-cyan-400/40 hover:text-white'
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  <span className="text-slate-500">#{idx + 1}</span>
+                                  <span
+                                    className="h-2 w-2 shrink-0 rounded-full"
+                                    style={{ backgroundColor: pl.bodyColor || '#F05A1A' }}
+                                  />
+                                  <span className="truncate font-bold">{pl.name}</span>
+                                </span>
+                                <span className="shrink-0 rounded border border-white/10 bg-[#071122] px-1.5 py-0.5 text-[9px] font-bold text-cyan-200">
+                                  {rCode}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {run.kind === 'spectator' && (
                   <button
@@ -5329,7 +5460,7 @@ function MenuScreen(p: MenuProps) {
   const buildSpecPlayerUrl = (snap: MazeTournamentSnapshot, pl: MazeTournamentPlayerRow, god: boolean) => {
     const u = new URL(`${import.meta.env.BASE_URL}maze.html`, window.location.origin);
     u.searchParams.set('mode', 'spectator');
-    u.searchParams.set('room', sanitizeRoomParam(`${snap.tournamentId}-${pl.playerId}`));
+    u.searchParams.set('room', pl.roomCode || getMazeSlotRoomCode(snap.tournamentId, pl.playerId));
     u.searchParams.set('difficulty', snap.difficulty);
     u.searchParams.set('algorithm', snap.algorithm);
     u.searchParams.set('finish', snap.finishPlacement);
@@ -5338,6 +5469,15 @@ function MenuScreen(p: MenuProps) {
     u.searchParams.set('view', god ? 'god' : 'blind');
     u.searchParams.set('autostart', '1');
     return u.toString();
+  };
+  const [specFocusPlayerId, setSpecFocusPlayerId] = useState<string>('');
+  const specStepFocus = (delta: -1 | 1) => {
+    if (sortedSpecPlayers.length === 0) return;
+    const racing = sortedSpecPlayers.filter((pl) => pl.runStatus === 'RACING');
+    const pool = racing.length > 0 ? racing : sortedSpecPlayers;
+    const curIdx = pool.findIndex((pl) => pl.playerId === specFocusPlayerId);
+    const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + pool.length) % pool.length;
+    setSpecFocusPlayerId(pool[nextIdx].playerId);
   };
 
   const phaseBadgeClass = (phase: MazeTournamentSnapshot['phase']) =>
@@ -5750,7 +5890,7 @@ function MenuScreen(p: MenuProps) {
           <div
             className={`w-full ${
               p.menuView === 'spectator' && p.spec.selectedTournId
-                ? 'max-w-[960px]'
+                ? 'max-w-[1180px]'
                 : p.menuView === 'tournament' && p.tourn.activeId
                   ? 'max-w-[1040px]'
                   : p.menuView === 'tournament'
@@ -6034,20 +6174,107 @@ function MenuScreen(p: MenuProps) {
                     )}
 
                     {selectedSpecSnap && specMaze && sortedSpecPlayers.length > 0 ? (
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                        {sortedSpecPlayers.map((pl, idx) => (
-                          <MazeLiveCameraCard
-                            key={pl.playerId}
-                            tournamentId={selectedSpecSnap.tournamentId}
-                            player={pl}
-                            rank={idx + 1}
-                            maze={specMaze}
-                            viewMode={p.spec.god ? 'god' : 'pov'}
-                            watchUrl={buildSpecPlayerUrl(selectedSpecSnap, pl, false)}
-                            godUrl={buildSpecPlayerUrl(selectedSpecSnap, pl, true)}
-                            onSelect={() => p.spec.watch(selectedSpecSnap, pl, p.spec.god)}
-                          />
-                        ))}
+                      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[290px_minmax(0,1fr)]">
+                        {/* Left column: Live Leaderboard / Room List */}
+                        <div className="flex flex-col gap-2 rounded-xl border border-white/10 bg-[#050b16] p-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-cyan-300">
+                              Rooms / Leaderboard ({sortedSpecPlayers.length})
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => specStepFocus(-1)}
+                                aria-label="Previous room"
+                                title="Previous live room"
+                                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-white/15 bg-[#081224] text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white"
+                              >
+                                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => specStepFocus(1)}
+                                aria-label="Next room"
+                                title="Next live room"
+                                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-white/15 bg-[#081224] text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white"
+                              >
+                                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="max-h-[460px] space-y-1.5 overflow-y-auto pr-0.5">
+                            {sortedSpecPlayers.map((pl, idx) => {
+                              const rCode =
+                                pl.roomCode || getMazeSlotRoomCode(selectedSpecSnap.tournamentId, pl.playerId);
+                              const isFocused =
+                                specFocusPlayerId
+                                  ? pl.playerId === specFocusPlayerId
+                                  : idx === 0;
+                              return (
+                                <button
+                                  key={pl.playerId}
+                                  type="button"
+                                  onClick={() => setSpecFocusPlayerId(pl.playerId)}
+                                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left font-mono text-[11px] transition-colors ${
+                                    isFocused
+                                      ? 'border-cyan-400/70 bg-cyan-500/12 text-white'
+                                      : 'border-white/10 bg-[#040914] text-slate-300 hover:border-cyan-400/35 hover:text-white'
+                                  }`}
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-extrabold text-slate-500">#{idx + 1}</span>
+                                      <span
+                                        className="h-2 w-2 shrink-0 rounded-full"
+                                        style={{ backgroundColor: pl.bodyColor || '#F05A1A' }}
+                                      />
+                                      <span className="truncate font-bold">{pl.name}</span>
+                                    </div>
+                                    <div className="mt-1 flex items-center gap-2 text-[9.5px] text-slate-400">
+                                      <span>{pl.mappedPct}%</span>
+                                      <span>·</span>
+                                      <span>
+                                        {pl.runStatus === 'FINISHED'
+                                          ? 'Cleared'
+                                          : typeof pl.distanceToFinishM === 'number'
+                                            ? `${pl.distanceToFinishM.toFixed(1)}m`
+                                            : pl.runStatus}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <span className="shrink-0 rounded border border-cyan-400/30 bg-[#071122] px-1.5 py-0.5 text-[9.5px] font-bold tracking-wider text-cyan-200">
+                                    {rCode}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Right column: Live Player Cameras */}
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                          {sortedSpecPlayers.map((pl, idx) => {
+                            const isFocused =
+                              specFocusPlayerId
+                                ? pl.playerId === specFocusPlayerId
+                                : idx === 0;
+                            return (
+                              <MazeLiveCameraCard
+                                key={pl.playerId}
+                                tournamentId={selectedSpecSnap.tournamentId}
+                                player={pl}
+                                rank={idx + 1}
+                                maze={specMaze}
+                                viewMode={p.spec.god ? 'god' : 'pov'}
+                                focused={isFocused}
+                                watchUrl={buildSpecPlayerUrl(selectedSpecSnap, pl, false)}
+                                godUrl={buildSpecPlayerUrl(selectedSpecSnap, pl, true)}
+                                onSelect={() => setSpecFocusPlayerId(pl.playerId)}
+                                onView={() => p.spec.watch(selectedSpecSnap, pl, p.spec.god)}
+                              />
+                            );
+                          })}
+                        </div>
                       </div>
                     ) : (
                       <div className="rounded-xl border border-dashed border-white/15 bg-[#060d19] p-5 text-center text-sm text-slate-400">

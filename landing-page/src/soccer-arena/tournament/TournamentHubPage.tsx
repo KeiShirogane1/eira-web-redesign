@@ -102,6 +102,7 @@ import {
   type ManagementHubServer,
   type SpectatorBracketItem,
   type SpectatorRoomDirectoryItem,
+  getActiveRelayWsBase,
   type SpectatorStateSnapshot,
   type TransferSlotMeta,
   type WirelessHostStatus,
@@ -180,6 +181,7 @@ import {
   connectMazeTournamentTransport,
   deleteMazeTournamentSnapshot,
   generateMazeShortCode,
+  getMazeSlotRoomCode,
   getMazeTournamentReadyCounts,
   getMazeTournamentSetupCounts,
   getMazeTournamentShortCode,
@@ -1311,6 +1313,9 @@ function MazeBotTournamentOpsPanel({
         ...updated,
         tournamentId: tid,
         shortCode: getMazeTournamentShortCode({ tournamentId: tid, shortCode: updated.shortCode }),
+        players: updated.players.map((p) =>
+          p.roomCode ? p : { ...p, roomCode: getMazeSlotRoomCode(tid, p.playerId) },
+        ),
         updatedAt: Date.now(),
       };
       snapshotRef.current = next;
@@ -2131,8 +2136,12 @@ function MazeBotTournamentOpsPanel({
 
     type AiRunner = {
       row: MazeTournamentPlayerRow;
+      slotRoomCode: string;
       sim: MazeSim;
       bc: BroadcastChannel | null;
+      ws: WebSocket | null;
+      lastPkt: Record<string, unknown> | null;
+      lastWsSendAt: number;
       diff: MazeAiDifficulty;
       speedLevel: number;
       wanderBias: number;
@@ -2157,10 +2166,11 @@ function MazeBotTournamentOpsPanel({
     const runners: AiRunner[] = aiPlayers.map((row, idx) => {
       const diff: MazeAiDifficulty = row.aiDifficulty ?? 'hard';
       const speedLevel = diff === 'easy' ? 4 : diff === 'normal' ? 6 : 8;
+      const slotRoomCode = row.roomCode || getMazeSlotRoomCode(tid, row.playerId);
       let bc: BroadcastChannel | null = null;
       try {
         if (typeof BroadcastChannel !== 'undefined') {
-          bc = new BroadcastChannel(mazeRoomBroadcastChannel(`${tid}-${row.playerId}`));
+          bc = new BroadcastChannel(mazeRoomBroadcastChannel(slotRoomCode));
         }
       } catch {
         bc = null;
@@ -2168,8 +2178,12 @@ function MazeBotTournamentOpsPanel({
       const seedMix = (Math.imul(mazeHash32(row.playerId) ^ heatSeed, 2654435761) + (idx + 1) * 7919) >>> 0;
       const runner: AiRunner = {
         row,
+        slotRoomCode,
         sim: new MazeSim(maze, speedLevel),
         bc,
+        ws: null,
+        lastPkt: null,
+        lastWsSendAt: 0,
         diff,
         speedLevel,
         wanderBias: 0,
@@ -2184,6 +2198,36 @@ function MazeBotTournamentOpsPanel({
         boostDelaySec: 0,
         runSec: 0,
       };
+      try {
+        if (typeof WebSocket !== 'undefined') {
+          const sock = new WebSocket(`${getActiveRelayWsBase()}/ws/room/MZ_${slotRoomCode}?role=host`);
+          sock.onmessage = (ev) => {
+            if (typeof ev.data !== 'string') return;
+            try {
+              const msg = JSON.parse(ev.data) as {
+                _event?: string;
+                _from?: string;
+                clientId?: string;
+                pkt?: { kind?: string };
+              };
+              const target =
+                msg._event === 'client_open'
+                  ? msg.clientId
+                  : msg.pkt?.kind === 'maze_spectate'
+                    ? msg._from
+                    : null;
+              if (target && runner.lastPkt && sock.readyState === WebSocket.OPEN) {
+                sock.send(JSON.stringify({ _to: target, pkt: runner.lastPkt }));
+              }
+            } catch {
+              /* ignore */
+            }
+          };
+          runner.ws = sock;
+        }
+      } catch {
+        runner.ws = null;
+      }
       // Unique personality: warm up the generator, then roll every trait once per heat.
       nextRand(runner);
       nextRand(runner);
@@ -2213,142 +2257,170 @@ function MazeBotTournamentOpsPanel({
 
     let lastStepAt = performance.now();
     let lastUiAt = 0;
-    const stepMs = 60;
-    const timer = window.setInterval(() => {
+    const FIXED_DT = 0.05;
+    let disposed = false;
+
+    const runTick = () => {
+      if (disposed) return;
       const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.01, (now - lastStepAt) / 1000));
+      const rawElapsedSec = Math.max(0, (now - lastStepAt) / 1000);
       lastStepAt = now;
       const curSnap = snapshotRef.current;
       if (curSnap.phase !== 'LIVE') return;
       if (curSnap.paused) return;
 
+      // Wall-clock catch-up loop so AI runners advance at true 1x real-time speed
+      // even when the Management tab is in the background.
+      let remaining = Math.min(3.0, rawElapsedSec);
+      if (remaining < 0.01) remaining = 0.01;
+
       const updates = new Map<string, Partial<MazeTournamentPlayerRow>>();
       let anyActive = false;
 
-      for (const r of runners) {
-        const liveRow = curSnap.players.find((p) => p.playerId === r.row.playerId);
-        if (!liveRow || liveRow.runStatus === 'DQ' || r.sim.finished) continue;
-        anyActive = true;
+      while (remaining >= 0.008) {
+        const dt = Math.min(FIXED_DT, remaining);
+        remaining -= dt;
+        anyActive = false;
 
-        const [cc, cr] = toCell(r.sim.state.x, r.sim.state.z);
-        r.runSec += dt;
-        while (
-          r.wpIdx < r.waypoints.length &&
-          r.waypoints[r.wpIdx].c === cc &&
-          r.waypoints[r.wpIdx].r === cr
-        ) {
-          r.wpIdx++;
-        }
-        const activeWp = r.wpIdx < r.waypoints.length ? r.waypoints[r.wpIdx] : null;
-        const field = activeWp ? activeWp.field : distField;
-        let bestTarget: [number, number] = activeWp ? [activeWp.c, activeWp.r] : [fc, fr];
-        const curD = field[cr * cols + cc];
-        const openNeighbors: Array<[number, number, number]> = [];
-        for (const [dc, dr] of dirs) {
-          const nc = cc + dc;
-          const nr = cr + dr;
-          if (nc < 0 || nr < 0 || nc >= cols || nr >= rows) continue;
-          if (wallKeys.has(edgeKey(cc, cr, nc, nr))) continue;
-          openNeighbors.push([nc, nr, field[nr * cols + nc]]);
-        }
-        r.wanderTimer -= dt;
-        const mistakeChance = r.diff === 'easy' ? 0.34 : r.diff === 'normal' ? 0.14 : 0.0;
-        if (r.wanderTimer <= 0 && openNeighbors.length > 0) {
-          r.wanderTimer = 0.7 + nextRand(r) * 1.1;
-          if (nextRand(r) < mistakeChance) {
-            const pick = openNeighbors[Math.floor(nextRand(r) * openNeighbors.length)];
-            r.wanderBias = pick[0] * 100 + pick[1];
-          } else {
-            r.wanderBias = -1;
+        for (const r of runners) {
+          const liveRow = curSnap.players.find((p) => p.playerId === r.row.playerId);
+          if (!liveRow || liveRow.runStatus === 'DQ' || r.sim.finished) continue;
+          anyActive = true;
+
+          const [cc, cr] = toCell(r.sim.state.x, r.sim.state.z);
+          r.runSec += dt;
+          while (
+            r.wpIdx < r.waypoints.length &&
+            r.waypoints[r.wpIdx].c === cc &&
+            r.waypoints[r.wpIdx].r === cr
+          ) {
+            r.wpIdx++;
           }
-        }
-        if (r.wanderBias >= 0) {
-          const wc = Math.floor(r.wanderBias / 100);
-          const wr = r.wanderBias % 100;
-          const found = openNeighbors.find(([nc, nr]) => nc === wc && nr === wr);
-          if (found) bestTarget = [found[0], found[1]];
-          else r.wanderBias = -1;
-        }
-        if (r.wanderBias < 0) {
-          let bestKey = Number.POSITIVE_INFINITY;
-          for (const [nc, nr, nd] of openNeighbors) {
-            if (nd >= curD) continue;
-            const tie = (Math.imul((nc * 73856093) ^ (nr * 19349663) ^ r.tieSalt, 2654435761) >>> 0) % 9973;
-            const key = nd * 10000 + tie;
-            if (key < bestKey) {
-              bestKey = key;
-              bestTarget = [nc, nr];
+          const activeWp = r.wpIdx < r.waypoints.length ? r.waypoints[r.wpIdx] : null;
+          const field = activeWp ? activeWp.field : distField;
+          let bestTarget: [number, number] = activeWp ? [activeWp.c, activeWp.r] : [fc, fr];
+          const curD = field[cr * cols + cc];
+          const openNeighbors: Array<[number, number, number]> = [];
+          for (const [dc, dr] of dirs) {
+            const nc = cc + dc;
+            const nr = cr + dr;
+            if (nc < 0 || nr < 0 || nc >= cols || nr >= rows) continue;
+            if (wallKeys.has(edgeKey(cc, cr, nc, nr))) continue;
+            openNeighbors.push([nc, nr, field[nr * cols + nc]]);
+          }
+          r.wanderTimer -= dt;
+          const mistakeChance = r.diff === 'easy' ? 0.34 : r.diff === 'normal' ? 0.14 : 0.0;
+          if (r.wanderTimer <= 0 && openNeighbors.length > 0) {
+            r.wanderTimer = 0.7 + nextRand(r) * 1.1;
+            if (nextRand(r) < mistakeChance) {
+              const pick = openNeighbors[Math.floor(nextRand(r) * openNeighbors.length)];
+              r.wanderBias = pick[0] * 100 + pick[1];
+            } else {
+              r.wanderBias = -1;
             }
           }
+          if (r.wanderBias >= 0) {
+            const wc = Math.floor(r.wanderBias / 100);
+            const wr = r.wanderBias % 100;
+            const found = openNeighbors.find(([nc, nr]) => nc === wc && nr === wr);
+            if (found) bestTarget = [found[0], found[1]];
+            else r.wanderBias = -1;
+          }
+          if (r.wanderBias < 0) {
+            let bestKey = Number.POSITIVE_INFINITY;
+            for (const [nc, nr, nd] of openNeighbors) {
+              if (nd >= curD) continue;
+              const tie = (Math.imul((nc * 73856093) ^ (nr * 19349663) ^ r.tieSalt, 2654435761) >>> 0) % 9973;
+              const key = nd * 10000 + tie;
+              if (key < bestKey) {
+                bestKey = key;
+                bestTarget = [nc, nr];
+              }
+            }
+          }
+          const tx = -halfW + (bestTarget[0] + 0.5) * cellSize;
+          const tz = -halfH + (bestTarget[1] + 0.5) * cellSize;
+          const desiredYaw = Math.atan2(tx - r.sim.state.x, tz - r.sim.state.z);
+          let diffAng = desiredYaw - r.sim.state.yaw;
+          while (diffAng > Math.PI) diffAng -= Math.PI * 2;
+          while (diffAng < -Math.PI) diffAng += Math.PI * 2;
+          const turn = Math.max(-1, Math.min(1, diffAng * 2.4));
+          const align = Math.cos(diffAng);
+          const baseThrottle = align > 0.25 ? Math.min(1, 0.45 + align * 0.55) : 0.1;
+          const throttle = baseThrottle * (r.speedMul / 1.08);
+          const boost =
+            r.boostOn &&
+            align > 0.9 &&
+            r.runSec >= r.boostDelaySec &&
+            r.sim.state.boostEnergy > r.boostMin;
+
+          const res = r.sim.step(
+            { throttle, turn, speedLevel: r.speedLevel, controlMode: 'car', boost },
+            dt,
+            now,
+            activeConfig.sensorRangeCm,
+            vision === 'blind',
+          );
+
+          if (remaining < 0.008 || res.stats.finished) {
+            const pct = res.stats.totalWalls > 0
+              ? Math.round((res.stats.wallsDiscovered / res.stats.totalWalls) * 100)
+              : 0;
+            const minCm = res.sensors.reduce<number | null>(
+              (acc, s) => (s.distanceCm === null ? acc : acc === null ? s.distanceCm : Math.min(acc, s.distanceCm)),
+              null,
+            );
+            const pkt = {
+              kind: 'maze_state',
+              name: liveRow.name,
+              seed: maze.seed,
+              difficulty: maze.difficulty,
+              algorithm: maze.algorithm,
+              finishPlacement: maze.finishPlacement,
+              visionMode: vision,
+              x: res.state.x,
+              z: res.state.z,
+              yaw: res.state.yaw,
+              elapsedMs: Math.round(res.stats.elapsedMs),
+              wallBumps: res.stats.wallBumps,
+              wallsDiscovered: res.stats.wallsDiscovered,
+              totalWalls: res.stats.totalWalls,
+              mappedPct: pct,
+              finished: res.stats.finished,
+              finishDiscovered: res.finishDiscovered,
+              minCm,
+              wallIds: res.discoveredWallIds.slice(-160),
+              trail: res.trail.slice(-160),
+            };
+            r.lastPkt = pkt;
+            r.bc?.postMessage(pkt);
+            if (r.ws && r.ws.readyState === WebSocket.OPEN && (now - r.lastWsSendAt >= 110 || res.stats.finished)) {
+              r.lastWsSendAt = now;
+              try {
+                r.ws.send(JSON.stringify({ _broadcast: 'all', pkt }));
+              } catch {
+                /* ignore */
+              }
+            }
+
+            const remDistM = res.stats.finished
+              ? 0
+              : computeShortestPathToFinish(maze, res.state.x, res.state.z).distanceM;
+            updates.set(r.row.playerId, {
+              mappedPct: pct,
+              wallBumps: res.stats.wallBumps,
+              elapsedMs: Math.round(res.stats.elapsedMs),
+              clearTimeMs: res.stats.finished ? Math.round(res.stats.elapsedMs) : null,
+              distanceToFinishM: Number(remDistM.toFixed(3)),
+              posX: Number(res.state.x.toFixed(3)),
+              posZ: Number(res.state.z.toFixed(3)),
+              yaw: Number(res.state.yaw.toFixed(3)),
+              runStatus: res.stats.finished ? 'FINISHED' : 'RACING',
+              lastSeenAt: Date.now(),
+            });
+          }
         }
-        const tx = -halfW + (bestTarget[0] + 0.5) * cellSize;
-        const tz = -halfH + (bestTarget[1] + 0.5) * cellSize;
-        const desiredYaw = Math.atan2(tx - r.sim.state.x, tz - r.sim.state.z);
-        let diffAng = desiredYaw - r.sim.state.yaw;
-        while (diffAng > Math.PI) diffAng -= Math.PI * 2;
-        while (diffAng < -Math.PI) diffAng += Math.PI * 2;
-        const turn = Math.max(-1, Math.min(1, diffAng * 2.4));
-        const align = Math.cos(diffAng);
-        const baseThrottle = align > 0.25 ? Math.min(1, 0.45 + align * 0.55) : 0.1;
-        const throttle = baseThrottle * (r.speedMul / 1.08);
-        const boost =
-          r.boostOn &&
-          align > 0.9 &&
-          r.runSec >= r.boostDelaySec &&
-          r.sim.state.boostEnergy > r.boostMin;
-
-        const res = r.sim.step(
-          { throttle, turn, speedLevel: r.speedLevel, controlMode: 'car', boost },
-          dt,
-          now,
-          activeConfig.sensorRangeCm,
-          vision === 'blind',
-        );
-        const pct = res.stats.totalWalls > 0
-          ? Math.round((res.stats.wallsDiscovered / res.stats.totalWalls) * 100)
-          : 0;
-        const minCm = res.sensors.reduce<number | null>(
-          (acc, s) => (s.distanceCm === null ? acc : acc === null ? s.distanceCm : Math.min(acc, s.distanceCm)),
-          null,
-        );
-        r.bc?.postMessage({
-          kind: 'maze_state',
-          name: liveRow.name,
-          seed: maze.seed,
-          difficulty: maze.difficulty,
-          algorithm: maze.algorithm,
-          finishPlacement: maze.finishPlacement,
-          visionMode: vision,
-          x: res.state.x,
-          z: res.state.z,
-          yaw: res.state.yaw,
-          elapsedMs: Math.round(res.stats.elapsedMs),
-          wallBumps: res.stats.wallBumps,
-          wallsDiscovered: res.stats.wallsDiscovered,
-          totalWalls: res.stats.totalWalls,
-          mappedPct: pct,
-          finished: res.stats.finished,
-          finishDiscovered: res.finishDiscovered,
-          minCm,
-          wallIds: res.discoveredWallIds.slice(-160),
-          trail: res.trail.slice(-160),
-        });
-
-        const remDistM = res.stats.finished
-          ? 0
-          : computeShortestPathToFinish(maze, res.state.x, res.state.z).distanceM;
-        updates.set(r.row.playerId, {
-          mappedPct: pct,
-          wallBumps: res.stats.wallBumps,
-          elapsedMs: Math.round(res.stats.elapsedMs),
-          clearTimeMs: res.stats.finished ? Math.round(res.stats.elapsedMs) : null,
-          distanceToFinishM: Number(remDistM.toFixed(3)),
-          posX: Number(res.state.x.toFixed(3)),
-          posZ: Number(res.state.z.toFixed(3)),
-          yaw: Number(res.state.yaw.toFixed(3)),
-          runStatus: res.stats.finished ? 'FINISHED' : 'RACING',
-          lastSeenAt: Date.now(),
-        });
+        if (!anyActive) break;
       }
 
       if (updates.size > 0 && (now - lastUiAt >= 260 || !anyActive)) {
@@ -2371,15 +2443,50 @@ function MazeBotTournamentOpsPanel({
         });
       }
       if (!anyActive) {
-        window.clearInterval(timer);
+        stopTicker();
       }
-    }, stepMs);
+    };
+
+    // Dedicated Web Worker timer prevents Chrome/Brave from freezing AI when Management is in a background tab
+    let worker: Worker | null = null;
+    let workerBlobUrl: string | null = null;
+    let fallbackTimer: number | null = null;
+    const stopTicker = () => {
+      disposed = true;
+      if (worker) {
+        worker.terminate();
+        worker = null;
+      }
+      if (workerBlobUrl) {
+        URL.revokeObjectURL(workerBlobUrl);
+        workerBlobUrl = null;
+      }
+      if (fallbackTimer !== null) {
+        window.clearInterval(fallbackTimer);
+        fallbackTimer = null;
+      }
+    };
+    try {
+      const blob = new Blob(['setInterval(() => postMessage(0), 50);'], {
+        type: 'application/javascript',
+      });
+      workerBlobUrl = URL.createObjectURL(blob);
+      worker = new Worker(workerBlobUrl);
+      worker.onmessage = () => runTick();
+    } catch {
+      fallbackTimer = window.setInterval(runTick, 60);
+    }
 
     return () => {
-      window.clearInterval(timer);
+      stopTicker();
       for (const r of runners) {
         try {
           r.bc?.close();
+        } catch {
+          /* ignore */
+        }
+        try {
+          r.ws?.close();
         } catch {
           /* ignore */
         }
