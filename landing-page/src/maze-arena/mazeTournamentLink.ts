@@ -1,7 +1,7 @@
 import { getActiveRelayWsBase } from '../soccer-arena/wirelessLink';
 import type { FinishPlacement, MazeAlgorithm, MazeDifficulty, MazeVisionMode } from './types';
 
-export type MazeTournamentPhase = 'LOBBY' | 'COUNTDOWN' | 'LIVE' | 'FINISHED';
+export type MazeTournamentPhase = 'LOBBY' | 'READY_GATE' | 'COUNTDOWN' | 'LIVE' | 'FINISHED';
 export type MazePlayerRunStatus = 'STANDBY' | 'RACING' | 'FINISHED' | 'DQ';
 
 export interface MazeTournamentPlayerRow {
@@ -21,6 +21,9 @@ export interface MazeTournamentPlayerRow {
   lastSeenAt: number;
   isAi?: boolean;
   aiDifficulty?: 'easy' | 'normal' | 'hard';
+  bodyColor?: string;
+  controllerConnected?: boolean;
+  controllerKind?: 'phone' | 'keyboard' | 'ai' | null;
 }
 
 export interface MazeTournamentSnapshot {
@@ -51,6 +54,15 @@ export type MazeTournamentMessage =
   | { kind: 'mz_tourn_request_snapshot'; tournamentId: string }
   | { kind: 'mz_tourn_join'; tournamentId: string; playerId: string; name: string }
   | { kind: 'mz_tourn_ready'; tournamentId: string; playerId: string; name?: string; ready: boolean }
+  | {
+      kind: 'mz_tourn_setup';
+      tournamentId: string;
+      playerId: string;
+      name?: string;
+      bodyColor?: string;
+      controllerConnected: boolean;
+      controllerKind?: 'phone' | 'keyboard' | 'ai' | null;
+    }
   | {
       kind: 'mz_tourn_progress';
       tournamentId: string;
@@ -146,6 +158,21 @@ export function getOrCreateMazePlayerId(): string {
   } catch {
     return `MP-${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
   }
+}
+
+export function getMazeTournamentSetupCounts(
+  snapshot: MazeTournamentSnapshot | null | undefined,
+  fallbackTarget = 10,
+): { connectedCount: number; totalCount: number; joinedCount: number; allConnected: boolean } {
+  const target = Math.max(1, Math.round(snapshot?.targetPlayers ?? fallbackTarget));
+  if (!snapshot) {
+    return { connectedCount: 0, totalCount: target, joinedCount: 0, allConnected: false };
+  }
+  const active = snapshot.players.filter((p) => p.runStatus !== 'DQ');
+  const connectedCount = active.filter((p) => Boolean(p.isAi || p.controllerConnected)).length;
+  const totalCount = Math.max(target, active.length);
+  const allConnected = active.length > 0 && connectedCount >= totalCount;
+  return { connectedCount, totalCount, joinedCount: active.length, allConnected };
 }
 
 export function getMazeTournamentReadyCounts(
@@ -255,6 +282,7 @@ export function isMazeTournamentMessage(v: unknown): v is MazeTournamentMessage 
     o.kind === 'mz_tourn_request_snapshot' ||
     o.kind === 'mz_tourn_join' ||
     o.kind === 'mz_tourn_ready' ||
+    o.kind === 'mz_tourn_setup' ||
     o.kind === 'mz_tourn_progress' ||
     o.kind === 'mz_tourn_leave'
   );

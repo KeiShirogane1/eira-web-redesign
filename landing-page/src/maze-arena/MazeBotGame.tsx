@@ -7,6 +7,7 @@ import {
   Compass,
   Copy,
   Eye,
+  Keyboard,
   Maximize2,
   Menu,
   Pause,
@@ -15,6 +16,7 @@ import {
   Radio,
   RotateCcw,
   Settings,
+  Smartphone,
   Swords,
   Trophy,
   Users,
@@ -47,6 +49,7 @@ import { createMazeScene, type MazeSceneController } from './mazeScene';
 import {
   connectMazeTournamentTransport,
   getMazeTournamentReadyCounts,
+  getMazeTournamentSetupCounts,
   getMazeTournamentShortCode,
   getOrCreateMazePlayerId,
   isMazeTournamentMessage,
@@ -1105,6 +1108,7 @@ interface RunConfig {
   pvpRole?: 'host' | 'guest';
   opponent?: string;
   reveal?: boolean;
+  initialReadyStage?: ReadyStage;
 }
 interface Heat {
   name: string;
@@ -1200,6 +1204,9 @@ export function MazeBotGame() {
   const lastTournProgressAtRef = useRef(0);
   const readyTimerRef = useRef<number | null>(null);
   const prevPhoneReadyRef = useRef(false);
+  const prevPhoneConnectedRef = useRef(false);
+  const prevTournCountdownRef = useRef<number | null>(null);
+  const lastHostQrSigRef = useRef('');
   const playerId = useMemo(() => getOrCreateMazePlayerId(), []);
   const phoneDrive = useRef<DriveRefState>({ throttle: 0, turn: 0, speedLevel: 5, boost: false, active: false, at: 0 });
   const touchDriveRef = useRef<DriveRefState>({ throttle: 0, turn: 0, speedLevel: 5, boost: false, active: false, at: 0 });
@@ -1344,6 +1351,7 @@ export function MazeBotGame() {
   // latest-value mirror for event handlers and the animation loop
   const live = useRef({
     screen,
+    menuView,
     paused,
     run,
     opts,
@@ -1355,9 +1363,12 @@ export function MazeBotGame() {
     name,
     difficulty,
     readyStage,
+    activeTournId,
+    tournSnapshot,
   });
   live.current = {
     screen,
+    menuView,
     paused,
     run,
     opts,
@@ -1369,6 +1380,8 @@ export function MazeBotGame() {
     name,
     difficulty,
     readyStage,
+    activeTournId,
+    tournSnapshot,
   };
   const speedLevelRef = useRef(opts.speedLevel);
   speedLevelRef.current = opts.speedLevel;
@@ -1402,8 +1415,17 @@ export function MazeBotGame() {
   const syncHostPhase = useCallback((phase: 'READY' | 'PLAYING') => {
     const host = hostRef.current;
     if (!host) return;
-    const hostLabel = sanitizePlayerName(live.current.name, 'Player 1').toUpperCase().slice(0, 14);
-    host.updateLobbyMeta('1v1-cpu', { home: hostLabel, away: 'MAZE' }, phase);
+    const L = live.current;
+    const hostLabel = sanitizePlayerName(L.name, 'Player 1').toUpperCase().slice(0, 14);
+    const inTourn =
+      L.run?.kind === 'tournament' || (L.screen === 'menu' && L.menuView === 'tournament' && Boolean(L.activeTournId));
+    const controlPolicy = inTourn ? (L.tournSnapshot?.controlPolicy ?? 'any') : undefined;
+    host.updateLobbyMeta(
+      '1v1-cpu',
+      { home: hostLabel, away: 'MAZE' },
+      phase,
+      controlPolicy ? { controlPolicy } : undefined,
+    );
   }, []);
 
   const requestLandscapeFullscreen = useCallback(async () => {
@@ -1579,11 +1601,12 @@ export function MazeBotGame() {
     setSensors([]);
     setStats(null);
     setHud(null);
-    const nextStage: ReadyStage = cfg.kind === 'practice' ? 'standby' : 'live';
+    const nextStage: ReadyStage =
+      cfg.initialReadyStage ?? (cfg.kind === 'practice' ? 'standby' : 'live');
     setReadyStage(nextStage);
     live.current.readyStage = nextStage;
     setReadyCountdown(null);
-    syncHostPhase(nextStage === 'standby' ? 'READY' : 'PLAYING');
+    syncHostPhase(nextStage === 'live' ? 'PLAYING' : 'READY');
     setScreen('play');
 
     // Attach lightweight relay for remote spectator / live practice broadcast / PvP progress
@@ -1694,11 +1717,19 @@ export function MazeBotGame() {
     lastRes.current = null;
     setRunOutcome(null);
     setPaused(false);
-    const nextStage: ReadyStage = live.current.run?.kind === 'practice' ? 'standby' : 'live';
+    const L = live.current;
+    const nextStage: ReadyStage =
+      L.run?.kind === 'practice'
+        ? 'standby'
+        : L.run?.kind === 'tournament' && L.tournSnapshot?.phase === 'READY_GATE'
+          ? 'standby'
+          : L.run?.kind === 'tournament' && L.tournSnapshot?.phase === 'COUNTDOWN'
+            ? 'countdown'
+            : 'live';
     setReadyStage(nextStage);
     live.current.readyStage = nextStage;
-    setReadyCountdown(null);
-    syncHostPhase(nextStage === 'standby' ? 'READY' : 'PLAYING');
+    setReadyCountdown(nextStage === 'countdown' ? (L.tournSnapshot?.countdown ?? null) : null);
+    syncHostPhase(nextStage === 'live' ? 'PLAYING' : 'READY');
   }, [clearReadyTimer, syncHostPhase]);
 
   const newMaze = useCallback(() => {
@@ -2230,9 +2261,16 @@ export function MazeBotGame() {
     };
   }, [keepTournConnected, activeTournId, playerId]);
 
-  /* ── auto-launch when Management starts tournament (phase === 'LIVE') ── */
+  /* ── auto-launch when Management moves tournament into READY_GATE / COUNTDOWN / LIVE ── */
   useEffect(() => {
-    if (!tournSnapshot || tournSnapshot.phase !== 'LIVE') return;
+    if (!tournSnapshot) return;
+    if (
+      tournSnapshot.phase !== 'READY_GATE' &&
+      tournSnapshot.phase !== 'COUNTDOWN' &&
+      tournSnapshot.phase !== 'LIVE'
+    ) {
+      return;
+    }
     if (screen !== 'menu' || menuView !== 'tournament') return;
     const me = tournSnapshot.players.find((pl) => pl.playerId === playerId);
     if (!me || me.runStatus === 'DQ' || me.runStatus === 'FINISHED') return;
@@ -2246,12 +2284,20 @@ export function MazeBotGame() {
     }
     setOpts((o) => ({
       ...o,
+      bodyColor:
+        me.bodyColor && /^#[0-9a-fA-F]{6}$/.test(me.bodyColor) ? me.bodyColor : o.bodyColor,
       sensorRangeCm: Math.min(
         SENSOR_RANGE_MAX_CM,
         Math.max(SENSOR_RANGE_MIN_CM, Math.round((tournSnapshot.sensorRangeCm || DEFAULT_SENSOR_RANGE_CM) / 5) * 5),
       ),
     }));
     lastTournProgressAtRef.current = 0;
+    const initialReadyStage: ReadyStage =
+      tournSnapshot.phase === 'READY_GATE'
+        ? 'standby'
+        : tournSnapshot.phase === 'COUNTDOWN'
+          ? 'countdown'
+          : 'live';
     startRun({
       kind: 'tournament',
       tournamentId: tournSnapshot.tournamentId,
@@ -2262,8 +2308,43 @@ export function MazeBotGame() {
       sensorRangeCm: tournSnapshot.sensorRangeCm,
       visionMode: tournSnapshot.visionMode ?? 'blind',
       roomCode: `${tournSnapshot.tournamentId}-${playerId}`,
+      initialReadyStage,
     });
   }, [tournSnapshot, screen, menuView, playerId, startRun]);
+
+  /* ── keep in-game tournament READY_GATE / COUNTDOWN / LIVE strictly synchronized ── */
+  useEffect(() => {
+    if (screen !== 'play' || run?.kind !== 'tournament' || !tournSnapshot) return;
+    if (tournSnapshot.phase === 'READY_GATE') {
+      prevTournCountdownRef.current = null;
+      if (live.current.readyStage !== 'standby') {
+        setReadyStage('standby');
+        live.current.readyStage = 'standby';
+      }
+      setReadyCountdown(null);
+      syncHostPhase('READY');
+    } else if (tournSnapshot.phase === 'COUNTDOWN') {
+      if (live.current.readyStage !== 'countdown') {
+        setReadyStage('countdown');
+        live.current.readyStage = 'countdown';
+      }
+      const nextCd = tournSnapshot.countdown;
+      setReadyCountdown(nextCd);
+      if (nextCd !== null && nextCd !== prevTournCountdownRef.current) {
+        prevTournCountdownRef.current = nextCd;
+        if (live.current.opts.soundFx) sfx.current?.countdown(nextCd === 0);
+      }
+      syncHostPhase('READY');
+    } else if (tournSnapshot.phase === 'LIVE') {
+      prevTournCountdownRef.current = null;
+      if (live.current.readyStage !== 'live') {
+        setReadyStage('live');
+        live.current.readyStage = 'live';
+      }
+      setReadyCountdown(null);
+      syncHostPhase('PLAYING');
+    }
+  }, [screen, run?.kind, tournSnapshot, syncHostPhase]);
 
   /* ── PVP: opponent crossed the finish first → local run becomes a defeat with full trail review ── */
   useEffect(() => {
@@ -2316,16 +2397,22 @@ export function MazeBotGame() {
         e.preventDefault();
       }
       if (
-        L.run?.kind === 'practice' &&
         L.readyStage === 'standby' &&
         !L.showQr &&
         !L.showOptions &&
         !L.showMap &&
         (e.code === 'Space' || k === ' ' || k === 'enter')
       ) {
-        e.preventDefault();
-        triggerPracticeReady();
-        return;
+        if (L.run?.kind === 'practice') {
+          e.preventDefault();
+          triggerPracticeReady();
+          return;
+        }
+        if (L.run?.kind === 'tournament' && L.tournSnapshot?.phase === 'READY_GATE') {
+          e.preventDefault();
+          toggleTournamentReadyRef.current();
+          return;
+        }
       }
       if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'Space') {
         if (L.readyStage === 'live') boostCodes.current.add(e.code);
@@ -2378,77 +2465,6 @@ export function MazeBotGame() {
       sfx.current?.setBoost(false);
     }
   }, [paused, runOutcome, screen, readyStage, touchMode]);
-
-  /* ── phone controller link ── */
-  useEffect(() => {
-    if (!showQr || hostRef.current) return;
-    let cancelled = false;
-    try {
-      const host = createArenaWirelessHost({
-        initialMode: '1v1-cpu',
-        initialTeamNames: {
-          home: sanitizePlayerName(live.current.name, 'Player 1').toUpperCase().slice(0, 14),
-          away: 'MAZE',
-        },
-        initialMatchPhase:
-          live.current.screen === 'play' &&
-          live.current.run?.kind === 'practice' &&
-          live.current.readyStage !== 'live'
-            ? 'READY'
-            : 'PLAYING',
-        onStatus: (s) => {
-          const isReady = Boolean(s.readySlots.p1);
-          if (isReady && !prevPhoneReadyRef.current) {
-            if (
-              live.current.screen === 'play' &&
-              live.current.run?.kind === 'practice' &&
-              live.current.readyStage === 'standby'
-            ) {
-              triggerPracticeReady();
-            }
-          }
-          prevPhoneReadyRef.current = isReady;
-          setPhone((p) => ({ ...p, connected: !!s.connectedSlots.p1, error: s.error }));
-        },
-        onProfileChange: (profile) => {
-          const nextCol = profile?.bodyColor;
-          if (typeof nextCol === 'string' && /^#[0-9a-fA-F]{6}$/.test(nextCol)) {
-            setOpts((o) => ({ ...o, bodyColor: nextCol }));
-          }
-        },
-        onDrive: (pkt) => {
-          const rawBoost = Boolean((pkt as { boost?: unknown }).boost) || pkt.speedLevel >= 10;
-          const clampedBase = Math.min(9, Math.max(1, Math.round(pkt.speedLevel || speedLevelRef.current)));
-          phoneDrive.current = {
-            throttle: pkt.throttle,
-            turn: pkt.turn,
-            speedLevel: clampedBase,
-            boost: rawBoost,
-            active: pkt.active,
-            at: performance.now(),
-          };
-        },
-        onAction: (pkt) => {
-          if (pkt.action === 'pause') setPaused((p) => !p);
-          else if (pkt.action === 'restart') resetSame();
-          else if ((pkt.action as string) === 'ready' || pkt.action === 'start') {
-            triggerPracticeReady();
-          }
-        },
-      });
-      hostRef.current = host;
-      const url = new URL(buildRoomJoinUrl(host.roomCode, '1v1-cpu'));
-      url.searchParams.set('slot', 'p1');
-      QRCode.toDataURL(url.toString(), { margin: 1, width: 240, color: { dark: '#060D19', light: '#FFFFFF' } })
-        .then((qr) => !cancelled && setPhone((p) => ({ ...p, code: host.roomCode, url: url.toString(), qr })))
-        .catch(() => !cancelled && setPhone((p) => ({ ...p, code: host.roomCode, url: url.toString(), error: 'QR render failed' })));
-    } catch {
-      setPhone((p) => ({ ...p, error: 'Wireless link unavailable. Keyboard controls still work.' }));
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [showQr, resetSame, triggerPracticeReady]);
 
   /* ── tournament lobby actions ── */
   const connectToTournament = useCallback(
@@ -2503,6 +2519,121 @@ export function MazeBotGame() {
     setActiveTournId('');
   }, [tournJoined, activeTournId, tournSnapshot?.phase, playerId]);
 
+  const updateTournamentSetup = useCallback(
+    (patch: {
+      name?: string;
+      bodyColor?: string;
+      controllerConnected?: boolean;
+      controllerKind?: 'phone' | 'keyboard' | 'ai' | null;
+    }) => {
+      const tid = sanitizeMazeTournamentId(live.current.activeTournId);
+      if (!tid || tid === 'DEFAULT') return;
+      const transport = tournTransportRef.current;
+      const cleanName = sanitizePlayerName(patch.name ?? live.current.name, 'Player 1');
+      const existingSnap = live.current.tournSnapshot;
+      const existingMe = existingSnap?.players.find((pl) => pl.playerId === playerId) ?? null;
+      const nextColor =
+        patch.bodyColor && /^#[0-9a-fA-F]{6}$/.test(patch.bodyColor)
+          ? patch.bodyColor
+          : existingMe?.bodyColor ?? live.current.opts.bodyColor ?? DEFAULT_CHASSIS_BLACK;
+      const nextConnected =
+        patch.controllerConnected !== undefined
+          ? patch.controllerConnected
+          : Boolean(existingMe?.controllerConnected);
+      const nextKind: 'phone' | 'keyboard' | 'ai' | null =
+        patch.controllerKind !== undefined
+          ? patch.controllerKind
+          : nextConnected
+            ? (existingMe?.controllerKind ?? null)
+            : null;
+      const now = Date.now();
+
+      setTournSnapshot((prev) => {
+        const base: MazeTournamentSnapshot = prev ?? {
+          tournamentId: tid,
+          eventName:
+            discoveredTournaments.find((d) => sanitizeMazeTournamentId(d.tournamentId) === tid)
+              ?.eventName ?? `Tournament ${tid}`,
+          seed:
+            discoveredTournaments.find((d) => sanitizeMazeTournamentId(d.tournamentId) === tid)
+              ?.seed ?? 'MZ-LOBBY',
+          difficulty:
+            discoveredTournaments.find((d) => sanitizeMazeTournamentId(d.tournamentId) === tid)
+              ?.difficulty ?? live.current.difficulty,
+          algorithm: 'dfs-corridor',
+          finishPlacement: 'corner-end',
+          sensorRangeCm: live.current.opts.sensorRangeCm,
+          controlPolicy: 'any',
+          targetPlayers:
+            discoveredTournaments.find((d) => sanitizeMazeTournamentId(d.tournamentId) === tid)
+              ?.targetPlayers ?? 10,
+          phase: 'LOBBY',
+          countdown: null,
+          startedAt: null,
+          players: [],
+          updatedAt: now,
+        };
+        const idx = base.players.findIndex((pl) => pl.playerId === playerId);
+        let nextPlayers: MazeTournamentPlayerRow[];
+        if (idx >= 0) {
+          nextPlayers = [...base.players];
+          nextPlayers[idx] = {
+            ...nextPlayers[idx],
+            name: cleanName,
+            bodyColor: nextColor,
+            controllerConnected: nextConnected,
+            controllerKind: nextKind,
+            connected: true,
+            lastSeenAt: now,
+          };
+        } else {
+          nextPlayers = [
+            ...base.players,
+            {
+              playerId,
+              name: cleanName,
+              ready: false,
+              connected: true,
+              bodyColor: nextColor,
+              controllerConnected: nextConnected,
+              controllerKind: nextKind,
+              runStatus: 'STANDBY' as const,
+              mappedPct: 0,
+              wallBumps: 0,
+              elapsedMs: 0,
+              clearTimeMs: null,
+              lastSeenAt: now,
+            },
+          ];
+        }
+        const nextSnap = { ...base, players: nextPlayers, updatedAt: now };
+        saveMazeTournamentSnapshot(nextSnap);
+        return nextSnap;
+      });
+
+      if (!existingMe && transport) {
+        transport.send({
+          kind: 'mz_tourn_join',
+          tournamentId: tid,
+          playerId,
+          name: cleanName,
+        });
+        setTournJoined(true);
+      }
+      transport?.send({
+        kind: 'mz_tourn_setup',
+        tournamentId: tid,
+        playerId,
+        name: cleanName,
+        bodyColor: nextColor,
+        controllerConnected: nextConnected,
+        controllerKind: nextKind,
+      });
+    },
+    [playerId, discoveredTournaments],
+  );
+
+  const toggleTournamentReadyRef = useRef<() => void>(() => undefined);
   const toggleTournamentReady = useCallback(() => {
     const tid = sanitizeMazeTournamentId(activeTournId);
     const transport = tournTransportRef.current;
@@ -2557,6 +2688,7 @@ export function MazeBotGame() {
             name: cleanName,
             ready: nextReady,
             connected: true,
+            bodyColor: opts.bodyColor ?? DEFAULT_CHASSIS_BLACK,
             runStatus: 'STANDBY' as const,
             mappedPct: 0,
             wallBumps: 0,
@@ -2587,7 +2719,191 @@ export function MazeBotGame() {
       name: cleanName,
       ready: nextReady,
     });
-  }, [activeTournId, name, tournSnapshot, playerId]);
+  }, [activeTournId, name, tournSnapshot, playerId, discoveredTournaments, difficulty, opts.sensorRangeCm, opts.bodyColor]);
+  toggleTournamentReadyRef.current = toggleTournamentReady;
+
+  /* ── global phone controller link (alive in QR modal, Tournament Lobby Step 2, READY_GATE & LIVE) ── */
+  const needGlobalHost = showQr || (screen === 'menu' && menuView === 'tournament' && Boolean(activeTournId));
+  useEffect(() => {
+    if (!needGlobalHost) return;
+    let cancelled = false;
+    const L = live.current;
+    const inTourn =
+      L.run?.kind === 'tournament' || (L.screen === 'menu' && L.menuView === 'tournament' && Boolean(L.activeTournId));
+    const controlPolicy = inTourn ? (L.tournSnapshot?.controlPolicy ?? 'any') : undefined;
+    const hostLabel = sanitizePlayerName(L.name, 'Player 1').toUpperCase().slice(0, 14);
+    const desiredPhase: 'READY' | 'PLAYING' =
+      L.screen === 'play' && L.readyStage === 'live' ? 'PLAYING' : 'READY';
+
+    let host = hostRef.current;
+    if (!host) {
+      try {
+        host = createArenaWirelessHost({
+          initialMode: '1v1-cpu',
+          initialTeamNames: {
+            home: hostLabel,
+            away: 'MAZE',
+          },
+          initialMatchPhase: desiredPhase,
+          onStatus: (s) => {
+            const isConnected = Boolean(s.connectedSlots.p1);
+            const wasConnected = prevPhoneConnectedRef.current;
+            prevPhoneConnectedRef.current = isConnected;
+
+            const isReady = Boolean(s.readySlots.p1);
+            if (isReady && !prevPhoneReadyRef.current) {
+              const cur = live.current;
+              if (cur.screen === 'play' && cur.run?.kind === 'practice' && cur.readyStage === 'standby') {
+                triggerPracticeReady();
+              } else if (
+                cur.screen === 'play' &&
+                cur.run?.kind === 'tournament' &&
+                cur.tournSnapshot?.phase === 'READY_GATE'
+              ) {
+                const meRow = cur.tournSnapshot.players.find((pl) => pl.playerId === playerId);
+                if (!meRow?.ready) toggleTournamentReadyRef.current();
+              }
+            }
+            prevPhoneReadyRef.current = isReady;
+
+            if (isConnected && !wasConnected) {
+              const cur = live.current;
+              if (cur.screen === 'menu' && cur.menuView === 'tournament' && cur.activeTournId) {
+                updateTournamentSetup({
+                  controllerConnected: true,
+                  controllerKind: 'phone',
+                  bodyColor: cur.opts.bodyColor ?? DEFAULT_CHASSIS_BLACK,
+                });
+              }
+            }
+            setPhone((p) => ({ ...p, connected: isConnected, error: s.error }));
+          },
+          onProfileChange: (profile) => {
+            const nextCol = profile?.bodyColor;
+            if (typeof nextCol === 'string' && /^#[0-9a-fA-F]{6}$/.test(nextCol)) {
+              setOpts((o) => ({ ...o, bodyColor: nextCol }));
+              const cur = live.current;
+              if (cur.screen === 'menu' && cur.menuView === 'tournament' && cur.activeTournId) {
+                updateTournamentSetup({ bodyColor: nextCol });
+              }
+            }
+          },
+          onDrive: (pkt) => {
+            const rawBoost = Boolean((pkt as { boost?: unknown }).boost) || pkt.speedLevel >= 10;
+            const clampedBase = Math.min(9, Math.max(1, Math.round(pkt.speedLevel || speedLevelRef.current)));
+            phoneDrive.current = {
+              throttle: pkt.throttle,
+              turn: pkt.turn,
+              speedLevel: clampedBase,
+              boost: rawBoost,
+              active: pkt.active,
+              at: performance.now(),
+            };
+          },
+          onAction: (pkt) => {
+            if (pkt.action === 'pause') setPaused((p) => !p);
+            else if (pkt.action === 'restart') resetSame();
+            else if ((pkt.action as string) === 'ready' || pkt.action === 'start') {
+              const cur = live.current;
+              if (cur.screen === 'play' && cur.run?.kind === 'tournament' && cur.tournSnapshot?.phase === 'READY_GATE') {
+                toggleTournamentReadyRef.current();
+              } else {
+                triggerPracticeReady();
+              }
+            }
+          },
+        });
+        hostRef.current = host;
+      } catch {
+        setPhone((p) => ({ ...p, error: 'Wireless link unavailable. Keyboard controls still work.' }));
+        return;
+      }
+    }
+
+    host.updateLobbyMeta(
+      '1v1-cpu',
+      { home: hostLabel, away: 'MAZE' },
+      desiredPhase,
+      controlPolicy ? { controlPolicy } : undefined,
+    );
+
+    const qrSig = `${host.roomCode}|${controlPolicy ?? ''}`;
+    if (lastHostQrSigRef.current !== qrSig) {
+      lastHostQrSigRef.current = qrSig;
+      const url = new URL(buildRoomJoinUrl(host.roomCode, '1v1-cpu'));
+      url.searchParams.set('slot', 'p1');
+      if (controlPolicy) {
+        url.searchParams.set('policy', controlPolicy);
+      }
+      const urlStr = url.toString();
+      QRCode.toDataURL(urlStr, { margin: 1, width: 240, color: { dark: '#060D19', light: '#FFFFFF' } })
+        .then((qr) => !cancelled && setPhone((p) => ({ ...p, code: host!.roomCode, url: urlStr, qr })))
+        .catch(() => !cancelled && setPhone((p) => ({ ...p, code: host!.roomCode, url: urlStr, error: 'QR render failed' })));
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [needGlobalHost, resetSame, triggerPracticeReady, updateTournamentSetup, playerId]);
+
+  /* ── sync active global host policy & QR URL when Management updates controlPolicy mid-lobby ── */
+  const activeHostPolicy =
+    run?.kind === 'tournament' || (screen === 'menu' && menuView === 'tournament' && Boolean(activeTournId))
+      ? (tournSnapshot?.controlPolicy ?? 'any')
+      : undefined;
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const hostLabel = sanitizePlayerName(name, 'Player 1').toUpperCase().slice(0, 14);
+    const phase: 'READY' | 'PLAYING' = screen === 'play' && readyStage === 'live' ? 'PLAYING' : 'READY';
+    host.updateLobbyMeta(
+      '1v1-cpu',
+      { home: hostLabel, away: 'MAZE' },
+      phase,
+      activeHostPolicy ? { controlPolicy: activeHostPolicy } : undefined,
+    );
+    const qrSig = `${host.roomCode}|${activeHostPolicy ?? ''}`;
+    if (lastHostQrSigRef.current !== qrSig) {
+      lastHostQrSigRef.current = qrSig;
+      const url = new URL(buildRoomJoinUrl(host.roomCode, '1v1-cpu'));
+      url.searchParams.set('slot', 'p1');
+      if (activeHostPolicy) {
+        url.searchParams.set('policy', activeHostPolicy);
+      }
+      const urlStr = url.toString();
+      let cancelled = false;
+      QRCode.toDataURL(urlStr, { margin: 1, width: 240, color: { dark: '#060D19', light: '#FFFFFF' } })
+        .then((qr) => !cancelled && setPhone((p) => ({ ...p, code: host.roomCode, url: urlStr, qr })))
+        .catch(() => !cancelled && setPhone((p) => ({ ...p, code: host.roomCode, url: urlStr, error: 'QR render failed' })));
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [activeHostPolicy, name, screen, readyStage]);
+
+  /* ── if Management locks policy to joystick/erovoutika while a player had locked Keyboard, unlock cleanly ── */
+  useEffect(() => {
+    if (screen !== 'menu' || menuView !== 'tournament' || !activeTournId || !tournSnapshot) return;
+    const pol = tournSnapshot.controlPolicy;
+    if (pol !== 'joystick' && pol !== 'erovoutika') return;
+    const me = tournSnapshot.players.find((pl) => pl.playerId === playerId);
+    if (me?.controllerConnected && me.controllerKind === 'keyboard') {
+      updateTournamentSetup({ controllerConnected: false, controllerKind: null });
+    }
+  }, [screen, menuView, activeTournId, tournSnapshot, playerId, updateTournamentSetup]);
+
+  /* ── auto-register slot row (NOT CONNECTED, no green) upon entering Tournament Lobby Step 2 ── */
+  useEffect(() => {
+    if (screen !== 'menu' || menuView !== 'tournament' || !activeTournId || !tournSnapshot) return;
+    if (tournSnapshot.phase !== 'LOBBY') return;
+    const me = tournSnapshot.players.find((pl) => pl.playerId === playerId);
+    if (me) return;
+    if (!tournTransportRef.current) return;
+    updateTournamentSetup({
+      bodyColor: opts.bodyColor ?? DEFAULT_CHASSIS_BLACK,
+      controllerConnected: false,
+      controllerKind: null,
+    });
+  }, [screen, menuView, activeTournId, tournSnapshot, playerId, opts.bodyColor, updateTournamentSetup]);
 
   const leaveTournamentLobby = useCallback(() => {
     if (tournJoined && activeTournId && tournSnapshot?.phase === 'LOBBY') {
@@ -2812,6 +3128,8 @@ export function MazeBotGame() {
     menuView === 'tournament' &&
     tournSnapshot?.phase === 'COUNTDOWN' &&
     tournSnapshot.countdown !== null;
+  const tournInGameCounts = getMazeTournamentReadyCounts(tournSnapshot);
+  const myInGameTournRow = tournSnapshot?.players.find((pl) => pl.playerId === playerId) ?? null;
 
   /* ───────────────────────── render ───────────────────────── */
   return (
@@ -2945,7 +3263,23 @@ export function MazeBotGame() {
             status: tournStatus,
             snapshot: tournSnapshot,
             discovered: discoveredTournaments,
-            toggleReady: toggleTournamentReady,
+            bodyColor: opts.bodyColor ?? DEFAULT_CHASSIS_BLACK,
+            setBodyColor: (hex) => {
+              setOpts((o) => ({ ...o, bodyColor: hex }));
+              if (hostRef.current) {
+                hostRef.current.updateHostProfile({
+                  slot: 'p1',
+                  playerName: sanitizePlayerName(name, 'Player 1').slice(0, 14),
+                  bodyColor: hex,
+                  armColor: '#06B6D4',
+                });
+              }
+              if (activeTournId) {
+                updateTournamentSetup({ bodyColor: hex });
+              }
+            },
+            phone,
+            onUpdateSetup: updateTournamentSetup,
             onLeaveBack: leaveTournamentLobby,
           }}
         />
@@ -3105,6 +3439,98 @@ export function MazeBotGame() {
               </div>
             </div>
           )}
+
+          {/* In-Game Tournament Ready Gate Overlay */}
+          {run.kind === 'tournament' && readyStage === 'standby' && !paused && !runOutcome && (
+            <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center px-3 py-2 [@media(max-height:500px)]:pb-[72px] [@media(max-height:500px)]:pt-[72px] sm:pb-12">
+              <div className="pointer-events-auto flex w-full max-w-sm flex-col items-center gap-3 rounded-2xl border border-white/15 bg-[#060D19]/92 px-6 py-5 text-center shadow-2xl">
+                <div className="inline-flex items-center gap-2 rounded-full border border-[#F59E0B]/40 bg-[#F59E0B]/12 px-3 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#fde68a]">
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/40"
+                    style={{ backgroundColor: opts.bodyColor ?? DEFAULT_CHASSIS_BLACK }}
+                    aria-hidden="true"
+                  />
+                  <span>{tournSnapshot?.eventName || 'Tournament Arena'}</span>
+                </div>
+
+                <div className="font-display text-4xl font-bold leading-none tracking-[-0.03em] tabular-nums text-white sm:text-5xl">
+                  {tournInGameCounts.readyCount}/{tournInGameCounts.totalCount}{' '}
+                  <span className="block pt-1 text-lg font-semibold text-slate-300 sm:text-xl">
+                    Players Ready
+                  </span>
+                </div>
+
+                <p className={`text-xs font-medium ${tournInGameCounts.allReady ? 'text-emerald-300' : 'text-slate-400'}`}>
+                  {tournInGameCounts.allReady
+                    ? 'All players ready — starting countdown…'
+                    : 'Waiting for all players to ready up inside the arena'}
+                </p>
+
+                <div className="flex w-full items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={toggleTournamentReady}
+                    className={`inline-flex min-h-[46px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg px-5 text-base font-bold tracking-wide transition-colors ${
+                      myInGameTournRow?.ready
+                        ? 'border border-emerald-400/60 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                        : 'bg-[#F05A1A] text-white shadow-[0_0_24px_rgba(240,90,26,0.35)] hover:bg-[#d94e12]'
+                    }`}
+                  >
+                    {myInGameTournRow?.ready ? (
+                      <>
+                        <Check className="h-4 w-4" aria-hidden="true" />
+                        <span>READY ✓ (Cancel)</span>
+                      </>
+                    ) : (
+                      <span>READY</span>
+                    )}
+                  </button>
+                  {!phone.connected && (
+                    <button
+                      type="button"
+                      onClick={() => setShowQr(true)}
+                      className={`${btnGhost} min-h-[46px] shrink-0 gap-1.5 px-3 text-xs`}
+                    >
+                      <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>QR</span>
+                    </button>
+                  )}
+                </div>
+
+                <span className="font-mono text-[10px] text-slate-400">
+                  {phone.connected
+                    ? 'Phone connected — tap READY on phone or screen'
+                    : 'Tap READY or press Space / Enter'}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Synchronized Tournament Countdown inside 3D arena */}
+          {run.kind === 'tournament' &&
+            (readyStage === 'countdown' || tournSnapshot?.phase === 'COUNTDOWN') &&
+            (readyCountdown ?? tournSnapshot?.countdown) !== null &&
+            !paused &&
+            !runOutcome && (
+              <div
+                className="pointer-events-none fixed inset-0 z-40 flex flex-col items-center justify-center pb-10"
+                role="status"
+                aria-live="assertive"
+              >
+                <span className="font-mono text-xs font-semibold uppercase tracking-[0.22em] text-[#F59E0B]">
+                  {tournSnapshot?.eventName || 'Tournament Starting'}
+                </span>
+                <div
+                  className={`mt-2 font-display text-[96px] font-bold leading-none tracking-[-0.04em] drop-shadow-[0_10px_28px_rgba(0,0,0,0.95)] sm:text-[128px] ${
+                    (readyCountdown ?? tournSnapshot?.countdown) === 0 ? 'text-[#10B981]' : 'text-[#f1f5fb]'
+                  }`}
+                >
+                  {(readyCountdown ?? tournSnapshot?.countdown) === 0
+                    ? 'GO!'
+                    : (readyCountdown ?? tournSnapshot?.countdown)}
+                </div>
+              </div>
+            )}
 
           {/* compact 2-row top-left HUD */}
           <div
@@ -4154,13 +4580,28 @@ interface MenuProps {
     status: 'idle' | 'connecting' | 'online' | 'offline';
     snapshot: MazeTournamentSnapshot | null;
     discovered: DiscoveredMazeTournament[];
-    toggleReady: () => void;
+    bodyColor: string;
+    setBodyColor: (hex: string) => void;
+    phone: { code: string; url: string; qr: string; connected: boolean; error: string | null };
+    onUpdateSetup: (patch: {
+      name?: string;
+      bodyColor?: string;
+      controllerConnected?: boolean;
+      controllerKind?: 'phone' | 'keyboard' | 'ai' | null;
+    }) => void;
     onLeaveBack: () => void;
   };
 }
 
 function MenuScreen(p: MenuProps) {
   const [copiedCode, setCopiedCode] = useState(false);
+  const [tournControlTab, setTournControlTab] = useState<'phone' | 'keyboard'>('phone');
+  const tournControlPolicy = p.tourn.snapshot?.controlPolicy ?? 'any';
+  useEffect(() => {
+    if (tournControlPolicy !== 'any' && tournControlTab !== 'phone') {
+      setTournControlTab('phone');
+    }
+  }, [tournControlPolicy, tournControlTab]);
   const needsVisionChoice = (p.menuView === 'practice' || p.menuView === 'pvp-queue') && !p.visionPicked;
   const activeDiffMode: MazeVisionMode =
     p.menuView === 'spectator' ? 'open-eyes' : p.visionMode;
@@ -4226,12 +4667,13 @@ function MenuScreen(p: MenuProps) {
   const activeTournShortCode = p.tourn.activeId
     ? getMazeTournamentShortCode(p.tourn.snapshot ?? p.tourn.activeId)
     : '';
-  const tournCounts = getMazeTournamentReadyCounts(p.tourn.snapshot);
+  const tournSetupCounts = getMazeTournamentSetupCounts(p.tourn.snapshot);
   const sortedTournPlayers: MazeTournamentPlayerRow[] = p.tourn.snapshot
     ? sortMazeTournamentPlayers(p.tourn.snapshot.players)
     : [];
   const myTournRow = p.tourn.snapshot?.players.find((pl) => pl.playerId === p.tourn.playerId) ?? null;
-  const openSlotCount = Math.max(0, tournCounts.totalCount - sortedTournPlayers.length);
+  const isMySlotConnected = Boolean(myTournRow?.controllerConnected);
+  const openSlotCount = Math.max(0, tournSetupCounts.totalCount - sortedTournPlayers.length);
 
   const specTournOptions = useMemo(() => {
     const byId = new Map<string, DiscoveredMazeTournament>();
@@ -4298,11 +4740,13 @@ function MenuScreen(p: MenuProps) {
   const phaseBadgeClass = (phase: MazeTournamentSnapshot['phase']) =>
     phase === 'LIVE'
       ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-      : phase === 'COUNTDOWN'
-        ? 'border-amber-400/45 bg-amber-500/15 text-amber-300'
-        : phase === 'FINISHED'
-          ? 'border-cyan-400/35 bg-cyan-500/12 text-cyan-300'
-          : 'border-white/15 bg-white/5 text-slate-300';
+      : phase === 'READY_GATE'
+        ? 'border-cyan-400/45 bg-cyan-500/15 text-cyan-200'
+        : phase === 'COUNTDOWN'
+          ? 'border-amber-400/45 bg-amber-500/15 text-amber-300'
+          : phase === 'FINISHED'
+            ? 'border-cyan-400/35 bg-cyan-500/12 text-cyan-300'
+            : 'border-white/15 bg-white/5 text-slate-300';
 
   const handleCopyShortCode = (code: string) => {
     copyText(code);
@@ -4704,9 +5148,11 @@ function MenuScreen(p: MenuProps) {
             className={`w-full ${
               p.menuView === 'spectator' && p.spec.selectedTournId
                 ? 'max-w-[960px]'
-                : p.menuView === 'tournament'
-                  ? 'max-w-[680px]'
-                  : 'max-w-lg'
+                : p.menuView === 'tournament' && p.tourn.activeId
+                  ? 'max-w-[1040px]'
+                  : p.menuView === 'tournament'
+                    ? 'max-w-[680px]'
+                    : 'max-w-lg'
             } space-y-4 rounded-xl border border-white/[0.1] bg-[#0c1526] p-5 shadow-2xl sm:p-6`}
           >
             {/* Focused Panel Header */}
@@ -4728,7 +5174,7 @@ function MenuScreen(p: MenuProps) {
                   {p.menuView === 'pvp-queue' && 'Match head-to-head against another online player with live progress.'}
                   {p.menuView === 'tournament' &&
                     (p.tourn.activeId
-                      ? 'Ready up with every player to unlock the live countdown.'
+                      ? 'Connect your controller and pick your bot color to lock in your slot.'
                       : 'Choose an active MazeBot tournament or enter its 4-character code.')}
                   {p.menuView === 'spectator' &&
                     (p.spec.selectedTournId
@@ -4982,7 +5428,7 @@ function MenuScreen(p: MenuProps) {
               </div>
             )}
 
-            {/* TOURNAMENT (2-Step: Select Tournament → Lobby, NO Body Color Picker) */}
+            {/* TOURNAMENT (2-Step: Select Tournament → 2-Column Lobby with Controller & Bot Color Setup) */}
             {p.menuView === 'tournament' && (
               <div className="space-y-4">
                 {!p.tourn.activeId ? (
@@ -5109,194 +5555,460 @@ function MenuScreen(p: MenuProps) {
                       </div>
                     </div>
 
-                    {nameField}
-
-                    {/* Config pills */}
-                    {p.tourn.snapshot && (
-                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-300">
-                        <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
-                          Seed: <strong className="text-white">{p.tourn.snapshot.seed}</strong>
-                        </span>
-                        <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
-                          {DIFFICULTIES.find((d) => d.id === p.tourn.snapshot?.difficulty)?.label}{' '}
-                          {difficultySizeLabel(
-                            p.tourn.snapshot.difficulty,
-                            p.tourn.snapshot.visionMode ?? 'blind',
-                          )}
-                        </span>
-                        <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
-                          {algoLabel(p.tourn.snapshot.algorithm)}
-                        </span>
-                        <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
-                          {p.tourn.snapshot.visionMode === 'open-eyes' ? 'Open Spotlight' : 'Sonar Blackout'}
-                        </span>
-                        <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
-                          {p.tourn.snapshot.sensorRangeCm} cm
-                        </span>
-                        <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1 capitalize">
-                          Controls: {p.tourn.snapshot.controlPolicy}
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Prominent Readiness Banner */}
+                    {/* Top Status Banner (NO READY UP button in lobby — players ready up inside the arena) */}
                     <div
                       className={`flex flex-col justify-between gap-2 rounded-xl border px-4 py-3 sm:flex-row sm:items-center ${
-                        tournCounts.allReady
-                          ? 'border-emerald-500/40 bg-emerald-500/12'
-                          : 'border-[#F59E0B]/35 bg-[#F59E0B]/10'
+                        isMySlotConnected
+                          ? 'border-emerald-500/40 bg-emerald-500/[0.12]'
+                          : 'border-[#F59E0B]/35 bg-[#F59E0B]/[0.08]'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex min-w-0 items-center gap-3">
                         <span
                           className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
-                            tournCounts.allReady
+                            isMySlotConnected
                               ? 'border-emerald-400/40 bg-emerald-500/20 text-emerald-300'
-                              : 'border-[#F59E0B]/40 bg-[#F59E0B]/20 text-[#F59E0B]'
+                              : 'border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#F59E0B]'
                           }`}
                         >
-                          {tournCounts.allReady ? (
+                          {isMySlotConnected ? (
                             <Check className="h-5 w-5" aria-hidden="true" />
                           ) : (
                             <Users className="h-4 w-4" aria-hidden="true" />
                           )}
                         </span>
-                        <div>
-                          <div className="font-display text-lg font-semibold leading-tight text-white">
-                            {tournCounts.readyCount}/{tournCounts.totalCount} players are ready
+                        <div className="min-w-0">
+                          <div className="font-display text-base font-semibold leading-tight text-white sm:text-lg">
+                            {isMySlotConnected ? 'Awaiting Tournament Start' : 'Awaiting Controller Setup'}
                           </div>
                           <div
                             className={`text-xs font-medium ${
-                              tournCounts.allReady ? 'text-emerald-300' : 'text-[#fde68a]/90'
+                              isMySlotConnected ? 'text-emerald-200/90' : 'text-[#fde68a]/90'
                             }`}
                           >
-                            {tournCounts.allReady
-                              ? 'All players ready! Waiting for Management to start.'
-                              : 'Waiting for all players to ready up'}
+                            {isMySlotConnected
+                              ? `Your slot is locked in (${tournSetupCounts.connectedCount}/${tournSetupCounts.totalCount} slots connected). Please stand by for Management to start the tournament.`
+                              : 'Connect your controller and choose your bot color on the right to lock in your slot.'}
                           </div>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={p.tourn.toggleReady}
-                        disabled={p.tourn.snapshot?.phase === 'COUNTDOWN'}
-                        className={`inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-lg px-5 text-sm font-bold transition-colors disabled:opacity-40 ${
-                          myTournRow?.ready
-                            ? 'border border-emerald-400/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
-                            : 'bg-[#F59E0B] text-[#070d19] hover:bg-[#fbbf24]'
+                      <span
+                        className={`shrink-0 rounded-full border px-3 py-1 font-mono text-[11px] font-bold tabular-nums ${
+                          isMySlotConnected
+                            ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                            : 'border-white/15 bg-[#060d19] text-slate-300'
                         }`}
                       >
-                        {myTournRow?.ready ? (
-                          <>
-                            <Check className="h-4 w-4" aria-hidden="true" />
-                            <span>READY (Cancel)</span>
-                          </>
-                        ) : (
-                          <span>READY UP</span>
-                        )}
-                      </button>
+                        {tournSetupCounts.connectedCount}/{tournSetupCounts.totalCount} connected
+                      </span>
                     </div>
 
-                    {/* Live Compact Rows & Columns Roster Table (NO body color picker in lobby) */}
-                    <div className="overflow-hidden rounded-xl border border-white/10 bg-[#070d19]">
-                      <div className="max-h-56 overflow-x-auto overflow-y-auto">
-                        <table className="w-full min-w-[480px] text-left font-mono text-xs">
-                          <thead className="sticky top-0 border-b border-white/10 bg-[#0a1222] text-[11px] uppercase tracking-wider text-slate-400">
-                            <tr>
-                              <th className="w-10 px-3 py-2">#</th>
-                              <th className="px-3 py-2">Player</th>
-                              <th className="px-3 py-2">Status</th>
-                              <th className="px-3 py-2 text-right">Mapped %</th>
-                              <th className="px-3 py-2 text-right">To Finish</th>
-                              <th className="px-3 py-2 text-right">Time</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {sortedTournPlayers.map((pl, idx) => {
-                              const isMe = pl.playerId === p.tourn.playerId;
-                              return (
-                                <tr
-                                  key={pl.playerId}
-                                  className={`border-b border-white/[0.05] ${isMe ? 'bg-[#F59E0B]/[0.08]' : ''}`}
-                                >
-                                  <td className="px-3 py-2 text-slate-400">{idx + 1}</td>
-                                  <td className="px-3 py-2 font-sans font-semibold text-white">
-                                    {pl.name}
-                                    {isMe && (
-                                      <span className="ml-1.5 rounded bg-[#F59E0B]/20 px-1.5 py-0.5 font-mono text-[9px] text-[#fde68a]">
-                                        YOU
-                                      </span>
-                                    )}
-                                  </td>
-                                  <td className="px-3 py-2">
-                                    {pl.runStatus === 'FINISHED' ? (
-                                      <span className="text-emerald-400">FINISHED</span>
-                                    ) : pl.runStatus === 'RACING' ? (
-                                      <span className="text-sky-300">RACING</span>
-                                    ) : pl.runStatus === 'DQ' ? (
-                                      <span className="text-red-400">DQ</span>
-                                    ) : pl.ready ? (
-                                      <span className="inline-flex items-center gap-1 text-emerald-400">
-                                        <Check className="h-3 w-3" aria-hidden="true" />
-                                        READY
-                                      </span>
-                                    ) : (
-                                      <span className="text-amber-300">NOT READY</span>
-                                    )}
-                                  </td>
-                                  <td className="px-3 py-2 text-right tabular-nums text-slate-300">
-                                    {Math.round(pl.mappedPct)}%
-                                  </td>
-                                  <td className="px-3 py-2 text-right tabular-nums">
-                                    {pl.runStatus === 'FINISHED' ? (
-                                      <span className="font-bold text-emerald-300">Cleared</span>
-                                    ) : typeof pl.distanceToFinishM === 'number' && Number.isFinite(pl.distanceToFinishM) ? (
-                                      <span className="font-semibold text-emerald-300">
-                                        {pl.distanceToFinishM.toFixed(2)} m
-                                      </span>
-                                    ) : (
-                                      <span className="text-slate-500">—</span>
-                                    )}
-                                  </td>
-                                  <td className="px-3 py-2 text-right tabular-nums text-slate-200">
-                                    {pl.clearTimeMs !== null
-                                      ? fmtTime(pl.clearTimeMs)
-                                      : pl.elapsedMs > 0
-                                        ? fmtTime(pl.elapsedMs)
-                                        : '—'}
-                                  </td>
+                    {/* 2-Column Lobby: LEFT Slot List Table | RIGHT Global Controller & Bot Color Panel */}
+                    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
+                      {/* LEFT — Player Name, Config Pills & Slot List Table */}
+                      <div className="min-w-0 space-y-3">
+                        {nameField}
+
+                        {p.tourn.snapshot && (
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-300">
+                            <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
+                              Seed: <strong className="text-white">{p.tourn.snapshot.seed}</strong>
+                            </span>
+                            <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
+                              {DIFFICULTIES.find((d) => d.id === p.tourn.snapshot?.difficulty)?.label}{' '}
+                              {difficultySizeLabel(
+                                p.tourn.snapshot.difficulty,
+                                p.tourn.snapshot.visionMode ?? 'blind',
+                              )}
+                            </span>
+                            <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
+                              {algoLabel(p.tourn.snapshot.algorithm)}
+                            </span>
+                            <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
+                              {p.tourn.snapshot.visionMode === 'open-eyes' ? 'Open Spotlight' : 'Sonar Blackout'}
+                            </span>
+                            <span className="rounded-md border border-white/10 bg-[#070d19] px-2 py-1">
+                              {p.tourn.snapshot.sensorRangeCm} cm
+                            </span>
+                            <span className="rounded-md border border-cyan-400/30 bg-cyan-500/10 px-2 py-1 font-semibold text-cyan-200">
+                              Controls:{' '}
+                              {tournControlPolicy === 'joystick'
+                                ? 'Joystick Only'
+                                : tournControlPolicy === 'erovoutika'
+                                  ? 'Erovoutika Only'
+                                  : 'Any'}
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="overflow-hidden rounded-xl border border-white/10 bg-[#070d19]">
+                          <div className="max-h-[340px] overflow-y-auto overflow-x-auto lg:overflow-x-visible">
+                            <table className="w-full table-fixed border-collapse text-left font-mono text-[11px]">
+                              <thead className="sticky top-0 z-10 border-b border-white/10 bg-[#0a1222] text-[10px] uppercase tracking-wider text-slate-400">
+                                <tr>
+                                  <th className="w-8 px-2.5 py-2">#</th>
+                                  <th className="px-2 py-2">Player</th>
+                                  <th className="w-12 px-1 py-2 text-center">Color</th>
+                                  <th className="w-[122px] px-2 py-2">Status</th>
+                                  <th className="w-[66px] px-2 py-2 text-right">Mapped</th>
+                                  <th className="w-[74px] px-2 py-2 text-right">To Finish</th>
+                                  <th className="w-[60px] px-2.5 py-2 text-right">Time</th>
                                 </tr>
-                              );
-                            })}
-                            {Array.from({ length: openSlotCount }).map((_, i) => (
-                              <tr key={`open-${i}`} className="border-b border-white/[0.04] text-slate-600">
-                                <td className="px-3 py-1.5">{sortedTournPlayers.length + i + 1}</td>
-                                <td className="px-3 py-1.5 italic">OPEN SLOT</td>
-                                <td className="px-3 py-1.5">—</td>
-                                <td className="px-3 py-1.5 text-right">—</td>
-                                <td className="px-3 py-1.5 text-right">—</td>
-                                <td className="px-3 py-1.5 text-right">—</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
+                              </thead>
+                              <tbody>
+                                {sortedTournPlayers.map((pl, idx) => {
+                                  const isMe = pl.playerId === p.tourn.playerId;
+                                  const rowConnected = Boolean(pl.controllerConnected || pl.isAi);
+                                  const swatch =
+                                    pl.bodyColor && /^#[0-9a-fA-F]{6}$/.test(pl.bodyColor)
+                                      ? pl.bodyColor.toUpperCase()
+                                      : DEFAULT_CHASSIS_BLACK;
+                                  return (
+                                    <tr
+                                      key={pl.playerId}
+                                      className={`border-b border-white/[0.05] ${
+                                        rowConnected
+                                          ? 'border-l-2 border-l-emerald-400 bg-emerald-500/[0.12]'
+                                          : isMe
+                                            ? 'border-l-2 border-l-[#F59E0B]/70 bg-[#F59E0B]/[0.05]'
+                                            : 'border-l-2 border-l-transparent'
+                                      }`}
+                                    >
+                                      <td className="px-2.5 py-2 text-slate-400">{idx + 1}</td>
+                                      <td className="truncate px-2 py-2 font-sans text-xs font-semibold text-white">
+                                        <span className="truncate">{pl.name}</span>
+                                        {isMe && (
+                                          <span className="ml-1.5 rounded bg-[#F59E0B]/20 px-1 py-0.5 align-middle font-mono text-[9px] text-[#fde68a]">
+                                            YOU
+                                          </span>
+                                        )}
+                                        {pl.isAi && (
+                                          <span className="ml-1.5 rounded bg-cyan-500/20 px-1 py-0.5 align-middle font-mono text-[9px] text-cyan-200">
+                                            AI
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="px-1 py-2 text-center">
+                                        <span
+                                          className="inline-block h-4 w-4 rounded-full border border-white/40 align-middle"
+                                          style={{ backgroundColor: swatch }}
+                                          title={swatch}
+                                          aria-label={`Color ${swatch}`}
+                                        />
+                                      </td>
+                                      <td className="px-2 py-2">
+                                        {pl.runStatus === 'FINISHED' ? (
+                                          <span className="inline-flex items-center whitespace-nowrap rounded border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                                            FINISHED
+                                          </span>
+                                        ) : pl.runStatus === 'RACING' ? (
+                                          <span className="inline-flex items-center whitespace-nowrap rounded border border-cyan-400/40 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-bold text-cyan-200">
+                                            RACING
+                                          </span>
+                                        ) : pl.runStatus === 'DQ' ? (
+                                          <span className="inline-flex items-center whitespace-nowrap rounded border border-red-400/40 bg-red-500/15 px-1.5 py-0.5 text-[10px] font-bold text-red-300">
+                                            DQ
+                                          </span>
+                                        ) : rowConnected ? (
+                                          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                                            <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                            <span>CONNECTED</span>
+                                          </span>
+                                        ) : (
+                                          <span className="inline-flex items-center whitespace-nowrap rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-semibold text-amber-200/90">
+                                            NOT CONNECTED
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="px-2 py-2 text-right tabular-nums text-slate-300">
+                                        {Math.round(pl.mappedPct)}%
+                                      </td>
+                                      <td className="px-2 py-2 text-right tabular-nums">
+                                        {pl.runStatus === 'FINISHED' ? (
+                                          <span className="font-bold text-emerald-300">Cleared</span>
+                                        ) : typeof pl.distanceToFinishM === 'number' && Number.isFinite(pl.distanceToFinishM) ? (
+                                          <span className="font-semibold text-emerald-300">
+                                            {pl.distanceToFinishM.toFixed(2)} m
+                                          </span>
+                                        ) : (
+                                          <span className="text-slate-500">—</span>
+                                        )}
+                                      </td>
+                                      <td className="px-2.5 py-2 text-right tabular-nums text-slate-200">
+                                        {pl.clearTimeMs !== null
+                                          ? fmtTime(pl.clearTimeMs)
+                                          : pl.elapsedMs > 0
+                                            ? fmtTime(pl.elapsedMs)
+                                            : '—'}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                                {Array.from({ length: openSlotCount }).map((_, i) => (
+                                  <tr key={`open-${i}`} className="border-b border-l-2 border-white/[0.04] border-l-transparent text-slate-600">
+                                    <td className="px-2.5 py-1.5">{sortedTournPlayers.length + i + 1}</td>
+                                    <td className="truncate px-2 py-1.5 italic">OPEN SLOT</td>
+                                    <td className="px-1 py-1.5 text-center">—</td>
+                                    <td className="px-2 py-1.5">—</td>
+                                    <td className="px-2 py-1.5 text-right">—</td>
+                                    <td className="px-2 py-1.5 text-right">—</td>
+                                    <td className="px-2.5 py-1.5 text-right">—</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between text-[11px] text-slate-400">
+                          <span>
+                            Tournament Code:{' '}
+                            <strong className="font-mono tracking-wider text-slate-100">
+                              {activeTournShortCode}
+                            </strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyText(window.location.href)}
+                            className="inline-flex cursor-pointer items-center gap-1 font-medium text-slate-300 hover:text-white"
+                          >
+                            <Copy className="h-3 w-3" aria-hidden="true" />
+                            <span>Copy link</span>
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-400">
-                      <span>
-                        Tournament Code:{' '}
-                        <strong className="font-mono tracking-wider text-slate-100">
-                          {activeTournShortCode}
-                        </strong>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => copyText(window.location.href)}
-                        className="inline-flex cursor-pointer items-center gap-1 font-medium text-slate-300 hover:text-white"
-                      >
-                        <Copy className="h-3 w-3" aria-hidden="true" />
-                        <span>Copy link</span>
-                      </button>
+
+                      {/* RIGHT — Global Controller & Bot Color Panel */}
+                      <div className="flex min-w-0 flex-col gap-3 rounded-xl border border-white/10 bg-[#070d19] p-4">
+                        {isMySlotConnected ? (
+                          <div className="flex h-full flex-col justify-between gap-4">
+                            <div className="space-y-3">
+                              <div className="flex items-center gap-2">
+                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-emerald-400/40 bg-emerald-500/20 text-emerald-300">
+                                  <Check className="h-4 w-4" aria-hidden="true" />
+                                </span>
+                                <div>
+                                  <h2 className="font-display text-base font-semibold leading-tight text-emerald-200">
+                                    Slot Connected
+                                  </h2>
+                                  <p className="text-[11px] text-slate-400">
+                                    Locked in for this tournament heat.
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="space-y-2 rounded-lg border border-emerald-500/30 bg-emerald-500/[0.08] p-3 text-xs">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                                    Bot Color
+                                  </span>
+                                  <span className="inline-flex items-center gap-2 font-mono font-bold text-white">
+                                    <span
+                                      className="h-4 w-4 rounded-full border border-white/50"
+                                      style={{ backgroundColor: myTournRow?.bodyColor || p.tourn.bodyColor }}
+                                    />
+                                    <span>{(myTournRow?.bodyColor || p.tourn.bodyColor).toUpperCase()}</span>
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] pt-2">
+                                  <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                                    Controller
+                                  </span>
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-200">
+                                    {myTournRow?.controllerKind === 'keyboard' ? (
+                                      <>
+                                        <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                                        <span>Keyboard</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                                        <span>
+                                          Phone
+                                          {tournControlPolicy === 'joystick'
+                                            ? ' (Joystick)'
+                                            : tournControlPolicy === 'erovoutika'
+                                              ? ' (Erovoutika)'
+                                              : ''}
+                                        </span>
+                                      </>
+                                    )}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                p.tourn.onUpdateSetup({
+                                  controllerConnected: false,
+                                  controllerKind: null,
+                                })
+                              }
+                              className={`${btnGhost} min-h-[42px] w-full text-xs`}
+                            >
+                              Cancel / Change Color &amp; Controls
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            {/* Compact Bot Color Wheel Picker */}
+                            <div className="space-y-2 border-b border-white/[0.08] pb-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                  Bot Color
+                                </span>
+                                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-white">
+                                  <span
+                                    className="h-3.5 w-3.5 rounded-full border border-white/50"
+                                    style={{ backgroundColor: p.tourn.bodyColor }}
+                                  />
+                                  <span>{p.tourn.bodyColor.toUpperCase()}</span>
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-3 rounded-lg border border-white/10 bg-[#040914] p-2.5">
+                                <ColorWheelPicker
+                                  value={p.tourn.bodyColor}
+                                  onChange={p.tourn.setBodyColor}
+                                  size={112}
+                                />
+                                <div className="flex min-w-0 flex-1 flex-col gap-2">
+                                  <div
+                                    className="h-8 w-full rounded-md border border-white/20"
+                                    style={{ backgroundColor: p.tourn.bodyColor }}
+                                    aria-hidden="true"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => p.tourn.setBodyColor(DEFAULT_CHASSIS_BLACK)}
+                                    className="cursor-pointer rounded-md border border-white/15 bg-white/[0.05] px-2 py-1.5 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:bg-white/10"
+                                  >
+                                    Reset Black (#181C24)
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Controller Connection Section (strictly obeys controlPolicy) */}
+                            <div className="space-y-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                  Controller
+                                </span>
+                                {tournControlPolicy !== 'any' && (
+                                  <span className="rounded-full border border-cyan-400/40 bg-cyan-500/12 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-cyan-200">
+                                    {tournControlPolicy === 'joystick' ? 'Joystick Only' : 'Erovoutika Only'}
+                                  </span>
+                                )}
+                              </div>
+
+                              {tournControlPolicy === 'any' && (
+                                <div className="grid grid-cols-2 gap-1 rounded-lg border border-white/10 bg-[#020408] p-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => setTournControlTab('phone')}
+                                    aria-pressed={tournControlTab === 'phone'}
+                                    className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-semibold transition-colors ${
+                                      tournControlTab === 'phone'
+                                        ? 'bg-[#06B6D4] text-slate-950'
+                                        : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                                    }`}
+                                  >
+                                    <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Connect Phone</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setTournControlTab('keyboard')}
+                                    aria-pressed={tournControlTab === 'keyboard'}
+                                    className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-semibold transition-colors ${
+                                      tournControlTab === 'keyboard'
+                                        ? 'bg-[#F05A1A] text-white'
+                                        : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                                    }`}
+                                  >
+                                    <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Keyboard</span>
+                                  </button>
+                                </div>
+                              )}
+
+                              {tournControlPolicy === 'any' && tournControlTab === 'keyboard' ? (
+                                <div className="space-y-3 rounded-lg border border-white/10 bg-[#040914] p-3">
+                                  <p className="text-xs leading-relaxed text-slate-300">
+                                    Drive directly from this computer with <strong className="text-white">WASD / Arrows</strong>, <strong className="text-white">Shift / Space</strong> to boost, and <strong className="text-white">1–9</strong> for speed.
+                                  </p>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      p.tourn.onUpdateSetup({
+                                        controllerConnected: true,
+                                        controllerKind: 'keyboard',
+                                        bodyColor: p.tourn.bodyColor,
+                                      })
+                                    }
+                                    className={`${btnPrimary} min-h-[42px] w-full text-xs font-bold`}
+                                  >
+                                    Confirm Keyboard
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="space-y-2.5 rounded-lg border border-white/10 bg-[#040914] p-3 text-center">
+                                  {p.tourn.phone.qr ? (
+                                    <img
+                                      src={p.tourn.phone.qr}
+                                      alt="QR code to connect phone controller"
+                                      className="mx-auto h-36 w-36 rounded-lg bg-white p-1"
+                                    />
+                                  ) : (
+                                    <div className="mx-auto flex h-36 w-36 items-center justify-center rounded-lg border border-dashed border-white/15 bg-[#020408] px-2 text-[11px] text-slate-400">
+                                      {p.tourn.phone.error ?? 'Creating room…'}
+                                    </div>
+                                  )}
+                                  {p.tourn.phone.code && (
+                                    <div className="flex items-center justify-between gap-2 rounded-md border border-white/10 bg-[#020408] px-2.5 py-1.5">
+                                      <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                                        Room Code
+                                      </span>
+                                      <span className="font-mono text-sm font-bold tracking-[0.18em] text-[#F05A1A]">
+                                        {p.tourn.phone.code}
+                                      </span>
+                                    </div>
+                                  )}
+                                  <p
+                                    className={`font-mono text-[11px] ${
+                                      p.tourn.phone.connected ? 'text-emerald-400' : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {p.tourn.phone.connected
+                                      ? '● Phone paired — ready to lock in.'
+                                      : '○ Scan QR to pair your phone controller.'}
+                                  </p>
+                                  {p.tourn.phone.connected && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        p.tourn.onUpdateSetup({
+                                          controllerConnected: true,
+                                          controllerKind: 'phone',
+                                          bodyColor: p.tourn.bodyColor,
+                                        })
+                                      }
+                                      className={`${btn} min-h-[40px] w-full bg-[#10B981] text-xs font-bold text-slate-950 hover:bg-[#34d399]`}
+                                    >
+                                      Confirm Connected Phone
+                                    </button>
+                                  )}
+                                  {p.tourn.phone.error && (
+                                    <p className="text-[11px] text-amber-400">{p.tourn.phone.error}</p>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </>
                 )}

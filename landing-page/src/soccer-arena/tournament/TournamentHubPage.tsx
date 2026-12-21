@@ -180,6 +180,7 @@ import {
   connectMazeTournamentTransport,
   generateMazeShortCode,
   getMazeTournamentReadyCounts,
+  getMazeTournamentSetupCounts,
   getMazeTournamentShortCode,
   loadMazeTournamentSnapshot,
   mazeRoomBroadcastChannel,
@@ -1065,6 +1066,23 @@ function MazeSlotPicker({
 
 type MazeAiDifficulty = 'easy' | 'normal' | 'hard';
 const MAZE_AI_DIFF_ORDER: MazeAiDifficulty[] = ['easy', 'normal', 'hard'];
+const MAZE_AI_DEFAULT_COLORS = [
+  '#F05A1A',
+  '#06B6D4',
+  '#10B981',
+  '#2563EB',
+  '#F59E0B',
+  '#EF4444',
+  '#E2E8F0',
+  '#181C24',
+] as const;
+
+function sanitizeHexColor(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(trimmed) ? trimmed : undefined;
+}
+
 function formatMazeAiName(diff: MazeAiDifficulty, num: number): string {
   const lbl = diff === 'easy' ? 'Easy' : diff === 'normal' ? 'Normal' : 'Hard';
   return `Erovoutika AI ${lbl} ${num}`;
@@ -1100,6 +1118,7 @@ function MazeBotTournamentOpsPanel({
   const snapshotRef = useRef<MazeTournamentSnapshot>(snapshot);
   const transportRef = useRef<MazeTournamentTransport | null>(null);
   const countdownTimersRef = useRef<number[]>([]);
+  const countdownLaunchedRef = useRef(false);
   const [linkStatus, setLinkStatus] = useState<'connecting' | 'online' | 'offline'>('connecting');
   const [editing, setEditing] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
@@ -1183,6 +1202,7 @@ function MazeBotTournamentOpsPanel({
   // Reset local snapshot when switching tournament slots and connect host transport
   useEffect(() => {
     clearCountdownTimers();
+    countdownLaunchedRef.current = false;
     const initial = createInitialMazeSnapshot(tid, eventMeta, activeConfig, controlPolicy);
     snapshotRef.current = initial;
     setSnapshot(initial);
@@ -1267,6 +1287,57 @@ function MazeBotTournamentOpsPanel({
               elapsedMs: 0,
               clearTimeMs: null,
               lastSeenAt: now,
+            };
+            return { ...prev, players: [...prev.players, nextRow] };
+          });
+          return;
+        }
+        if (msg.kind === 'mz_tourn_setup') {
+          const now = Date.now();
+          commitSnapshot((prev) => {
+            const idx = prev.players.findIndex((p) => p.playerId === msg.playerId);
+            const cleanColor = sanitizeHexColor(msg.bodyColor);
+            const cleanKind =
+              msg.controllerKind === 'phone' ||
+              msg.controllerKind === 'keyboard' ||
+              msg.controllerKind === 'ai'
+                ? msg.controllerKind
+                : msg.controllerKind === null
+                  ? null
+                  : undefined;
+            const cleanName = msg.name ? msg.name.trim().slice(0, 28) : '';
+            if (idx >= 0) {
+              const existing = prev.players[idx];
+              const updated = [...prev.players];
+              updated[idx] = {
+                ...existing,
+                name: cleanName || existing.name,
+                bodyColor: cleanColor ?? existing.bodyColor,
+                controllerConnected: existing.isAi ? true : Boolean(msg.controllerConnected),
+                controllerKind: existing.isAi
+                  ? 'ai'
+                  : cleanKind !== undefined
+                    ? cleanKind
+                    : existing.controllerKind,
+                connected: true,
+                lastSeenAt: now,
+              };
+              return { ...prev, players: updated };
+            }
+            const nextRow: MazeTournamentPlayerRow = {
+              playerId: msg.playerId,
+              name: cleanName || 'Player',
+              ready: false,
+              connected: true,
+              runStatus: 'STANDBY',
+              mappedPct: 0,
+              wallBumps: 0,
+              elapsedMs: 0,
+              clearTimeMs: null,
+              lastSeenAt: now,
+              bodyColor: cleanColor,
+              controllerConnected: Boolean(msg.controllerConnected),
+              controllerKind: cleanKind ?? null,
             };
             return { ...prev, players: [...prev.players, nextRow] };
           });
@@ -1376,7 +1447,13 @@ function MazeBotTournamentOpsPanel({
             ...prev,
             players: prev.players.map((p) =>
               p.playerId === msg.playerId
-                ? { ...p, connected: false, ready: false, lastSeenAt: now }
+                ? {
+                    ...p,
+                    connected: false,
+                    ready: false,
+                    controllerConnected: p.isAi ? true : false,
+                    lastSeenAt: now,
+                  }
                 : p,
             ),
           }));
@@ -1437,18 +1514,22 @@ function MazeBotTournamentOpsPanel({
     targetPlayers,
   ]);
 
-  const { readyCount, totalCount, allReady } = getMazeTournamentReadyCounts(
+  const { connectedCount, totalCount, allConnected } = getMazeTournamentSetupCounts(
     snapshot,
     targetPlayers,
   );
+  const { readyCount, allReady } = getMazeTournamentReadyCounts(snapshot, targetPlayers);
   const sortedPlayers = sortMazeTournamentPlayers(snapshot.players);
   const openSlotCount = Math.max(0, totalCount - sortedPlayers.length);
 
   const canStart =
-    allReady && (snapshot.phase === 'LOBBY' || snapshot.phase === 'FINISHED');
+    allConnected && (snapshot.phase === 'LOBBY' || snapshot.phase === 'FINISHED');
 
-  const handleStartTournament = () => {
-    if (!canStart) return;
+  const launchCountdown = useCallback(() => {
+    if (countdownLaunchedRef.current) return;
+    const cur = snapshotRef.current;
+    if (cur.phase === 'COUNTDOWN' || cur.phase === 'LIVE') return;
+    countdownLaunchedRef.current = true;
     clearCountdownTimers();
     commitSnapshot((prev) => ({
       ...prev,
@@ -1473,9 +1554,10 @@ function MazeBotTournamentOpsPanel({
         countdown: null,
         startedAt,
         players: prev.players.map((p) =>
-          p.runStatus !== 'DQ' && p.ready
+          p.runStatus !== 'DQ'
             ? {
                 ...p,
+                ready: true,
                 runStatus: 'RACING',
                 mappedPct: 0,
                 wallBumps: 0,
@@ -1488,10 +1570,58 @@ function MazeBotTournamentOpsPanel({
       }));
     }, 3450);
     countdownTimersRef.current = [t2, t1, t0, tGo];
+  }, [clearCountdownTimers, commitSnapshot]);
+
+  // Auto-launch COUNTDOWN once every active player presses READY inside the arena during READY_GATE
+  useEffect(() => {
+    if (snapshot.phase !== 'READY_GATE') {
+      if (snapshot.phase === 'LOBBY' || snapshot.phase === 'FINISHED') {
+        countdownLaunchedRef.current = false;
+      }
+      return;
+    }
+    if (allReady && !countdownLaunchedRef.current) {
+      launchCountdown();
+    }
+  }, [allReady, launchCountdown, snapshot.phase]);
+
+  const handleStartTournament = () => {
+    if (!canStart) return;
+    const activePlayers = snapshotRef.current.players.filter((p) => p.runStatus !== 'DQ');
+    const allActiveReady = activePlayers.length > 0 && activePlayers.every((p) => p.ready);
+    const hasHuman = activePlayers.some((p) => !p.isAi);
+    if (allActiveReady && !hasHuman) {
+      countdownLaunchedRef.current = false;
+      launchCountdown();
+      return;
+    }
+    countdownLaunchedRef.current = false;
+    clearCountdownTimers();
+    commitSnapshot((prev) => ({
+      ...prev,
+      phase: 'READY_GATE',
+      countdown: null,
+      startedAt: null,
+      players: prev.players.map((p) =>
+        p.runStatus === 'DQ'
+          ? p
+          : {
+              ...p,
+              ready: Boolean(p.isAi),
+              runStatus: 'STANDBY',
+              mappedPct: 0,
+              wallBumps: 0,
+              elapsedMs: 0,
+              clearTimeMs: null,
+              distanceToFinishM: null,
+            },
+      ),
+    }));
   };
 
   const handleEndHeat = () => {
     clearCountdownTimers();
+    countdownLaunchedRef.current = false;
     commitSnapshot((prev) => ({
       ...prev,
       phase: 'FINISHED',
@@ -1501,6 +1631,7 @@ function MazeBotTournamentOpsPanel({
 
   const handleResetHeat = () => {
     clearCountdownTimers();
+    countdownLaunchedRef.current = false;
     commitSnapshot((prev) => ({
       ...prev,
       phase: 'LOBBY',
@@ -1508,7 +1639,9 @@ function MazeBotTournamentOpsPanel({
       startedAt: null,
       players: prev.players.map((p) => ({
         ...p,
-        ready: false,
+        ready: Boolean(p.isAi),
+        controllerConnected: p.isAi ? true : p.controllerConnected,
+        controllerKind: p.isAi ? 'ai' : p.controllerKind,
         runStatus: 'STANDBY',
         mappedPct: 0,
         wallBumps: 0,
@@ -1526,7 +1659,7 @@ function MazeBotTournamentOpsPanel({
       players: prev.players.map((p) => {
         if (p.playerId !== playerId) return p;
         if (p.runStatus === 'DQ') {
-          return { ...p, runStatus: 'STANDBY', ready: false };
+          return { ...p, runStatus: 'STANDBY', ready: Boolean(p.isAi) };
         }
         return { ...p, runStatus: 'DQ', ready: false };
       }),
@@ -1551,11 +1684,15 @@ function MazeBotTournamentOpsPanel({
     );
     while (usedNums.has(nextNum)) nextNum++;
     const aiId = `AI-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+    const aiColor = MAZE_AI_DEFAULT_COLORS[(nextNum - 1) % MAZE_AI_DEFAULT_COLORS.length];
     const newRow: MazeTournamentPlayerRow = {
       playerId: aiId,
       name: formatMazeAiName(preferredDiff, nextNum),
       ready: true,
       connected: true,
+      controllerConnected: true,
+      controllerKind: 'ai',
+      bodyColor: aiColor,
       runStatus: snapshotRef.current.phase === 'LIVE' ? 'RACING' : 'STANDBY',
       mappedPct: 0,
       wallBumps: 0,
@@ -1883,9 +2020,11 @@ function MazeBotTournamentOpsPanel({
       ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
       : snapshot.phase === 'COUNTDOWN'
         ? 'border-amber-400/55 bg-amber-500/20 text-amber-200'
-        : snapshot.phase === 'FINISHED'
-          ? 'border-sky-400/50 bg-sky-500/15 text-sky-300'
-          : 'border-slate-600 bg-slate-800/80 text-slate-200';
+        : snapshot.phase === 'READY_GATE'
+          ? 'border-cyan-400/55 bg-cyan-500/20 text-cyan-200'
+          : snapshot.phase === 'FINISHED'
+            ? 'border-sky-400/50 bg-sky-500/15 text-sky-300'
+            : 'border-slate-600 bg-slate-800/80 text-slate-200';
 
   const racingCount = sortedPlayers.filter((p) => p.runStatus === 'RACING').length;
   const cameraPlayers = useMemo(() => {
@@ -1960,16 +2099,40 @@ function MazeBotTournamentOpsPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-extrabold tabular-nums ${
-                  allReady
-                    ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
-                    : 'border-amber-400/55 bg-amber-500/15 text-amber-200'
-                }`}
-              >
-                <Users className="h-3 w-3" />
-                {readyCount}/{totalCount} Ready
-              </span>
+              {snapshot.phase === 'LOBBY' ? (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-extrabold tabular-nums ${
+                    allConnected
+                      ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                      : 'border-amber-400/55 bg-amber-500/15 text-amber-200'
+                  }`}
+                >
+                  <Users className="h-3 w-3" />
+                  {connectedCount}/{totalCount} slots connected
+                </span>
+              ) : snapshot.phase === 'READY_GATE' ? (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-extrabold tabular-nums ${
+                    allReady
+                      ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                      : 'border-cyan-400/55 bg-cyan-500/15 text-cyan-200'
+                  }`}
+                >
+                  <Users className="h-3 w-3" />
+                  {readyCount}/{totalCount} players ready in-game
+                </span>
+              ) : (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-extrabold tabular-nums ${
+                    allReady
+                      ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                      : 'border-amber-400/55 bg-amber-500/15 text-amber-200'
+                  }`}
+                >
+                  <Users className="h-3 w-3" />
+                  {readyCount}/{totalCount} Ready
+                </span>
+              )}
               <span className="rounded-lg border border-white/10 bg-[#040914] px-2 py-1 text-slate-300">
                 <strong className="text-cyan-300">{getMazeDifficultyLabel(activeConfig.difficulty, activeConfig.visionMode)}</strong>
               </span>
@@ -2042,6 +2205,15 @@ function MazeBotTournamentOpsPanel({
                 <Square className="h-3.5 w-3.5 fill-current" />
                 End Heat
               </button>
+            ) : snapshot.phase === 'READY_GATE' ? (
+              <button
+                type="button"
+                onClick={launchCountdown}
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-amber-400 px-4 font-display text-xs font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-amber-300"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Start Countdown Now
+              </button>
             ) : (
               <button
                 type="button"
@@ -2063,6 +2235,18 @@ function MazeBotTournamentOpsPanel({
             )}
           </div>
         </div>
+
+        {/* IN-GAME READY GATE STRIP */}
+        {snapshot.phase === 'READY_GATE' && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-400/50 bg-cyan-500/15 px-4 py-2.5 font-mono text-xs">
+            <span className="font-extrabold text-cyan-100">
+              <span className="tabular-nums text-white">{readyCount}/{totalCount}</span> players ready in-game
+            </span>
+            <span className="text-[11px] text-cyan-200/85">
+              Auto-launches 3 → 2 → 1 → GO! when every player presses READY
+            </span>
+          </div>
+        )}
 
         {/* LIVE COUNTDOWN STRIP */}
         {snapshot.phase === 'COUNTDOWN' && (
@@ -2140,9 +2324,28 @@ function MazeBotTournamentOpsPanel({
                         {isDq ? 'DQ' : `#${rank}`}
                       </span>
                       <span
+                        title={
+                          p.isAi
+                            ? 'AI Runner'
+                            : p.controllerConnected
+                              ? `Controller connected${p.controllerKind ? ` (${p.controllerKind})` : ''}`
+                              : p.connected
+                                ? 'In lobby — awaiting controller'
+                                : 'Disconnected'
+                        }
                         className={`h-2 w-2 shrink-0 rounded-full ${
-                          p.connected ? 'bg-emerald-400' : 'bg-slate-600'
+                          p.isAi || p.controllerConnected
+                            ? 'bg-emerald-400'
+                            : p.connected
+                              ? 'bg-amber-400'
+                              : 'bg-slate-600'
                         }`}
+                      />
+                      <span
+                        aria-hidden="true"
+                        title={`Bot color ${sanitizeHexColor(p.bodyColor) || '#181C24'}`}
+                        className="h-3 w-3 shrink-0 rounded-full border border-white/45"
+                        style={{ backgroundColor: sanitizeHexColor(p.bodyColor) || '#181C24' }}
                       />
                       <span className="truncate font-bold text-white">{p.name}</span>
                       {p.isAi && (
@@ -2170,12 +2373,28 @@ function MazeBotTournamentOpsPanel({
                               ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
                               : p.runStatus === 'DQ'
                                 ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
-                                : p.ready
-                                  ? 'border-amber-400/45 bg-amber-500/15 text-amber-200'
-                                  : 'border-slate-700 bg-slate-800/80 text-slate-400'
+                                : snapshot.phase === 'READY_GATE'
+                                  ? p.ready
+                                    ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
+                                    : 'border-amber-400/45 bg-amber-500/15 text-amber-200'
+                                  : p.isAi
+                                    ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                                    : p.controllerConnected
+                                      ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                                      : 'border-slate-700 bg-slate-800/80 text-slate-400'
                         }`}
                       >
-                        {p.runStatus === 'STANDBY' ? (p.ready ? 'READY' : 'WAIT') : p.runStatus}
+                        {p.runStatus === 'STANDBY'
+                          ? snapshot.phase === 'READY_GATE'
+                            ? p.ready
+                              ? 'READY'
+                              : 'WAIT'
+                            : p.isAi
+                              ? 'AI READY'
+                              : p.controllerConnected
+                                ? 'CTRL OK'
+                                : 'NO CTRL'
+                          : p.runStatus}
                       </span>
                       <button
                         type="button"
