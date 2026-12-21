@@ -1549,6 +1549,14 @@ function MazeBotTournamentOpsPanel({
                     typeof msg.yaw === 'number' && Number.isFinite(msg.yaw)
                       ? Number(msg.yaw.toFixed(3))
                       : cur.yaw,
+                  trail:
+                    Array.isArray(msg.trail) && msg.trail.length > 0
+                      ? msg.trail.slice(-160)
+                      : cur.trail,
+                  wallIds:
+                    Array.isArray(msg.wallIds) && msg.wallIds.length > 0
+                      ? msg.wallIds.slice(-160)
+                      : cur.wallIds,
                   runStatus: nextStatus,
                   lastSeenAt: now,
                 };
@@ -1581,6 +1589,14 @@ function MazeBotTournamentOpsPanel({
                 yaw:
                   typeof msg.yaw === 'number' && Number.isFinite(msg.yaw)
                     ? Number(msg.yaw.toFixed(3))
+                    : undefined,
+                trail:
+                  Array.isArray(msg.trail) && msg.trail.length > 0
+                    ? msg.trail.slice(-160)
+                    : undefined,
+                wallIds:
+                  Array.isArray(msg.wallIds) && msg.wallIds.length > 0
+                    ? msg.wallIds.slice(-160)
                     : undefined,
                 lastSeenAt: now,
               });
@@ -2271,7 +2287,7 @@ function MazeBotTournamentOpsPanel({
 
       // Wall-clock catch-up loop so AI runners advance at true 1x real-time speed
       // even when the Management tab is in the background.
-      let remaining = Math.min(3.0, rawElapsedSec);
+      let remaining = Math.min(15.0, rawElapsedSec);
       if (remaining < 0.01) remaining = 0.01;
 
       const updates = new Map<string, Partial<MazeTournamentPlayerRow>>();
@@ -2415,6 +2431,11 @@ function MazeBotTournamentOpsPanel({
               posX: Number(res.state.x.toFixed(3)),
               posZ: Number(res.state.z.toFixed(3)),
               yaw: Number(res.state.yaw.toFixed(3)),
+              trail: res.trail.slice(-160).map((pt): [number, number] => [
+                Number(pt.x.toFixed(2)),
+                Number(pt.z.toFixed(2)),
+              ]),
+              wallIds: res.discoveredWallIds.slice(-160),
               runStatus: res.stats.finished ? 'FINISHED' : 'RACING',
               lastSeenAt: Date.now(),
             });
@@ -2477,7 +2498,17 @@ function MazeBotTournamentOpsPanel({
       fallbackTimer = window.setInterval(runTick, 60);
     }
 
+    const onVis = () => {
+      if (!disposed) runTick();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVis);
+    }
+
     return () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVis);
+      }
       stopTicker();
       for (const r of runners) {
         try {

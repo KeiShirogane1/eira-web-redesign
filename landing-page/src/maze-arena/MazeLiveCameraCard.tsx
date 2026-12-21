@@ -143,14 +143,28 @@ export function MazeLiveCameraCard({
   useEffect(() => {
     const cur = liveRef.current;
     if (!cur.hasLiveStream) {
+      if (Array.isArray(player.wallIds) && player.wallIds.length > 0) {
+        for (const wid of player.wallIds) cur.discoveredWallIds.add(wid);
+      }
+      if (Array.isArray(player.trail) && player.trail.length > 0) {
+        cur.trail = player.trail
+          .filter((pt): pt is [number, number] => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
+          .map(([tx, tz]) => ({ x: tx, z: tz }));
+      }
       if (typeof player.posX === 'number' && Number.isFinite(player.posX) && typeof player.posZ === 'number' && Number.isFinite(player.posZ)) {
         cur.x = player.posX;
         cur.z = player.posZ;
         if (typeof player.yaw === 'number' && Number.isFinite(player.yaw)) cur.yaw = player.yaw;
-        const last = cur.trail[cur.trail.length - 1];
-        if (!last || Math.hypot(cur.x - last.x, cur.z - last.z) > 0.05) {
-          cur.trail.push({ x: cur.x, z: cur.z });
-          if (cur.trail.length > 220) cur.trail.shift();
+        if (!Array.isArray(player.trail) || player.trail.length === 0) {
+          const last = cur.trail[cur.trail.length - 1];
+          const jumpDist = last ? Math.hypot(cur.x - last.x, cur.z - last.z) : 0;
+          if (!last || jumpDist > maze.cellSize * 1.45) {
+            // Never draw a straight diagonal line through walls when joining mid-run without trail history
+            cur.trail = [{ x: cur.x, z: cur.z }];
+          } else if (jumpDist > 0.05) {
+            cur.trail.push({ x: cur.x, z: cur.z });
+            if (cur.trail.length > 220) cur.trail.shift();
+          }
         }
       } else if (player.runStatus === 'STANDBY') {
         cur.x = maze.start.x;
@@ -167,7 +181,7 @@ export function MazeLiveCameraCard({
         elapsedMs: cur.elapsedMs,
         distanceM: player.distanceToFinishM ?? null,
         finished: cur.finished,
-        streaming: false,
+        streaming: Boolean(player.runStatus === 'RACING' || (player.trail && player.trail.length > 1)),
       });
     } else if (player.runStatus === 'STANDBY' && player.elapsedMs === 0) {
       // Heat was reset
@@ -194,6 +208,7 @@ export function MazeLiveCameraCard({
     }
     scheduleDraw();
   }, [
+    maze.cellSize,
     maze.start.x,
     maze.start.yaw,
     maze.start.z,
@@ -204,6 +219,8 @@ export function MazeLiveCameraCard({
     player.posX,
     player.posZ,
     player.runStatus,
+    player.trail,
+    player.wallIds,
     player.yaw,
   ]);
 
@@ -527,9 +544,11 @@ export function MazeLiveCameraCard({
         }
       }}
       className={`flex min-w-0 flex-col overflow-hidden rounded-xl border bg-[#060D19] transition-colors ${
-        focused
-          ? 'border-cyan-400/80 ring-1 ring-cyan-400/40'
-          : 'border-white/[0.1] hover:border-cyan-400/40'
+        player.runStatus === 'FINISHED' || liveHud.finished
+          ? 'border-emerald-400/85 ring-1 ring-emerald-400/40 shadow-[0_0_18px_rgba(16,185,129,0.2)]'
+          : focused
+            ? 'border-cyan-400/80 ring-1 ring-cyan-400/40'
+            : 'border-white/[0.1] hover:border-cyan-400/40'
       } ${onSelect ? 'cursor-pointer' : ''} ${player.runStatus === 'DQ' ? 'opacity-60' : ''}`}
     >
       {/* Header strip */}

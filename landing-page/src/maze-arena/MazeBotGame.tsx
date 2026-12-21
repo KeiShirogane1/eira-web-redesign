@@ -2120,6 +2120,11 @@ export function MazeBotGame() {
           posX: Number(res.state.x.toFixed(3)),
           posZ: Number(res.state.z.toFixed(3)),
           yaw: Number(res.state.yaw.toFixed(3)),
+          trail: res.trail.slice(-160).map((pt): [number, number] => [
+            Number(pt.x.toFixed(2)),
+            Number(pt.z.toFixed(2)),
+          ]),
+          wallIds: res.discoveredWallIds.slice(-160),
         });
       }
 
@@ -3397,6 +3402,11 @@ export function MazeBotGame() {
         posX: Number(sim.state.x.toFixed(3)),
         posZ: Number(sim.state.z.toFixed(3)),
         yaw: Number(sim.state.yaw.toFixed(3)),
+        trail: sim.trail.slice(-160).map((pt): [number, number] => [
+          Number(pt.x.toFixed(2)),
+          Number(pt.z.toFixed(2)),
+        ]),
+        wallIds: Array.from(sim.discovered).slice(-160),
       });
     }
     setPaused(false);
@@ -6216,9 +6226,11 @@ function MenuScreen(p: MenuProps) {
                                   type="button"
                                   onClick={() => setSpecFocusPlayerId(pl.playerId)}
                                   className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left font-mono text-[11px] transition-colors ${
-                                    isFocused
-                                      ? 'border-cyan-400/70 bg-cyan-500/12 text-white'
-                                      : 'border-white/10 bg-[#040914] text-slate-300 hover:border-cyan-400/35 hover:text-white'
+                                    pl.runStatus === 'FINISHED'
+                                      ? 'border-emerald-400/70 bg-emerald-500/12 text-white'
+                                      : isFocused
+                                        ? 'border-cyan-400/70 bg-cyan-500/12 text-white'
+                                        : 'border-white/10 bg-[#040914] text-slate-300 hover:border-cyan-400/35 hover:text-white'
                                   }`}
                                 >
                                   <div className="min-w-0 flex-1">

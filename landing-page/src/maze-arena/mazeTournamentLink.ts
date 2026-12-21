@@ -26,6 +26,10 @@ export interface MazeTournamentPlayerRow {
   controllerKind?: 'phone' | 'keyboard' | 'ai' | null;
   /** Deterministic 4-character room code for direct spectator watching */
   roomCode?: string;
+  /** Compact wall-following trail [x, z] for accurate remote spectator cameras */
+  trail?: Array<[number, number]>;
+  /** Discovered wall IDs for accurate remote spectator POV rendering */
+  wallIds?: string[];
 }
 
 export type MazeTournamentNoticeTone = 'info' | 'warn' | 'danger';
@@ -92,6 +96,8 @@ export type MazeTournamentMessage =
       posX?: number;
       posZ?: number;
       yaw?: number;
+      trail?: Array<[number, number]>;
+      wallIds?: string[];
     }
   | { kind: 'mz_tourn_leave'; tournamentId: string; playerId: string }
   | {
