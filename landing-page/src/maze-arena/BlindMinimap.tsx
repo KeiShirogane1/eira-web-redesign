@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, RotateCcw, X } from 'lucide-react';
 import { computeShortestPathToFinish, generateMaze, type RemainingPathResult } from './mazeGenerator';
-import type { MazeAlgorithm, MazeBotState, MazeData } from './types';
+import type { MazeAlgorithm, MazeBotState, MazeData, MazeVisionMode } from './types';
 
 export interface MinimapData {
   maze: MazeData;
@@ -15,6 +15,7 @@ export interface MinimapData {
 
 const BRIGHT_RECENT = 14;
 const LOCAL_RADAR_DIAMETER_M = 5.2;
+const TOTAL_BLACKOUT_RADAR_DIAMETER_M = 8.4;
 
 function drawMap(
   canvas: HTMLCanvasElement,
@@ -22,6 +23,7 @@ function drawMap(
   wallIndex: Map<string, MazeData['walls'][number]>,
   revealAll: boolean,
   circular: boolean,
+  visionMode?: MazeVisionMode,
 ) {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const cssW = canvas.clientWidth;
@@ -37,6 +39,7 @@ function drawMap(
   ctx.clearRect(0, 0, cssW, cssH);
 
   const { maze, state } = data;
+  const isTotalBlackout = visionMode === 'total-blackout' && !revealAll;
   const cx = cssW / 2;
   const cy = cssH / 2;
   const radius = Math.min(cssW, cssH) / 2;
@@ -50,10 +53,11 @@ function drawMap(
   ctx.fillStyle = '#020408';
   ctx.fillRect(0, 0, cssW, cssH);
 
-  // Circular radar uses a robot-centered local window (~5.2m diameter) so corridors stay
-  // crisp on larger mazes; modal fits the full maze bounding box.
+  // Circular radar uses a robot-centered local window (~5.2m, or wider ~8.4m in total-blackout
+  // so the player can read their trail clearly); modal fits the full maze bounding box.
+  const radarDiameterM = isTotalBlackout ? TOTAL_BLACKOUT_RADAR_DIAMETER_M : LOCAL_RADAR_DIAMETER_M;
   const scale = circular
-    ? (radius * 2) / LOCAL_RADAR_DIAMETER_M
+    ? (radius * 2) / radarDiameterM
     : Math.min((cssW * 0.92) / maze.width, (cssH * 0.92) / maze.height);
   const px = circular
     ? (x: number) => cx + (x - state.x) * scale
@@ -77,7 +81,7 @@ function drawMap(
   ctx.lineTo(cx, cy + radius);
   ctx.stroke();
 
-  if (!circular) {
+  if (!circular && !isTotalBlackout) {
     ctx.strokeStyle = 'rgba(148,163,184,0.16)';
     ctx.setLineDash([4, 4]);
     ctx.strokeRect(px(-maze.width / 2), py(-maze.height / 2), maze.width * scale, maze.height * scale);
@@ -85,78 +89,110 @@ function drawMap(
   }
 
   // Discovered walls: muted slate for older walls, crisp cyan for recently sensed walls.
-  const localHalfSpan = circular ? LOCAL_RADAR_DIAMETER_M * 0.6 : Infinity;
-  ctx.lineCap = 'round';
-  const wallPass = (bright: boolean) => {
-    ctx.beginPath();
-    if (revealAll) {
-      if (!bright) {
+  // Total Blackout draws ZERO walls on the minimap.
+  if (!isTotalBlackout) {
+    const localHalfSpan = circular ? radarDiameterM * 0.6 : Infinity;
+    ctx.lineCap = 'round';
+    const wallPass = (bright: boolean) => {
+      ctx.beginPath();
+      if (revealAll) {
+        if (!bright) {
+          ctx.shadowBlur = 0;
+          return;
+        }
+        for (let i = 0; i < maze.walls.length; i++) {
+          const w = maze.walls[i];
+          if (circular) {
+            const minX = Math.min(w.x1, w.x2);
+            const maxX = Math.max(w.x1, w.x2);
+            const minZ = Math.min(w.z1, w.z2);
+            const maxZ = Math.max(w.z1, w.z2);
+            if (
+              maxX < state.x - localHalfSpan ||
+              minX > state.x + localHalfSpan ||
+              maxZ < state.z - localHalfSpan ||
+              minZ > state.z + localHalfSpan
+            ) {
+              continue;
+            }
+          }
+          ctx.moveTo(px(w.x1), py(w.z1));
+          ctx.lineTo(px(w.x2), py(w.z2));
+        }
+      } else {
+        const ids = data.discoveredWallIds;
+        const recentFrom = Math.max(0, ids.length - BRIGHT_RECENT);
+        for (let i = 0; i < ids.length; i++) {
+          const isBright = i >= recentFrom;
+          if (isBright !== bright) continue;
+          const w = wallIndex.get(ids[i]);
+          if (!w) continue;
+          if (circular) {
+            const minX = Math.min(w.x1, w.x2);
+            const maxX = Math.max(w.x1, w.x2);
+            const minZ = Math.min(w.z1, w.z2);
+            const maxZ = Math.max(w.z1, w.z2);
+            if (
+              maxX < state.x - localHalfSpan ||
+              minX > state.x + localHalfSpan ||
+              maxZ < state.z - localHalfSpan ||
+              minZ > state.z + localHalfSpan
+            ) {
+              continue;
+            }
+          }
+          ctx.moveTo(px(w.x1), py(w.z1));
+          ctx.lineTo(px(w.x2), py(w.z2));
+        }
+      }
+      if (bright) {
+        ctx.strokeStyle = '#06B6D4';
+        ctx.shadowColor = '#06B6D4';
+        ctx.shadowBlur = circular ? 4 : 6;
+        ctx.lineWidth = circular ? 1.8 : 2.6;
+      } else {
+        ctx.strokeStyle = '#475569';
         ctx.shadowBlur = 0;
-        return;
+        ctx.lineWidth = circular ? 1.4 : 2.1;
       }
-      for (let i = 0; i < maze.walls.length; i++) {
-        const w = maze.walls[i];
-        if (circular) {
-          const minX = Math.min(w.x1, w.x2);
-          const maxX = Math.max(w.x1, w.x2);
-          const minZ = Math.min(w.z1, w.z2);
-          const maxZ = Math.max(w.z1, w.z2);
-          if (
-            maxX < state.x - localHalfSpan ||
-            minX > state.x + localHalfSpan ||
-            maxZ < state.z - localHalfSpan ||
-            minZ > state.z + localHalfSpan
-          ) {
-            continue;
-          }
-        }
-        ctx.moveTo(px(w.x1), py(w.z1));
-        ctx.lineTo(px(w.x2), py(w.z2));
-      }
-    } else {
-      const ids = data.discoveredWallIds;
-      const recentFrom = Math.max(0, ids.length - BRIGHT_RECENT);
-      for (let i = 0; i < ids.length; i++) {
-        const isBright = i >= recentFrom;
-        if (isBright !== bright) continue;
-        const w = wallIndex.get(ids[i]);
-        if (!w) continue;
-        if (circular) {
-          const minX = Math.min(w.x1, w.x2);
-          const maxX = Math.max(w.x1, w.x2);
-          const minZ = Math.min(w.z1, w.z2);
-          const maxZ = Math.max(w.z1, w.z2);
-          if (
-            maxX < state.x - localHalfSpan ||
-            minX > state.x + localHalfSpan ||
-            maxZ < state.z - localHalfSpan ||
-            minZ > state.z + localHalfSpan
-          ) {
-            continue;
-          }
-        }
-        ctx.moveTo(px(w.x1), py(w.z1));
-        ctx.lineTo(px(w.x2), py(w.z2));
-      }
-    }
-    if (bright) {
-      ctx.strokeStyle = '#06B6D4';
-      ctx.shadowColor = '#06B6D4';
-      ctx.shadowBlur = circular ? 4 : 6;
-      ctx.lineWidth = circular ? 1.8 : 2.6;
-    } else {
-      ctx.strokeStyle = '#475569';
+      ctx.stroke();
       ctx.shadowBlur = 0;
-      ctx.lineWidth = circular ? 1.4 : 2.1;
-    }
-    ctx.stroke();
-    ctx.shadowBlur = 0;
-  };
-  wallPass(false);
-  wallPass(true);
+    };
+    wallPass(false);
+    wallPass(true);
+  }
 
   // Trail
-  if (data.trail.length > 1) {
+  if (isTotalBlackout) {
+    const pts = data.trail.length > 0 ? [...data.trail, { x: state.x, z: state.z }] : [];
+    if (pts.length > 1) {
+      const first = pts[0];
+      const last = pts[pts.length - 1];
+      const grad = ctx.createLinearGradient(px(first.x), py(first.z), px(last.x), py(last.z));
+      grad.addColorStop(0, '#F05A1A');
+      grad.addColorStop(0.55, '#F59E0B');
+      grad.addColorStop(1, '#06B6D4');
+      const traceTrail = () => {
+        ctx.beginPath();
+        for (let i = 0; i < pts.length; i++) {
+          const tx = px(pts[i].x);
+          const ty = py(pts[i].z);
+          if (i === 0) ctx.moveTo(tx, ty);
+          else ctx.lineTo(tx, ty);
+        }
+      };
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      traceTrail();
+      ctx.strokeStyle = 'rgba(6,182,212,0.22)';
+      ctx.lineWidth = circular ? 5 : 6;
+      ctx.stroke();
+      traceTrail();
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = circular ? 2.4 : 2.8;
+      ctx.stroke();
+    }
+  } else if (data.trail.length > 1) {
     ctx.beginPath();
     data.trail.forEach((p, i) => (i === 0 ? ctx.moveTo(px(p.x), py(p.z)) : ctx.lineTo(px(p.x), py(p.z))));
     ctx.strokeStyle = 'rgba(240,90,26,0.34)';
@@ -164,8 +200,57 @@ function drawMap(
     ctx.stroke();
   }
 
-  // Finish (only once found or God View)
-  if (data.finishDiscovered || revealAll) {
+  // Finish marker (always guided in total-blackout; otherwise once found or God View)
+  if (isTotalBlackout) {
+    const fx = px(maze.finish.x);
+    const fy = py(maze.finish.z);
+    const dx = fx - cx;
+    const dy = fy - cy;
+    const distPx = Math.hypot(dx, dy);
+    const rimR = radius - 10;
+    if (!circular || distPx <= rimR) {
+      const r = Math.max(4.5, maze.finish.radius * scale);
+      ctx.beginPath();
+      ctx.arc(fx, fy, r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(16,185,129,0.32)';
+      ctx.fill();
+      ctx.strokeStyle = '#10B981';
+      ctx.shadowColor = '#10B981';
+      ctx.shadowBlur = 6;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.beginPath();
+      ctx.arc(fx, fy, 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = '#34D399';
+      ctx.fill();
+    } else if (distPx > 1e-4) {
+      // Glowing emerald directional chevron/arrow on the outer radar rim pointing toward Finish
+      const ux = dx / distPx;
+      const uy = dy / distPx;
+      const pxv = -uy;
+      const pyv = ux;
+      const tipR = radius - 4.5;
+      const wingR = tipR - 9.5;
+      const notchR = tipR - 6.5;
+      const halfW = 5.5;
+      ctx.save();
+      ctx.shadowColor = '#10B981';
+      ctx.shadowBlur = 8;
+      ctx.fillStyle = '#10B981';
+      ctx.strokeStyle = '#6EE7B7';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(cx + ux * tipR, cy + uy * tipR);
+      ctx.lineTo(cx + ux * wingR + pxv * halfW, cy + uy * wingR + pyv * halfW);
+      ctx.lineTo(cx + ux * notchR, cy + uy * notchR);
+      ctx.lineTo(cx + ux * wingR - pxv * halfW, cy + uy * wingR - pyv * halfW);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else if (data.finishDiscovered || revealAll) {
     const r = Math.max(4, maze.finish.radius * scale);
     ctx.beginPath();
     ctx.arc(px(maze.finish.x), py(maze.finish.z), r, 0, Math.PI * 2);
@@ -197,20 +282,21 @@ function useMapCanvas(
   revealAll: boolean,
   circular: boolean,
   active: boolean,
+  visionMode?: MazeVisionMode,
 ) {
   const ref = useRef<HTMLCanvasElement>(null);
   const wallIndex = useMemo(() => new Map(data.maze.walls.map((w) => [w.id, w])), [data.maze]);
   useEffect(() => {
     if (!active || !ref.current) return;
-    drawMap(ref.current, data, wallIndex, revealAll, circular);
-  }, [data, wallIndex, revealAll, circular, active]);
+    drawMap(ref.current, data, wallIndex, revealAll, circular, visionMode);
+  }, [data, wallIndex, revealAll, circular, active, visionMode]);
   useEffect(() => {
     if (!active) return;
     const onResize = () =>
-      ref.current && drawMap(ref.current, data, wallIndex, revealAll, circular);
+      ref.current && drawMap(ref.current, data, wallIndex, revealAll, circular, visionMode);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [data, wallIndex, revealAll, circular, active]);
+  }, [data, wallIndex, revealAll, circular, active, visionMode]);
   return { ref };
 }
 
@@ -828,26 +914,47 @@ export function TrailHistoryMap({
   );
 }
 
+export interface BlindMinimapProps {
+  data: MinimapData;
+  revealAll: boolean;
+  onOpen: () => void;
+  visionMode?: MazeVisionMode;
+}
+
 export function BlindMinimap({
   data,
   revealAll,
   onOpen,
-}: {
-  data: MinimapData;
-  revealAll: boolean;
-  onOpen: () => void;
-}) {
-  const { ref } = useMapCanvas(data, revealAll, true, true);
+  visionMode,
+}: BlindMinimapProps) {
+  const isTotalBlackout = visionMode === 'total-blackout' && !revealAll;
+  const { ref } = useMapCanvas(data, revealAll, true, true, visionMode);
+  const finishDistM = Math.hypot(
+    data.maze.finish.x - data.state.x,
+    data.maze.finish.z - data.state.z,
+  );
   return (
     <button
       type="button"
       onClick={onOpen}
-      aria-label={`Open full map. ${data.mappedPct}% mapped`}
-      className="group relative h-[124px] w-[124px] shrink-0 cursor-pointer overflow-hidden rounded-full border border-slate-500/40 bg-[#020408] shadow-[0_0_24px_rgba(2,4,8,0.85)] transition-colors hover:border-cyan-400/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#F05A1A] sm:h-[196px] sm:w-[196px] [@media(max-height:500px)]:h-[112px] [@media(max-height:500px)]:w-[112px]"
+      aria-label={
+        isTotalBlackout
+          ? `Open full map. Finish ${finishDistM.toFixed(1)} meters away`
+          : `Open full map. ${data.mappedPct}% mapped`
+      }
+      className={`group relative shrink-0 cursor-pointer overflow-hidden rounded-full border bg-[#020408] shadow-[0_0_24px_rgba(2,4,8,0.85)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#F05A1A] ${
+        isTotalBlackout
+          ? 'h-[136px] w-[136px] border-emerald-400/40 hover:border-emerald-400/75 sm:h-[164px] sm:w-[164px] [@media(max-height:500px)]:h-[116px] [@media(max-height:500px)]:w-[116px]'
+          : 'h-[124px] w-[124px] border-slate-500/40 hover:border-cyan-400/70 sm:h-[196px] sm:w-[196px] [@media(max-height:500px)]:h-[112px] [@media(max-height:500px)]:w-[112px]'
+      }`}
     >
       <canvas ref={ref} className="absolute inset-0 h-full w-full" />
-      <span className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-[#020408]/90 px-2 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-cyan-300 sm:text-[10px]">
-        {data.mappedPct}% MAPPED
+      <span
+        className={`absolute bottom-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#020408]/90 px-2 py-0.5 font-mono text-[9px] font-semibold tracking-wider sm:text-[10px] ${
+          isTotalBlackout ? 'text-emerald-300' : 'text-cyan-300'
+        }`}
+      >
+        {isTotalBlackout ? `FINISH · ${finishDistM.toFixed(1)}m` : `${data.mappedPct}% MAPPED`}
       </span>
     </button>
   );
@@ -858,13 +965,20 @@ export function FullMapModal({
   revealAll,
   open,
   onClose,
+  visionMode,
 }: {
   data: MinimapData;
   revealAll: boolean;
   open: boolean;
   onClose: () => void;
+  visionMode?: MazeVisionMode;
 }) {
-  const { ref } = useMapCanvas(data, revealAll, false, open);
+  const isTotalBlackout = visionMode === 'total-blackout' && !revealAll;
+  const { ref } = useMapCanvas(data, revealAll, false, open, visionMode);
+  const finishDistM = Math.hypot(
+    data.maze.finish.x - data.state.x,
+    data.maze.finish.z - data.state.z,
+  );
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -891,9 +1005,13 @@ export function FullMapModal({
       >
         <div className="mb-3 flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
           <div>
-            <h2 className="font-['Space_Grotesk'] text-lg font-semibold text-white">Explored map</h2>
+            <h2 className="font-['Space_Grotesk'] text-lg font-semibold text-white">
+              {isTotalBlackout ? 'Trail radar' : 'Explored map'}
+            </h2>
             <p className="font-mono text-xs text-slate-400">
-              {data.mappedPct}% mapped · {data.wallBumps} wall {data.wallBumps === 1 ? 'bump' : 'bumps'}
+              {isTotalBlackout
+                ? `Finish · ${finishDistM.toFixed(1)}m · ${data.wallBumps} wall ${data.wallBumps === 1 ? 'bump' : 'bumps'}`
+                : `${data.mappedPct}% mapped · ${data.wallBumps} wall ${data.wallBumps === 1 ? 'bump' : 'bumps'}`}
             </p>
           </div>
           <button
@@ -907,17 +1025,27 @@ export function FullMapModal({
         </div>
         <canvas ref={ref} className="aspect-square w-full rounded-lg border border-white/10 bg-[#020408]" />
         <div className="mt-3 flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
-            <i className="inline-block h-2 w-2 rounded-full bg-[#06B6D4]" />Sensed wall
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
-            <i className="inline-block h-2 w-2 rounded-full bg-[#475569]" />Older wall
-          </span>
+          {!isTotalBlackout && (
+            <>
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
+                <i className="inline-block h-2 w-2 rounded-full bg-[#06B6D4]" />Sensed wall
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
+                <i className="inline-block h-2 w-2 rounded-full bg-[#475569]" />Older wall
+              </span>
+            </>
+          )}
+          {isTotalBlackout && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
+              <i className="inline-block h-1.5 w-3 rounded-full bg-gradient-to-r from-[#F05A1A] to-[#06B6D4]" />Trail
+            </span>
+          )}
           <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
             <i className="inline-block h-2 w-2 rounded-full bg-[#F05A1A]" />Robot
           </span>
           <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
-            <i className="inline-block h-2 w-2 rounded-full bg-[#10B981]" />Finish (once found)
+            <i className="inline-block h-2 w-2 rounded-full bg-[#10B981]" />
+            {isTotalBlackout ? 'Finish' : 'Finish (once found)'}
           </span>
           <span className="ml-auto text-slate-400">Esc to close</span>
         </div>

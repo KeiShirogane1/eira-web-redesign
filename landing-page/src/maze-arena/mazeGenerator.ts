@@ -19,11 +19,22 @@ export const BLIND_MAZE_GRID: Record<MazeDifficulty, { cols: number; rows: numbe
   hard: { cols: 16, rows: 16, cellSize: 0.72 },
 };
 
+export const TOTAL_BLACKOUT_MAZE_GRID: Record<
+  MazeDifficulty,
+  { cols: number; rows: number; cellSize: number }
+> = {
+  easy: { cols: 11, rows: 11, cellSize: 0.78 },
+  medium: { cols: 15, rows: 15, cellSize: 0.74 },
+  hard: { cols: 19, rows: 19, cellSize: 0.70 },
+};
+
 export function getMazeGrid(
   difficulty: MazeDifficulty,
   visionMode: MazeVisionMode = 'open-eyes',
 ): { cols: number; rows: number; cellSize: number } {
-  return visionMode === 'blind' ? BLIND_MAZE_GRID[difficulty] : MAZE_GRID[difficulty];
+  if (visionMode === 'total-blackout') return TOTAL_BLACKOUT_MAZE_GRID[difficulty];
+  if (visionMode === 'blind') return BLIND_MAZE_GRID[difficulty];
+  return MAZE_GRID[difficulty];
 }
 
 const ALGORITHMS: MazeAlgorithm[] = ['dfs-corridor', 'prim-branching', 'braided-loops'];
@@ -78,7 +89,11 @@ export function generateMaze(opts: GenerateMazeOptions = {}): MazeData {
   const visionMode = opts.visionMode ?? 'open-eyes';
   const { cols, rows, cellSize } = getMazeGrid(difficulty, visionMode);
   const rng = makeRng(
-    visionMode === 'blind' ? `${seed}|${difficulty}|blind` : `${seed}|${difficulty}`,
+    visionMode === 'total-blackout'
+      ? `${seed}|${difficulty}|total-blackout`
+      : visionMode === 'blind'
+        ? `${seed}|${difficulty}|blind`
+        : `${seed}|${difficulty}`,
   );
   // Always consume the choices so identical seeds stay deterministic.
   const algoPick = ALGORITHMS[Math.floor(rng() * ALGORITHMS.length)];
@@ -165,15 +180,22 @@ export function generateMaze(opts: GenerateMazeOptions = {}): MazeData {
   const finishCell: [number, number] =
     finishPlacement === 'corner-end' ? [cols - 1, 0] : [Math.floor(cols / 2), Math.floor(rows / 2)];
 
-  // Dead-end cap for BOTH blind & open-eyes modes: keep mazes fair & navigable (easy: 1-2, medium: 3, hard: 4).
+  // Dead-end cap: total-blackout uses denser dead ends (easy: 5, medium: 6, hard: 7);
+  // blind & open-eyes stay compact (easy: 1-2, medium: 3, hard: 4).
   const targetDeadEnds =
-    difficulty === 'easy'
-      ? rng() < 0.35
-        ? 1
-        : 2
-      : difficulty === 'medium'
-        ? 3
-        : 4;
+    visionMode === 'total-blackout'
+      ? difficulty === 'easy'
+        ? 5
+        : difficulty === 'medium'
+          ? 6
+          : 7
+      : difficulty === 'easy'
+        ? rng() < 0.35
+          ? 1
+          : 2
+        : difficulty === 'medium'
+          ? 3
+          : 4;
   pruneDeadEndsToTarget(open, cols, rows, startCell, finishCell, targetDeadEnds, rng);
 
   // BFS solvability check (spanning tree guarantees this; verified anyway)

@@ -1179,7 +1179,7 @@ export interface MazeTournamentConfig {
   seed: string;
   sensorRangeCm: number;
   /** Vision mode for Ero-MazeBot heats (defaults to 'blind'). */
-  visionMode?: 'blind' | 'open-eyes';
+  visionMode?: 'blind' | 'total-blackout' | 'open-eyes';
   /** Number of pilot slots required to READY up before the tournament can start (default 10). */
   targetPlayers?: number;
 }

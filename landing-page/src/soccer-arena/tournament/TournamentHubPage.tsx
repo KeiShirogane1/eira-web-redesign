@@ -499,10 +499,11 @@ const MAZE_DIFFICULTY_OPTIONS: Array<{
   label: string;
   size: string;
   blindSize: string;
+  totalBlackoutSize: string;
 }> = [
-  { id: 'easy', label: 'Easy', size: '10×10', blindSize: '9×9' },
-  { id: 'medium', label: 'Medium', size: '15×15', blindSize: '12×12' },
-  { id: 'hard', label: 'Hard', size: '21×21', blindSize: '16×16' },
+  { id: 'easy', label: 'Easy', size: '10×10', blindSize: '9×9', totalBlackoutSize: '11×11' },
+  { id: 'medium', label: 'Medium', size: '15×15', blindSize: '12×12', totalBlackoutSize: '15×15' },
+  { id: 'hard', label: 'Hard', size: '21×21', blindSize: '16×16', totalBlackoutSize: '19×19' },
 ];
 
 function getMazeDifficultySize(
@@ -511,7 +512,10 @@ function getMazeDifficultySize(
 ): string {
   const opt = MAZE_DIFFICULTY_OPTIONS.find((d) => d.id === diff);
   if (!opt) return '';
-  return resolveMazeVisionMode({ visionMode }) === 'blind' ? opt.blindSize : opt.size;
+  const resolved = resolveMazeVisionMode({ visionMode });
+  if (resolved === 'blind') return opt.blindSize;
+  if (resolved === 'total-blackout') return opt.totalBlackoutSize;
+  return opt.size;
 }
 
 const MAZE_ALGORITHM_OPTIONS: Array<{
@@ -536,17 +540,22 @@ const MAZE_VISION_OPTIONS: Array<{
   label: string;
 }> = [
   { id: 'blind', label: 'Sonar Blackout' },
+  { id: 'total-blackout', label: 'Total Blackout' },
   { id: 'open-eyes', label: 'Open Spotlight' },
 ];
 
 function resolveMazeVisionMode(
   cfg?: Pick<MazeTournamentConfig, 'visionMode'> | null,
 ): NonNullable<MazeTournamentConfig['visionMode']> {
-  return cfg?.visionMode === 'open-eyes' ? 'open-eyes' : 'blind';
+  if (cfg?.visionMode === 'open-eyes') return 'open-eyes';
+  if (cfg?.visionMode === 'total-blackout') return 'total-blackout';
+  return 'blind';
 }
 
 function getMazeVisionLabel(mode?: MazeTournamentConfig['visionMode']): string {
-  return mode === 'open-eyes' ? 'Open Spotlight' : 'Sonar Blackout';
+  if (mode === 'open-eyes') return 'Open Spotlight';
+  if (mode === 'total-blackout') return 'Total Blackout';
+  return 'Sonar Blackout';
 }
 
 function resolveMazeTargetPlayers(cfg?: MazeTournamentConfig | null): number {
@@ -885,12 +894,12 @@ function exportMazeTournamentExcel(data: MazeTournamentExportData): void {
   const historySheet =
     data.roundHistory.length > 0
       ? `<Worksheet ss:Name="Round History"><Table>
-          <Row>${cell('Round', 'String', 'hdr')}${cell('Difficulty', 'String', 'hdr')}${cell('Seed', 'String', 'hdr')}${cell('Rank', 'String', 'hdr')}${cell('Player', 'String', 'hdr')}${cell('Type', 'String', 'hdr')}${cell('Status', 'String', 'hdr')}${cell('Mapped %', 'String', 'hdr')}${cell('To Finish', 'String', 'hdr')}${cell('Wall Bumps', 'String', 'hdr')}${cell('Clear Time', 'String', 'hdr')}</Row>
+          <Row>${cell('Round', 'String', 'hdr')}${cell('Difficulty', 'String', 'hdr')}${cell('Vision', 'String', 'hdr')}${cell('Seed', 'String', 'hdr')}${cell('Rank', 'String', 'hdr')}${cell('Player', 'String', 'hdr')}${cell('Type', 'String', 'hdr')}${cell('Status', 'String', 'hdr')}${cell('Mapped %', 'String', 'hdr')}${cell('To Finish', 'String', 'hdr')}${cell('Wall Bumps', 'String', 'hdr')}${cell('Clear Time', 'String', 'hdr')}</Row>
           ${data.roundHistory
             .flatMap((r) =>
               sortMazeTournamentPlayers(r.players).map((p, idx) => {
                 const f = formatMazePlayerExportRow(p, idx);
-                return `<Row>${cell(`Round ${r.roundNumber}`)}${cell(getMazeDifficultyLabel(r.difficulty, r.visionMode))}${cell(r.seed)}${cell(f.rank)}${cell(p.name)}${cell(f.type)}${cell(f.status)}${cell(p.mappedPct, 'Number')}${cell(f.toFinish)}${cell(p.wallBumps, 'Number')}${cell(f.time)}</Row>`;
+                return `<Row>${cell(`Round ${r.roundNumber}`)}${cell(getMazeDifficultyLabel(r.difficulty, r.visionMode))}${cell(getMazeVisionLabel(r.visionMode))}${cell(r.seed)}${cell(f.rank)}${cell(p.name)}${cell(f.type)}${cell(f.status)}${cell(p.mappedPct, 'Number')}${cell(f.toFinish)}${cell(p.wallBumps, 'Number')}${cell(f.time)}</Row>`;
               }),
             )
             .join('')}
@@ -910,7 +919,7 @@ function exportMazeTournamentExcel(data: MazeTournamentExportData): void {
   <Worksheet ss:Name="Official Standings">
     <Table>
       <Row>${cell(`${data.eventName} — Round ${data.roundNumber} Official MazeBot Results`, 'String', 'title')}</Row>
-      <Row>${cell(`Code: ${data.shortCode} · ${data.eventDateLabel} · ${data.scheduleLabel} · Champion: ${data.championName} · Fastest: ${data.fastestClearLabel}`)}</Row>
+      <Row>${cell(`Code: ${data.shortCode} · ${data.eventDateLabel} · ${data.scheduleLabel} · ${data.difficultyLabel} · ${data.visionLabel} · Champion: ${data.championName} · Fastest: ${data.fastestClearLabel}`)}</Row>
       <Row/>
       <Row>${cell('Rank', 'String', 'hdr')}${cell('Player', 'String', 'hdr')}${cell('Type', 'String', 'hdr')}${cell('Status', 'String', 'hdr')}${cell('Mapped %', 'String', 'hdr')}${cell('To Finish', 'String', 'hdr')}${cell('Wall Bumps', 'String', 'hdr')}${cell('Clear Time', 'String', 'hdr')}</Row>
       ${standingsRows}
@@ -952,7 +961,7 @@ function createInitialMazeSnapshot(
       algorithm: cfg.algorithm,
       finishPlacement: cfg.finishPlacement,
       sensorRangeCm: cfg.sensorRangeCm,
-      visionMode: cfg.visionMode ?? existing.visionMode ?? 'blind',
+      visionMode: resolveMazeVisionMode({ visionMode: cfg.visionMode ?? existing.visionMode }),
       controlPolicy,
       targetPlayers,
     };
@@ -1624,7 +1633,7 @@ function MazeBotTournamentOpsPanel({
     eventName: string;
     seed: string;
     difficulty: string;
-    visionMode: 'blind' | 'open-eyes';
+    visionMode: 'blind' | 'total-blackout' | 'open-eyes';
     algorithm: string;
     finishPlacement: string;
     roundNumber: number;
@@ -1794,7 +1803,7 @@ function MazeBotTournamentOpsPanel({
             const normalized: MazeTournamentSnapshot = {
               ...msg.snapshot,
               shortCode: getMazeTournamentShortCode(msg.snapshot),
-              visionMode: msg.snapshot.visionMode ?? 'blind',
+              visionMode: resolveMazeVisionMode(msg.snapshot),
             };
             snapshotRef.current = normalized;
             setSnapshot(normalized);
@@ -2938,7 +2947,7 @@ function MazeBotTournamentOpsPanel({
             dt,
             now,
             activeConfig.sensorRangeCm,
-            vision === 'blind',
+            vision === 'blind' || vision === 'total-blackout',
           );
 
           const hitTimeLimit = !res.stats.finished && res.stats.elapsedMs >= timeLimitMs;
@@ -3516,8 +3525,22 @@ function MazeBotTournamentOpsPanel({
               <span className="rounded-lg border border-white/10 bg-[#040914] px-2 py-1 text-slate-300">
                 <strong className="text-cyan-300">{getMazeDifficultyLabel(activeConfig.difficulty, activeConfig.visionMode)}</strong>
               </span>
-              <span className="rounded-lg border border-white/10 bg-[#040914] px-2 py-1 text-slate-300">
-                <strong className={resolveMazeVisionMode(activeConfig) === 'open-eyes' ? 'text-cyan-300' : 'text-[#fb923c]'}>
+              <span
+                className={`rounded-lg border px-2 py-1 ${
+                  resolveMazeVisionMode(activeConfig) === 'total-blackout'
+                    ? 'border-rose-400/45 bg-rose-500/15 text-rose-200'
+                    : 'border-white/10 bg-[#040914] text-slate-300'
+                }`}
+              >
+                <strong
+                  className={
+                    resolveMazeVisionMode(activeConfig) === 'open-eyes'
+                      ? 'text-cyan-300'
+                      : resolveMazeVisionMode(activeConfig) === 'total-blackout'
+                        ? 'text-rose-300'
+                        : 'text-[#fb923c]'
+                  }
+                >
                   {getMazeVisionLabel(activeConfig.visionMode)}
                 </strong>
               </span>
@@ -4171,7 +4194,7 @@ function MazeBotTournamentOpsPanel({
 
                 <div className="flex flex-col gap-1">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Vision Mode</span>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-3 gap-2">
                     {MAZE_VISION_OPTIONS.map((opt) => {
                       const selected = resolveMazeVisionMode(draft) === opt.id;
                       return (
@@ -4179,11 +4202,13 @@ function MazeBotTournamentOpsPanel({
                           key={opt.id}
                           type="button"
                           onClick={() => setDraft((p) => ({ ...p, visionMode: opt.id }))}
-                          className={`w-full cursor-pointer whitespace-nowrap rounded-xl border px-3 py-2 text-[11px] font-extrabold transition-colors ${
+                          className={`w-full cursor-pointer whitespace-nowrap rounded-xl border px-2 py-2 text-[10.5px] font-extrabold transition-colors ${
                             selected
                               ? opt.id === 'blind'
                                 ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-[#fb923c]'
-                                : 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                                : opt.id === 'total-blackout'
+                                  ? 'border-rose-400 bg-rose-500/20 text-rose-200'
+                                  : 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
                               : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-white'
                           }`}
                         >
@@ -5028,7 +5053,7 @@ function MazeBotTournamentOpsPanel({
                           </span>
                         </div>
                         <div className="font-mono text-[10.5px] text-slate-400">
-                          Round {rec.roundNumber ?? 1} · {rec.difficulty} · {rec.standings.length} players ·{' '}
+                          Round {rec.roundNumber ?? 1} · {rec.difficulty} · {getMazeVisionLabel(rec.visionMode)} · {rec.standings.length} players ·{' '}
                           {new Date(rec.archivedAt).toLocaleString()}
                         </div>
                       </div>
@@ -5121,7 +5146,7 @@ function MazeBotTournamentOpsPanel({
             </style></head><body>
             <div class="header">
               <div><div class="brand">EROVOUTIKA · ERO-MAZEBOT · OFFICIAL TOURNAMENT REPORT</div><h1>${rec.eventName.replace(/</g, '&lt;')}</h1>
-              <div style="color:#475569;">Code ${rec.shortCode} · Round ${rec.roundNumber ?? 1} · ${rec.difficulty} · Archived ${new Date(rec.archivedAt).toLocaleString()}</div></div>
+              <div style="color:#475569;">Code ${rec.shortCode} · Round ${rec.roundNumber ?? 1} · ${rec.difficulty} · ${getMazeVisionLabel(rec.visionMode)} · Archived ${new Date(rec.archivedAt).toLocaleString()}</div></div>
             </div>
             <table class="kpi-table"><tr>
               <td class="kpi-cell"><div class="kpi-label">Champion</div><div class="kpi-value" style="color:#b45309;">${rec.championName.replace(/</g, '&lt;')}</div></td>
@@ -5160,7 +5185,7 @@ function MazeBotTournamentOpsPanel({
                     {rec.eventName}
                   </h3>
                   <div className="mt-1 font-mono text-[11px] text-slate-400">
-                    Code {rec.shortCode} · Round {rec.roundNumber ?? 1} · {rec.difficulty} · Archived {new Date(rec.archivedAt).toLocaleString()}
+                    Code {rec.shortCode} · Round {rec.roundNumber ?? 1} · {rec.difficulty} · {getMazeVisionLabel(rec.visionMode)} · Archived {new Date(rec.archivedAt).toLocaleString()}
                   </div>
                 </div>
                 <button
@@ -14208,7 +14233,7 @@ export function TournamentHubPage() {
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                         Vision Mode
                       </span>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid grid-cols-3 gap-2">
                         {MAZE_VISION_OPTIONS.map((opt) => {
                           const selected = resolveMazeVisionMode(draftMazeConfig) === opt.id;
                           return (
@@ -14218,11 +14243,13 @@ export function TournamentHubPage() {
                               onClick={() =>
                                 setDraftMazeConfig((p) => ({ ...p, visionMode: opt.id }))
                               }
-                              className={`w-full cursor-pointer whitespace-nowrap rounded-xl border px-3 py-2 text-[11px] font-extrabold transition-colors ${
+                              className={`w-full cursor-pointer whitespace-nowrap rounded-xl border px-2 py-2 text-[10.5px] font-extrabold transition-colors ${
                                 selected
                                   ? opt.id === 'blind'
                                     ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-[#fb923c]'
-                                    : 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                                    : opt.id === 'total-blackout'
+                                      ? 'border-rose-400 bg-rose-500/20 text-rose-200'
+                                      : 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
                                   : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-white'
                               }`}
                             >
@@ -15235,7 +15262,7 @@ export function TournamentHubPage() {
                         <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                           Vision Mode
                         </span>
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-3 gap-2">
                           {MAZE_VISION_OPTIONS.map((opt) => {
                             const selected = resolveMazeVisionMode(newMazeConfig) === opt.id;
                             return (
@@ -15245,11 +15272,13 @@ export function TournamentHubPage() {
                                 onClick={() =>
                                   setNewMazeConfig((p) => ({ ...p, visionMode: opt.id }))
                                 }
-                                className={`w-full cursor-pointer whitespace-nowrap rounded-xl border px-3 py-2 text-[10.5px] font-extrabold transition-colors ${
+                                className={`w-full cursor-pointer whitespace-nowrap rounded-xl border px-2 py-2 text-[10px] font-extrabold transition-colors ${
                                   selected
                                     ? opt.id === 'blind'
                                       ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-[#fb923c]'
-                                      : 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                                      : opt.id === 'total-blackout'
+                                        ? 'border-rose-400 bg-rose-500/20 text-rose-200'
+                                        : 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
                                     : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-white'
                                 }`}
                               >

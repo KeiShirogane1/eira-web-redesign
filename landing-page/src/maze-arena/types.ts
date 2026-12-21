@@ -5,7 +5,7 @@ export type MazeRobotModel = 'v2' | 'v1';
 export type MazeMode = 'practice' | 'pvp-queue' | 'spectator' | 'management';
 export type MazeCameraMode = 'chase' | 'overhead' | 'top';
 export type MazeControlMode = 'car' | 'arcade';
-export type MazeVisionMode = 'blind' | 'open-eyes';
+export type MazeVisionMode = 'blind' | 'total-blackout' | 'open-eyes';
 
 export interface WallSegment {
   id: string;

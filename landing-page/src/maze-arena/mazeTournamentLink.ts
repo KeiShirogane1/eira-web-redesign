@@ -231,6 +231,12 @@ export interface RelayMazeTournamentEntry {
   updatedAt: number;
 }
 
+export function normalizeMazeVisionMode(raw: unknown): MazeVisionMode {
+  if (raw === 'open-eyes') return 'open-eyes';
+  if (raw === 'total-blackout') return 'total-blackout';
+  return 'blind';
+}
+
 export function publishMazeTournamentToRelay(snapshot: MazeTournamentSnapshot): void {
   if (typeof window === 'undefined') return;
   const shortCode = getMazeTournamentShortCode(snapshot);
@@ -244,7 +250,7 @@ export function publishMazeTournamentToRelay(snapshot: MazeTournamentSnapshot): 
     eventName: snapshot.eventName || `MazeBot ${shortCode}`,
     seed: snapshot.seed,
     difficulty: snapshot.difficulty,
-    visionMode: snapshot.visionMode ?? 'blind',
+    visionMode: normalizeMazeVisionMode(snapshot.visionMode),
     targetPlayers: setup.totalCount,
     phase: snapshot.phase,
     readyCount: ready.readyCount,
@@ -310,7 +316,7 @@ export async function fetchMazeTournamentsFromRelay(): Promise<RelayMazeTourname
         seed: typeof raw.seed === 'string' && raw.seed.trim() ? raw.seed.trim() : 'MAZE',
         difficulty:
           raw.difficulty === 'easy' || raw.difficulty === 'hard' ? raw.difficulty : 'medium',
-        visionMode: raw.visionMode === 'open-eyes' ? 'open-eyes' : 'blind',
+        visionMode: normalizeMazeVisionMode(raw.visionMode),
         targetPlayers: target,
         phase:
           raw.phase === 'READY_GATE' ||
@@ -494,7 +500,7 @@ export function loadMazeTournamentSnapshot(tournamentId: string): MazeTournament
     ? {
         ...snap,
         shortCode: getMazeTournamentShortCode(snap),
-        visionMode: snap.visionMode ?? 'blind',
+        visionMode: normalizeMazeVisionMode(snap.visionMode),
       }
     : null;
 }
@@ -504,7 +510,7 @@ export function listMazeTournamentSnapshots(): MazeTournamentSnapshot[] {
     .map((snap) => ({
       ...snap,
       shortCode: getMazeTournamentShortCode(snap),
-      visionMode: snap.visionMode ?? 'blind',
+      visionMode: normalizeMazeVisionMode(snap.visionMode),
     }))
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }

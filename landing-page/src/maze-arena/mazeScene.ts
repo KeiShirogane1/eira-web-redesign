@@ -37,6 +37,9 @@ const WALL_LOCAL_QUERY_R_M = 2.2;
 const BLIND_WALL_QUERY_R_M = 0.55;
 const BLIND_WALL_VIS_R_M = 0.31;
 const BLIND_WALL_VIS_R_SQ = BLIND_WALL_VIS_R_M * BLIND_WALL_VIS_R_M;
+const TOTAL_BLACKOUT_WALL_QUERY_R_M = 0.40;
+const TOTAL_BLACKOUT_WALL_VIS_R_M = 0.22;
+const TOTAL_BLACKOUT_WALL_VIS_R_SQ = TOTAL_BLACKOUT_WALL_VIS_R_M * TOTAL_BLACKOUT_WALL_VIS_R_M;
 const BLIND_FINISH_DIST_M = 0.35;
 const CHASE_BACK_M = 0.48;
 const CHASE_HEIGHT_M = 0.24;
@@ -591,6 +594,8 @@ export function createMazeScene(
   const finishMats: THREE.MeshBasicMaterial[] = [];
   let beacon: THREE.Mesh | null = null;
   let beaconMat: THREE.MeshBasicMaterial | null = null;
+  let beaconCore: THREE.Mesh | null = null;
+  let beaconCoreMat: THREE.MeshBasicMaterial | null = null;
 
   const clearFinish = () => {
     finishGroup.children.slice().forEach((c) => {
@@ -600,6 +605,8 @@ export function createMazeScene(
     finishMats.length = 0;
     beacon = null;
     beaconMat = null;
+    beaconCore = null;
+    beaconCoreMat = null;
   };
 
   // ---- camera follow state
@@ -736,22 +743,47 @@ export function createMazeScene(
       transparent: true,
       opacity: 0,
       depthWrite: false,
+      fog: false,
+      blending: THREE.AdditiveBlending,
     });
     beacon = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.02, 0.05, 1.2, 16, 1, true),
+      new THREE.CylinderGeometry(0.024, 0.06, 1.35, 16, 1, true),
       beaconMat,
     );
-    beacon.position.y = 0.6;
+    beacon.position.y = 0.675;
     finishGroup.add(beacon);
+
+    beaconCoreMat = new THREE.MeshBasicMaterial({
+      color: C.amber,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      fog: false,
+      blending: THREE.AdditiveBlending,
+    });
+    beaconCore = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.008, 0.022, 1.35, 12, 1, true),
+      beaconCoreMat,
+    );
+    beaconCore.position.y = 0.675;
+    finishGroup.add(beaconCore);
+
     finishGroup.position.set(m.finish.x, 0, m.finish.z);
   };
 
-  const applyRevealLighting = (): boolean => {
-    const isBlind = !revealAll && (options.visionMode ?? 'blind') === 'blind';
+  const applyRevealLighting = (): { isBlind: boolean; isTotalBlackout: boolean } => {
+    const visionMode = options.visionMode ?? 'blind';
+    const isTotalBlackout = !revealAll && visionMode === 'total-blackout';
+    const isBlind = !revealAll && visionMode === 'blind';
     if (revealAll) {
       if (scene.fog !== godFog) scene.fog = godFog;
       (scene.background as THREE.Color).setHex(C.bg);
       ambientLight.intensity = 1.15;
+    } else if (isTotalBlackout) {
+      if (scene.fog !== normalFog) scene.fog = normalFog;
+      (scene.background as THREE.Color).setHex(BLIND_BG);
+      normalFog.color.setHex(BLIND_BG);
+      ambientLight.intensity = 0.04;
     } else if (isBlind) {
       if (scene.fog !== normalFog) scene.fog = normalFog;
       (scene.background as THREE.Color).setHex(BLIND_BG);
@@ -763,7 +795,7 @@ export function createMazeScene(
       normalFog.color.setHex(C.bg);
       ambientLight.intensity = 0.30;
     }
-    return isBlind;
+    return { isBlind, isTotalBlackout };
   };
 
   const controller: MazeSceneController = {
@@ -816,7 +848,8 @@ export function createMazeScene(
       const mode = options.cameraMode;
       const boosting = Boolean(state.boosting);
 
-      const isBlind = applyRevealLighting();
+      const { isBlind, isTotalBlackout } = applyRevealLighting();
+      const isDarkMode = isBlind || isTotalBlackout;
 
       // GLB nose is -Z; physics forward is (sin(yaw), cos(yaw))
       robotPivot.position.set(state.x, 0, state.z);
@@ -840,10 +873,24 @@ export function createMazeScene(
       if (boostGlow < 0.004 && !boosting) boostGlow = 0;
 
       // Single dynamic radial body atmosphere light:
-      // - Blind mode: tight ~0.3m pool shifted slightly back/low for crisp rear readability in Chase view.
+      // - Total Blackout: dimmer & tighter (~0.21m radius, ~60% of blind intensity) under-car glow.
+      // - Blind mode: tight ~0.36m pool shifted slightly back/low for crisp rear readability in Chase view.
       // - Open Eyes / God mode: wide 1.55-1.90m atmosphere pool softened near walls to prevent glare.
       bodyAtmoLight.color.copy(cAtmoNormal).lerp(cAtmoBoost, boostGlow);
-      if (isBlind) {
+      if (isTotalBlackout) {
+        let minDistM = 1.0;
+        for (const s of _sensors) {
+          if (s && s.distanceCm !== null) {
+            const dm = s.distanceCm / 100;
+            if (dm < minDistM) minDistM = dm;
+          }
+        }
+        const nearSoften = 0.62 + 0.38 * Math.min(1, Math.max(0, minDistM / 0.20));
+        bodyAtmoLight.position.set(state.x - sinYaw * 0.03, 0.14, state.z - cosYaw * 0.03);
+        bodyAtmoLight.decay = 2.0;
+        bodyAtmoLight.intensity = (0.81 + 0.27 * boostGlow) * nearSoften;
+        bodyAtmoLight.distance = 0.21 + 0.02 * boostGlow;
+      } else if (isBlind) {
         let minDistM = 1.0;
         for (const s of _sensors) {
           if (s && s.distanceCm !== null) {
@@ -877,7 +924,7 @@ export function createMazeScene(
       // Boost chassis underglow ring under the robot.
       if (boostGlow > 0.004) {
         const ringPulse = 0.88 + 0.12 * Math.sin(clock * 16);
-        boostRingMat.opacity = boostGlow * 0.72 * ringPulse;
+        boostRingMat.opacity = boostGlow * (isTotalBlackout ? 0.42 : 0.72) * ringPulse;
         boostRing.visible = true;
       } else {
         boostRingMat.opacity = 0;
@@ -903,7 +950,12 @@ export function createMazeScene(
           activeVisibleWalls.add(v);
         }
       } else {
-        const queryR = isBlind ? BLIND_WALL_QUERY_R_M : WALL_LOCAL_QUERY_R_M;
+        const queryR = isTotalBlackout
+          ? TOTAL_BLACKOUT_WALL_QUERY_R_M
+          : isBlind
+            ? BLIND_WALL_QUERY_R_M
+            : WALL_LOCAL_QUERY_R_M;
+        const darkVisRSq = isTotalBlackout ? TOTAL_BLACKOUT_WALL_VIS_R_SQ : BLIND_WALL_VIS_R_SQ;
         const baseCullR = boosting ? 1.92 : 1.72;
         const stamp = nextStamp();
         const c0 = toCol(state.x - queryR);
@@ -914,8 +966,8 @@ export function createMazeScene(
         const visitCandidate = (v: WallVisual) => {
           if (wallStamp[v.idx] === stamp) return;
           wallStamp[v.idx] = stamp;
-          if (isBlind) {
-            if (pointSegDistSq(state.x, state.z, v.x1, v.z1, v.x2, v.z2) >= BLIND_WALL_VIS_R_SQ) {
+          if (isDarkMode) {
+            if (pointSegDistSq(state.x, state.z, v.x1, v.z1, v.x2, v.z2) >= darkVisRSq) {
               return;
             }
           } else {
@@ -958,17 +1010,33 @@ export function createMazeScene(
       }
 
       // Finish zone: hidden until discovered/revealAll (or faint floor pulse when very close).
+      // In total-blackout, keep the glowing emerald/gold finish beacon pillar visible in the distance.
       if (maze) {
         const d = Math.hypot(state.x - maze.finish.x, state.z - maze.finish.z);
         const full = finishDiscovered || revealAll;
-        const finishHintR = isBlind ? BLIND_FINISH_DIST_M : 0.55;
+        const finishHintR = isTotalBlackout ? 0.25 : isBlind ? BLIND_FINISH_DIST_M : 0.55;
         const pulse = 0.5 + 0.5 * Math.sin(clock * 3);
         let floorOp = 0;
         if (full) floorOp = 0.68 + 0.24 * pulse;
         else if (d < finishHintR) floorOp = 0.16 * pulse * (1 - d / finishHintR);
         finishMats.forEach((m) => (m.opacity = floorOp));
-        if (beaconMat) beaconMat.opacity = full ? 0.26 + 0.18 * pulse : 0;
-        if (beacon) beacon.visible = full;
+        const showBeacon = full || isTotalBlackout;
+        if (beaconMat) {
+          beaconMat.opacity = full
+            ? 0.28 + 0.18 * pulse
+            : isTotalBlackout
+              ? 0.34 + 0.22 * pulse
+              : 0;
+        }
+        if (beaconCoreMat) {
+          beaconCoreMat.opacity = full
+            ? 0.42 + 0.22 * pulse
+            : isTotalBlackout
+              ? 0.52 + 0.26 * pulse
+              : 0;
+        }
+        if (beacon) beacon.visible = showBeacon;
+        if (beaconCore) beaconCore.visible = showBeacon;
       }
 
       // Camera modes: low rear 'chase' (default), 'overhead', 'top'.
@@ -988,7 +1056,7 @@ export function createMazeScene(
       const topCamY = Math.max(1.6, span * 0.55);
       // Scale fog distance to active camera altitude so the 1.5m robot atmosphere
       // pool cuts off cleanly around the robot across every camera mode in Open Eyes.
-      if (!isBlind) {
+      if (!isDarkMode) {
         if (mode === 'top') {
           normalFog.near = topCamY - 0.15;
           normalFog.far = topCamY + 1.35;
@@ -1068,14 +1136,19 @@ export function createMazeScene(
         }
       }
 
-      if (isBlind) {
+      if (isDarkMode) {
         const camDistToRobot = Math.hypot(
           camPos.x - state.x,
           camPos.y - 0.04,
           camPos.z - state.z,
         );
-        normalFog.near = Math.max(0.05, camDistToRobot + 0.06);
-        normalFog.far = camDistToRobot + 0.34;
+        if (isTotalBlackout) {
+          normalFog.near = Math.max(0.05, camDistToRobot + 0.03);
+          normalFog.far = camDistToRobot + 0.22;
+        } else {
+          normalFog.near = Math.max(0.05, camDistToRobot + 0.06);
+          normalFog.far = camDistToRobot + 0.34;
+        }
       }
 
       camera.position.copy(camPos);
