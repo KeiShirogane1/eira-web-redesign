@@ -3673,15 +3673,12 @@ function MenuScreen(p: MenuProps) {
         )}
 
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <div className="hidden shrink-0 items-center gap-2 sm:flex">
+          <div className="hidden shrink-0 items-center sm:flex">
             <img
-              src={`${import.meta.env.BASE_URL}erovoutika-gear-emblem.png`}
-              alt=""
-              className="h-6 w-6 shrink-0 object-contain"
+              src={`${import.meta.env.BASE_URL}erovoutika-header-logo.png`}
+              alt="Erovoutika Robotics and Automation Solutions"
+              className="h-9 w-auto shrink-0 object-contain sm:h-11"
             />
-            <span className="hidden font-display text-[15px] font-bold tracking-[-0.01em] text-white md:inline">
-              Erovoutika
-            </span>
           </div>
           <nav
             aria-label="Arena game switcher"
