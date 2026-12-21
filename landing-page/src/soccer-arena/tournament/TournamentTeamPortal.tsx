@@ -3088,6 +3088,11 @@ export function TournamentTeamPortal({
         })()}
 
         <div className="flex flex-wrap items-center gap-2">
+          <img
+            src={`${import.meta.env.BASE_URL}erovoutika-header-logo.png`}
+            alt="Erovoutika"
+            className="hidden h-7 w-auto shrink-0 object-contain sm:block sm:h-8"
+          />
           <Trophy className="h-4 w-4 text-[#F05A1A]" />
           <span className="font-display text-sm font-extrabold tracking-tight text-white">
             {tournamentState.eventMeta?.eventName || 'Tournament 1'}

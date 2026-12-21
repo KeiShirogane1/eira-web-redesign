@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, ExternalLink, Eye } from 'lucide-react';
+import { Bot, Eye } from 'lucide-react';
 import { computeShortestPathToFinish } from './mazeGenerator';
 import {
   mazeRoomBroadcastChannel,
@@ -41,10 +41,17 @@ export interface MazeLiveCameraCardProps {
   maze: MazeData;
   viewMode: 'pov' | 'god';
   focused?: boolean;
-  watchUrl: string;
-  godUrl: string;
+  /** @deprecated cards never open new tabs; kept so existing callers compile */
+  watchUrl?: string;
+  /** @deprecated cards never open new tabs; kept so existing callers compile */
+  godUrl?: string;
   onSelect?: () => void;
+  onView?: () => void;
+  hideWalls?: boolean;
+  hideFinish?: boolean;
   compact?: boolean;
+  /** taller canvas for in-page view modals */
+  large?: boolean;
 }
 
 function fmtCardTime(ms: number): string {
@@ -60,10 +67,12 @@ export function MazeLiveCameraCard({
   maze,
   viewMode,
   focused = false,
-  watchUrl,
-  godUrl,
   onSelect,
+  onView,
+  hideWalls = false,
+  hideFinish = false,
   compact = false,
+  large = false,
 }: MazeLiveCameraCardProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -313,7 +322,9 @@ export function MazeLiveCameraCard({
 
     // Maze walls
     ctx.lineCap = 'round';
-    if (showAllWalls) {
+    if (hideWalls) {
+      // walls hidden by operator toggle
+    } else if (showAllWalls) {
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = Math.max(1.2, Math.min(2.4, scale * 0.055));
       ctx.beginPath();
@@ -351,7 +362,7 @@ export function MazeLiveCameraCard({
     }
 
     // Green orthogonal shortest-path remaining route when racing/unfinished
-    if (!isFinished && player.runStatus !== 'DQ' && (showAllWalls || isRacing || live.finishDiscovered)) {
+    if (!hideFinish && !isFinished && player.runStatus !== 'DQ' && (showAllWalls || isRacing || live.finishDiscovered)) {
       const rem = computeShortestPathToFinish(maze, live.x, live.z);
       if (rem.waypoints.length >= 2) {
         ctx.save();
@@ -412,16 +423,18 @@ export function MazeLiveCameraCard({
     ctx.fill();
 
     // FINISH marker
-    const fx = px(maze.finish.x);
-    const fy = py(maze.finish.z);
-    const fRad = Math.max(4, Math.min(8, maze.finish.radius * scale));
-    ctx.strokeStyle = showAllWalls || live.finishDiscovered || isFinished ? '#10B981' : 'rgba(16,185,129,0.45)';
-    ctx.lineWidth = 1.6;
-    ctx.fillStyle = 'rgba(16,185,129,0.22)';
-    ctx.beginPath();
-    ctx.arc(fx, fy, fRad, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+    if (!hideFinish) {
+      const fx = px(maze.finish.x);
+      const fy = py(maze.finish.z);
+      const fRad = Math.max(4, Math.min(8, maze.finish.radius * scale));
+      ctx.strokeStyle = showAllWalls || live.finishDiscovered || isFinished ? '#10B981' : 'rgba(16,185,129,0.45)';
+      ctx.lineWidth = 1.6;
+      ctx.fillStyle = 'rgba(16,185,129,0.22)';
+      ctx.beginPath();
+      ctx.arc(fx, fy, fRad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
 
     // Robot arrow at live (x, z, yaw)
     const rx = px(live.x);
@@ -458,7 +471,7 @@ export function MazeLiveCameraCard({
         rafRef.current = null;
       }
     };
-  }, [maze, viewMode]);
+  }, [maze, viewMode, hideWalls, hideFinish]);
 
   const statusLabel =
     player.runStatus === 'FINISHED'
@@ -509,14 +522,14 @@ export function MazeLiveCameraCard({
           onSelect();
         }
       }}
-      className={`flex flex-col overflow-hidden rounded-xl border bg-[#060D19] transition-colors ${
+      className={`flex min-w-0 flex-col overflow-hidden rounded-xl border bg-[#060D19] transition-colors ${
         focused
           ? 'border-cyan-400/80 ring-1 ring-cyan-400/40'
           : 'border-white/[0.1] hover:border-cyan-400/40'
       } ${onSelect ? 'cursor-pointer' : ''} ${player.runStatus === 'DQ' ? 'opacity-60' : ''}`}
     >
       {/* Header strip */}
-      <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] bg-[#040914] px-2.5 py-1.5 font-mono text-[10.5px]">
+      <div className={`flex items-center justify-between gap-2 border-b border-white/[0.07] bg-[#040914] font-mono ${compact ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1.5 text-[10.5px]'}`}>
         <div className="flex min-w-0 items-center gap-1.5">
           {typeof rank === 'number' && player.runStatus !== 'DQ' && (
             <span
@@ -549,7 +562,7 @@ export function MazeLiveCameraCard({
       </div>
 
       {/* Live 2D Canvas */}
-      <div className={`relative w-full bg-[#020408] ${compact ? 'aspect-[4/3]' : 'aspect-square max-h-[260px]'}`}>
+      <div className={`relative w-full bg-[#020408] ${large ? 'aspect-[4/3] max-h-[62dvh]' : compact ? 'aspect-square' : 'aspect-square max-h-[260px]'}`}>
         <canvas ref={canvasRef} className="block h-full w-full" />
         <span className="pointer-events-none absolute left-1.5 top-1.5 rounded border border-white/10 bg-[#040914]/90 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-slate-300">
           {viewMode === 'god' ? 'God View' : 'POV'}
@@ -563,7 +576,7 @@ export function MazeLiveCameraCard({
       </div>
 
       {/* Footer telemetry + 3D links */}
-      <div className="flex flex-col gap-1.5 border-t border-white/[0.07] bg-[#040914] p-2 font-mono text-[10px]">
+      <div className={`flex flex-col gap-1.5 border-t border-white/[0.07] bg-[#040914] font-mono text-[10px] ${compact ? 'p-1.5' : 'p-2'}`}>
         <div className="grid grid-cols-3 gap-1 tabular-nums">
           <div className="rounded border border-white/[0.06] bg-[#060D19] px-1.5 py-1 text-center">
             <span className="block text-[8.5px] uppercase text-slate-500">Mapped</span>
@@ -589,26 +602,19 @@ export function MazeLiveCameraCard({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5" onClick={(e) => e.stopPropagation()}>
-          <a
-            href={watchUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center justify-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2 py-1 text-[9.5px] font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25"
+        {(onView ?? onSelect) && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              (onView ?? onSelect)?.();
+            }}
+            className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2 py-1 text-[10px] font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25 active:scale-[0.98]"
           >
             <Eye className="h-3 w-3" />
-            Watch 3D
-          </a>
-          <a
-            href={godUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center justify-center gap-1 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2 py-1 text-[9.5px] font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
-          >
-            <ExternalLink className="h-3 w-3" />
-            God View
-          </a>
-        </div>
+            View
+          </button>
+        )}
       </div>
     </div>
   );

@@ -313,9 +313,16 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               <ArrowLeft className="h-3.5 w-3.5" />
               Back
             </button>
-            <span className="font-display text-xs font-extrabold tracking-tight text-white sm:text-sm">
-              EROVOUTIKA · PRACTICE MATCH
-            </span>
+            <div className="flex min-w-0 items-center gap-2">
+              <img
+                src={`${import.meta.env.BASE_URL}erovoutika-header-logo.png`}
+                alt="Erovoutika"
+                className="h-7 w-auto shrink-0 object-contain sm:h-8"
+              />
+              <span className="hidden rounded-full border border-white/15 bg-white/5 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-300 sm:inline">
+                Practice Match
+              </span>
+            </div>
             <div className="w-12 sm:w-16" />
           </header>
           <main className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col overflow-hidden px-2 py-1.5 sm:px-4 sm:py-2">
@@ -1193,9 +1200,13 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
             <span className="sm:hidden">Home</span>
           </a>
           <div className="flex min-w-0 items-center gap-2">
-            <span className="h-2 w-2 shrink-0 rounded-full bg-[#F05A1A]" />
-            <span className="truncate font-display text-[13px] font-extrabold tracking-tight text-white sm:text-base">
-              <span className="hidden sm:inline">EROVOUTIKA · ROOM MANAGEMENT</span>
+            <img
+              src={`${import.meta.env.BASE_URL}erovoutika-header-logo.png`}
+              alt="Erovoutika"
+              className="h-7 w-auto shrink-0 object-contain sm:h-8"
+            />
+            <span className="truncate font-display text-[13px] font-extrabold tracking-tight text-white sm:text-sm">
+              <span className="hidden sm:inline">ROOM MANAGEMENT</span>
               <span className="sm:hidden">MANAGEMENT</span>
             </span>
           </div>

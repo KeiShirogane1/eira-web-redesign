@@ -2223,10 +2223,15 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             <ArrowLeft className="h-3.5 w-3.5" />
             Back
           </button>
-          <div className="flex min-w-0 items-center gap-1.5">
-            <Zap className="h-4 w-4 shrink-0 text-[#F05A1A]" />
-            <span className="truncate font-display text-xs font-extrabold tracking-tight text-white sm:text-sm">
-              EROVOUTIKA · PVP ONLINE 1v1
+          <div className="flex min-w-0 items-center gap-2">
+            <img
+              src={`${import.meta.env.BASE_URL}erovoutika-header-logo.png`}
+              alt="Erovoutika"
+              className="h-7 w-auto shrink-0 object-contain sm:h-8"
+            />
+            <span className="hidden items-center gap-1 rounded-full border border-[#F05A1A]/35 bg-[#F05A1A]/12 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-orange-300 sm:inline-flex">
+              <Zap className="h-3 w-3 shrink-0 text-[#F05A1A]" />
+              PVP Online 1v1
             </span>
           </div>
           <div className="hidden w-16 sm:block" />
@@ -2530,6 +2535,11 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             <ArrowLeft className="h-3.5 w-3.5" />
             Cancel Queue
           </button>
+          <img
+            src={`${import.meta.env.BASE_URL}erovoutika-header-logo.png`}
+            alt="Erovoutika"
+            className="hidden h-7 w-auto shrink-0 object-contain sm:block sm:h-8"
+          />
           <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/45 bg-emerald-500/15 px-3 py-1 font-mono text-[10px] font-bold uppercase text-emerald-300">
             <Wifi className="h-3 w-3" />
             {queueOnline ? 'PVP Online' : 'Connecting…'}

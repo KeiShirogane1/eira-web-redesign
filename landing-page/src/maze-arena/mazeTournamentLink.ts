@@ -26,6 +26,17 @@ export interface MazeTournamentPlayerRow {
   controllerKind?: 'phone' | 'keyboard' | 'ai' | null;
 }
 
+export type MazeTournamentNoticeTone = 'info' | 'warn' | 'danger';
+
+export interface MazeTournamentNotice {
+  id: string;
+  targetPlayerId?: string | null;
+  title: string;
+  message: string;
+  tone: MazeTournamentNoticeTone;
+  at: number;
+}
+
 export interface MazeTournamentSnapshot {
   tournamentId: string;
   shortCode?: string;
@@ -43,6 +54,8 @@ export interface MazeTournamentSnapshot {
   startedAt: number | null;
   players: MazeTournamentPlayerRow[];
   updatedAt: number;
+  paused?: boolean;
+  notice?: MazeTournamentNotice | null;
 }
 
 export const MAZE_TOURNAMENT_STORAGE_KEY = 'erovoutika_maze_tournaments_v1';
@@ -79,6 +92,14 @@ export type MazeTournamentMessage =
       yaw?: number;
     }
   | { kind: 'mz_tourn_leave'; tournamentId: string; playerId: string }
+  | {
+      kind: 'mz_tourn_notice';
+      tournamentId: string;
+      targetPlayerId?: string | null;
+      title: string;
+      message: string;
+      tone: 'info' | 'warn' | 'danger';
+    }
   | { kind: 'mz_tourn_deleted'; tournamentId: string };
 
 const MAZE_SHORT_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -328,6 +349,7 @@ export function isMazeTournamentMessage(v: unknown): v is MazeTournamentMessage 
     o.kind === 'mz_tourn_setup' ||
     o.kind === 'mz_tourn_progress' ||
     o.kind === 'mz_tourn_leave' ||
+    o.kind === 'mz_tourn_notice' ||
     o.kind === 'mz_tourn_deleted'
   );
 }

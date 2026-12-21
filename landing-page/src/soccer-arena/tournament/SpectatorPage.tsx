@@ -1524,6 +1524,11 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
               )}
 
               <div className="flex items-center gap-2.5">
+                <img
+                  src={`${import.meta.env.BASE_URL}erovoutika-header-logo.png`}
+                  alt="Erovoutika"
+                  className="hidden h-7 w-auto shrink-0 object-contain sm:block sm:h-8"
+                />
                 <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#0EA5E9]/35 bg-[#0EA5E9]/12 text-[#38bdf8]">
                   <Eye className="h-4 w-4" aria-hidden="true" />
                 </span>

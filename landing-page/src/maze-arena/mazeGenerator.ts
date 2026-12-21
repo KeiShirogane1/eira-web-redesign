@@ -165,18 +165,16 @@ export function generateMaze(opts: GenerateMazeOptions = {}): MazeData {
   const finishCell: [number, number] =
     finishPlacement === 'corner-end' ? [cols - 1, 0] : [Math.floor(cols / 2), Math.floor(rows / 2)];
 
-  // Blind-mode dead-end cap: prune extra dead ends so Sonar Blackout stays fair & navigable.
-  if (visionMode === 'blind') {
-    const targetDeadEnds =
-      difficulty === 'easy'
-        ? rng() < 0.35
-          ? 1
-          : 2
-        : difficulty === 'medium'
-          ? 3
-          : 4;
-    pruneDeadEndsToTarget(open, cols, rows, startCell, finishCell, targetDeadEnds, rng);
-  }
+  // Dead-end cap for BOTH blind & open-eyes modes: keep mazes fair & navigable (easy: 1-2, medium: 3, hard: 4).
+  const targetDeadEnds =
+    difficulty === 'easy'
+      ? rng() < 0.35
+        ? 1
+        : 2
+      : difficulty === 'medium'
+        ? 3
+        : 4;
+  pruneDeadEndsToTarget(open, cols, rows, startCell, finishCell, targetDeadEnds, rng);
 
   // BFS solvability check (spanning tree guarantees this; verified anyway)
   const seen = Array.from({ length: cols }, () => new Array<boolean>(rows).fill(false));
