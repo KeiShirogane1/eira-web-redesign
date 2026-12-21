@@ -5289,6 +5289,29 @@ export function PhoneControllerPage({
           <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border-2 border-rose-500/70 bg-slate-900 p-6 text-center shadow-2xl shadow-rose-500/20">
             <h2 className="font-display text-3xl font-extrabold text-rose-400">YOU LOSE</h2>
             <p className="font-mono text-xs text-slate-300">{eliminatedInfo.message}</p>
+            {bracketItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const myTeam =
+                    ['p2', 'p4', 'p6', 'p8', 'p10'].includes(selectedSlot)
+                      ? lobby?.teamNames?.away
+                      : lobby?.teamNames?.home;
+                  setOutcomeModal({
+                    outcome: 'lose',
+                    myTeamName: myTeam,
+                    homeTeam: lobby?.teamNames?.home,
+                    awayTeam: lobby?.teamNames?.away,
+                    subtitle: eliminatedInfo.message,
+                    bracket: bracketItems,
+                  });
+                }}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-amber-400/55 bg-amber-500/18 py-2.5 font-mono text-xs font-extrabold uppercase tracking-wider text-amber-200 transition-colors hover:bg-amber-500/28 active:scale-[0.98]"
+              >
+                <Trophy className="h-4 w-4 text-amber-300" />
+                Show Bracket
+              </button>
+            )}
             <div className="flex w-full gap-2">
               <a
                 href={`${import.meta.env.BASE_URL}?view=spectator&room=${
@@ -5362,6 +5385,30 @@ export function PhoneControllerPage({
                   {homeTeamLabel} {standaloneScoreHome} - {standaloneScoreAway} {awayTeamLabel}
                 </p>
               </div>
+              {bracketItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const myTeam =
+                      ['p2', 'p4', 'p6', 'p8', 'p10'].includes(selectedSlot)
+                        ? lobby?.teamNames?.away
+                        : lobby?.teamNames?.home;
+                    setOutcomeModal({
+                      outcome: standaloneMyScore > standaloneOppScore ? 'win' : 'lose',
+                      myTeamName: myTeam,
+                      homeTeam: homeTeamLabel,
+                      awayTeam: awayTeamLabel,
+                      scoreHome: standaloneScoreHome,
+                      scoreAway: standaloneScoreAway,
+                      bracket: bracketItems,
+                    });
+                  }}
+                  className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-amber-400/55 bg-amber-500/18 py-2.5 font-mono text-xs font-extrabold uppercase tracking-wider text-amber-200 transition-colors hover:bg-amber-500/28 active:scale-[0.98]"
+                >
+                  <Trophy className="h-4 w-4 text-amber-300" />
+                  Show Bracket
+                </button>
+              )}
               {lobby?.isQueueMatch ? (
                 <div className="flex w-full flex-col gap-2">
                   <button

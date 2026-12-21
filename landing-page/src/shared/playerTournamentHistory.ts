@@ -1,5 +1,21 @@
 export type PersonalHistoryGame = 'mazebot' | 'soccer';
 
+export interface PersonalHistoryBracketNode {
+  id: string;
+  roundIndex: number;
+  roundTitle: string;
+  label: string;
+  homeTeam: string;
+  awayTeam: string;
+  scoreHome: number;
+  scoreAway: number;
+  isBye?: boolean;
+  status: string;
+  winner: 'home' | 'away' | null;
+  isPlacementMatch?: boolean;
+  placementTitle?: string;
+}
+
 export interface PersonalTournamentHistoryEntry {
   id: string; // e.g. `${game}:${tournamentId}`
   game: PersonalHistoryGame;
@@ -19,6 +35,7 @@ export interface PersonalTournamentHistoryEntry {
     result: string;
     isMe?: boolean;
   }>;
+  bracket?: PersonalHistoryBracketNode[];
 }
 
 export const PLAYER_HISTORY_STORAGE_KEY = 'erovoutika_player_personal_history_v1';

@@ -1930,6 +1930,24 @@ export function TournamentTeamPortal({
               : 'In Progress',
       },
       standings: standings.length > 0 ? standings : undefined,
+      bracket:
+        formatBracket.length > 0
+          ? formatBracket.map((m) => ({
+              id: m.id,
+              roundIndex: m.roundIndex,
+              roundTitle: m.roundTitle,
+              label: m.label,
+              homeTeam: m.homeTeam,
+              awayTeam: m.awayTeam,
+              scoreHome: m.scoreHome,
+              scoreAway: m.scoreAway,
+              isBye: m.isBye,
+              status: m.status,
+              winner: m.winner,
+              isPlacementMatch: Boolean(m.placementTier),
+              placementTitle: m.placementTier ? m.roundTitle || m.label : undefined,
+            }))
+          : undefined,
     });
   }, [
     step,
