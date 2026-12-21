@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   Gamepad2,
+  History,
   Lock,
   QrCode,
   RotateCcw,
@@ -36,6 +37,7 @@ import {
   getTournamentSyncChannel,
   listActiveRejoinableTeams,
 } from '../soccer-arena/tournament/tournamentTypes';
+import { PlayerHistoryModal } from '../shared/PlayerHistoryModal';
 
 const PhoneControllerPage = lazy(() =>
   import('../soccer-arena/PhoneControllerPage').then((m) => ({ default: m.PhoneControllerPage })),
@@ -134,6 +136,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   const [copiedMgmt, setCopiedMgmt] = useState(false);
   const [practiceLeaveConfirmOpen, setPracticeLeaveConfirmOpen] = useState(false);
   const [tournamentEntryOpen, setTournamentEntryOpen] = useState(false);
+  const [playerHistoryOpen, setPlayerHistoryOpen] = useState(false);
   const [openTournamentRejoin, setOpenTournamentRejoin] = useState(false);
   const [selectedEntryTournamentId, setSelectedEntryTournamentId] = useState<string | null>(null);
   const [tournamentPreviewState, setTournamentPreviewState] = useState<SavedTournamentState>(() =>
@@ -444,7 +447,15 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
             </nav>
           </div>
 
-          <div className="hidden sm:block sm:w-[132px]" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => setPlayerHistoryOpen(true)}
+            aria-label="Open My Tournament History"
+            className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#06B6D4]/40 bg-[#06B6D4]/10 px-2.5 text-[13px] font-semibold text-[#bae6fd] transition-colors duration-150 ease-out hover:border-[#06B6D4]/75 hover:bg-[#06B6D4]/20 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:gap-2 sm:px-3"
+          >
+            <History className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+            <span className="hidden min-[380px]:inline">My History</span>
+          </button>
         </header>
 
         <main
@@ -1174,6 +1185,12 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
             </div>
           );
         })()}
+
+        <PlayerHistoryModal
+          open={playerHistoryOpen}
+          onClose={() => setPlayerHistoryOpen(false)}
+          defaultGame="soccer"
+        />
       </div>
     );
   }

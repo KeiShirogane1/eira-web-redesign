@@ -7,9 +7,11 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Compass,
   Copy,
   Eye,
+  History,
   Keyboard,
   LogOut,
   Maximize2,
@@ -24,6 +26,7 @@ import {
   Smartphone,
   Swords,
   Trophy,
+  Unlock,
   Users,
   Volume2,
   VolumeX,
@@ -56,6 +59,7 @@ import { createMazeScene, type MazeSceneController } from './mazeScene';
 import {
   connectMazeTournamentTransport,
   fetchMazeTournamentsFromRelay,
+  getMazeDifficultyTimeLimitMs,
   getMazeSlotRoomCode,
   getMazeTournamentReadyCounts,
   getMazeTournamentSetupCounts,
@@ -77,6 +81,8 @@ import {
   type MazeTournamentTransport,
   type RelayMazeTournamentEntry,
 } from './mazeTournamentLink';
+import { savePlayerTournamentHistory } from '../shared/playerTournamentHistory';
+import { PlayerHistoryModal } from '../shared/PlayerHistoryModal';
 import { DEFAULT_SENSOR_RANGE_CM, MazeSim, type MazeStepResult } from './sensorPhysics';
 import type {
   FinishPlacement,
@@ -1111,6 +1117,8 @@ interface RunOutcome {
   title: string;
   subtitle?: string;
   stats: MazeRunStats;
+  timedOut?: boolean;
+  remainingDistanceM?: number | null;
 }
 type ReadyStage = 'standby' | 'countdown' | 'live';
 type TouchControlMode = 'erovoutika' | 'joystick' | 'dpad';
@@ -1312,6 +1320,9 @@ export function MazeBotGame() {
   const [paused, setPaused] = useState(false);
   const [runOutcome, setRunOutcome] = useState<RunOutcome | null>(null);
   const [showOptions, setShowOptions] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [tournModalOpen, setTournModalOpen] = useState(false);
+  const [selectedModalTournId, setSelectedModalTournId] = useState<string>('');
   const [showQr, setShowQr] = useState(false);
   const [showMap, setShowMap] = useState(false);
   const [godView, setGodView] = useState(() => urlInit.view === 'god');
@@ -1364,11 +1375,18 @@ export function MazeBotGame() {
   const [confirmAction, setConfirmAction] = useState<'restart' | 'leave' | 'end' | null>(null);
   const [mgmtNotice, setMgmtNotice] = useState<Pick<MazeTournamentNotice, 'title' | 'message' | 'tone'> | null>(null);
   const [removedFromTourn, setRemovedFromTourn] = useState<{ title: string; message: string } | null>(null);
-  const modalsRef = useRef<{ showSettings: boolean; confirmAction: 'restart' | 'leave' | 'end' | null }>({
+  const modalsRef = useRef<{
+    showSettings: boolean;
+    confirmAction: 'restart' | 'leave' | 'end' | null;
+    showHistory: boolean;
+    tournModalOpen: boolean;
+  }>({
     showSettings: false,
     confirmAction: null,
+    showHistory: false,
+    tournModalOpen: false,
   });
-  modalsRef.current = { showSettings, confirmAction };
+  modalsRef.current = { showSettings, confirmAction, showHistory, tournModalOpen };
   const seenNoticeKeysRef = useRef<Map<string, number>>(new Map());
   const hostSeenMeRef = useRef<{ tid: string; at: number } | null>(null);
   const [usingThisPhone, setUsingThisPhone] = useState(false);
@@ -1883,7 +1901,13 @@ export function MazeBotGame() {
 
   /** Freeze the final run: snapshot the full trail + robot pose into the HUD, silence boost, open the outcome modal. */
   const finishRunWithOutcome = useCallback(
-    (status: RunOutcomeStatus, title: string, subtitle: string | undefined, stats: MazeRunStats) => {
+    (
+      status: RunOutcomeStatus,
+      title: string,
+      subtitle: string | undefined,
+      stats: MazeRunStats,
+      extra?: { timedOut?: boolean; remainingDistanceM?: number | null },
+    ) => {
       if (live.current.runOutcome) return;
       const sim = simRef.current;
       const maze = mazeRef.current;
@@ -1898,7 +1922,7 @@ export function MazeBotGame() {
           wallBumps: snap.stats.wallBumps,
           mappedPct: mappedPct(snap.stats),
         });
-        setStats(snap.stats);
+        setStats(extra?.timedOut ? stats : snap.stats);
       }
       hudForceRef.current = true;
       sfx.current?.setBoost(false);
@@ -1909,7 +1933,14 @@ export function MazeBotGame() {
       keys.current.clear();
       lastUiBoostingRef.current = false;
       setBoostingUi(false);
-      const outcome: RunOutcome = { status, title, subtitle, stats };
+      const outcome: RunOutcome = {
+        status,
+        title,
+        subtitle,
+        stats,
+        timedOut: extra?.timedOut,
+        remainingDistanceM: extra?.remainingDistanceM,
+      };
       live.current.runOutcome = outcome;
       setRunOutcome(outcome);
     },
@@ -2091,10 +2122,65 @@ export function MazeBotGame() {
         sfx.current?.setBoost(false);
       }
 
+      // Tournament Auto Time's Up enforcement (Easy 3:00 / Medium 4:30 / Hard 5:00)
+      const mazeNowForTimer = mazeRef.current;
+      const tournTimeLimitMs =
+        playing && !auto && L.run?.kind === 'tournament'
+          ? getMazeDifficultyTimeLimitMs(mazeNowForTimer?.difficulty ?? L.run.difficulty)
+          : null;
+      const timedOutNow =
+        tournTimeLimitMs !== null &&
+        !res.stats.finished &&
+        !L.runOutcome &&
+        res.stats.elapsedMs >= tournTimeLimitMs;
+
+      if (timedOutNow && tournTimeLimitMs !== null) {
+        const remDistM = mazeNowForTimer
+          ? computeShortestPathToFinish(mazeNowForTimer, res.state.x, res.state.z).distanceM
+          : null;
+        lastTournProgressAtRef.current = t;
+        if (L.run?.tournamentId && tournTransportRef.current) {
+          tournTransportRef.current.send({
+            kind: 'mz_tourn_progress',
+            tournamentId: L.run.tournamentId,
+            playerId,
+            name: sanitizePlayerName(L.name, 'Player 1'),
+            mappedPct: mappedPct(res.stats),
+            wallBumps: res.stats.wallBumps,
+            elapsedMs: tournTimeLimitMs,
+            finished: true,
+            timedOut: true,
+            clearTimeMs: null,
+            distanceToFinishM: remDistM !== null ? Number(remDistM.toFixed(3)) : null,
+            posX: Number(res.state.x.toFixed(3)),
+            posZ: Number(res.state.z.toFixed(3)),
+            yaw: Number(res.state.yaw.toFixed(3)),
+            trail: res.trail.slice(-160).map((pt): [number, number] => [
+              Number(pt.x.toFixed(2)),
+              Number(pt.z.toFixed(2)),
+            ]),
+            wallIds: res.discoveredWallIds.slice(-160),
+          });
+        }
+        hudForceRef.current = true;
+        sfx.current?.setBoost(false);
+        finishRunWithOutcome(
+          'ended',
+          "TIME'S UP!",
+          remDistM !== null
+            ? `${remDistM.toFixed(2)} m left to finish · Ranked by shortest remaining path.`
+            : 'Time limit reached. Inspect your explored path below.',
+          { ...res.stats, elapsedMs: tournTimeLimitMs },
+          { timedOut: true, remainingDistanceM: remDistM },
+        );
+      }
+
       // Throttle-stream live tournament progress every ~500 ms (and immediately on finish)
       if (
         playing &&
         !auto &&
+        !timedOutNow &&
+        !L.runOutcome &&
         L.run?.kind === 'tournament' &&
         L.run.tournamentId &&
         tournTransportRef.current &&
@@ -2116,6 +2202,7 @@ export function MazeBotGame() {
           wallBumps: res.stats.wallBumps,
           elapsedMs: Math.round(res.stats.elapsedMs),
           finished: res.stats.finished,
+          timedOut: false,
           clearTimeMs: res.stats.finished ? Math.round(res.stats.elapsedMs) : null,
           distanceToFinishM: remDistM !== null ? Number(remDistM.toFixed(3)) : null,
           posX: Number(res.state.x.toFixed(3)),
@@ -2272,7 +2359,7 @@ export function MazeBotGame() {
 
   /* ── refresh discovered active MazeBot tournaments (local + live Cloudflare/LAN relay) ── */
   useEffect(() => {
-    if (screen !== 'menu' || (menuView !== 'tournament' && menuView !== 'spectator')) return;
+    if (screen !== 'menu' || (menuView !== 'tournament' && menuView !== 'spectator' && !tournModalOpen)) return;
     let cancelled = false;
     let remoteEntries: RelayMazeTournamentEntry[] = [];
 
@@ -2397,7 +2484,159 @@ export function MazeBotGame() {
         /* ignore */
       }
     };
-  }, [screen, menuView]);
+  }, [screen, menuView, tournModalOpen]);
+
+  /* ── keep selectedModalTournId aligned with discovered tournaments ── */
+  useEffect(() => {
+    if (!tournModalOpen) return;
+    if (discoveredTournaments.length === 0) {
+      if (selectedModalTournId) setSelectedModalTournId('');
+      return;
+    }
+    if (!discoveredTournaments.some((d) => d.tournamentId === selectedModalTournId)) {
+      const preferred =
+        discoveredTournaments.find((d) => d.phase === 'LOBBY' || d.phase === 'READY_GATE') ??
+        discoveredTournaments[0];
+      setSelectedModalTournId(preferred.tournamentId);
+    }
+  }, [tournModalOpen, discoveredTournaments, selectedModalTournId]);
+
+  /* ── save/update personal player tournament history on finish, timeout, or tournament end ── */
+  const persistPersonalMazeHistory = useCallback(
+    (
+      snap: MazeTournamentSnapshot,
+      overrideMe?: {
+        cleared: boolean;
+        timedOut: boolean;
+        elapsedMs: number;
+        distanceToFinishM?: number | null;
+        wallBumps: number;
+        mappedPct: number;
+      },
+    ) => {
+      const tid = sanitizeMazeTournamentId(snap.tournamentId);
+      const shortCode = getMazeTournamentShortCode(snap);
+      const myName = sanitizePlayerName(live.current.name, 'Player 1');
+      const now = Date.now();
+
+      const mergedPlayers: MazeTournamentPlayerRow[] = snap.players.map((pl) => {
+        if (pl.playerId !== playerId || !overrideMe) return pl;
+        return {
+          ...pl,
+          name: pl.name || myName,
+          runStatus: 'FINISHED',
+          timedOut: overrideMe.timedOut,
+          clearTimeMs: overrideMe.cleared ? Math.round(overrideMe.elapsedMs) : null,
+          elapsedMs: Math.round(overrideMe.elapsedMs),
+          distanceToFinishM: overrideMe.cleared ? 0 : (overrideMe.distanceToFinishM ?? pl.distanceToFinishM ?? null),
+          wallBumps: overrideMe.wallBumps,
+          mappedPct: overrideMe.mappedPct,
+          lastSeenAt: now,
+        };
+      });
+
+      if (overrideMe && !mergedPlayers.some((pl) => pl.playerId === playerId)) {
+        mergedPlayers.push({
+          playerId,
+          name: myName,
+          ready: true,
+          connected: true,
+          runStatus: 'FINISHED',
+          timedOut: overrideMe.timedOut,
+          clearTimeMs: overrideMe.cleared ? Math.round(overrideMe.elapsedMs) : null,
+          elapsedMs: Math.round(overrideMe.elapsedMs),
+          distanceToFinishM: overrideMe.cleared ? 0 : (overrideMe.distanceToFinishM ?? null),
+          wallBumps: overrideMe.wallBumps,
+          mappedPct: overrideMe.mappedPct,
+          lastSeenAt: now,
+        });
+      }
+
+      const sorted = sortMazeTournamentPlayers(mergedPlayers);
+      const myIdx = sorted.findIndex((pl) => pl.playerId === playerId);
+      if (myIdx < 0) return;
+      const myRow = sorted[myIdx];
+
+      const formatRowResult = (pl: MazeTournamentPlayerRow): string => {
+        if (pl.runStatus === 'DQ') return 'Disqualified';
+        if (pl.runStatus === 'FINISHED' && pl.clearTimeMs !== null && !pl.timedOut) {
+          return `Cleared ${fmtTime(pl.clearTimeMs)}`;
+        }
+        if (pl.runStatus === 'FINISHED' && (pl.timedOut || pl.clearTimeMs === null)) {
+          return typeof pl.distanceToFinishM === 'number' && Number.isFinite(pl.distanceToFinishM)
+            ? `Time's Up · ${pl.distanceToFinishM.toFixed(2)} m left`
+            : "Time's Up";
+        }
+        if (pl.runStatus === 'RACING') {
+          return typeof pl.distanceToFinishM === 'number' && Number.isFinite(pl.distanceToFinishM)
+            ? `Racing · ${pl.distanceToFinishM.toFixed(2)} m left`
+            : `Racing · ${Math.round(pl.mappedPct)}%`;
+        }
+        return 'Standby';
+      };
+
+      const diffMeta = DIFFICULTIES.find((d) => d.id === snap.difficulty);
+      const visionLabel = snap.visionMode === 'open-eyes' ? 'Open Spotlight' : 'Sonar Blackout';
+
+      savePlayerTournamentHistory({
+        id: `mazebot:${tid}`,
+        game: 'mazebot',
+        tournamentId: tid,
+        shortCode,
+        eventName: snap.eventName || `MazeBot ${shortCode}`,
+        playedAt: snap.startedAt ?? now,
+        playerName: myRow.name || myName,
+        placement: myIdx + 1,
+        totalParticipants: sorted.length,
+        modeLabel: `${diffMeta?.label ?? snap.difficulty} · ${visionLabel}`,
+        resultSummary: formatRowResult(myRow),
+        details: {
+          seed: snap.seed,
+          difficulty: snap.difficulty,
+          visionMode: snap.visionMode ?? 'blind',
+          wallBumps: myRow.wallBumps,
+          mappedPct: Math.round(myRow.mappedPct),
+          elapsedMs: Math.round(myRow.clearTimeMs ?? myRow.elapsedMs),
+          timedOut: Boolean(myRow.timedOut),
+          distanceToFinishM:
+            typeof myRow.distanceToFinishM === 'number' && Number.isFinite(myRow.distanceToFinishM)
+              ? Number(myRow.distanceToFinishM.toFixed(2))
+              : null,
+        },
+        standings: sorted.map((pl, idx) => ({
+          rank: idx + 1,
+          name: pl.name,
+          result: formatRowResult(pl),
+          isMe: pl.playerId === playerId,
+        })),
+      });
+    },
+    [playerId],
+  );
+
+  useEffect(() => {
+    if (!runOutcome || run?.kind !== 'tournament' || !tournSnapshot) return;
+    const isCleared = runOutcome.status === 'win';
+    const isTimedOut = Boolean(runOutcome.timedOut);
+    if (!isCleared && !isTimedOut) return;
+    persistPersonalMazeHistory(tournSnapshot, {
+      cleared: isCleared,
+      timedOut: isTimedOut,
+      elapsedMs: runOutcome.stats.elapsedMs,
+      distanceToFinishM: isCleared ? 0 : (runOutcome.remainingDistanceM ?? null),
+      wallBumps: runOutcome.stats.wallBumps,
+      mappedPct: mappedPct(runOutcome.stats),
+    });
+  }, [runOutcome, run?.kind, tournSnapshot, persistPersonalMazeHistory]);
+
+  useEffect(() => {
+    if (!tournSnapshot) return;
+    const me = tournSnapshot.players.find((pl) => pl.playerId === playerId);
+    if (!me) return;
+    if (me.runStatus === 'FINISHED' || tournSnapshot.phase === 'FINISHED') {
+      persistPersonalMazeHistory(tournSnapshot);
+    }
+  }, [tournSnapshot, playerId, persistPersonalMazeHistory]);
 
   /* ── live MazeBot spectator transport (streams Management cameras & room list across devices) ── */
   const activeSpecTournId =
@@ -2641,6 +2880,8 @@ export function MazeBotGame() {
         if (L.showMap) return;
         if (modalsRef.current.confirmAction) setConfirmAction(null);
         else if (modalsRef.current.showSettings) setShowSettings(false);
+        else if (modalsRef.current.showHistory) setShowHistory(false);
+        else if (modalsRef.current.tournModalOpen) setTournModalOpen(false);
         else if (L.showOptions) setShowOptions(false);
         else if (L.showQr) setShowQr(false);
         else if (L.screen === 'play' && !L.runOutcome) setPaused((p) => !p);
@@ -2722,11 +2963,11 @@ export function MazeBotGame() {
 
   /* ── tournament lobby actions ── */
   const connectToTournament = useCallback(
-    (rawCode: string) => {
+    (rawCode: string): boolean => {
       const resolved = resolveMazeTournamentInput(rawCode);
       if (!resolved) {
         setTournCodeError('Enter a valid 4-character tournament code (e.g. M4K9).');
-        return;
+        return false;
       }
       setTournCodeError('');
       const cleaned = resolved.id;
@@ -2746,6 +2987,9 @@ export function MazeBotGame() {
       setTournSnapshot(resolved.snapshot);
       setTournCodeInput(getMazeTournamentShortCode(resolved.snapshot ?? cleaned));
       setActiveTournId(cleaned);
+      setTournModalOpen(false);
+      setMenuView('tournament');
+      return true;
     },
     [tournJoined, activeTournId, tournSnapshot?.phase, playerId],
   );
@@ -2776,6 +3020,8 @@ export function MazeBotGame() {
     setTournSnapshot(null);
     setTournCodeInput('');
     setActiveTournId('');
+    setMenuView('roles');
+    setTournModalOpen(true);
   }, [tournJoined, activeTournId, tournSnapshot?.phase, playerId]);
 
   const updateTournamentSetup = useCallback(
@@ -3491,6 +3737,12 @@ export function MazeBotGame() {
             }
           }}
           onOptions={() => setShowOptions(true)}
+          onHistory={() => setShowHistory(true)}
+          onOpenTournamentModal={() => {
+            cancelQueue();
+            setTournCodeError('');
+            setTournModalOpen(true);
+          }}
           onExit={exitGame}
           pvp={{
             queueState,
@@ -3887,9 +4139,32 @@ export function MazeBotGame() {
                 >
                   {revealAllNow ? 'GOD' : activeVisionMode === 'blind' ? 'BLACKOUT' : 'SPOTLIGHT'} · {mazeMeta.cols}×{mazeMeta.rows}
                 </span>
-                <span className="font-mono text-sm font-bold leading-none tabular-nums text-[#F05A1A] sm:text-base">
-                  {fmtTime(stats?.elapsedMs ?? 0)}
-                </span>
+                {(() => {
+                  const isTournRun = run.kind === 'tournament';
+                  const limitMs = isTournRun
+                    ? getMazeDifficultyTimeLimitMs(mazeMeta.difficulty)
+                    : null;
+                  const remainingMs =
+                    limitMs !== null ? Math.max(0, limitMs - (stats?.elapsedMs ?? 0)) : null;
+                  const lowTime = remainingMs !== null && remainingMs < 30_000;
+                  return (
+                    <span
+                      className={`inline-flex items-center gap-1 font-mono text-sm font-bold leading-none tabular-nums sm:text-base ${
+                        lowTime
+                          ? 'animate-pulse text-rose-400'
+                          : remainingMs !== null
+                            ? 'text-[#F59E0B]'
+                            : 'text-[#F05A1A]'
+                      }`}
+                      title={remainingMs !== null ? 'Tournament time remaining' : 'Elapsed time'}
+                    >
+                      {remainingMs !== null && (
+                        <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{fmtTime(remainingMs !== null ? remainingMs : (stats?.elapsedMs ?? 0))}</span>
+                    </span>
+                  );
+                })()}
               </div>
             </div>
 
@@ -4739,13 +5014,41 @@ export function MazeBotGame() {
                       ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
                       : runOutcome.status === 'lose'
                         ? 'border-rose-400/40 bg-rose-500/15 text-rose-300'
-                        : 'border-amber-400/40 bg-amber-500/15 text-amber-300'
+                        : runOutcome.timedOut
+                          ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                          : 'border-amber-400/40 bg-amber-500/15 text-amber-300'
                   }`}
                 >
-                  {runOutcome.status === 'win' ? 'VICTORY' : runOutcome.status === 'lose' ? 'DEFEAT' : 'RUN ENDED'}
+                  {runOutcome.status === 'win'
+                    ? 'VICTORY'
+                    : runOutcome.status === 'lose'
+                      ? 'DEFEAT'
+                      : runOutcome.timedOut
+                        ? "TIME'S UP!"
+                        : 'RUN ENDED'}
                 </span>
                 <h2 className="font-['Space_Grotesk'] text-xl font-semibold text-white">{runOutcome.title}</h2>
               </div>
+              {runOutcome.timedOut && (
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/45 bg-amber-500/12 px-3 py-2">
+                  <div className="flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-wider text-amber-200">
+                    <Clock className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+                    <span>TIME&apos;S UP!</span>
+                  </div>
+                  <span className="font-mono text-xs font-semibold tabular-nums text-emerald-300">
+                    {(() => {
+                      const dist =
+                        typeof runOutcome.remainingDistanceM === 'number' &&
+                        Number.isFinite(runOutcome.remainingDistanceM)
+                          ? runOutcome.remainingDistanceM
+                          : hud
+                            ? computeShortestPathToFinish(hud.maze, hud.state.x, hud.state.z).distanceM
+                            : null;
+                      return dist !== null ? `${dist.toFixed(2)} m left to finish` : 'Time limit reached';
+                    })()}
+                  </span>
+                </div>
+              )}
               {runOutcome.subtitle && <p className="mt-1 text-xs leading-relaxed text-slate-400">{runOutcome.subtitle}</p>}
             </div>
             {hud && (
@@ -4811,11 +5114,20 @@ export function MazeBotGame() {
             {run?.kind === 'tournament' && runOutcome.status === 'win' && (
               <p className="text-xs text-emerald-300">Your clear time has been submitted to the live standings table.</p>
             )}
+            {run?.kind === 'tournament' && runOutcome.timedOut && (
+              <p className="text-xs text-amber-200">Your final position and remaining distance have been submitted to the live standings table.</p>
+            )}
             <div className="grid shrink-0 grid-cols-1 gap-2 sm:grid-cols-3">
               {run?.kind === 'tournament' ? (
                 <>
-                  <button type="button" className={`${btnPrimary} ${runOutcome.status === 'ended' ? '' : 'sm:col-span-2'}`} onClick={backToTournamentLobby}>View Tournament Standings</button>
-                  {runOutcome.status === 'ended' && (
+                  <button
+                    type="button"
+                    className={`${btnPrimary} ${runOutcome.status === 'ended' && !runOutcome.timedOut ? '' : 'sm:col-span-2'}`}
+                    onClick={backToTournamentLobby}
+                  >
+                    View Tournament Standings
+                  </button>
+                  {runOutcome.status === 'ended' && !runOutcome.timedOut && (
                     <button type="button" className={btnGhost} onClick={resetSame}>Replay Same Maze</button>
                   )}
                   <button type="button" className={btnGhost} onClick={() => toMenu('roles')}>Menu</button>
@@ -4833,8 +5145,314 @@ export function MazeBotGame() {
       )}
 
       {showOptions && (
-        <OptionsModal opts={opts} setOpts={setOpts} onClose={() => setShowOptions(false)} />
+        <OptionsModal
+          opts={opts}
+          setOpts={setOpts}
+          hideVisionMode={menuView === 'tournament' || run?.kind === 'tournament'}
+          onClose={() => setShowOptions(false)}
+        />
       )}
+
+      <PlayerHistoryModal
+        open={showHistory}
+        onClose={() => setShowHistory(false)}
+        defaultGame="mazebot"
+      />
+
+      {/* SoccerBot-identical Tournament Selector Modal over the Role Screen (no backdrop-blur over WebGL) */}
+      {tournModalOpen && screen === 'menu' && (() => {
+        const selected =
+          discoveredTournaments.find((d) => d.tournamentId === selectedModalTournId) ??
+          discoveredTournaments[0] ??
+          null;
+        const selectedPhase = selected?.phase ?? null;
+        const statusBadge =
+          selectedPhase === 'LIVE'
+            ? {
+                label: 'LIVE',
+                cls: 'border-amber-400/50 bg-amber-500/15 text-amber-300',
+              }
+            : selectedPhase === 'FINISHED'
+              ? {
+                  label: 'FINISHED',
+                  cls: 'border-cyan-400/45 bg-cyan-500/15 text-cyan-200',
+                }
+              : selected
+                ? {
+                    label: 'OPEN FOR JOINING',
+                    cls: 'border-[#10B981]/45 bg-[#10B981]/15 text-[#6ee7b7]',
+                  }
+                : {
+                    label: 'JOIN BY CODE',
+                    cls: 'border-white/15 bg-white/[0.05] text-[#9eb0c9]',
+                  };
+        const selectedDiffMeta = selected
+          ? DIFFICULTIES.find((d) => d.id === selected.difficulty)
+          : null;
+        const selectedVisionLabel =
+          selected?.visionMode === 'open-eyes' ? 'Open Spotlight' : 'Sonar Blackout';
+        const selectedTimeLimitStr = selected
+          ? fmtTime(getMazeDifficultyTimeLimitMs(selected.difficulty)).slice(0, 5)
+          : null;
+        const statusText =
+          selectedPhase === 'FINISHED'
+            ? 'Finished · Final standings'
+            : selectedPhase === 'LIVE'
+              ? 'Live in progress'
+              : selectedPhase === 'COUNTDOWN'
+                ? 'Starting now'
+                : selectedPhase === 'READY_GATE'
+                  ? 'Ready gate · In arena'
+                  : 'Open lobby · Ready to join';
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="maze-tournament-entry-title"
+            onClick={() => setTournModalOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#040812]/85 p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative flex max-h-[92dvh] w-full max-w-[540px] flex-col gap-4 overflow-y-auto overflow-x-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-4 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)] sm:p-6"
+            >
+              <span
+                className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
+                aria-hidden="true"
+              />
+
+              <button
+                type="button"
+                onClick={() => setTournModalOpen(false)}
+                aria-label="Close tournament selector"
+                className="absolute right-4 top-4 inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.04] text-[#9eb0c9] transition-colors hover:border-white/[0.24] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+
+              {/* Top Pills: Status · Difficulty/Vision · Tournament Count */}
+              <div className="flex flex-wrap items-center gap-2 pr-10">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold uppercase tracking-wider ${statusBadge.cls}`}
+                >
+                  {selectedPhase === 'LIVE' ? (
+                    <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : selectedPhase === 'FINISHED' ? (
+                    <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{statusBadge.label}</span>
+                </span>
+                {selected && (
+                  <span
+                    className={`inline-flex items-center rounded-lg border px-2.5 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider ${
+                      selected.visionMode === 'open-eyes'
+                        ? 'border-cyan-400/40 bg-cyan-500/15 text-cyan-200'
+                        : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#fdba74]'
+                    }`}
+                  >
+                    {selectedDiffMeta?.label ?? selected.difficulty} · {selectedVisionLabel}
+                  </span>
+                )}
+                {discoveredTournaments.length > 0 && (
+                  <span className="rounded-lg border border-white/[0.10] bg-white/[0.04] px-2.5 py-1 font-mono text-[10.5px] font-semibold text-[#9eb0c9]">
+                    {discoveredTournaments.length}{' '}
+                    {discoveredTournaments.length === 1 ? 'Tournament' : 'Tournaments'}
+                  </span>
+                )}
+              </div>
+
+              {/* CHOOSE TOURNAMENT Selectable List */}
+              {discoveredTournaments.length > 0 && (
+                <div className="flex flex-col gap-2">
+                  <div className="font-mono text-[10.5px] font-bold uppercase tracking-wider text-[#8da2bf]">
+                    Choose Tournament
+                  </div>
+                  <div className="grid max-h-[168px] grid-cols-1 gap-2 overflow-y-auto pr-0.5">
+                    {discoveredTournaments.map((choice) => {
+                      const isSelected = selected?.tournamentId === choice.tournamentId;
+                      const cDiff = DIFFICULTIES.find((d) => d.id === choice.difficulty);
+                      const cStatus =
+                        choice.phase === 'LIVE'
+                          ? {
+                              label: 'LIVE',
+                              cls: 'border-amber-400/45 bg-amber-500/15 text-amber-300',
+                            }
+                          : choice.phase === 'FINISHED'
+                            ? {
+                                label: 'FINISHED',
+                                cls: 'border-cyan-400/40 bg-cyan-500/12 text-cyan-200',
+                              }
+                            : {
+                                label: 'OPEN',
+                                cls: 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6ee7b7]',
+                              };
+                      return (
+                        <button
+                          key={choice.tournamentId}
+                          type="button"
+                          onClick={() => setSelectedModalTournId(choice.tournamentId)}
+                          className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                            isSelected
+                              ? 'border-[#F59E0B] bg-[#F59E0B]/12'
+                              : 'border-white/[0.09] bg-[#070d19] hover:border-white/[0.22] hover:bg-[#0e182d]'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate font-display text-[14px] font-semibold text-[#f1f5fb]">
+                                {choice.eventName}
+                              </span>
+                              <span className="rounded border border-[#F59E0B]/35 bg-[#F59E0B]/15 px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-widest text-[#fde68a]">
+                                {choice.shortCode}
+                              </span>
+                              <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold uppercase text-cyan-300">
+                                {cDiff?.label ?? choice.difficulty}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-[#8da2bf]">
+                              <span>
+                                {choice.visionMode === 'open-eyes' ? 'Open Spotlight' : 'Sonar Blackout'}
+                              </span>
+                              <span>·</span>
+                              <span>
+                                {choice.readyCount}/{choice.totalCount} ready
+                              </span>
+                            </div>
+                          </div>
+                          <span
+                            className={`inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${cStatus.cls}`}
+                          >
+                            {cStatus.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Selected Tournament Details Card */}
+              <div>
+                <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wider text-[#F59E0B]">
+                  <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Erovoutika Official Tournament</span>
+                </div>
+                <h2
+                  id="maze-tournament-entry-title"
+                  className="mt-1 font-display text-[24px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]"
+                >
+                  {selected ? selected.eventName : 'MazeBot Time-Trial'}
+                </h2>
+
+                {selected ? (
+                  <div className="mt-3 flex flex-col gap-2 rounded-xl border border-white/[0.09] bg-[#070d19] px-4 py-3">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] font-medium text-[#dce7f7]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Compass className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
+                        <span>
+                          {selectedDiffMeta?.label ?? selected.difficulty}{' '}
+                          {difficultySizeLabel(selected.difficulty, selected.visionMode)} · {selectedVisionLabel}
+                        </span>
+                      </span>
+                      {selectedTimeLimitStr && (
+                        <span className="inline-flex items-center gap-1.5 font-mono text-[12px] text-cyan-200">
+                          <Clock className="h-3.5 w-3.5 text-[#0EA5E9]" aria-hidden="true" />
+                          <span>{selectedTimeLimitStr} limit</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-2 font-mono text-[11.5px] text-[#8da2bf]">
+                      <span>{statusText}</span>
+                      <span>
+                        Code <strong className="text-[#fde68a]">{selected.shortCode}</strong> ·{' '}
+                        {selected.readyCount}/{selected.totalCount} slots ready
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-3 rounded-xl border border-dashed border-white/[0.12] bg-[#070d19] px-4 py-3 text-[13px] leading-relaxed text-[#9eb0c9]">
+                    No active MazeBot tournaments detected yet. Create one in Management or enter a 4-char tournament code below.
+                  </div>
+                )}
+              </div>
+
+              {/* Compact 4-char Code Input Fallback */}
+              <div className="rounded-xl border border-white/[0.09] bg-[#070d19] p-3">
+                <label
+                  htmlFor="maze-modal-tourn-code"
+                  className="mb-1.5 block font-mono text-[10.5px] font-bold uppercase tracking-wider text-[#8da2bf]"
+                >
+                  Have a 4-char code?
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="maze-modal-tourn-code"
+                    className={`${field} font-mono uppercase tracking-widest`}
+                    value={tournCodeInput}
+                    maxLength={64}
+                    placeholder="e.g. M4K9"
+                    onChange={(e) => {
+                      setTournCodeInput(e.target.value.toUpperCase());
+                      if (tournCodeError) setTournCodeError('');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && tournCodeInput.trim()) {
+                        connectToTournament(tournCodeInput);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => connectToTournament(tournCodeInput)}
+                    disabled={!tournCodeInput.trim()}
+                    className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.15] bg-white/[0.05] px-4 text-xs font-semibold text-white transition-colors hover:border-white/[0.28] hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    Enter
+                  </button>
+                </div>
+                {tournCodeError && (
+                  <p className="mt-1.5 font-mono text-[11px] text-amber-400">{tournCodeError}</p>
+                )}
+              </div>
+
+              {/* Bottom Action Buttons */}
+              <div className="flex flex-col gap-2.5 sm:flex-row">
+                <button
+                  type="button"
+                  disabled={!selected && !tournCodeInput.trim()}
+                  onClick={() => {
+                    if (selected) {
+                      connectToTournament(selected.tournamentId);
+                    } else if (tournCodeInput.trim()) {
+                      connectToTournament(tournCodeInput);
+                    }
+                  }}
+                  className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#F05A1A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <span>Join Tournament</span>
+                  <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTournModalOpen(false);
+                    setSpecCodeError('');
+                    setSpecTournId(selected ? selected.tournamentId : '');
+                    setMenuView('spectator');
+                  }}
+                  className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#0EA5E9]/40 bg-[#0EA5E9]/12 px-4 text-[14px] font-semibold text-[#bae6fd] transition-colors hover:border-[#0EA5E9]/75 hover:bg-[#0EA5E9]/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+                >
+                  <Eye className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+                  <span>View Cameras / Spectate</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {showQr && (
         <Modal title="Phone controller" onClose={() => setShowQr(false)}>
@@ -5207,16 +5825,20 @@ function MobileDpadControls({
 function OptionsModal({
   opts,
   setOpts,
+  hideVisionMode = false,
   onClose,
 }: {
   opts: MazeOptions;
   setOpts: React.Dispatch<React.SetStateAction<MazeOptions>>;
+  hideVisionMode?: boolean;
   onClose: () => void;
 }) {
   const set = <K extends keyof MazeOptions>(k: K, v: MazeOptions[K]) => setOpts((o) => ({ ...o, [k]: v }));
   return (
     <Modal title="Options" onClose={onClose}>
-      <VisionModeField value={opts.visionMode} onChange={(v) => set('visionMode', v)} />
+      {!hideVisionMode && (
+        <VisionModeField value={opts.visionMode} onChange={(v) => set('visionMode', v)} />
+      )}
       <div>
         <span className={label}>Chassis color (in-game)</span>
         <CarColorControl
@@ -5317,6 +5939,8 @@ interface MenuProps {
   urlRoom: string | null;
   onStart: () => void;
   onOptions: () => void;
+  onHistory: () => void;
+  onOpenTournamentModal: () => void;
   onExit: () => void;
   pvp: {
     queueState: 'idle' | 'searching' | 'error';
@@ -5642,15 +6266,26 @@ function MenuScreen(p: MenuProps) {
           </nav>
         </div>
 
-        <button
-          type="button"
-          onClick={p.onOptions}
-          aria-label="Options"
-          className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408] sm:px-3"
-        >
-          <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span className="hidden sm:inline">Options</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={p.onHistory}
+            aria-label="My History"
+            className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-cyan-400/50 hover:bg-cyan-500/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408] sm:px-3"
+          >
+            <History className="h-3.5 w-3.5 shrink-0 text-cyan-300" aria-hidden="true" />
+            <span className="hidden sm:inline">My History</span>
+          </button>
+          <button
+            type="button"
+            onClick={p.onOptions}
+            aria-label="Options"
+            className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408] sm:px-3"
+          >
+            <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">Options</span>
+          </button>
+        </div>
       </header>
 
       <main
@@ -5742,7 +6377,10 @@ function MenuScreen(p: MenuProps) {
 
                   <button
                     type="button"
-                    onClick={() => p.setMenuView('tournament')}
+                    onClick={() => {
+                      if (p.tourn.activeId) p.setMenuView('tournament');
+                      else p.onOpenTournamentModal();
+                    }}
                     className="group relative flex min-h-[212px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-[#F59E0B]/30 bg-[#0c1526] p-5 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F59E0B]/75 hover:bg-[#111e35] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408] sm:p-6"
                   >
                     <span
@@ -6599,7 +7237,11 @@ function MenuScreen(p: MenuProps) {
                                         />
                                       </td>
                                       <td className="px-2 py-2">
-                                        {pl.runStatus === 'FINISHED' ? (
+                                        {pl.runStatus === 'FINISHED' && pl.timedOut ? (
+                                          <span className="inline-flex items-center whitespace-nowrap rounded border border-amber-400/50 bg-amber-500/18 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                                            TIME&apos;S UP
+                                          </span>
+                                        ) : pl.runStatus === 'FINISHED' ? (
                                           <span className="inline-flex items-center whitespace-nowrap rounded border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
                                             FINISHED
                                           </span>
@@ -6626,10 +7268,14 @@ function MenuScreen(p: MenuProps) {
                                         {Math.round(pl.mappedPct)}%
                                       </td>
                                       <td className="px-2 py-2 text-right tabular-nums">
-                                        {pl.runStatus === 'FINISHED' ? (
+                                        {pl.runStatus === 'FINISHED' && !pl.timedOut && pl.clearTimeMs !== null ? (
                                           <span className="font-bold text-emerald-300">Cleared</span>
                                         ) : typeof pl.distanceToFinishM === 'number' && Number.isFinite(pl.distanceToFinishM) ? (
-                                          <span className="font-semibold text-emerald-300">
+                                          <span
+                                            className={`font-semibold ${
+                                              pl.timedOut ? 'text-amber-300' : 'text-emerald-300'
+                                            }`}
+                                          >
                                             {pl.distanceToFinishM.toFixed(2)} m
                                           </span>
                                         ) : (

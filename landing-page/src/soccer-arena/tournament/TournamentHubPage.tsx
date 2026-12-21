@@ -180,6 +180,7 @@ import {
   connectMazeTournamentTransport,
   deleteMazeTournamentSnapshot,
   generateMazeShortCode,
+  getMazeDifficultyTimeLimitMs,
   getMazeSlotRoomCode,
   getMazeTournamentReadyCounts,
   getMazeTournamentSetupCounts,
@@ -970,9 +971,19 @@ function MazeAlgorithmPicker({
     });
   };
 
+  const [justRolled, setJustRolled] = useState(false);
+
+  const handleRandomAlgorithm = () => {
+    const picked =
+      MAZE_ALGORITHM_OPTIONS[Math.floor(Math.random() * MAZE_ALGORITHM_OPTIONS.length)];
+    if (picked) onChange(picked.id);
+    setJustRolled(true);
+    window.setTimeout(() => setJustRolled(false), 450);
+  };
+
   return (
     <div className="relative">
-      <div className="grid grid-cols-3 gap-1">
+      <div className="grid grid-cols-2 gap-1 sm:grid-cols-4">
         {MAZE_ALGORITHM_OPTIONS.map((opt) => (
           <button
             key={opt.id}
@@ -991,6 +1002,19 @@ function MazeAlgorithmPicker({
             {opt.label}
           </button>
         ))}
+        <button
+          type="button"
+          onClick={handleRandomAlgorithm}
+          title="Pick a random maze algorithm"
+          className={`inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border px-1.5 py-2 text-[9.5px] font-extrabold leading-tight transition-colors ${
+            justRolled
+              ? 'border-amber-300 bg-amber-500/25 text-amber-100'
+              : 'border-amber-400/45 bg-amber-500/10 text-amber-200 hover:border-amber-400 hover:bg-amber-500/20 hover:text-white'
+          }`}
+        >
+          <Shuffle className="h-3 w-3 shrink-0" />
+          Random
+        </button>
       </div>
       {hovered && (
         <div
@@ -1004,6 +1028,56 @@ function MazeAlgorithmPicker({
           <MazeAlgoPreview algorithm={hovered.algo} />
         </div>
       )}
+    </div>
+  );
+}
+
+function MazeFinishPicker({
+  value,
+  onChange,
+}: {
+  value: MazeTournamentConfig['finishPlacement'];
+  onChange: (next: MazeTournamentConfig['finishPlacement']) => void;
+}) {
+  const [justRolled, setJustRolled] = useState(false);
+
+  const handleRandomFinish = () => {
+    const picked =
+      MAZE_FINISH_OPTIONS[Math.floor(Math.random() * MAZE_FINISH_OPTIONS.length)];
+    if (picked) onChange(picked.id);
+    setJustRolled(true);
+    window.setTimeout(() => setJustRolled(false), 450);
+  };
+
+  return (
+    <div className="grid grid-cols-3 gap-1">
+      {MAZE_FINISH_OPTIONS.map((opt) => (
+        <button
+          key={opt.id}
+          type="button"
+          onClick={() => onChange(opt.id)}
+          className={`cursor-pointer rounded-lg border px-2 py-2 text-[10px] font-extrabold transition-colors ${
+            value === opt.id
+              ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+              : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-white'
+          }`}
+        >
+          {opt.label}
+        </button>
+      ))}
+      <button
+        type="button"
+        onClick={handleRandomFinish}
+        title="Pick a random finish placement"
+        className={`inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border px-2 py-2 text-[10px] font-extrabold transition-colors ${
+          justRolled
+            ? 'border-amber-300 bg-amber-500/25 text-amber-100'
+            : 'border-amber-400/45 bg-amber-500/10 text-amber-200 hover:border-amber-400 hover:bg-amber-500/20 hover:text-white'
+        }`}
+      >
+        <Shuffle className="h-3 w-3 shrink-0" />
+        Random
+      </button>
     </div>
   );
 }
@@ -1505,6 +1579,8 @@ function MazeBotTournamentOpsPanel({
             const mappedPct = Math.max(0, Math.min(100, Math.round(msg.mappedPct || 0)));
             const wallBumps = Math.max(0, Math.round(msg.wallBumps || 0));
             const elapsedMs = Math.max(0, Math.round(msg.elapsedMs || 0));
+            const isTimedOut = Boolean(msg.timedOut);
+            const isCleared = Boolean(msg.finished && !isTimedOut);
             const idx = prev.players.findIndex((p) => p.playerId === msg.playerId);
             const updated = [...prev.players];
             if (idx >= 0) {
@@ -1512,17 +1588,20 @@ function MazeBotTournamentOpsPanel({
               if (cur.runStatus === 'DQ') {
                 updated[idx] = { ...cur, connected: true, lastSeenAt: now };
               } else {
-                const nextStatus = msg.finished
-                  ? 'FINISHED'
-                  : prev.phase === 'LIVE' || cur.runStatus === 'RACING'
-                    ? 'RACING'
-                    : cur.runStatus;
-                const nextClear = msg.finished
-                  ? msg.clearTimeMs !== null
-                    ? Math.max(0, Math.round(msg.clearTimeMs))
-                    : elapsedMs
-                  : cur.clearTimeMs;
-                const nextDist = msg.finished
+                const nextStatus =
+                  isCleared || isTimedOut
+                    ? 'FINISHED'
+                    : prev.phase === 'LIVE' || cur.runStatus === 'RACING'
+                      ? 'RACING'
+                      : cur.runStatus;
+                const nextClear = isTimedOut
+                  ? null
+                  : isCleared
+                    ? msg.clearTimeMs !== null
+                      ? Math.max(0, Math.round(msg.clearTimeMs))
+                      : elapsedMs
+                    : cur.clearTimeMs;
+                const nextDist = isCleared
                   ? 0
                   : typeof msg.distanceToFinishM === 'number' && Number.isFinite(msg.distanceToFinishM)
                     ? Math.max(0, Number(msg.distanceToFinishM.toFixed(3)))
@@ -1535,6 +1614,7 @@ function MazeBotTournamentOpsPanel({
                   wallBumps,
                   elapsedMs,
                   clearTimeMs: nextClear,
+                  timedOut: isTimedOut,
                   distanceToFinishM: nextDist,
                   posX:
                     typeof msg.posX === 'number' && Number.isFinite(msg.posX)
@@ -1561,7 +1641,7 @@ function MazeBotTournamentOpsPanel({
                 };
               }
             } else {
-              const nextDist = msg.finished
+              const nextDist = isCleared
                 ? 0
                 : typeof msg.distanceToFinishM === 'number' && Number.isFinite(msg.distanceToFinishM)
                   ? Math.max(0, Number(msg.distanceToFinishM.toFixed(3)))
@@ -1571,11 +1651,17 @@ function MazeBotTournamentOpsPanel({
                 name: (msg.name || 'Player').trim().slice(0, 28) || 'Player',
                 ready: true,
                 connected: true,
-                runStatus: msg.finished ? 'FINISHED' : prev.phase === 'LIVE' ? 'RACING' : 'STANDBY',
+                runStatus:
+                  isCleared || isTimedOut ? 'FINISHED' : prev.phase === 'LIVE' ? 'RACING' : 'STANDBY',
                 mappedPct,
                 wallBumps,
                 elapsedMs,
-                clearTimeMs: msg.finished ? Math.max(0, Math.round(msg.clearTimeMs ?? elapsedMs)) : null,
+                clearTimeMs: isTimedOut
+                  ? null
+                  : isCleared
+                    ? Math.max(0, Math.round(msg.clearTimeMs ?? elapsedMs))
+                    : null,
+                timedOut: isTimedOut,
                 distanceToFinishM: nextDist,
                 posX:
                   typeof msg.posX === 'number' && Number.isFinite(msg.posX)
@@ -1742,6 +1828,7 @@ function MazeBotTournamentOpsPanel({
                 wallBumps: 0,
                 elapsedMs: 0,
                 clearTimeMs: null,
+                timedOut: false,
                 distanceToFinishM: null,
               }
             : p,
@@ -1793,6 +1880,7 @@ function MazeBotTournamentOpsPanel({
               wallBumps: 0,
               elapsedMs: 0,
               clearTimeMs: null,
+              timedOut: false,
               distanceToFinishM: null,
             },
       ),
@@ -1818,6 +1906,7 @@ function MazeBotTournamentOpsPanel({
         wallBumps: 0,
         elapsedMs: 0,
         clearTimeMs: null,
+        timedOut: false,
         distanceToFinishM: null,
       })),
     }));
@@ -2159,6 +2248,7 @@ function MazeBotTournamentOpsPanel({
       boostMin: number;
       boostDelaySec: number;
       runSec: number;
+      timedOut: boolean;
     };
     const nextRand = (r: AiRunner) => {
       r.rngSeed = (r.rngSeed * 1664525 + 1013904223) >>> 0;
@@ -2228,6 +2318,7 @@ function MazeBotTournamentOpsPanel({
         boostMin: 40,
         boostDelaySec: 0,
         runSec: 0,
+        timedOut: Boolean(row.timedOut),
       };
       try {
         if (typeof WebSocket !== 'undefined') {
@@ -2286,6 +2377,7 @@ function MazeBotTournamentOpsPanel({
       return runner;
     });
 
+    const timeLimitMs = getMazeDifficultyTimeLimitMs(maze.difficulty);
     let lastStepAt = performance.now();
     let lastUiAt = 0;
     const FIXED_DT = 0.05;
@@ -2307,6 +2399,7 @@ function MazeBotTournamentOpsPanel({
 
       const updates = new Map<string, Partial<MazeTournamentPlayerRow>>();
       let anyActive = false;
+      let anyJustEnded = false;
 
       while (remaining >= 0.008) {
         const dt = Math.min(FIXED_DT, remaining);
@@ -2315,7 +2408,7 @@ function MazeBotTournamentOpsPanel({
 
         for (const r of runners) {
           const liveRow = curSnap.players.find((p) => p.playerId === r.row.playerId);
-          if (!liveRow || liveRow.runStatus === 'DQ' || r.sim.finished) continue;
+          if (!liveRow || liveRow.runStatus === 'DQ' || r.sim.finished || r.timedOut) continue;
           anyActive = true;
 
           const [cc, cr] = toCell(r.sim.state.x, r.sim.state.z);
@@ -2393,7 +2486,15 @@ function MazeBotTournamentOpsPanel({
             vision === 'blind',
           );
 
-          if (remaining < 0.008 || res.stats.finished) {
+          const hitTimeLimit = !res.stats.finished && res.stats.elapsedMs >= timeLimitMs;
+          if (hitTimeLimit) {
+            r.timedOut = true;
+          }
+          if (res.stats.finished || hitTimeLimit) {
+            anyJustEnded = true;
+          }
+
+          if (remaining < 0.008 || res.stats.finished || hitTimeLimit) {
             const pct = res.stats.totalWalls > 0
               ? Math.round((res.stats.wallsDiscovered / res.stats.totalWalls) * 100)
               : 0;
@@ -2401,6 +2502,7 @@ function MazeBotTournamentOpsPanel({
               (acc, s) => (s.distanceCm === null ? acc : acc === null ? s.distanceCm : Math.min(acc, s.distanceCm)),
               null,
             );
+            const effectiveElapsedMs = hitTimeLimit ? timeLimitMs : Math.round(res.stats.elapsedMs);
             const pkt = {
               kind: 'maze_state',
               name: liveRow.name,
@@ -2412,12 +2514,13 @@ function MazeBotTournamentOpsPanel({
               x: res.state.x,
               z: res.state.z,
               yaw: res.state.yaw,
-              elapsedMs: Math.round(res.stats.elapsedMs),
+              elapsedMs: effectiveElapsedMs,
               wallBumps: res.stats.wallBumps,
               wallsDiscovered: res.stats.wallsDiscovered,
               totalWalls: res.stats.totalWalls,
               mappedPct: pct,
-              finished: res.stats.finished,
+              finished: res.stats.finished || hitTimeLimit,
+              timedOut: hitTimeLimit,
               finishDiscovered: res.finishDiscovered,
               minCm,
               wallIds: res.discoveredWallIds.slice(-160),
@@ -2425,7 +2528,11 @@ function MazeBotTournamentOpsPanel({
             };
             r.lastPkt = pkt;
             r.bc?.postMessage(pkt);
-            if (r.ws && r.ws.readyState === WebSocket.OPEN && (now - r.lastWsSendAt >= 110 || res.stats.finished)) {
+            if (
+              r.ws &&
+              r.ws.readyState === WebSocket.OPEN &&
+              (now - r.lastWsSendAt >= 110 || res.stats.finished || hitTimeLimit)
+            ) {
               r.lastWsSendAt = now;
               try {
                 r.ws.send(JSON.stringify({ _broadcast: 'all', pkt }));
@@ -2440,8 +2547,9 @@ function MazeBotTournamentOpsPanel({
             updates.set(r.row.playerId, {
               mappedPct: pct,
               wallBumps: res.stats.wallBumps,
-              elapsedMs: Math.round(res.stats.elapsedMs),
+              elapsedMs: effectiveElapsedMs,
               clearTimeMs: res.stats.finished ? Math.round(res.stats.elapsedMs) : null,
+              timedOut: hitTimeLimit,
               distanceToFinishM: Number(remDistM.toFixed(3)),
               posX: Number(res.state.x.toFixed(3)),
               posZ: Number(res.state.z.toFixed(3)),
@@ -2451,7 +2559,7 @@ function MazeBotTournamentOpsPanel({
                 Number(pt.z.toFixed(2)),
               ]),
               wallIds: res.discoveredWallIds.slice(-160),
-              runStatus: res.stats.finished ? 'FINISHED' : 'RACING',
+              runStatus: res.stats.finished || hitTimeLimit ? 'FINISHED' : 'RACING',
               lastSeenAt: Date.now(),
             });
           }
@@ -2459,7 +2567,7 @@ function MazeBotTournamentOpsPanel({
         if (!anyActive) break;
       }
 
-      if (updates.size > 0 && (now - lastUiAt >= 260 || !anyActive)) {
+      if (updates.size > 0 && (now - lastUiAt >= 260 || !anyActive || anyJustEnded)) {
         lastUiAt = now;
         commitSnapshot((prev) => {
           const nextPlayers = prev.players.map((p) => {
@@ -2602,6 +2710,9 @@ function MazeBotTournamentOpsPanel({
   const canPause = snapshot.phase === 'LIVE' || Boolean(snapshot.paused);
   const canRandomize = snapshot.phase === 'LOBBY' || snapshot.phase === 'FINISHED';
   const canDeleteSlot = targetPlayers > 2;
+  const activePlayers = snapshot.players.filter((p) => p.runStatus !== 'DQ');
+  const allPlayersFinished =
+    activePlayers.length > 0 && activePlayers.every((p) => p.runStatus === 'FINISHED');
   const viewIdx = viewPlayerId ? cameraPlayers.findIndex((p) => p.playerId === viewPlayerId) : -1;
   const viewPlayer = viewIdx >= 0 ? cameraPlayers[viewIdx] : null;
   const viewOpen = viewPlayer !== null;
@@ -2638,33 +2749,40 @@ function MazeBotTournamentOpsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewOpen, leaderboardOpen, confirmAction, viewPlayerId, cameraPlayers]);
 
+  const isPlayerTimedOut = (p: MazeTournamentPlayerRow): boolean =>
+    p.runStatus === 'FINISHED' && Boolean(p.timedOut || p.clearTimeMs === null);
+
   const playerStatusLabel = (p: MazeTournamentPlayerRow): string =>
-    p.runStatus === 'STANDBY'
-      ? snapshot.phase === 'READY_GATE'
-        ? p.ready
-          ? 'READY'
-          : 'WAIT'
-        : p.isAi
-          ? 'AI READY'
-          : p.controllerConnected
-            ? 'CTRL OK'
-            : 'NO CTRL'
-      : p.runStatus;
+    isPlayerTimedOut(p)
+      ? "TIME'S UP"
+      : p.runStatus === 'STANDBY'
+        ? snapshot.phase === 'READY_GATE'
+          ? p.ready
+            ? 'READY'
+            : 'WAIT'
+          : p.isAi
+            ? 'AI READY'
+            : p.controllerConnected
+              ? 'CTRL OK'
+              : 'NO CTRL'
+        : p.runStatus;
 
   const playerStatusClass = (p: MazeTournamentPlayerRow): string =>
-    p.runStatus === 'FINISHED'
-      ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
-      : p.runStatus === 'RACING'
-        ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
-        : p.runStatus === 'DQ'
-          ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
-          : snapshot.phase === 'READY_GATE'
-            ? p.ready
-              ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
-              : 'border-amber-400/45 bg-amber-500/15 text-amber-200'
-            : p.isAi || p.controllerConnected
-              ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
-              : 'border-slate-700 bg-slate-800/80 text-slate-400';
+    isPlayerTimedOut(p)
+      ? 'border-amber-400/55 bg-amber-500/15 text-amber-300'
+      : p.runStatus === 'FINISHED'
+        ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+        : p.runStatus === 'RACING'
+          ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
+          : p.runStatus === 'DQ'
+            ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+            : snapshot.phase === 'READY_GATE'
+              ? p.ready
+                ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
+                : 'border-amber-400/45 bg-amber-500/15 text-amber-200'
+              : p.isAi || p.controllerConnected
+                ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                : 'border-slate-700 bg-slate-800/80 text-slate-400';
 
   const playerMenuItems = (p: MazeTournamentPlayerRow): SlotMenuItem[] => {
     const isDq = p.runStatus === 'DQ';
@@ -2996,6 +3114,7 @@ function MazeBotTournamentOpsPanel({
             ) : snapshot.phase === 'LIVE' ? (
               <button
                 type="button"
+                disabled={!allPlayersFinished}
                 onClick={() =>
                   setConfirmAction({
                     eyebrow: 'Finish Tournament',
@@ -3006,8 +3125,20 @@ function MazeBotTournamentOpsPanel({
                     onConfirm: executeFinishArchive,
                   })
                 }
-                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/12 px-3 font-bold text-rose-200 transition-colors hover:bg-rose-500/22"
+                className={`group relative inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 font-bold transition-colors ${
+                  allPlayersFinished
+                    ? 'cursor-pointer border-rose-500/45 bg-rose-500/12 text-rose-200 hover:bg-rose-500/22'
+                    : 'cursor-not-allowed border-slate-700 bg-slate-900 text-slate-500'
+                }`}
               >
+                <ActionTooltip
+                  label={
+                    allPlayersFinished
+                      ? 'Finalize standings and archive this tournament'
+                      : 'All players must finish or reach the time limit before archiving'
+                  }
+                  align="right"
+                />
                 <Flag className="h-3.5 w-3.5" />
                 Finish & Archive
               </button>
@@ -3016,6 +3147,7 @@ function MazeBotTournamentOpsPanel({
                 {snapshot.phase === 'FINISHED' && (
                   <button
                     type="button"
+                    disabled={!allPlayersFinished}
                     onClick={() =>
                       setConfirmAction({
                         eyebrow: 'Finish Tournament',
@@ -3026,8 +3158,20 @@ function MazeBotTournamentOpsPanel({
                         onConfirm: executeFinishArchive,
                       })
                     }
-                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/12 px-3 font-bold text-rose-200 transition-colors hover:bg-rose-500/22"
+                    className={`group relative inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 font-bold transition-colors ${
+                      allPlayersFinished
+                        ? 'cursor-pointer border-rose-500/45 bg-rose-500/12 text-rose-200 hover:bg-rose-500/22'
+                        : 'cursor-not-allowed border-slate-700 bg-slate-900 text-slate-500'
+                    }`}
                   >
+                    <ActionTooltip
+                      label={
+                        allPlayersFinished
+                          ? 'Finalize standings and archive this tournament'
+                          : 'All players must finish or reach the time limit before archiving'
+                      }
+                      align="right"
+                    />
                     <Flag className="h-3.5 w-3.5" />
                     Finish & Archive
                   </button>
@@ -3164,22 +3308,36 @@ function MazeBotTournamentOpsPanel({
                       <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
                         <div
                           className={`h-full rounded-full ${
-                            p.runStatus === 'FINISHED' ? 'bg-emerald-400' : 'bg-cyan-400'
+                            isPlayerTimedOut(p)
+                              ? 'bg-amber-400'
+                              : p.runStatus === 'FINISHED'
+                                ? 'bg-emerald-400'
+                                : 'bg-cyan-400'
                           }`}
                           style={{ width: `${Math.max(0, Math.min(100, p.mappedPct))}%` }}
                         />
                       </div>
                     </div>
-                    <div className="text-center text-emerald-300">
-                      {p.runStatus === 'FINISHED'
-                        ? 'Cleared'
-                        : typeof p.distanceToFinishM === 'number' && Number.isFinite(p.distanceToFinishM)
-                          ? `${p.distanceToFinishM.toFixed(2)} m`
-                          : '—'}
+                    <div
+                      className={`text-center ${
+                        isPlayerTimedOut(p) ? 'font-bold text-amber-300' : 'text-emerald-300'
+                      }`}
+                    >
+                      {isPlayerTimedOut(p)
+                        ? typeof p.distanceToFinishM === 'number' && Number.isFinite(p.distanceToFinishM)
+                          ? `${p.distanceToFinishM.toFixed(2)} m left`
+                          : '—'
+                        : p.runStatus === 'FINISHED'
+                          ? 'Cleared'
+                          : typeof p.distanceToFinishM === 'number' && Number.isFinite(p.distanceToFinishM)
+                            ? `${p.distanceToFinishM.toFixed(2)} m`
+                            : '—'}
                     </div>
                     <div className="text-right font-extrabold">
-                      {p.clearTimeMs !== null ? (
+                      {p.clearTimeMs !== null && !isPlayerTimedOut(p) ? (
                         <span className="text-emerald-300">{fmtMazeTime(p.clearTimeMs)}</span>
+                      ) : isPlayerTimedOut(p) ? (
+                        <span className="text-amber-300">{fmtMazeTime(p.elapsedMs)}</span>
                       ) : p.runStatus === 'RACING' ? (
                         <span className="text-cyan-300">{fmtMazeTime(p.elapsedMs)}</span>
                       ) : (
@@ -3375,25 +3533,13 @@ function MazeBotTournamentOpsPanel({
                     </select>
                   </label>
 
-                  <label className="flex flex-col gap-1">
+                  <div className="flex flex-col gap-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Finish Placement</span>
-                    <select
+                    <MazeFinishPicker
                       value={draft.finishPlacement}
-                      onChange={(e) =>
-                        setDraft((p) => ({
-                          ...p,
-                          finishPlacement: e.target.value as MazeTournamentConfig['finishPlacement'],
-                        }))
-                      }
-                      className="rounded-xl border border-slate-700 bg-[#060D19] px-3 py-2 font-bold text-white outline-none focus:border-cyan-400"
-                    >
-                      {MAZE_FINISH_OPTIONS.map((o) => (
-                        <option key={o.id} value={o.id}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      onChange={(finishPlacement) => setDraft((p) => ({ ...p, finishPlacement }))}
+                    />
+                  </div>
                 </div>
 
                 <div className="flex flex-col gap-1">
@@ -3660,17 +3806,27 @@ function MazeBotTournamentOpsPanel({
                           </span>
                         </td>
                         <td className="px-2 py-2 text-right text-cyan-300">{p.mappedPct}%</td>
-                        <td className="px-2 py-2 text-right text-emerald-300">
-                          {p.runStatus === 'FINISHED'
-                            ? 'Cleared'
-                            : typeof p.distanceToFinishM === 'number' && Number.isFinite(p.distanceToFinishM)
-                              ? `${p.distanceToFinishM.toFixed(2)} m`
-                              : '—'}
+                        <td
+                          className={`px-2 py-2 text-right ${
+                            isPlayerTimedOut(p) ? 'font-bold text-amber-300' : 'text-emerald-300'
+                          }`}
+                        >
+                          {isPlayerTimedOut(p)
+                            ? typeof p.distanceToFinishM === 'number' && Number.isFinite(p.distanceToFinishM)
+                              ? `${p.distanceToFinishM.toFixed(2)} m left`
+                              : '—'
+                            : p.runStatus === 'FINISHED'
+                              ? 'Cleared'
+                              : typeof p.distanceToFinishM === 'number' && Number.isFinite(p.distanceToFinishM)
+                                ? `${p.distanceToFinishM.toFixed(2)} m`
+                                : '—'}
                         </td>
                         <td className="px-2 py-2 text-right text-slate-200">{p.wallBumps}</td>
                         <td className="px-2 py-2 text-right font-extrabold">
-                          {p.clearTimeMs !== null ? (
+                          {p.clearTimeMs !== null && !isPlayerTimedOut(p) ? (
                             <span className="text-emerald-300">{fmtMazeTime(p.clearTimeMs)}</span>
+                          ) : isPlayerTimedOut(p) ? (
+                            <span className="text-amber-300">{fmtMazeTime(p.elapsedMs)}</span>
                           ) : p.runStatus === 'RACING' ? (
                             <span className="text-cyan-300">{fmtMazeTime(p.elapsedMs)}</span>
                           ) : (
@@ -12759,24 +12915,12 @@ export function TournamentHubPage() {
                         <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                           Finish Placement
                         </span>
-                        <div className="grid grid-cols-2 gap-1">
-                          {MAZE_FINISH_OPTIONS.map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() =>
-                                setDraftMazeConfig((p) => ({ ...p, finishPlacement: opt.id }))
-                              }
-                              className={`cursor-pointer rounded-lg border px-2 py-2 text-[10px] font-extrabold transition-colors ${
-                                draftMazeConfig.finishPlacement === opt.id
-                                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                                  : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
+                        <MazeFinishPicker
+                          value={draftMazeConfig.finishPlacement}
+                          onChange={(finishPlacement) =>
+                            setDraftMazeConfig((p) => ({ ...p, finishPlacement }))
+                          }
+                        />
                       </div>
                     </div>
 
@@ -13648,24 +13792,12 @@ export function TournamentHubPage() {
                           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                             Finish Placement
                           </span>
-                          <div className="grid grid-cols-2 gap-1.5">
-                            {MAZE_FINISH_OPTIONS.map((opt) => (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() =>
-                                  setNewMazeConfig((p) => ({ ...p, finishPlacement: opt.id }))
-                                }
-                                className={`cursor-pointer rounded-lg border px-2 py-2 text-[10px] font-extrabold transition-colors ${
-                                  newMazeConfig.finishPlacement === opt.id
-                                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                                    : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            ))}
-                          </div>
+                          <MazeFinishPicker
+                            value={newMazeConfig.finishPlacement}
+                            onChange={(finishPlacement) =>
+                              setNewMazeConfig((p) => ({ ...p, finishPlacement }))
+                            }
+                          />
                         </div>
                       </div>
 

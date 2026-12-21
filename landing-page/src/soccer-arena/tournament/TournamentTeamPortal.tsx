@@ -105,6 +105,8 @@ import {
 } from './tournamentEngine';
 import { ChampionConfetti, FinalTenCountdown } from './ChampionConfetti';
 import { TournamentOutcomeBracketModal } from './TournamentOutcomeBracketModal';
+import { PlayerHistoryModal } from '../../shared/PlayerHistoryModal';
+import { savePlayerTournamentHistory } from '../../shared/playerTournamentHistory';
 
 export interface TournamentTeamPortalProps {
   onBack: () => void;
@@ -552,6 +554,8 @@ export function TournamentTeamPortal({
   const [activeTeamName, setActiveTeamName] = useState<string>('');
   const [transferBanner, setTransferBanner] = useState<string | null>(null);
   const [bracketModalOpen, setBracketModalOpen] = useState<boolean>(false);
+  const [playerHistoryOpen, setPlayerHistoryOpen] = useState<boolean>(false);
+  const lastSavedHistorySigRef = useRef<string>('');
   const [bracketCategoryTab, setBracketCategoryTab] = useState<GameMode | 'all'>('all');
   const [bracketViewTab, setBracketViewTab] = useState<'bracket' | 'leaderboard' | 'history'>(
     'bracket',
@@ -1805,6 +1809,137 @@ export function TournamentTeamPortal({
     hostStatus,
     managementRoomCode,
     tournamentState.roomCodesByMatchId,
+  ]);
+
+  // Automatically record & update this player's personal Soccer tournament history on match completion / tournament finish
+  useEffect(() => {
+    if (step !== 'screen' && step !== 'duel1v1') return;
+    const rawTeam = (progress?.myTeamName || activeTeamName).trim();
+    if (!rawTeam || isPlaceholderTeamName(rawTeam)) return;
+    const cleanTeam = rawTeam.toUpperCase();
+    const cid = portalClientIdRef.current;
+
+    const resolveSideInMatch = (m: BracketMatch): 'home' | 'away' | null => {
+      if (cid && m.homeClientId === cid) return 'home';
+      if (cid && m.awayClientId === cid) return 'away';
+      if (m.homeTeam.trim().toUpperCase() === cleanTeam) return 'home';
+      if (m.awayTeam.trim().toUpperCase() === cleanTeam) return 'away';
+      return null;
+    };
+
+    const myFinished = formatBracket.filter(
+      (m) => m.status === 'FINISHED' && !m.isBye && resolveSideInMatch(m) !== null,
+    );
+    const tournamentFinishedForMe = Boolean(
+      progress && (progress.isChampion || progress.isEliminated || !progress.hasMoreFights),
+    );
+    if (myFinished.length === 0 && !tournamentFinishedForMe) return;
+
+    const leaderboard = computeTournamentLeaderboard(formatBracket, selectedMode);
+    const myRow = leaderboard.find((row) => row.teamName.trim().toUpperCase() === cleanTeam);
+
+    let wins = myRow?.wins ?? 0;
+    let losses = myRow?.losses ?? 0;
+    let goalsFor = myRow?.goalsFor ?? 0;
+    let goalsAgainst = myRow?.goalsAgainst ?? 0;
+    if (!myRow && myFinished.length > 0) {
+      for (const m of myFinished) {
+        const side = resolveSideInMatch(m);
+        if (!side) continue;
+        if (m.winner === side) wins += 1;
+        else if (m.winner) losses += 1;
+        goalsFor += side === 'home' ? m.scoreHome : m.scoreAway;
+        goalsAgainst += side === 'home' ? m.scoreAway : m.scoreHome;
+      }
+    }
+
+    const placement =
+      progress?.finalPlacement ??
+      myRow?.finalPlacement ??
+      (progress?.isChampion ? 1 : myRow?.rank ?? null);
+    const totalParticipants = leaderboard.length > 0 ? leaderboard.length : null;
+    const eventName = tournamentState.eventMeta?.eventName?.trim() || 'E-Robot Soccer Tournament';
+    const resolvedTournamentId =
+      tournamentState.activeSlotId?.trim() ||
+      eventName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') ||
+      'active';
+    const modeLabel = `${formatLabel(selectedMode)} · ${ruleLabel(selectedRule, selectedMode)}`;
+    const placementPrefix = placement
+      ? `${formatOrdinalPlacement(placement)} Place`
+      : progress?.isChampion
+        ? '1st Place'
+        : progress?.isEliminated
+          ? 'Eliminated'
+          : 'In Progress';
+    const resultSummary = `${placementPrefix} · ${wins}W-${losses}L (${goalsFor}-${goalsAgainst})`;
+
+    const standings = leaderboard.map((row) => ({
+      rank: row.rank,
+      name: row.teamName,
+      result: `${row.wins}W-${row.losses}L · ${row.goalsFor}-${row.goalsAgainst} GF/GA${
+        row.placementLabel ? ` · ${row.placementLabel}` : ''
+      }`,
+      isMe: row.teamName.trim().toUpperCase() === cleanTeam,
+    }));
+
+    const sig = JSON.stringify({
+      tid: resolvedTournamentId,
+      team: cleanTeam,
+      finished: myFinished.length,
+      placement,
+      wins,
+      losses,
+      goalsFor,
+      goalsAgainst,
+      status: progress?.isChampion
+        ? 'CHAMPION'
+        : progress?.isEliminated
+          ? 'ELIMINATED'
+          : !progress?.hasMoreFights
+            ? 'FINISHED'
+            : 'ACTIVE',
+      standingsLen: standings.length,
+      top: standings[0]?.name ?? '',
+    });
+    if (lastSavedHistorySigRef.current === sig) return;
+    lastSavedHistorySigRef.current = sig;
+
+    savePlayerTournamentHistory({
+      id: `soccer:${resolvedTournamentId}`,
+      game: 'soccer',
+      tournamentId: resolvedTournamentId,
+      eventName,
+      playedAt: Date.now(),
+      playerName: rawTeam,
+      placement,
+      totalParticipants,
+      modeLabel,
+      resultSummary,
+      details: {
+        Format: formatLabel(selectedMode),
+        Rule: ruleLabel(selectedRule, selectedMode),
+        Record: `${wins}W-${losses}L`,
+        'Goals For': goalsFor,
+        'Goals Against': goalsAgainst,
+        Status: progress?.isChampion
+          ? 'Champion'
+          : progress?.isEliminated
+            ? 'Eliminated'
+            : !progress?.hasMoreFights
+              ? 'Finished'
+              : 'In Progress',
+      },
+      standings: standings.length > 0 ? standings : undefined,
+    });
+  }, [
+    step,
+    activeTeamName,
+    progress,
+    formatBracket,
+    selectedMode,
+    selectedRule,
+    tournamentState.activeSlotId,
+    tournamentState.eventMeta?.eventName,
   ]);
 
   // Subscribe to Management's live match stream immediately once Management creates this room so PC renders authoritative 30Hz->60fps 3D!
@@ -3162,6 +3297,15 @@ export function TournamentTeamPortal({
                 </span>
               </button>
             )}
+          <button
+            type="button"
+            onClick={() => setPlayerHistoryOpen(true)}
+            title="View your personally played tournaments and export results"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#06B6D4]/45 bg-[#06B6D4]/12 px-3 py-1.5 font-mono text-xs font-bold text-[#67e8f9] transition-colors hover:border-[#06B6D4]/75 hover:bg-[#06B6D4]/22"
+          >
+            <History className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>My History</span>
+          </button>
           <button
             type="button"
             onClick={() => setBracketModalOpen(true)}
@@ -6289,6 +6433,11 @@ export function TournamentTeamPortal({
           </div>
         </div>
       )}
+      <PlayerHistoryModal
+        open={playerHistoryOpen}
+        onClose={() => setPlayerHistoryOpen(false)}
+        defaultGame="soccer"
+      />
     </div>
   );
 }

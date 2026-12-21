@@ -14,6 +14,7 @@ export interface MazeTournamentPlayerRow {
   wallBumps: number;
   elapsedMs: number;
   clearTimeMs: number | null;
+  timedOut?: boolean;
   distanceToFinishM?: number | null;
   posX?: number;
   posZ?: number;
@@ -91,6 +92,7 @@ export type MazeTournamentMessage =
       wallBumps: number;
       elapsedMs: number;
       finished: boolean;
+      timedOut?: boolean;
       clearTimeMs: number | null;
       distanceToFinishM?: number | null;
       posX?: number;
@@ -357,14 +359,22 @@ export function getMazeTournamentReadyCounts(
   return { readyCount, totalCount, joinedCount: active.length, allReady };
 }
 
+export function getMazeDifficultyTimeLimitMs(difficulty: MazeDifficulty): number {
+  if (difficulty === 'easy') return 180_000;
+  if (difficulty === 'hard') return 300_000;
+  return 270_000;
+}
+
 export function sortMazeTournamentPlayers(
   players: MazeTournamentPlayerRow[],
 ): MazeTournamentPlayerRow[] {
   return [...players].sort((a, b) => {
     const rankGroup = (p: MazeTournamentPlayerRow) => {
-      if (p.runStatus === 'FINISHED') return 0;
-      if (p.runStatus === 'RACING') return 1;
-      if (p.runStatus === 'STANDBY') return p.ready ? 2 : 3;
+      if (p.runStatus === 'FINISHED') {
+        return p.clearTimeMs !== null && !p.timedOut ? 0 : 1;
+      }
+      if (p.runStatus === 'RACING') return 2;
+      if (p.runStatus === 'STANDBY') return 3;
       return 4; // DQ
     };
     const ga = rankGroup(a);
@@ -389,7 +399,25 @@ export function sortMazeTournamentPlayers(
       if (da !== db) return da - db;
       if (a.mappedPct !== b.mappedPct) return b.mappedPct - a.mappedPct;
       if (a.wallBumps !== b.wallBumps) return a.wallBumps - b.wallBumps;
+      return a.name.localeCompare(b.name);
+    }
+    if (ga === 2) {
+      const da =
+        typeof a.distanceToFinishM === 'number' && Number.isFinite(a.distanceToFinishM)
+          ? a.distanceToFinishM
+          : Number.POSITIVE_INFINITY;
+      const db =
+        typeof b.distanceToFinishM === 'number' && Number.isFinite(b.distanceToFinishM)
+          ? b.distanceToFinishM
+          : Number.POSITIVE_INFINITY;
+      if (da !== db) return da - db;
+      if (a.mappedPct !== b.mappedPct) return b.mappedPct - a.mappedPct;
+      if (a.wallBumps !== b.wallBumps) return a.wallBumps - b.wallBumps;
       return a.elapsedMs - b.elapsedMs;
+    }
+    if (ga === 3) {
+      if (a.ready !== b.ready) return a.ready ? -1 : 1;
+      return a.name.localeCompare(b.name);
     }
     return a.name.localeCompare(b.name);
   });
