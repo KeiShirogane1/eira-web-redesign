@@ -3143,24 +3143,26 @@ export function MazeBotGame() {
 
       {runOutcome && screen === 'play' && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#020408]/85 p-3" role="dialog" aria-modal="true" aria-label={runOutcome.title}>
-          <div className="flex max-h-[92dvh] w-full max-w-lg flex-col gap-3 overflow-y-auto rounded-xl border border-white/10 bg-[#060D19] p-4 shadow-2xl sm:p-5">
+          <div className="flex max-h-[92dvh] w-full max-w-[740px] flex-col gap-3 overflow-y-auto rounded-xl border border-white/10 bg-[#060D19] p-4 shadow-2xl">
             <div>
-              <span
-                className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold tracking-widest ${
-                  runOutcome.status === 'win'
-                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
-                    : runOutcome.status === 'lose'
-                      ? 'border-rose-400/40 bg-rose-500/15 text-rose-300'
-                      : 'border-amber-400/40 bg-amber-500/15 text-amber-300'
-                }`}
-              >
-                {runOutcome.status === 'win' ? 'VICTORY' : runOutcome.status === 'lose' ? 'DEFEAT' : 'RUN ENDED'}
-              </span>
-              <h2 className="mt-2 font-['Space_Grotesk'] text-xl font-semibold text-white">{runOutcome.title}</h2>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span
+                  className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold tracking-widest ${
+                    runOutcome.status === 'win'
+                      ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                      : runOutcome.status === 'lose'
+                        ? 'border-rose-400/40 bg-rose-500/15 text-rose-300'
+                        : 'border-amber-400/40 bg-amber-500/15 text-amber-300'
+                  }`}
+                >
+                  {runOutcome.status === 'win' ? 'VICTORY' : runOutcome.status === 'lose' ? 'DEFEAT' : 'RUN ENDED'}
+                </span>
+                <h2 className="font-['Space_Grotesk'] text-xl font-semibold text-white">{runOutcome.title}</h2>
+              </div>
               {runOutcome.subtitle && <p className="mt-1 text-xs leading-relaxed text-slate-400">{runOutcome.subtitle}</p>}
             </div>
             {hud && (
-              <div className="overflow-hidden rounded-lg border border-white/10 bg-[#020408]">
+              <div className="shrink-0">
                 <TrailHistoryMap
                   key={`${hud.maze.seed}-${Math.round(runOutcome.stats.elapsedMs)}-${runOutcome.status}`}
                   data={hud}
@@ -3169,36 +3171,52 @@ export function MazeBotGame() {
                 />
               </div>
             )}
-            <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5 font-mono text-sm">
-              <Stat k="Time" v={fmtTime(runOutcome.stats.elapsedMs)} />
-              <Stat k="Walls Mapped" v={`${mappedPct(runOutcome.stats)}%`} />
-              <Stat k="Wall Bumps" v={String(runOutcome.stats.wallBumps)} />
-              <Stat k="Distance" v={`${runOutcome.stats.distanceTraveledM.toFixed(1)} m`} />
-              {run?.kind === 'tournament' && run.tournamentId && <Stat k="Tournament" v={run.tournamentId} />}
-              {run?.kind === 'pvp' && <Stat k="Opponent" v={opponentLive?.name ?? run.opponent ?? ''} />}
-              {run?.kind === 'pvp' && opponentLive && (
-                <Stat
-                  k="Result"
-                  v={
-                    opponentLive.finished
-                      ? runOutcome.status !== 'win' || opponentLive.elapsedMs < runOutcome.stats.elapsedMs
-                        ? `Opp ${fmtTime(opponentLive.elapsedMs)}`
-                        : `YOU WIN (${fmtTime(opponentLive.elapsedMs)})`
-                      : `Leading (${opponentLive.mappedPct}%)`
-                  }
-                />
-              )}
+            <dl className="grid shrink-0 grid-cols-2 gap-2 rounded-lg border border-white/[0.08] bg-[#040914]/70 px-3 py-2 font-mono sm:grid-cols-4">
+              <div>
+                <dt className="text-[10px] tracking-wider text-slate-400">Time</dt>
+                <dd className="text-sm font-semibold tabular-nums text-white">{fmtTime(runOutcome.stats.elapsedMs)}</dd>
+              </div>
+              <div>
+                <dt className="text-[10px] tracking-wider text-slate-400">Walls Mapped</dt>
+                <dd className="text-sm font-semibold tabular-nums text-white">{`${mappedPct(runOutcome.stats)}%`}</dd>
+              </div>
+              <div>
+                <dt className="text-[10px] tracking-wider text-slate-400">Wall Bumps</dt>
+                <dd className="text-sm font-semibold tabular-nums text-white">{String(runOutcome.stats.wallBumps)}</dd>
+              </div>
+              <div>
+                <dt className="text-[10px] tracking-wider text-slate-400">Distance</dt>
+                <dd className="text-sm font-semibold tabular-nums text-white">{`${runOutcome.stats.distanceTraveledM.toFixed(1)} m`}</dd>
+              </div>
             </dl>
+            {(run?.kind === 'tournament' && run.tournamentId) || run?.kind === 'pvp' ? (
+              <dl className="grid shrink-0 grid-cols-2 gap-x-6 gap-y-1 font-mono text-xs">
+                {run?.kind === 'tournament' && run.tournamentId && <Stat k="Tournament" v={run.tournamentId} />}
+                {run?.kind === 'pvp' && <Stat k="Opponent" v={opponentLive?.name ?? run.opponent ?? ''} />}
+                {run?.kind === 'pvp' && opponentLive && (
+                  <Stat
+                    k="Result"
+                    v={
+                      opponentLive.finished
+                        ? runOutcome.status !== 'win' || opponentLive.elapsedMs < runOutcome.stats.elapsedMs
+                          ? `Opp ${fmtTime(opponentLive.elapsedMs)}`
+                          : `YOU WIN (${fmtTime(opponentLive.elapsedMs)})`
+                        : `Leading (${opponentLive.mappedPct}%)`
+                    }
+                  />
+                )}
+              </dl>
+            ) : null}
             {run?.kind === 'pvp' && !opponentLive && runOutcome.status === 'win' && (
               <p className="text-xs text-slate-400">Share your clear time with your opponent.</p>
             )}
             {run?.kind === 'tournament' && runOutcome.status === 'win' && (
               <p className="text-xs text-emerald-300">Your clear time has been submitted to the live standings table.</p>
             )}
-            <div className="flex flex-col gap-2">
+            <div className="grid shrink-0 grid-cols-1 gap-2 sm:grid-cols-3">
               {run?.kind === 'tournament' ? (
                 <>
-                  <button type="button" className={btnPrimary} onClick={backToTournamentLobby}>View Tournament Standings</button>
+                  <button type="button" className={`${btnPrimary} ${runOutcome.status === 'ended' ? '' : 'sm:col-span-2'}`} onClick={backToTournamentLobby}>View Tournament Standings</button>
                   {runOutcome.status === 'ended' && (
                     <button type="button" className={btnGhost} onClick={resetSame}>Replay Same Maze</button>
                   )}

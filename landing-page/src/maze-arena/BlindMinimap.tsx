@@ -649,18 +649,16 @@ export function TrailHistoryMap({
   const effRate = runSec > 0.2 ? runSec / (baseDurationSec / speed) : speed;
   const simElapsedMs = elapsedMs * progress;
   const replayElapsedSec = progress * baseDurationSec;
-  const chip =
-    'inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-0.5';
 
   return (
-    <div className="w-full space-y-2">
-      {/* Replay Viewport */}
+    <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_200px]">
+      {/* Left: Replay Viewport */}
       <div className="relative overflow-hidden rounded-xl border border-white/12 bg-[#020408]">
         <canvas
           ref={ref}
           role="img"
           aria-label="Fast-forward replay of your full maze run"
-          className="block h-[248px] w-full bg-[#020408]"
+          className="block h-[240px] w-full bg-[#020408] sm:h-[272px]"
         />
 
         {/* Top-left Replay status & fast-forward multiplier badge */}
@@ -695,77 +693,97 @@ export function TrailHistoryMap({
         )}
       </div>
 
-      {/* Compact Video Control Bar */}
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.1] bg-[#040914] px-2.5 py-1.5 font-mono text-[10px]">
-        <button
-          type="button"
-          onClick={handleTogglePlay}
-          aria-label={isEnded ? 'Restart video' : playing ? 'Pause replay' : 'Play replay'}
-          title={isEnded ? 'Restart video' : playing ? 'Pause' : 'Play'}
-          className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-white/[0.06] text-white transition-colors hover:border-[#F05A1A]/60 hover:bg-[#F05A1A]/20"
-        >
-          {isEnded ? (
-            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-          ) : playing ? (
-            <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-          ) : (
-            <Play className="h-3.5 w-3.5 translate-x-[0.5px]" aria-hidden="true" />
-          )}
-        </button>
+      {/* Right: Controls & Legend Rail */}
+      <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-white/[0.1] bg-[#040914] p-3 font-mono text-[10px]">
+        <div className="space-y-2.5">
+          <button
+            type="button"
+            onClick={handleTogglePlay}
+            aria-label={isEnded ? 'Restart video' : playing ? 'Pause replay' : 'Play replay'}
+            className={`inline-flex min-h-[38px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border px-3 text-[11px] font-extrabold tracking-wide transition-colors ${
+              isEnded || !playing
+                ? 'border-[#F05A1A]/70 bg-[#F05A1A] text-white hover:bg-[#d94e12]'
+                : 'border-white/20 bg-white/[0.08] text-slate-100 hover:border-[#F05A1A]/60 hover:bg-white/[0.14]'
+            }`}
+          >
+            {isEnded ? (
+              <>
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Restart Video</span>
+              </>
+            ) : playing ? (
+              <>
+                <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Pause</span>
+              </>
+            ) : (
+              <>
+                <Play className="h-3.5 w-3.5 translate-x-[0.5px]" aria-hidden="true" />
+                <span>Play</span>
+              </>
+            )}
+          </button>
 
-        <input
-          type="range"
-          min={0}
-          max={1000}
-          value={Math.round(progress * 1000)}
-          onChange={(e) => handleScrub(Number(e.target.value))}
-          aria-label="Replay timeline scrubber"
-          className="h-1.5 min-w-[80px] flex-1 cursor-pointer accent-[#F05A1A]"
-        />
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[9.5px] font-semibold tracking-wider text-slate-400">
+              <span>TIMELINE</span>
+              <span className="tabular-nums text-slate-200">
+                {replayElapsedSec.toFixed(0).padStart(2, '0')}s
+                <span className="text-slate-500"> / {Math.round(baseDurationSec)}s</span>
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1000}
+              value={Math.round(progress * 1000)}
+              onChange={(e) => handleScrub(Number(e.target.value))}
+              aria-label="Replay timeline scrubber"
+              className="h-1.5 w-full cursor-pointer accent-[#F05A1A]"
+            />
+          </div>
 
-        <span className="shrink-0 tabular-nums text-slate-300">
-          {replayElapsedSec.toFixed(0).padStart(2, '0')}s
-          <span className="text-slate-500"> / {Math.round(baseDurationSec)}s</span>
-        </span>
-
-        <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-white/10 bg-[#020408] p-0.5">
-          {REPLAY_SPEEDS.map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => setSpeed(s)}
-              aria-pressed={speed === s}
-              className={`cursor-pointer rounded px-1.5 py-0.5 text-[9.5px] font-bold transition-colors ${
-                speed === s
-                  ? 'bg-[#F05A1A] text-white'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              {s}×
-            </button>
-          ))}
+          <div className="space-y-1">
+            <div className="text-[9.5px] font-semibold tracking-wider text-slate-400">SPEED</div>
+            <div className="grid grid-cols-2 gap-1">
+              {REPLAY_SPEEDS.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setSpeed(s)}
+                  aria-pressed={speed === s}
+                  className={`w-full cursor-pointer rounded-md border py-1 text-[10px] font-bold transition-colors ${
+                    speed === s
+                      ? 'border-[#F05A1A] bg-[#F05A1A] text-white'
+                      : 'border-white/10 bg-[#020408] text-slate-400 hover:border-white/25 hover:text-white'
+                  }`}
+                >
+                  {s}×
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
-      </div>
 
-      {/* Compact Unclipped Legend Row */}
-      <div className="flex flex-wrap items-center justify-center gap-1.5 font-mono text-[10px] text-slate-300">
-        <span className={chip}>
-          <i className="inline-block h-0.5 w-3 bg-[#38bdf8]" />All Walls
-        </span>
-        <span className={chip}>
-          <i className="inline-block h-1 w-3 rounded-full bg-gradient-to-r from-[#F05A1A] via-[#F59E0B] to-[#10B981]" />
-          Your Path Trail
-        </span>
-        <span className={chip}>
-          <i className="inline-block h-2 w-2 rounded-full bg-[#F05A1A]" />Start
-        </span>
-        <span className={chip}>
-          <i className="inline-block h-2 w-2 rounded-full border border-[#10B981]" />Finish
-        </span>
-        <span className={chip}>
-          <i className={`inline-block h-2 w-2 rounded-full ${finished ? 'bg-[#10B981]' : 'bg-[#38bdf8]'}`} />
-          Final Spot
-        </span>
+        <div className="grid grid-cols-2 gap-x-2 gap-y-1 border-t border-white/[0.08] pt-2 text-[9.5px] text-slate-300">
+          <span className="inline-flex items-center gap-1.5">
+            <i className="inline-block h-0.5 w-2.5 shrink-0 bg-[#38bdf8]" />All Walls
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <i className="inline-block h-1 w-2.5 shrink-0 rounded-full bg-gradient-to-r from-[#F05A1A] via-[#F59E0B] to-[#10B981]" />
+            Path Trail
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <i className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#F05A1A]" />Start
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <i className="inline-block h-2 w-2 shrink-0 rounded-full border border-[#10B981]" />Finish
+          </span>
+          <span className="col-span-2 inline-flex items-center gap-1.5">
+            <i className={`inline-block h-2 w-2 shrink-0 rounded-full ${finished ? 'bg-[#10B981]' : 'bg-[#38bdf8]'}`} />
+            Final Spot
+          </span>
+        </div>
       </div>
     </div>
   );
