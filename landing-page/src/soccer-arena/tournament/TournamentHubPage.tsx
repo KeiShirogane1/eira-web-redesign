@@ -39,7 +39,6 @@ import {
   Shuffle,
   SlidersHorizontal,
   Smartphone,
-  Square,
   Trash2,
   Trophy,
   Unlock,
@@ -1800,17 +1799,6 @@ function MazeBotTournamentOpsPanel({
     }));
   };
 
-  const handleEndHeat = () => {
-    clearCountdownTimers();
-    countdownLaunchedRef.current = false;
-    commitSnapshot((prev) => ({
-      ...prev,
-      phase: 'FINISHED',
-      paused: false,
-      countdown: null,
-    }));
-  };
-
   const handleResetHeat = () => {
     clearCountdownTimers();
     countdownLaunchedRef.current = false;
@@ -2996,16 +2984,7 @@ function MazeBotTournamentOpsPanel({
               Game Settings
             </button>
 
-            {snapshot.phase === 'LIVE' ? (
-              <button
-                type="button"
-                onClick={handleEndHeat}
-                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-rose-400/55 bg-rose-500/20 px-4 font-display text-xs font-extrabold uppercase tracking-wider text-rose-100 transition-colors hover:bg-rose-500/30"
-              >
-                <Square className="h-3.5 w-3.5 fill-current" />
-                End Heat
-              </button>
-            ) : snapshot.phase === 'READY_GATE' ? (
+            {snapshot.phase === 'READY_GATE' ? (
               <button
                 type="button"
                 onClick={launchCountdown}
@@ -3013,6 +2992,24 @@ function MazeBotTournamentOpsPanel({
               >
                 <Play className="h-3.5 w-3.5 fill-current" />
                 Start Countdown Now
+              </button>
+            ) : snapshot.phase === 'LIVE' ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setConfirmAction({
+                    eyebrow: 'Finish Tournament',
+                    title: `Finish "${eventMeta.eventName}"?`,
+                    message:
+                      'This ends the tournament, saves the final standings to the archive and tells every player it is over.',
+                    confirmLabel: 'Finish & Archive',
+                    onConfirm: executeFinishArchive,
+                  })
+                }
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/12 px-3 font-bold text-rose-200 transition-colors hover:bg-rose-500/22"
+              >
+                <Flag className="h-3.5 w-3.5" />
+                Finish & Archive
               </button>
             ) : (
               <>
