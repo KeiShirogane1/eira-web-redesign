@@ -1654,7 +1654,7 @@ function MazeBotTournamentOpsPanel({
   };
   const [mazeArchiveRecords, setMazeArchiveRecords] = useState<SavedMazeArchiveRecord[]>(loadMazeArchives);
   const [mazeHistoryOpen, setMazeHistoryOpen] = useState(false);
-  const [expandedArchiveIdx, setExpandedArchiveIdx] = useState<number | null>(0);
+  const [viewingArchiveRecord, setViewingArchiveRecord] = useState<SavedMazeArchiveRecord | null>(null);
   const deleteMazeArchiveRecord = (archivedAt: number) => {
     setMazeArchiveRecords((prev) => {
       const next = prev.filter((r) => r.archivedAt !== archivedAt);
@@ -5011,15 +5011,13 @@ function MazeBotTournamentOpsPanel({
                   </p>
                 </div>
               ) : (
-                mazeArchiveRecords.map((rec, idx) => {
-                  const isOpen = expandedArchiveIdx === idx;
-                  return (
+                mazeArchiveRecords.map((rec) => (
                     <div
                       key={`${rec.tournamentId}-${rec.archivedAt}`}
-                      className="rounded-xl border border-white/[0.1] bg-[#040914] p-3.5"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.1] bg-[#040914] px-4 py-3 transition-colors hover:border-cyan-400/35"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="font-display text-sm font-bold text-white">{rec.eventName}</span>
                           <span className="rounded border border-cyan-400/35 bg-cyan-500/12 px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-widest text-cyan-200">
                             {rec.shortCode}
@@ -5028,79 +5026,251 @@ function MazeBotTournamentOpsPanel({
                             <Crown className="h-3 w-3 text-[#fcd34d]" />
                             {rec.championName}
                           </span>
-                          <span className="font-mono text-[10px] text-slate-400">
-                            Round {rec.roundNumber ?? 1} · {rec.difficulty} · {new Date(rec.archivedAt).toLocaleString()}
-                          </span>
                         </div>
-                        <div className="flex items-center gap-1.5 font-mono text-[10px]">
-                          <button
-                            type="button"
-                            onClick={() => setExpandedArchiveIdx(isOpen ? null : idx)}
-                            className="cursor-pointer rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2.5 py-1 font-bold text-cyan-200 hover:bg-cyan-500/25"
-                          >
-                            {isOpen ? 'Hide Standings' : 'View Standings'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmAction({
-                                eyebrow: 'Delete Archived Tournament',
-                                title: `Delete "${rec.eventName}" from History?`,
-                                message: 'This permanently removes this saved MazeBot tournament record from Management history.',
-                                confirmLabel: 'Delete',
-                                onConfirm: () => deleteMazeArchiveRecord(rec.archivedAt),
-                              })
-                            }
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/12 px-2 py-1 font-bold text-rose-300 hover:bg-rose-500/22"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            Delete
-                          </button>
+                        <div className="font-mono text-[10.5px] text-slate-400">
+                          Round {rec.roundNumber ?? 1} · {rec.difficulty} · {rec.standings.length} players ·{' '}
+                          {new Date(rec.archivedAt).toLocaleString()}
                         </div>
                       </div>
-
-                      {isOpen && (
-                        <div className="mt-3 overflow-x-auto rounded-lg border border-white/[0.08] bg-[#060D19]">
-                          <table className="w-full text-left font-mono text-[11px]">
-                            <thead className="border-b border-white/[0.08] text-[9.5px] uppercase tracking-wider text-slate-400">
-                              <tr>
-                                <th className="px-3 py-2">#</th>
-                                <th className="px-3 py-2">Player</th>
-                                <th className="px-3 py-2">Status</th>
-                                <th className="px-3 py-2 text-right">Mapped</th>
-                                <th className="px-3 py-2 text-right">Bumps</th>
-                                <th className="px-3 py-2 text-right">Clear Time</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-white/[0.05]">
-                              {rec.standings.map((row) => (
-                                <tr key={`${rec.archivedAt}-${row.rank}-${row.name}`}>
-                                  <td className="px-3 py-1.5 font-extrabold text-amber-300">#{row.rank}</td>
-                                  <td className="px-3 py-1.5 font-bold text-white">{row.name}</td>
-                                  <td className="px-3 py-1.5 text-slate-300">{row.timedOut ? "TIME'S UP" : row.status}</td>
-                                  <td className="px-3 py-1.5 text-right text-cyan-300">{row.mappedPct}%</td>
-                                  <td className="px-3 py-1.5 text-right text-slate-400">{row.wallBumps}</td>
-                                  <td className="px-3 py-1.5 text-right font-bold text-emerald-300">
-                                    {row.clearTimeMs !== null
-                                      ? `${String(Math.floor(row.clearTimeMs / 60000)).padStart(2, '0')}:${(((row.clearTimeMs % 60000) / 1000)).toFixed(1).padStart(4, '0')}`
-                                      : typeof row.distanceToFinishM === 'number'
-                                        ? `${row.distanceToFinishM.toFixed(2)} m left`
-                                        : '—'}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px]">
+                        <button
+                          type="button"
+                          onClick={() => setViewingArchiveRecord(rec)}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-cyan-400/45 bg-cyan-500/15 px-3 font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25 hover:text-white"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          View
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmAction({
+                              eyebrow: 'Delete Archived Tournament',
+                              title: `Delete "${rec.eventName}" from History?`,
+                              message: 'This permanently removes this saved MazeBot tournament record from Management history.',
+                              confirmLabel: 'Delete',
+                              onConfirm: () => {
+                                if (viewingArchiveRecord?.archivedAt === rec.archivedAt) {
+                                  setViewingArchiveRecord(null);
+                                }
+                                deleteMazeArchiveRecord(rec.archivedAt);
+                              },
+                            })
+                          }
+                          aria-label={`Delete ${rec.eventName}`}
+                          className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/12 text-rose-300 transition-colors hover:bg-rose-500/22"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
-                  );
-                })
+                  ))
               )}
             </div>
           </div>
         </div>
       )}
+
+      {/* MANAGEMENT ARCHIVED MAZEBOT TOURNAMENT VIEW MODAL (SoccerBot Official Results Parity) */}
+      {viewingArchiveRecord && (() => {
+        const rec = viewingArchiveRecord;
+        const clearedCount = rec.standings.filter((r) => r.clearTimeMs !== null).length;
+        const fastestMs = rec.standings.reduce<number | null>(
+          (best, r) => (r.clearTimeMs !== null && (best === null || r.clearTimeMs < best) ? r.clearTimeMs : best),
+          null,
+        );
+        const fmtArchivedMs = (ms: number) =>
+          `${String(Math.floor(ms / 60000)).padStart(2, '0')}:${((ms % 60000) / 1000).toFixed(1).padStart(4, '0')}`;
+        const exportArchivedPdf = () => {
+          const rowsHtml = rec.standings
+            .map((r) => {
+              const resText =
+                r.clearTimeMs !== null
+                  ? `Cleared ${fmtArchivedMs(r.clearTimeMs)}`
+                  : typeof r.distanceToFinishM === 'number'
+                    ? `Time's Up (${r.distanceToFinishM.toFixed(2)} m left)`
+                    : r.status;
+              return `<tr>
+                <td style="text-align:center;font-weight:800;color:${r.rank === 1 ? '#b45309' : '#0f172a'};">#${r.rank}</td>
+                <td style="font-weight:700;">${r.name.replace(/</g, '&lt;')}</td>
+                <td style="text-align:center;">${r.mappedPct}%</td>
+                <td style="text-align:center;">${r.wallBumps}</td>
+                <td style="font-weight:700;color:#047857;">${resText}</td>
+                <td style="text-align:center;font-weight:800;">${r.rank === 1 ? 'CHAMPION' : r.timedOut ? "TIME'S UP" : r.status}</td>
+              </tr>`;
+            })
+            .join('');
+          const w = window.open('', '_blank', 'width=960,height=780');
+          if (!w) return;
+          w.document.open();
+          w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"/><title>${rec.eventName} — Official Report</title>
+            <style>
+              @page { size: A4; margin: 16mm; }
+              body { font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif; color:#0f172a; margin:0; padding:24px; font-size:12px; }
+              .header { border-bottom:3px solid #d94a10; padding-bottom:14px; margin-bottom:18px; display:flex; justify-content:space-between; align-items:flex-end; }
+              .brand { font-size:11px; font-weight:800; letter-spacing:0.12em; text-transform:uppercase; color:#d94a10; }
+              h1 { margin:4px 0 2px; font-size:24px; font-weight:800; }
+              .kpi-table { width:100%; border-collapse:separate; border-spacing:8px 0; margin:0 -8px 20px; }
+              .kpi-cell { background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:10px 12px; width:25%; }
+              .kpi-label { font-size:10px; font-weight:700; text-transform:uppercase; color:#64748b; }
+              .kpi-value { font-size:16px; font-weight:800; margin-top:3px; }
+              h2 { font-size:14px; font-weight:800; text-transform:uppercase; border-left:4px solid #f59e0b; padding-left:8px; margin:20px 0 8px; }
+              table.data { width:100%; border-collapse:collapse; font-size:11.5px; }
+              table.data th { background:#0f172a; color:#fff; padding:7px 8px; border:1px solid #0f172a; text-align:left; font-size:10.5px; text-transform:uppercase; }
+              table.data td { padding:6px 8px; border:1px solid #cbd5e1; }
+            </style></head><body>
+            <div class="header">
+              <div><div class="brand">EROVOUTIKA · ERO-MAZEBOT · OFFICIAL TOURNAMENT REPORT</div><h1>${rec.eventName.replace(/</g, '&lt;')}</h1>
+              <div style="color:#475569;">Code ${rec.shortCode} · Round ${rec.roundNumber ?? 1} · ${rec.difficulty} · Archived ${new Date(rec.archivedAt).toLocaleString()}</div></div>
+            </div>
+            <table class="kpi-table"><tr>
+              <td class="kpi-cell"><div class="kpi-label">Champion</div><div class="kpi-value" style="color:#b45309;">${rec.championName.replace(/</g, '&lt;')}</div></td>
+              <td class="kpi-cell"><div class="kpi-label">Players</div><div class="kpi-value">${rec.standings.length}</div></td>
+              <td class="kpi-cell"><div class="kpi-label">Cleared / Total</div><div class="kpi-value">${clearedCount} / ${rec.standings.length}</div></td>
+              <td class="kpi-cell"><div class="kpi-label">Fastest Time</div><div class="kpi-value" style="color:#047857;">${fastestMs !== null ? fmtArchivedMs(fastestMs) : '—'}</div></td>
+            </tr></table>
+            <h2>Official Standings (${rec.standings.length})</h2>
+            <table class="data"><thead><tr><th>#</th><th>Player</th><th>Mapped</th><th>Bumps</th><th>Result</th><th>Status</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+            <script>window.onload=function(){setTimeout(function(){window.print();},250);};</script></body></html>`);
+          w.document.close();
+        };
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="maze-archive-detail-title"
+            onClick={() => setViewingArchiveRecord(null)}
+            className="fixed inset-0 z-[88] flex items-center justify-center bg-black/85 p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[90dvh] w-full max-w-[880px] flex-col overflow-hidden rounded-2xl border border-[#F59E0B]/55 bg-[#070d19] text-slate-100 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] bg-[#040914] px-5 py-4">
+                <div>
+                  <div className="flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-wider text-[#F59E0B]">
+                    <Trophy className="h-3.5 w-3.5" />
+                    <span>Official Archived Tournament Results</span>
+                    <span className="rounded border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-extrabold text-emerald-300">
+                      ARCHIVED
+                    </span>
+                  </div>
+                  <h3 id="maze-archive-detail-title" className="mt-1 font-display text-[22px] font-semibold text-white">
+                    {rec.eventName}
+                  </h3>
+                  <div className="mt-1 font-mono text-[11px] text-slate-400">
+                    Code {rec.shortCode} · Round {rec.roundNumber ?? 1} · {rec.difficulty} · Archived {new Date(rec.archivedAt).toLocaleString()}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewingArchiveRecord(null)}
+                  aria-label="Close Archived Results"
+                  className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 space-y-4 overflow-y-auto p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.1] bg-[#040914] px-4 py-3">
+                  <span className="font-mono text-xs text-slate-300">
+                    Export this archived MazeBot tournament report:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={exportArchivedPdf}
+                    className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg bg-[#F05A1A] px-4 font-mono text-[11.5px] font-extrabold uppercase tracking-wider text-white transition-colors hover:bg-[#ff6d2d] active:scale-95"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    Export PDF
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <div className="rounded-xl border border-[#F59E0B]/40 bg-[#040914] px-3.5 py-3">
+                    <div className="font-mono text-[10px] font-bold uppercase text-slate-400">Champion</div>
+                    <div className="mt-1 truncate font-display text-base font-extrabold text-[#fcd34d]">{rec.championName}</div>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.1] bg-[#040914] px-3.5 py-3">
+                    <div className="font-mono text-[10px] font-bold uppercase text-slate-400">Players</div>
+                    <div className="mt-1 font-display text-lg font-extrabold text-white">{rec.standings.length}</div>
+                  </div>
+                  <div className="rounded-xl border border-cyan-400/35 bg-[#040914] px-3.5 py-3">
+                    <div className="font-mono text-[10px] font-bold uppercase text-slate-400">Cleared / Total</div>
+                    <div className="mt-1 font-display text-lg font-extrabold text-cyan-300">
+                      {clearedCount} / {rec.standings.length}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-emerald-400/35 bg-[#040914] px-3.5 py-3">
+                    <div className="font-mono text-[10px] font-bold uppercase text-slate-400">Fastest Time</div>
+                    <div className="mt-1 font-display text-lg font-extrabold text-emerald-300">
+                      {fastestMs !== null ? fmtArchivedMs(fastestMs) : '—'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto rounded-xl border border-white/[0.1] bg-[#040914]">
+                  <table className="w-full text-left font-mono text-xs">
+                    <thead className="border-b border-white/[0.08] bg-[#060d19] text-[10px] uppercase tracking-wider text-slate-400">
+                      <tr>
+                        <th className="px-3.5 py-2.5">#</th>
+                        <th className="px-3.5 py-2.5">Player</th>
+                        <th className="px-3.5 py-2.5">Status</th>
+                        <th className="px-3.5 py-2.5 text-right">Mapped</th>
+                        <th className="px-3.5 py-2.5 text-right">Bumps</th>
+                        <th className="px-3.5 py-2.5 text-right">Clear Time</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/[0.06]">
+                      {rec.standings.map((row) => (
+                        <tr key={`${rec.archivedAt}-${row.rank}-${row.name}`} className={row.rank === 1 ? 'bg-[#F59E0B]/8' : ''}>
+                          <td className="px-3.5 py-2.5 font-extrabold text-[#fcd34d]">#{row.rank}</td>
+                          <td className="px-3.5 py-2.5 font-bold text-white">
+                            <span className="inline-flex items-center gap-1.5">
+                              {row.rank === 1 && <Crown className="h-3.5 w-3.5 text-[#fcd34d]" />}
+                              {row.name}
+                            </span>
+                          </td>
+                          <td className="px-3.5 py-2.5 text-slate-300">{row.timedOut ? "TIME'S UP" : row.status}</td>
+                          <td className="px-3.5 py-2.5 text-right text-cyan-300">{row.mappedPct}%</td>
+                          <td className="px-3.5 py-2.5 text-right text-slate-400">{row.wallBumps}</td>
+                          <td className="px-3.5 py-2.5 text-right font-bold text-emerald-300">
+                            {row.clearTimeMs !== null
+                              ? fmtArchivedMs(row.clearTimeMs)
+                              : typeof row.distanceToFinishM === 'number'
+                                ? `${row.distanceToFinishM.toFixed(2)} m left`
+                                : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between border-t border-white/[0.08] bg-[#040914] px-5 py-3">
+                <button
+                  type="button"
+                  onClick={() => setViewingArchiveRecord(null)}
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 font-mono text-xs font-bold text-slate-200 hover:bg-white/10"
+                >
+                  Back to History
+                </button>
+                <button
+                  type="button"
+                  onClick={exportArchivedPdf}
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-[#F05A1A] px-4 font-mono text-xs font-extrabold uppercase tracking-wider text-white hover:bg-[#ff6d2d]"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  Export PDF
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* CONFIRMATION DIALOG */}
       {confirmAction && (
