@@ -1268,6 +1268,27 @@ export function MazeBotGame() {
     wallSet: new Set(),
     seedKey: '',
   });
+  const activePlaySpecSnapRef = useRef<MazeTournamentSnapshot | null>(null);
+  const specResultsKeyRef = useRef<string | null>(null);
+  const specSnapRenderRef = useRef<{
+    playerKey: string;
+    x: number;
+    z: number;
+    yaw: number;
+    wallIdsRef: string[] | undefined;
+    wallSet: Set<string>;
+    trailRef: Array<[number, number]> | undefined;
+    trailPts: Array<{ x: number; z: number }>;
+  }>({
+    playerKey: '',
+    x: 0,
+    z: 0,
+    yaw: 0,
+    wallIdsRef: undefined,
+    wallSet: new Set(),
+    trailRef: undefined,
+    trailPts: [],
+  });
 
   const [name, setName] = useState<string>(loadInitialPlayerName);
   const [difficulty, setDifficulty] = useState<MazeDifficulty>(
@@ -1878,6 +1899,7 @@ export function MazeBotGame() {
     setShowSettings(false);
     setConfirmAction(null);
     setSpecRoomMenuOpen(false);
+    setSpecResultsDismissedId(null);
     setQueueState('idle');
     setScreen('menu');
     setMenuView(targetView);
@@ -2042,9 +2064,103 @@ export function MazeBotGame() {
         return;
       }
 
+      // Pure read-only tournament / room spectator fallback (never drives fake autopilot car)
+      if (
+        playing &&
+        L.run?.kind === 'spectator' &&
+        (Boolean(L.run.tournamentId) || Boolean(L.run.roomCode))
+      ) {
+        sfx.current?.setBoost(false);
+        const sim = simRef.current;
+        const maze = mazeRef.current;
+        if (!sim || !maze) return;
+        const snap = activePlaySpecSnapRef.current;
+        const snapPlayer =
+          snap?.players.find((pl) => pl.playerId === L.run?.spectatorPlayerId) ??
+          snap?.players.find(
+            (pl) =>
+              Boolean(L.run?.roomCode) &&
+              (pl.roomCode || getMazeSlotRoomCode(snap.tournamentId, pl.playerId)) === L.run?.roomCode,
+          ) ??
+          null;
+        if (snapPlayer) {
+          const sr = specSnapRenderRef.current;
+          const pKey = `${snap?.tournamentId ?? ''}:${snapPlayer.playerId}`;
+          const targetX = typeof snapPlayer.posX === 'number' ? snapPlayer.posX : sim.state.x;
+          const targetZ = typeof snapPlayer.posZ === 'number' ? snapPlayer.posZ : sim.state.z;
+          const targetYaw = typeof snapPlayer.yaw === 'number' ? snapPlayer.yaw : sim.state.yaw;
+          if (sr.playerKey !== pKey) {
+            sr.playerKey = pKey;
+            sr.x = targetX;
+            sr.z = targetZ;
+            sr.yaw = targetYaw;
+            sr.wallIdsRef = undefined;
+            sr.wallSet = new Set();
+            sr.trailRef = undefined;
+            sr.trailPts = [];
+          } else {
+            const alpha = Math.min(1, dt * 10);
+            sr.x += (targetX - sr.x) * alpha;
+            sr.z += (targetZ - sr.z) * alpha;
+            let dyaw = targetYaw - sr.yaw;
+            while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+            while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+            sr.yaw += dyaw * alpha;
+          }
+          if (sr.wallIdsRef !== snapPlayer.wallIds) {
+            sr.wallIdsRef = snapPlayer.wallIds;
+            sr.wallSet = new Set(snapPlayer.wallIds ?? []);
+          }
+          if (sr.trailRef !== snapPlayer.trail) {
+            sr.trailRef = snapPlayer.trail;
+            sr.trailPts = (snapPlayer.trail ?? []).map(([tx, tz]) => ({ x: tx, z: tz }));
+          }
+          const finishDiscovered = snapPlayer.runStatus === 'FINISHED' && !snapPlayer.timedOut;
+          const rState: MazeBotState = {
+            x: sr.x,
+            z: sr.z,
+            yaw: sr.yaw,
+            vx: 0,
+            vz: 0,
+            omega: 0,
+            speedLevel: L.opts.speedLevel,
+            boostEnergy: 100,
+            boosting: false,
+          };
+          scene.updateFrame(rState, [], sr.wallSet, {}, finishDiscovered, sr.trailPts, dt);
+          if (hudForceRef.current || t - hudAt >= 120) {
+            hudAt = t;
+            hudForceRef.current = false;
+            const wallIds = Array.from(sr.wallSet);
+            setStats({
+              elapsedMs: snapPlayer.clearTimeMs ?? snapPlayer.elapsedMs,
+              wallBumps: snapPlayer.wallBumps,
+              wallsDiscovered: wallIds.length,
+              totalWalls: sim.stats().totalWalls,
+              distanceTraveledM: 0,
+              finished: snapPlayer.runStatus === 'FINISHED',
+              finishDiscovered,
+            });
+            setHud({
+              maze,
+              state: rState,
+              discoveredWallIds: wallIds,
+              trail: sr.trailPts,
+              finishDiscovered,
+              wallBumps: snapPlayer.wallBumps,
+              mappedPct: snapPlayer.mappedPct,
+            });
+          }
+        } else {
+          // Waiting for first stream packet or tournament snapshot — keep car stationary
+          scene.updateFrame(sim.state, [], sim.discovered, {}, false, [], dt);
+        }
+        return;
+      }
+
       const sim = simRef.current;
       if (!sim) return;
-      const auto = !playing || L.run?.kind === 'spectator';
+      const auto = !playing || (L.run?.kind === 'spectator' && !L.run.tournamentId && !L.run.roomCode);
       const mgmtFrozen = L.run?.kind === 'tournament' && L.tournSnapshot?.paused === true;
       const running =
         !L.paused && !mgmtFrozen && !L.runOutcome && L.readyStage === 'live' && (!playing || !sim.finished || auto);
@@ -2878,16 +2994,23 @@ export function MazeBotGame() {
       const L = live.current;
       if (k === 'escape') {
         if (L.showMap) return;
-        if (modalsRef.current.confirmAction) setConfirmAction(null);
+        if (specResultsKeyRef.current) setSpecResultsDismissedId(specResultsKeyRef.current);
+        else if (modalsRef.current.confirmAction) setConfirmAction(null);
         else if (modalsRef.current.showSettings) setShowSettings(false);
         else if (modalsRef.current.showHistory) setShowHistory(false);
         else if (modalsRef.current.tournModalOpen) setTournModalOpen(false);
         else if (L.showOptions) setShowOptions(false);
         else if (L.showQr) setShowQr(false);
-        else if (L.screen === 'play' && !L.runOutcome) setPaused((p) => !p);
+        else if (L.screen === 'play' && !L.runOutcome && L.run?.kind !== 'spectator') setPaused((p) => !p);
         return;
       }
       if (L.screen !== 'play') return;
+      if (L.run?.kind === 'spectator') {
+        // Read-only spectator: only allow map (M) and camera cycle (C); block pause/reset/drive/speed keys
+        if (k === 'm') setShowMap((v) => !v);
+        else if (k === 'c') setOpts((o) => ({ ...o, cameraMode: nextCamera(o.cameraMode) }));
+        return;
+      }
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k) || e.code === 'Space') {
         e.preventDefault();
       }
@@ -2921,7 +3044,7 @@ export function MazeBotGame() {
       else if (k === 'c') setOpts((o) => ({ ...o, cameraMode: nextCamera(o.cameraMode) }));
       else if (k === 'p') {
         if (!L.runOutcome) setPaused((p) => !p);
-      } else if (k === 'r' && L.run?.kind !== 'spectator') setConfirmAction('restart');
+      } else if (k === 'r') setConfirmAction('restart');
       else keys.current.add(k);
     };
     const up = (e: KeyboardEvent) => {
@@ -3572,6 +3695,7 @@ export function MazeBotGame() {
     [screen, menuView, liveSnapshots],
   );
   const [specRoomMenuOpen, setSpecRoomMenuOpen] = useState(false);
+  const [specResultsDismissedId, setSpecResultsDismissedId] = useState<string | null>(null);
   const activePlaySpecSnap = useMemo(() => {
     if (screen !== 'play' || run?.kind !== 'spectator' || !run.tournamentId) return null;
     const tid = sanitizeMazeTournamentId(run.tournamentId);
@@ -3585,10 +3709,30 @@ export function MazeBotGame() {
       loadMazeTournamentSnapshot(tid)
     );
   }, [screen, run, liveSnapshots]);
+  activePlaySpecSnapRef.current = activePlaySpecSnap;
   const activePlaySpecPlayers = useMemo(
     () => (activePlaySpecSnap ? sortMazeTournamentPlayers(activePlaySpecSnap.players) : []),
     [activePlaySpecSnap],
   );
+  const watchedSpecPlayer = useMemo(() => {
+    if (run?.kind !== 'spectator' || !activePlaySpecSnap) return null;
+    return (
+      activePlaySpecSnap.players.find((pl) => pl.playerId === run.spectatorPlayerId) ??
+      activePlaySpecSnap.players.find(
+        (pl) =>
+          Boolean(run.roomCode) &&
+          (pl.roomCode || getMazeSlotRoomCode(activePlaySpecSnap.tournamentId, pl.playerId)) ===
+            run.roomCode,
+      ) ??
+      null
+    );
+  }, [run, activePlaySpecSnap]);
+  const specFinishKey =
+    screen === 'play' && run?.kind === 'spectator' && activePlaySpecSnap?.phase === 'FINISHED'
+      ? `${sanitizeMazeTournamentId(activePlaySpecSnap.tournamentId)}:${activePlaySpecSnap.startedAt ?? 0}`
+      : null;
+  const showSpecResultsModal = specFinishKey !== null && specResultsDismissedId !== specFinishKey;
+  specResultsKeyRef.current = showSpecResultsModal ? specFinishKey : null;
   const watchTournamentPlayer = (
     snap: MazeTournamentSnapshot,
     player: MazeTournamentPlayerRow,
@@ -4111,14 +4255,20 @@ export function MazeBotGame() {
                     }
                   }}
                   className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 bg-[#0a1324] px-2.5 font-mono text-[11px] font-bold text-slate-200 transition-colors hover:border-white/30 hover:bg-[#111d36] hover:text-white"
-                  title="Leave run (asks confirmation)"
+                  title={
+                    run.kind === 'spectator'
+                      ? 'Back to tournament cameras'
+                      : 'Leave run (asks confirmation)'
+                  }
                 >
                   <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>Back</span>
                 </button>
                 <span className="hidden max-w-[8rem] truncate font-['Space_Grotesk'] text-xs font-semibold text-slate-300 md:inline">
                   {run.kind === 'spectator'
-                    ? specRemotePlayer ?? (relayStatus === 'connecting' ? 'Connecting…' : 'Auto heat')
+                    ? watchedSpecPlayer?.name ??
+                      specRemotePlayer ??
+                      (run.tournamentId || run.roomCode ? 'Waiting for stream…' : 'Auto Preview')
                     : effectivePlayerName}
                 </span>
               </div>
@@ -4205,18 +4355,38 @@ export function MazeBotGame() {
                       {phone.connected ? 'Phone OK' : usingThisPhone ? 'Touch OK' : 'Keyboard'}
                     </span>
                   </button>
-                ) : (
-                  <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-cyan-400/40 bg-cyan-500/12 px-2.5 font-mono text-[10px] font-bold whitespace-nowrap text-cyan-200">
-                    <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span>
-                      {specRemotePlayer
-                        ? `Live · ${specRemotePlayer}${viewerCount > 0 ? ` (${viewerCount})` : ''}`
-                        : relayStatus === 'connecting'
-                          ? `Connecting ${run.roomCode ?? ''}…`
-                          : 'Spectator Autopilot'}
+                ) : (() => {
+                  const isRealRoom = Boolean(run.tournamentId || run.roomCode);
+                  const watchedName = watchedSpecPlayer?.name ?? specRemotePlayer;
+                  const isFinished =
+                    watchedSpecPlayer?.runStatus === 'FINISHED' ||
+                    activePlaySpecSnap?.phase === 'FINISHED';
+                  const isDq = watchedSpecPlayer?.runStatus === 'DQ';
+                  const pillTone = isDq
+                    ? 'border-rose-400/45 bg-rose-500/15 text-rose-200'
+                    : isFinished && isRealRoom
+                      ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                      : 'border-cyan-400/40 bg-cyan-500/12 text-cyan-200';
+                  const badgeText = isRealRoom
+                    ? isDq && watchedName
+                      ? `DQ · ${watchedName}`
+                      : isFinished && watchedName
+                        ? `Finished · ${watchedName}`
+                        : watchedName
+                          ? `Live · ${watchedName}${viewerCount > 0 ? ` (${viewerCount})` : ''}`
+                          : relayStatus === 'connecting'
+                            ? `Connecting ${run.roomCode ?? ''}…`
+                            : 'Waiting for stream…'
+                    : 'Spectator Autopilot';
+                  return (
+                    <span
+                      className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 font-mono text-[10px] font-bold whitespace-nowrap ${pillTone}`}
+                    >
+                      <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{badgeText}</span>
                     </span>
-                  </span>
-                )}
+                  );
+                })()}
 
                 {run.kind === 'pvp' && (
                   <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-cyan-500/30 bg-[#020408] px-2 font-mono text-[10px] whitespace-nowrap text-cyan-300">
@@ -4230,22 +4400,36 @@ export function MazeBotGame() {
                 )}
               </div>
 
-              {/* Right: Pause/Play · Reset · Cam · Phone QR · Settings · Sound · Fullscreen */}
+              {/* Right: Read-only controls for spectator; full controls for players */}
               <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
-                <button
-                  type="button"
-                  disabled={mgmtPaused}
-                  onClick={() => setPaused((v) => !v)}
-                  title={mgmtPaused ? 'Paused by Management' : paused ? 'Resume (P)' : 'Pause (P)'}
-                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[#F05A1A] px-2.5 font-mono text-[10px] font-bold text-white transition-colors hover:bg-[#d94e12] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {paused || mgmtPaused ? (
-                    <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  ) : (
-                    <Pause className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  )}
-                  <span>{mgmtPaused ? 'Mgmt Paused' : paused ? 'Play' : 'Pause'}</span>
-                </button>
+                {run.kind !== 'spectator' && (
+                  <button
+                    type="button"
+                    disabled={mgmtPaused}
+                    onClick={() => setPaused((v) => !v)}
+                    title={mgmtPaused ? 'Paused by Management' : paused ? 'Resume (P)' : 'Pause (P)'}
+                    className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[#F05A1A] px-2.5 font-mono text-[10px] font-bold text-white transition-colors hover:bg-[#d94e12] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {paused || mgmtPaused ? (
+                      <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Pause className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>{mgmtPaused ? 'Mgmt Paused' : paused ? 'Play' : 'Pause'}</span>
+                  </button>
+                )}
+
+                {run.kind === 'spectator' && specFinishKey && !showSpecResultsModal && (
+                  <button
+                    type="button"
+                    onClick={() => setSpecResultsDismissedId(null)}
+                    title="Show Official Tournament Results"
+                    className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-amber-400/55 bg-amber-500/15 px-2.5 font-mono text-[10px] font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
+                  >
+                    <Trophy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Results</span>
+                  </button>
+                )}
 
                 {run.kind !== 'spectator' && (
                   <button
@@ -4385,15 +4569,17 @@ export function MazeBotGame() {
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => setShowSettings(true)}
-                  title="Settings & Run Menu"
-                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-white/[0.04] px-2 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:bg-white/10"
-                >
-                  <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Settings</span>
-                </button>
+                {run.kind !== 'spectator' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowSettings(true)}
+                    title="Settings & Run Menu"
+                    className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-white/[0.04] px-2 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:bg-white/10"
+                  >
+                    <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Settings</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -4726,7 +4912,7 @@ export function MazeBotGame() {
         <FullMapModal data={hud} revealAll={revealAllNow} open={showMap && screen === 'play'} onClose={closeMap} />
       )}
 
-      {paused && !mgmtPaused && screen === 'play' && !runOutcome && (
+      {paused && !mgmtPaused && screen === 'play' && !runOutcome && run?.kind !== 'spectator' && (
         <Overlay title="Paused">
           <button type="button" className={btnPrimary} onClick={() => setPaused(false)}>Resume</button>
           <button type="button" className={btnGhost} onClick={() => setConfirmAction('restart')}>Restart Maze</button>
@@ -4737,12 +4923,170 @@ export function MazeBotGame() {
           {run?.kind === 'tournament' && (
             <button type="button" className={btnGhost} onClick={() => setConfirmAction('leave')}>Back to Tournament Lobby</button>
           )}
-          {run?.kind !== 'spectator' && (
-            <button type="button" className={btnGhost} onClick={() => setConfirmAction('end')}>End Run &amp; View Path</button>
-          )}
+          <button type="button" className={btnGhost} onClick={() => setConfirmAction('end')}>End Run &amp; View Path</button>
           <button type="button" className={btnGhost} onClick={() => setConfirmAction('leave')}>Exit to Menu</button>
         </Overlay>
       )}
+
+      {/* Spectator Official Tournament Results Modal (auto-shown when tournament finishes) */}
+      {showSpecResultsModal && activePlaySpecSnap && (() => {
+        const winner =
+          activePlaySpecPlayers.find((pl) => pl.runStatus !== 'DQ') ??
+          activePlaySpecPlayers[0] ??
+          null;
+        const winnerSummary = winner
+          ? winner.clearTimeMs !== null && !winner.timedOut
+            ? `Cleared in ${fmtTime(winner.clearTimeMs)}`
+            : typeof winner.distanceToFinishM === 'number'
+              ? `TIME'S UP · ${winner.distanceToFinishM.toFixed(2)} m left`
+              : `${winner.mappedPct}% mapped`
+          : 'No recorded finishers';
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#020408]/88 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Official Tournament Results"
+          >
+            <div className="flex max-h-[88dvh] w-full max-w-2xl flex-col gap-4 overflow-hidden rounded-2xl border border-amber-400/45 bg-[#060D19] p-5 shadow-2xl">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/12 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                    <Trophy className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>Official Tournament Results</span>
+                  </div>
+                  <h2 className="mt-1.5 truncate font-display text-xl font-bold text-white">
+                    {activePlaySpecSnap.eventName || activePlaySpecSnap.tournamentId}
+                  </h2>
+                  <p className="font-mono text-[11px] text-slate-400">
+                    Code {getMazeTournamentShortCode(activePlaySpecSnap)} · {activePlaySpecPlayers.length} player{activePlaySpecPlayers.length === 1 ? '' : 's'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSpecResultsDismissedId(specFinishKey)}
+                  aria-label="Close Official Tournament Results"
+                  className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-white/[0.04] text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              {winner && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/55 bg-amber-500/12 px-4 py-3">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="text-lg leading-none" aria-hidden="true">👑</span>
+                    <div className="min-w-0">
+                      <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                        Champion
+                      </div>
+                      <div className="truncate font-display text-lg font-bold text-white">
+                        Champion: {winner.name}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-amber-400/40 bg-[#040914] px-3 py-1.5 font-mono text-xs font-bold tabular-nums text-amber-200">
+                    {winnerSummary}
+                  </div>
+                </div>
+              )}
+
+              <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-white/10 bg-[#040914]">
+                <table className="w-full border-collapse text-left font-mono text-xs">
+                  <thead className="sticky top-0 bg-[#081224] text-[10px] uppercase tracking-wider text-slate-400">
+                    <tr>
+                      <th className="px-3 py-2.5">Rank</th>
+                      <th className="px-3 py-2.5">Player</th>
+                      <th className="px-3 py-2.5 text-right">Mapped</th>
+                      <th className="px-3 py-2.5 text-right">Result</th>
+                      <th className="px-3 py-2.5 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.06]">
+                    {activePlaySpecPlayers.map((pl, idx) => {
+                      const isChampion = winner !== null && pl.playerId === winner.playerId && pl.runStatus !== 'DQ';
+                      const isDq = pl.runStatus === 'DQ';
+                      const isCleared = !isDq && pl.clearTimeMs !== null && !pl.timedOut;
+                      const resultText = isDq
+                        ? 'Disqualified'
+                        : isCleared && pl.clearTimeMs !== null
+                          ? `Cleared ${fmtTime(pl.clearTimeMs)}`
+                          : `TIME'S UP${
+                              typeof pl.distanceToFinishM === 'number'
+                                ? ` · ${pl.distanceToFinishM.toFixed(2)} m left`
+                                : ''
+                            }`;
+                      const badgeLabel = isChampion
+                        ? 'CHAMPION'
+                        : isDq
+                          ? 'DQ'
+                          : isCleared
+                            ? 'CLEARED'
+                            : "TIME'S UP";
+                      const badgeClass = isChampion
+                        ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                        : isDq
+                          ? 'border-rose-400/50 bg-rose-500/15 text-rose-300'
+                          : isCleared
+                            ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                            : 'border-slate-500/40 bg-slate-500/15 text-slate-300';
+                      return (
+                        <tr
+                          key={pl.playerId}
+                          className={isChampion ? 'bg-amber-500/[0.07]' : 'hover:bg-white/[0.02]'}
+                        >
+                          <td className="px-3 py-2.5 font-bold tabular-nums text-slate-300">
+                            #{idx + 1}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: pl.bodyColor || '#F05A1A' }}
+                              />
+                              <span className="truncate font-semibold text-white">{pl.name}</span>
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-slate-300">
+                            {pl.mappedPct}%
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-slate-200">
+                            {resultText}
+                          </td>
+                          <td className="px-3 py-2.5 text-right">
+                            <span
+                              className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${badgeClass}`}
+                            >
+                              {badgeLabel}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => setSpecResultsDismissedId(specFinishKey)}
+                  className={`${btnGhost} px-4`}
+                >
+                  Close Overlay
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toMenu('spectator')}
+                  className={`${btnPrimary} px-4`}
+                >
+                  Back to Tournament Cameras
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Management Pause Freeze Overlay */}
       {mgmtPaused && screen === 'play' && !runOutcome && !removedFromTourn && (
@@ -4856,7 +5200,7 @@ export function MazeBotGame() {
       )}
 
       {/* In-Game Settings / Run Menu Modal */}
-      {showSettings && screen === 'play' && (
+      {showSettings && screen === 'play' && run?.kind !== 'spectator' && (
         <Modal title="Settings" onClose={() => setShowSettings(false)}>
           <div className="flex flex-col gap-2">
             <button
@@ -4876,19 +5220,17 @@ export function MazeBotGame() {
               </span>
             </button>
 
-            {run?.kind !== 'spectator' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSettings(false);
-                  setConfirmAction('restart');
-                }}
-                className={`${btnGhost} min-h-[42px] w-full justify-start gap-2 px-3.5 text-xs`}
-              >
-                <RotateCcw className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
-                <span>Restart Maze</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                setShowSettings(false);
+                setConfirmAction('restart');
+              }}
+              className={`${btnGhost} min-h-[42px] w-full justify-start gap-2 px-3.5 text-xs`}
+            >
+              <RotateCcw className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
+              <span>Restart Maze</span>
+            </button>
 
             <button
               type="button"
@@ -4902,19 +5244,17 @@ export function MazeBotGame() {
               <span>Options &amp; Car Color</span>
             </button>
 
-            {run?.kind !== 'spectator' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSettings(false);
-                  setConfirmAction('end');
-                }}
-                className={`${btnGhost} min-h-[42px] w-full justify-start gap-2 px-3.5 text-xs`}
-              >
-                <Eye className="h-4 w-4 text-emerald-400" aria-hidden="true" />
-                <span>End Run &amp; View Path</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                setShowSettings(false);
+                setConfirmAction('end');
+              }}
+              className={`${btnGhost} min-h-[42px] w-full justify-start gap-2 px-3.5 text-xs`}
+            >
+              <Eye className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+              <span>End Run &amp; View Path</span>
+            </button>
 
             {run?.kind === 'tournament' && (
               <button

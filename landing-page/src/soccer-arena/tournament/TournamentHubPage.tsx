@@ -194,6 +194,7 @@ import {
   saveMazeTournamentSnapshot,
   sortMazeTournamentPlayers,
   type MazeTournamentPlayerRow,
+  type MazeTournamentRoundRecord,
   type MazeTournamentSnapshot,
   type MazeTournamentTransport,
 } from '../../maze-arena/mazeTournamentLink';
@@ -658,6 +659,274 @@ function fmtMazeTime(ms: number): string {
   const s = Math.max(0, ms) / 1000;
   const m = Math.floor(s / 60);
   return `${String(m).padStart(2, '0')}:${(s - m * 60).toFixed(1).padStart(4, '0')}`;
+}
+
+interface MazeTournamentExportData {
+  eventName: string;
+  shortCode: string;
+  eventDateLabel: string;
+  scheduleLabel: string;
+  generatedAtLabel: string;
+  roundNumber: number;
+  difficultyLabel: string;
+  visionLabel: string;
+  algorithmLabel: string;
+  seed: string;
+  championName: string;
+  totalPlayers: number;
+  clearedCount: number;
+  activeCount: number;
+  fastestClearLabel: string;
+  players: MazeTournamentPlayerRow[];
+  roundHistory: MazeTournamentRoundRecord[];
+}
+
+function escapeMazeHtml(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function escapeMazeXml(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function slugifyMazeFileName(name: string): string {
+  const clean = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return clean || 'erovoutika-mazebot-tournament';
+}
+
+function triggerMazeBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function formatMazePlayerExportRow(p: MazeTournamentPlayerRow, idx: number): {
+  rank: string;
+  status: string;
+  toFinish: string;
+  time: string;
+  type: string;
+} {
+  const timedOut = p.runStatus === 'FINISHED' && Boolean(p.timedOut || p.clearTimeMs === null);
+  const rank = p.runStatus === 'DQ' ? 'DQ' : `#${idx + 1}`;
+  const status = timedOut ? "TIME'S UP" : p.runStatus === 'FINISHED' ? 'CLEARED' : p.runStatus;
+  const toFinish = timedOut
+    ? typeof p.distanceToFinishM === 'number' && Number.isFinite(p.distanceToFinishM)
+      ? `${p.distanceToFinishM.toFixed(2)} m left`
+      : '—'
+    : p.runStatus === 'FINISHED'
+      ? 'Cleared'
+      : typeof p.distanceToFinishM === 'number' && Number.isFinite(p.distanceToFinishM)
+        ? `${p.distanceToFinishM.toFixed(2)} m`
+        : '—';
+  const time =
+    p.clearTimeMs !== null && !timedOut
+      ? fmtMazeTime(p.clearTimeMs)
+      : timedOut || p.runStatus === 'RACING'
+        ? fmtMazeTime(p.elapsedMs)
+        : '—';
+  const type = p.isAi ? `AI (${p.aiDifficulty ?? 'hard'})` : 'Human';
+  return { rank, status, toFinish, time, type };
+}
+
+function buildMazeHtmlReport(data: MazeTournamentExportData, forWord = false): string {
+  const renderTableRows = (rows: MazeTournamentPlayerRow[]) =>
+    rows
+      .map((p, idx) => {
+        const f = formatMazePlayerExportRow(p, idx);
+        return `<tr>
+          <td style="text-align:center;font-weight:700;">${escapeMazeHtml(f.rank)}</td>
+          <td style="font-weight:700;">${escapeMazeHtml(p.name)}</td>
+          <td>${escapeMazeHtml(f.type)}</td>
+          <td style="text-align:center;">${escapeMazeHtml(f.status)}</td>
+          <td style="text-align:right;">${p.mappedPct}%</td>
+          <td style="text-align:right;">${escapeMazeHtml(f.toFinish)}</td>
+          <td style="text-align:right;">${p.wallBumps}</td>
+          <td style="text-align:right;font-weight:700;">${escapeMazeHtml(f.time)}</td>
+        </tr>`;
+      })
+      .join('');
+
+  const historySections =
+    data.roundHistory.length > 0
+      ? `<h2 style="margin-top:26px;font-size:15px;border-bottom:2px solid #e2e8f0;padding-bottom:6px;color:#0f172a;">Previous Rounds History (${data.roundHistory.length})</h2>
+        ${data.roundHistory
+          .map(
+            (r) => `<div style="margin-top:14px;">
+              <div style="font-size:12.5px;font-weight:700;color:#1e293b;margin-bottom:6px;">
+                Round ${r.roundNumber} · ${escapeMazeHtml(getMazeDifficultyLabel(r.difficulty, r.visionMode))} · ${escapeMazeHtml(getMazeVisionLabel(r.visionMode))} · Seed ${escapeMazeHtml(r.seed)} · Champion: ${escapeMazeHtml(r.championName)}
+              </div>
+              <table>
+                <thead>
+                  <tr>
+                    <th style="text-align:center;">#</th>
+                    <th>Player</th>
+                    <th>Type</th>
+                    <th style="text-align:center;">Status</th>
+                    <th style="text-align:right;">Mapped %</th>
+                    <th style="text-align:right;">To Finish</th>
+                    <th style="text-align:right;">Wall Bumps</th>
+                    <th style="text-align:right;">Clear Time</th>
+                  </tr>
+                </thead>
+                <tbody>${renderTableRows(sortMazeTournamentPlayers(r.players))}</tbody>
+              </table>
+            </div>`,
+          )
+          .join('')}`
+      : '';
+
+  return `<!DOCTYPE html>
+<html${forWord ? ' xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"' : ''}>
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeMazeHtml(data.eventName)} — Official MazeBot Results</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 28px; }
+    .eyebrow { font-size: 11px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; color: #d97706; }
+    h1 { margin: 4px 0 6px; font-size: 24px; color: #0f172a; }
+    .meta { font-size: 12px; color: #475569; margin-bottom: 18px; }
+    .kpis { width: 100%; border-collapse: separate; border-spacing: 10px 0; margin: 0 -10px 20px; }
+    .kpi { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; background: #f8fafc; width: 25%; }
+    .kpi-label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #64748b; }
+    .kpi-val { font-size: 16px; font-weight: 800; color: #0f172a; margin-top: 3px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 12px; }
+    th, td { border: 1px solid #cbd5e1; padding: 7px 9px; text-align: left; }
+    th { background: #0f172a; color: #f8fafc; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; }
+    tbody tr:nth-child(even) { background: #f8fafc; }
+    @media print { body { margin: 12mm; } }
+  </style>
+</head>
+<body>
+  <div class="eyebrow">Erovoutika Virtual Arena · Official MazeBot Tournament Results</div>
+  <h1>${escapeMazeHtml(data.eventName)} (Round ${data.roundNumber})</h1>
+  <div class="meta">
+    Code: <strong>${escapeMazeHtml(data.shortCode)}</strong> · ${escapeMazeHtml(data.eventDateLabel)} · ${escapeMazeHtml(data.scheduleLabel)} · ${escapeMazeHtml(data.difficultyLabel)} · ${escapeMazeHtml(data.visionLabel)} · ${escapeMazeHtml(data.algorithmLabel)} · Seed ${escapeMazeHtml(data.seed)} · Generated ${escapeMazeHtml(data.generatedAtLabel)}
+  </div>
+  <table class="kpis">
+    <tr>
+      <td class="kpi"><div class="kpi-label">Champion</div><div class="kpi-val">${escapeMazeHtml(data.championName)}</div></td>
+      <td class="kpi"><div class="kpi-label">Players</div><div class="kpi-val">${data.totalPlayers}</div></td>
+      <td class="kpi"><div class="kpi-label">Cleared / Total</div><div class="kpi-val">${data.clearedCount} / ${data.activeCount}</div></td>
+      <td class="kpi"><div class="kpi-label">Fastest Time</div><div class="kpi-val">${escapeMazeHtml(data.fastestClearLabel)}</div></td>
+    </tr>
+  </table>
+  <h2 style="font-size:15px;border-bottom:2px solid #e2e8f0;padding-bottom:6px;color:#0f172a;">Official Standings — Round ${data.roundNumber}</h2>
+  <table>
+    <thead>
+      <tr>
+        <th style="text-align:center;">#</th>
+        <th>Player</th>
+        <th>Type</th>
+        <th style="text-align:center;">Status</th>
+        <th style="text-align:right;">Mapped %</th>
+        <th style="text-align:right;">To Finish</th>
+        <th style="text-align:right;">Wall Bumps</th>
+        <th style="text-align:right;">Clear Time</th>
+      </tr>
+    </thead>
+    <tbody>${renderTableRows(data.players)}</tbody>
+  </table>
+  ${historySections}
+</body>
+</html>`;
+}
+
+function exportMazeTournamentPdf(data: MazeTournamentExportData): void {
+  const html = buildMazeHtmlReport(data, false);
+  const win = window.open('', '_blank', 'width=1024,height=780');
+  if (win) {
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+    window.setTimeout(() => {
+      try {
+        win.print();
+      } catch {
+        // user closed window
+      }
+    }, 280);
+  } else {
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    triggerMazeBlobDownload(blob, `${slugifyMazeFileName(data.eventName)}-results.html`);
+  }
+}
+
+function exportMazeTournamentExcel(data: MazeTournamentExportData): void {
+  const cell = (v: string | number, type: 'String' | 'Number' = 'String', styleId?: string) =>
+    `<Cell${styleId ? ` ss:StyleID="${styleId}"` : ''}><Data ss:Type="${type}">${escapeMazeXml(String(v))}</Data></Cell>`;
+
+  const standingsRows = data.players
+    .map((p, idx) => {
+      const f = formatMazePlayerExportRow(p, idx);
+      return `<Row>${cell(f.rank)}${cell(p.name)}${cell(f.type)}${cell(f.status)}${cell(p.mappedPct, 'Number')}${cell(f.toFinish)}${cell(p.wallBumps, 'Number')}${cell(f.time)}</Row>`;
+    })
+    .join('');
+
+  const historySheet =
+    data.roundHistory.length > 0
+      ? `<Worksheet ss:Name="Round History"><Table>
+          <Row>${cell('Round', 'String', 'hdr')}${cell('Difficulty', 'String', 'hdr')}${cell('Seed', 'String', 'hdr')}${cell('Rank', 'String', 'hdr')}${cell('Player', 'String', 'hdr')}${cell('Type', 'String', 'hdr')}${cell('Status', 'String', 'hdr')}${cell('Mapped %', 'String', 'hdr')}${cell('To Finish', 'String', 'hdr')}${cell('Wall Bumps', 'String', 'hdr')}${cell('Clear Time', 'String', 'hdr')}</Row>
+          ${data.roundHistory
+            .flatMap((r) =>
+              sortMazeTournamentPlayers(r.players).map((p, idx) => {
+                const f = formatMazePlayerExportRow(p, idx);
+                return `<Row>${cell(`Round ${r.roundNumber}`)}${cell(getMazeDifficultyLabel(r.difficulty, r.visionMode))}${cell(r.seed)}${cell(f.rank)}${cell(p.name)}${cell(f.type)}${cell(f.status)}${cell(p.mappedPct, 'Number')}${cell(f.toFinish)}${cell(p.wallBumps, 'Number')}${cell(f.time)}</Row>`;
+              }),
+            )
+            .join('')}
+        </Table></Worksheet>`
+      : '';
+
+  const xml = `<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+  xmlns:o="urn:schemas-microsoft-com:office:office"
+  xmlns:x="urn:schemas-microsoft-com:office:excel"
+  xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+  <Styles>
+    <Style ss:ID="title"><Font ss:Bold="1" ss:Size="13"/></Style>
+    <Style ss:ID="hdr"><Font ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#0F172A" ss:Pattern="Solid"/></Style>
+  </Styles>
+  <Worksheet ss:Name="Official Standings">
+    <Table>
+      <Row>${cell(`${data.eventName} — Round ${data.roundNumber} Official MazeBot Results`, 'String', 'title')}</Row>
+      <Row>${cell(`Code: ${data.shortCode} · ${data.eventDateLabel} · ${data.scheduleLabel} · Champion: ${data.championName} · Fastest: ${data.fastestClearLabel}`)}</Row>
+      <Row/>
+      <Row>${cell('Rank', 'String', 'hdr')}${cell('Player', 'String', 'hdr')}${cell('Type', 'String', 'hdr')}${cell('Status', 'String', 'hdr')}${cell('Mapped %', 'String', 'hdr')}${cell('To Finish', 'String', 'hdr')}${cell('Wall Bumps', 'String', 'hdr')}${cell('Clear Time', 'String', 'hdr')}</Row>
+      ${standingsRows}
+    </Table>
+  </Worksheet>
+  ${historySheet}
+</Workbook>`;
+
+  const blob = new Blob([xml], { type: 'application/vnd.ms-excel;charset=utf-8' });
+  triggerMazeBlobDownload(blob, `${slugifyMazeFileName(data.eventName)}-round-${data.roundNumber}.xls`);
+}
+
+function exportMazeTournamentDoc(data: MazeTournamentExportData): void {
+  const html = buildMazeHtmlReport(data, true);
+  const blob = new Blob(['\ufeff', html], { type: 'application/msword;charset=utf-8' });
+  triggerMazeBlobDownload(blob, `${slugifyMazeFileName(data.eventName)}-round-${data.roundNumber}.doc`);
 }
 
 function createInitialMazeSnapshot(
@@ -1334,6 +1603,14 @@ function MazeBotTournamentOpsPanel({
   const [hideWalls, setHideWalls] = useState(false);
   const [hideFinish, setHideFinish] = useState(false);
   const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+  const [resultsModalOpen, setResultsModalOpen] = useState(false);
+  const [resultsModalTab, setResultsModalTab] = useState<'standings' | 'history'>('standings');
+  const [nextRoundDifficulty, setNextRoundDifficulty] = useState<MazeTournamentConfig['difficulty']>(
+    activeConfig.difficulty,
+  );
+  const [cameraFilterTab, setCameraFilterTab] = useState<'active' | 'finished'>('active');
+  const [archivedBadge, setArchivedBadge] = useState(false);
+  const prevPhaseRef = useRef<MazeTournamentSnapshot['phase']>(snapshot.phase);
   const [viewPlayerId, setViewPlayerId] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<{
     eyebrow: string;
@@ -2032,7 +2309,9 @@ function MazeBotTournamentOpsPanel({
 
   const executeFinishArchive = () => {
     const snap = snapshotRef.current;
-    const standings = sortMazeTournamentPlayers(snap.players).map((p, i) => ({
+    const sorted = sortMazeTournamentPlayers(snap.players);
+    const champ = sorted.find((p) => p.runStatus !== 'DQ')?.name ?? sorted[0]?.name ?? '—';
+    const standings = sorted.map((p, i) => ({
       rank: i + 1,
       name: p.name,
       status: p.runStatus,
@@ -2047,10 +2326,18 @@ function MazeBotTournamentOpsPanel({
       const list = Array.isArray(prevList) ? prevList : [];
       list.unshift({
         tournamentId: tid,
+        shortCode: getMazeTournamentShortCode(snap),
         eventName: snap.eventName,
         seed: snap.seed,
+        difficulty: activeConfig.difficulty,
+        visionMode: resolveMazeVisionMode(activeConfig),
+        algorithm: activeConfig.algorithm,
+        finishPlacement: activeConfig.finishPlacement,
+        roundNumber: snap.roundNumber ?? 1,
+        championName: champ,
         archivedAt: Date.now(),
         standings,
+        roundHistory: snap.roundHistory ?? [],
       });
       window.localStorage.setItem(key, JSON.stringify(list.slice(0, 20)));
     } catch {
@@ -2064,7 +2351,83 @@ function MazeBotTournamentOpsPanel({
       message: 'Management finished and archived this tournament. Thanks for playing!',
       tone: 'info',
     });
-    setLeaderboardOpen(true);
+    setArchivedBadge(true);
+    setResultsModalOpen(true);
+  };
+
+  const handleStartNextRound = () => {
+    const snap = snapshotRef.current;
+    const sorted = sortMazeTournamentPlayers(snap.players);
+    const champ = sorted.find((p) => p.runStatus !== 'DQ')?.name ?? sorted[0]?.name ?? '—';
+    const finishedRoundRecord: MazeTournamentRoundRecord = {
+      roundNumber: snap.roundNumber ?? 1,
+      difficulty: activeConfig.difficulty,
+      visionMode: resolveMazeVisionMode(activeConfig),
+      algorithm: activeConfig.algorithm,
+      finishPlacement: activeConfig.finishPlacement,
+      seed: activeConfig.seed,
+      finishedAt: Date.now(),
+      championName: champ,
+      players: sorted.map((p) => ({
+        ...p,
+        trail: undefined,
+        wallIds: undefined,
+      })),
+    };
+    let nextSeed = generateMazeSeed();
+    while (nextSeed === activeConfig.seed) nextSeed = generateMazeSeed();
+    const nextRoundNum = (snap.roundNumber ?? 1) + 1;
+    const nextHistory = [...(snap.roundHistory ?? []), finishedRoundRecord];
+
+    clearCountdownTimers();
+    countdownLaunchedRef.current = false;
+
+    onUpdateConfig(
+      {
+        ...activeConfig,
+        difficulty: nextRoundDifficulty,
+        seed: nextSeed,
+        targetPlayers,
+      },
+      controlPolicy,
+    );
+
+    commitSnapshot((prev) => ({
+      ...prev,
+      roundNumber: nextRoundNum,
+      roundHistory: nextHistory,
+      difficulty: nextRoundDifficulty,
+      seed: nextSeed,
+      phase: 'LOBBY',
+      paused: false,
+      countdown: null,
+      startedAt: null,
+      players: prev.players.map((p) => ({
+        ...p,
+        runStatus: 'STANDBY',
+        mappedPct: 0,
+        wallBumps: 0,
+        elapsedMs: 0,
+        clearTimeMs: null,
+        timedOut: false,
+        distanceToFinishM: null,
+        posX: undefined,
+        posZ: undefined,
+        yaw: undefined,
+        trail: undefined,
+        wallIds: undefined,
+        ready: Boolean(p.isAi),
+      })),
+    }));
+
+    sendNotice({
+      title: `Round ${nextRoundNum} Ready`,
+      message: `Round ${nextRoundNum} (${getMazeDifficultyLabel(nextRoundDifficulty, activeConfig.visionMode)}) created with a new maze. Same room code ${shortCode}!`,
+      tone: 'info',
+    });
+    setArchivedBadge(false);
+    setCameraFilterTab('active');
+    setResultsModalOpen(false);
   };
 
   const requestRemovePlayer = (p: MazeTournamentPlayerRow) => {
@@ -2685,21 +3048,45 @@ function MazeBotTournamentOpsPanel({
     return [...racing, ...rest];
   }, [sortedPlayers]);
 
+  const activeCameraPlayers = useMemo(
+    () => cameraPlayers.filter((p) => p.runStatus !== 'FINISHED'),
+    [cameraPlayers],
+  );
+  const finishedCameraPlayers = useMemo(
+    () => cameraPlayers.filter((p) => p.runStatus === 'FINISHED'),
+    [cameraPlayers],
+  );
+  const displayedCameraPlayers =
+    cameraFilterTab === 'finished' ? finishedCameraPlayers : activeCameraPlayers;
+
   const effectiveFocusedId =
-    focusedPlayerId && cameraPlayers.some((p) => p.playerId === focusedPlayerId)
+    focusedPlayerId && displayedCameraPlayers.some((p) => p.playerId === focusedPlayerId)
       ? focusedPlayerId
-      : cameraPlayers[0]?.playerId ?? null;
+      : displayedCameraPlayers[0]?.playerId ?? cameraPlayers[0]?.playerId ?? null;
   const focusedIdx = effectiveFocusedId
-    ? cameraPlayers.findIndex((p) => p.playerId === effectiveFocusedId)
+    ? displayedCameraPlayers.findIndex((p) => p.playerId === effectiveFocusedId)
     : -1;
-  const focusedPlayer = focusedIdx >= 0 ? cameraPlayers[focusedIdx] : null;
+  const focusedPlayer = focusedIdx >= 0 ? displayedCameraPlayers[focusedIdx] : null;
 
   const cycleFocusedPlayer = (dir: -1 | 1) => {
-    if (cameraPlayers.length === 0) return;
+    if (displayedCameraPlayers.length === 0) return;
     const baseIdx = focusedIdx >= 0 ? focusedIdx : 0;
-    const nextIdx = (baseIdx + dir + cameraPlayers.length) % cameraPlayers.length;
-    setFocusedPlayerId(cameraPlayers[nextIdx].playerId);
+    const nextIdx = (baseIdx + dir + displayedCameraPlayers.length) % displayedCameraPlayers.length;
+    setFocusedPlayerId(displayedCameraPlayers[nextIdx].playerId);
   };
+
+  useEffect(() => {
+    const prev = prevPhaseRef.current;
+    prevPhaseRef.current = snapshot.phase;
+    if (prev === 'LIVE' && snapshot.phase === 'FINISHED') {
+      setNextRoundDifficulty(activeConfig.difficulty);
+      setResultsModalTab('standings');
+      setResultsModalOpen(true);
+    }
+    if (prev !== 'LIVE' && snapshot.phase === 'LIVE') {
+      setCameraFilterTab('active');
+    }
+  }, [snapshot.phase, activeConfig.difficulty]);
 
   const handleCopyCode = () => {
     navigator.clipboard?.writeText(shortCode).catch(() => undefined);
@@ -2713,6 +3100,40 @@ function MazeBotTournamentOpsPanel({
   const activePlayers = snapshot.players.filter((p) => p.runStatus !== 'DQ');
   const allPlayersFinished =
     activePlayers.length > 0 && activePlayers.every((p) => p.runStatus === 'FINISHED');
+  const winnerRow = sortedPlayers.find((p) => p.runStatus !== 'DQ') ?? sortedPlayers[0] ?? null;
+  const winnerName = winnerRow?.name ?? '—';
+  const clearedPlayers = sortedPlayers.filter(
+    (p) => p.runStatus === 'FINISHED' && p.clearTimeMs !== null && !p.timedOut,
+  );
+  const fastestClearMs =
+    clearedPlayers.length > 0 ? Math.min(...clearedPlayers.map((p) => p.clearTimeMs as number)) : null;
+  const roundNumber = snapshot.roundNumber ?? 1;
+  const roundHistory = snapshot.roundHistory ?? [];
+  const buildCurrentMazeExportData = (): MazeTournamentExportData => ({
+    eventName: eventMeta.eventName || snapshot.eventName || 'MazeBot Tournament',
+    shortCode,
+    eventDateLabel: formatEventDate(eventMeta.eventDate),
+    scheduleLabel: formatScheduleWindow(eventMeta.startTime, eventMeta.endTime),
+    generatedAtLabel: new Date().toLocaleString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    }),
+    roundNumber,
+    difficultyLabel: getMazeDifficultyLabel(activeConfig.difficulty, activeConfig.visionMode),
+    visionLabel: getMazeVisionLabel(activeConfig.visionMode),
+    algorithmLabel: getMazeAlgorithmLabel(activeConfig.algorithm),
+    seed: activeConfig.seed,
+    championName: winnerName,
+    totalPlayers: sortedPlayers.length,
+    clearedCount: clearedPlayers.length,
+    activeCount: activePlayers.length,
+    fastestClearLabel: fastestClearMs !== null ? fmtMazeTime(fastestClearMs) : '—',
+    players: sortedPlayers,
+    roundHistory,
+  });
   const viewIdx = viewPlayerId ? cameraPlayers.findIndex((p) => p.playerId === viewPlayerId) : -1;
   const viewPlayer = viewIdx >= 0 ? cameraPlayers[viewIdx] : null;
   const viewOpen = viewPlayer !== null;
@@ -2730,15 +3151,16 @@ function MazeBotTournamentOpsPanel({
   };
 
   useEffect(() => {
-    if (!viewOpen && !leaderboardOpen && !confirmAction) return;
+    if (!viewOpen && !leaderboardOpen && !confirmAction && !resultsModalOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (confirmAction) setConfirmAction(null);
+        else if (resultsModalOpen) setResultsModalOpen(false);
         else if (viewOpen) setViewPlayerId(null);
         else setLeaderboardOpen(false);
         return;
       }
-      if (viewOpen && !confirmAction && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      if (viewOpen && !confirmAction && !resultsModalOpen && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         const target = e.target as HTMLElement | null;
         if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
         cycleViewPlayer(e.key === 'ArrowLeft' ? -1 : 1);
@@ -2747,7 +3169,7 @@ function MazeBotTournamentOpsPanel({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewOpen, leaderboardOpen, confirmAction, viewPlayerId, cameraPlayers]);
+  }, [viewOpen, leaderboardOpen, confirmAction, resultsModalOpen, viewPlayerId, cameraPlayers]);
 
   const isPlayerTimedOut = (p: MazeTournamentPlayerRow): boolean =>
     p.runStatus === 'FINISHED' && Boolean(p.timedOut || p.clearTimeMs === null);
@@ -2951,6 +3373,17 @@ function MazeBotTournamentOpsPanel({
               <span className="truncate font-display text-base font-extrabold text-white">
                 {eventMeta.eventName}
               </span>
+              {roundNumber > 1 && (
+                <span className="inline-flex items-center rounded-md border border-cyan-400/35 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider text-cyan-200">
+                  Round {roundNumber}
+                </span>
+              )}
+              {snapshot.phase === 'FINISHED' && winnerRow && (
+                <span className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/15 px-2.5 font-mono text-[10.5px] font-bold text-[#fcd34d]">
+                  <Crown className="h-3.5 w-3.5" />
+                  {winnerName}
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
@@ -3142,54 +3575,65 @@ function MazeBotTournamentOpsPanel({
                 <Flag className="h-3.5 w-3.5" />
                 Finish & Archive
               </button>
-            ) : (
+            ) : snapshot.phase === 'FINISHED' ? (
               <>
-                {snapshot.phase === 'FINISHED' && (
-                  <button
-                    type="button"
-                    disabled={!allPlayersFinished}
-                    onClick={() =>
-                      setConfirmAction({
-                        eyebrow: 'Finish Tournament',
-                        title: `Finish "${eventMeta.eventName}"?`,
-                        message:
-                          'This ends the tournament, saves the final standings to the archive and tells every player it is over.',
-                        confirmLabel: 'Finish & Archive',
-                        onConfirm: executeFinishArchive,
-                      })
-                    }
-                    className={`group relative inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 font-bold transition-colors ${
-                      allPlayersFinished
-                        ? 'cursor-pointer border-rose-500/45 bg-rose-500/12 text-rose-200 hover:bg-rose-500/22'
-                        : 'cursor-not-allowed border-slate-700 bg-slate-900 text-slate-500'
-                    }`}
-                  >
-                    <ActionTooltip
-                      label={
-                        allPlayersFinished
-                          ? 'Finalize standings and archive this tournament'
-                          : 'All players must finish or reach the time limit before archiving'
-                      }
-                      align="right"
-                    />
-                    <Flag className="h-3.5 w-3.5" />
-                    Finish & Archive
-                  </button>
-                )}
                 <button
                   type="button"
-                  disabled={!canStart}
-                  onClick={handleStartTournament}
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 font-display text-xs font-extrabold uppercase tracking-wider transition-colors ${
-                    canStart
-                      ? 'cursor-pointer bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                      : 'cursor-not-allowed border border-slate-700 bg-slate-900 text-slate-500'
+                  onClick={() => {
+                    setNextRoundDifficulty(activeConfig.difficulty);
+                    setResultsModalTab('standings');
+                    setResultsModalOpen(true);
+                  }}
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-[#F59E0B] px-3.5 font-display text-xs font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-[#fbbf24]"
+                >
+                  <Trophy className="h-3.5 w-3.5" />
+                  Results &amp; Export
+                </button>
+                <button
+                  type="button"
+                  disabled={!allPlayersFinished}
+                  onClick={() =>
+                    setConfirmAction({
+                      eyebrow: 'Finish Tournament',
+                      title: `Finish "${eventMeta.eventName}"?`,
+                      message:
+                        'This ends the tournament, saves the final standings and round history to the archive, and tells every player it is over.',
+                      confirmLabel: 'Finish & Archive',
+                      onConfirm: executeFinishArchive,
+                    })
+                  }
+                  className={`group relative inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 font-bold transition-colors ${
+                    allPlayersFinished
+                      ? 'cursor-pointer border-rose-500/45 bg-rose-500/12 text-rose-200 hover:bg-rose-500/22'
+                      : 'cursor-not-allowed border-slate-700 bg-slate-900 text-slate-500'
                   }`}
                 >
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  {snapshot.phase === 'COUNTDOWN' ? 'Starting…' : 'Start Tournament'}
+                  <ActionTooltip
+                    label={
+                      allPlayersFinished
+                        ? 'Finalize standings and archive this tournament'
+                        : 'All players must finish or reach the time limit before archiving'
+                    }
+                    align="right"
+                  />
+                  <Flag className="h-3.5 w-3.5" />
+                  Finish &amp; Archive
                 </button>
               </>
+            ) : (
+              <button
+                type="button"
+                disabled={!canStart}
+                onClick={handleStartTournament}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 font-display text-xs font-extrabold uppercase tracking-wider transition-colors ${
+                  canStart
+                    ? 'cursor-pointer bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                    : 'cursor-not-allowed border border-slate-700 bg-slate-900 text-slate-500'
+                }`}
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                {snapshot.phase === 'COUNTDOWN' ? 'Starting…' : 'Start Tournament'}
+              </button>
             )}
           </div>
         </div>
@@ -3371,17 +3815,39 @@ function MazeBotTournamentOpsPanel({
         {/* RIGHT: LIVE PLAYER CAMERAS */}
         <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[#060D19]">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#040914] px-3 py-2.5">
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
               <Camera className="h-4 w-4 shrink-0 text-cyan-300" />
-              <h2 className="font-mono text-[11px] font-extrabold uppercase tracking-[0.18em] text-white">
-                Live Player Cameras
-              </h2>
-              {racingCount > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/45 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold text-emerald-300">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  {racingCount} racing
-                </span>
-              )}
+              <div className="inline-flex items-center rounded-xl border border-slate-800 bg-slate-900/90 p-0.5 font-mono text-[10.5px]">
+                <button
+                  type="button"
+                  onClick={() => setCameraFilterTab('active')}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 font-extrabold uppercase tracking-wider transition-colors ${
+                    cameraFilterTab === 'active'
+                      ? 'bg-[#D94A10] text-white shadow'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      racingCount > 0
+                        ? 'animate-pulse bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.85)]'
+                        : 'bg-slate-500'
+                    }`}
+                  />
+                  <span>Live / Active ({activeCameraPlayers.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCameraFilterTab('finished')}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 font-extrabold uppercase tracking-wider transition-colors ${
+                    cameraFilterTab === 'finished'
+                      ? 'bg-slate-700 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <span>Finished ({finishedCameraPlayers.length})</span>
+                </button>
+              </div>
               {focusedPlayer && (
                 <span className="hidden truncate font-mono text-[10.5px] text-slate-400 2xl:inline">
                   · Focus: <strong className="text-cyan-200">{focusedPlayer.name}</strong>
@@ -3394,7 +3860,7 @@ function MazeBotTournamentOpsPanel({
               <div className="inline-flex items-center gap-1">
                 <button
                   type="button"
-                  disabled={cameraPlayers.length <= 1}
+                  disabled={displayedCameraPlayers.length <= 1}
                   onClick={() => cycleFocusedPlayer(-1)}
                   aria-label="Previous live player camera"
                   className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-white/12 bg-[#060D19] text-slate-300 transition-colors hover:border-cyan-400/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
@@ -3403,7 +3869,7 @@ function MazeBotTournamentOpsPanel({
                 </button>
                 <button
                   type="button"
-                  disabled={cameraPlayers.length <= 1}
+                  disabled={displayedCameraPlayers.length <= 1}
                   onClick={() => cycleFocusedPlayer(1)}
                   aria-label="Next live player camera"
                   className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-white/12 bg-[#060D19] text-slate-300 transition-colors hover:border-cyan-400/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
@@ -3415,37 +3881,76 @@ function MazeBotTournamentOpsPanel({
           </div>
 
           <div className="flex-1 overflow-y-auto p-2.5">
-            {cameraPlayers.length === 0 ? (
-              <div className="flex h-full min-h-[260px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-white/[0.1] bg-[#040914]/60 p-6 text-center">
-                <Camera className="h-8 w-8 text-slate-600" />
-                <div className="space-y-1">
-                  <p className="font-display text-base font-bold text-white">No players in arena yet</p>
-                  <p className="max-w-sm font-mono text-xs text-slate-400">
-                    Share code <strong className="tracking-widest text-amber-300">{shortCode}</strong> via Join QR or add AI runners to preview live maze feeds.
+            {displayedCameraPlayers.length === 0 ? (
+              cameraFilterTab === 'active' && finishedCameraPlayers.length > 0 ? (
+                <div className="flex h-full min-h-[260px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-white/[0.1] bg-[#040914]/60 p-6 text-center">
+                  <Trophy className="h-8 w-8 text-[#F59E0B]" />
+                  <p className="font-mono text-xs text-slate-300">
+                    All current runners have finished.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCameraFilterTab('finished')}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 font-mono text-[11px] font-bold text-white transition-colors hover:border-sky-400 hover:bg-slate-700"
+                    >
+                      View Finished Cameras ({finishedCameraPlayers.length})
+                    </button>
+                    {snapshot.phase === 'FINISHED' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNextRoundDifficulty(activeConfig.difficulty);
+                          setResultsModalTab('standings');
+                          setResultsModalOpen(true);
+                        }}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#F59E0B] px-3.5 py-2 font-mono text-[11px] font-extrabold text-slate-950 transition-colors hover:bg-[#fbbf24]"
+                      >
+                        <Trophy className="h-3.5 w-3.5" />
+                        Open Results &amp; Export
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : cameraFilterTab === 'finished' ? (
+                <div className="flex h-full min-h-[260px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-white/[0.1] bg-[#040914]/60 p-6 text-center">
+                  <p className="font-mono text-xs text-slate-400">
+                    No finished runners yet — active &amp; live runners appear under{' '}
+                    <strong className="text-white">Live / Active</strong>.
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setQrModalOpen(true)}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3.5 py-2 font-bold text-emerald-200 hover:bg-emerald-500/25"
-                  >
-                    <QrCode className="h-3.5 w-3.5" />
-                    Show Join QR
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleAddAi('hard')}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-cyan-400/45 bg-cyan-500/15 px-3.5 py-2 font-bold text-cyan-200 hover:bg-cyan-500/25"
-                  >
-                    <Bot className="h-3.5 w-3.5" />
-                    + Add AI Runner
-                  </button>
+              ) : (
+                <div className="flex h-full min-h-[260px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-white/[0.1] bg-[#040914]/60 p-6 text-center">
+                  <Camera className="h-8 w-8 text-slate-600" />
+                  <div className="space-y-1">
+                    <p className="font-display text-base font-bold text-white">No players in arena yet</p>
+                    <p className="max-w-sm font-mono text-xs text-slate-400">
+                      Share code <strong className="tracking-widest text-amber-300">{shortCode}</strong> via Join QR or add AI runners to preview live maze feeds.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setQrModalOpen(true)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3.5 py-2 font-bold text-emerald-200 hover:bg-emerald-500/25"
+                    >
+                      <QrCode className="h-3.5 w-3.5" />
+                      Show Join QR
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddAi('hard')}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-cyan-400/45 bg-cyan-500/15 px-3.5 py-2 font-bold text-cyan-200 hover:bg-cyan-500/25"
+                    >
+                      <Bot className="h-3.5 w-3.5" />
+                      + Add AI Runner
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )
             ) : (
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
-                {cameraPlayers.map((p) => {
+                {displayedCameraPlayers.map((p) => {
                   const rank = sortedPlayers.findIndex((s) => s.playerId === p.playerId) + 1;
                   return (
                     <MazeLiveCameraCard
@@ -3956,6 +4461,391 @@ function MazeBotTournamentOpsPanel({
           </div>
         </div>
       )}
+
+      {/* OFFICIAL MAZEBOT TOURNAMENT RESULTS & EXPORT MODAL (SoccerBot-parity design) */}
+      {resultsModalOpen && (() => {
+        const exportData = buildCurrentMazeExportData();
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="maze-export-report-title"
+            onClick={() => setResultsModalOpen(false)}
+            className="fixed inset-0 z-[88] flex items-center justify-center bg-[#040812]/85 p-3 backdrop-blur-md sm:p-5"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative flex max-h-[92dvh] w-full max-w-4xl flex-col gap-4 overflow-hidden rounded-2xl border border-[#F59E0B]/40 bg-[#0b1324] p-5 text-[#f1f5fb] shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)]"
+            >
+              <span
+                className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
+                aria-hidden="true"
+              />
+
+              {/* Header */}
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.08] pb-3.5">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-wider text-[#F59E0B]">
+                    <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Official Tournament Results &amp; Export</span>
+                    <span className="rounded border border-[#F59E0B]/35 bg-[#F59E0B]/12 px-1.5 py-0.5 text-[10px] text-[#fcd34d]">
+                      Round {roundNumber}
+                    </span>
+                    {archivedBadge && (
+                      <span className="rounded border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                        Archived
+                      </span>
+                    )}
+                  </div>
+                  <h2
+                    id="maze-export-report-title"
+                    className="mt-1 font-display text-[22px] font-semibold tracking-[-0.02em] text-white"
+                  >
+                    {exportData.eventName}
+                  </h2>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11.5px] text-[#9eb0c9]">
+                    <span className="inline-flex items-center gap-1">
+                      <Calendar className="h-3.5 w-3.5 text-[#F59E0B]" />
+                      {exportData.eventDateLabel}
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="h-3.5 w-3.5 text-[#0EA5E9]" />
+                      {exportData.scheduleLabel}
+                    </span>
+                    <span>· Code {shortCode} · Generated {exportData.generatedAtLabel}</span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setResultsModalOpen(false)}
+                  aria-label="Close Official Results Modal"
+                  className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.04] text-[#9eb0c9] transition-colors hover:border-white/[0.24] hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Export Action Bar (PDF · Excel · Docs) */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-white/[0.08] bg-[#070d19] p-3">
+                <div className="font-mono text-[11px] font-semibold text-[#9eb0c9]">
+                  Export complete MazeBot standings, clear times &amp;
+                  {roundHistory.length > 0 ? ` all ${roundHistory.length + 1} rounds:` : ' run metrics:'}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => exportMazeTournamentPdf(exportData)}
+                    title="Open print-ready Official MazeBot Tournament Report and save as PDF"
+                    className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg bg-[#F05A1A] px-3.5 font-mono text-[11.5px] font-extrabold uppercase tracking-wider text-white transition-colors hover:bg-[#ff6d2e] active:scale-95"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    Export PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => exportMazeTournamentExcel(exportData)}
+                    title="Download Microsoft Excel workbook (.xls) with MazeBot Standings & Round History"
+                    className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg bg-[#059669] px-3.5 font-mono text-[11.5px] font-extrabold uppercase tracking-wider text-white transition-colors hover:bg-[#10B981] active:scale-95"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                    Export Excel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => exportMazeTournamentDoc(exportData)}
+                    title="Download formatted Word / Google Docs report (.doc)"
+                    className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg bg-[#0284C7] px-3.5 font-mono text-[11.5px] font-extrabold uppercase tracking-wider text-white transition-colors hover:bg-[#0EA5E9] active:scale-95"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    Export Docs
+                  </button>
+                </div>
+              </div>
+
+              {/* 4-Card Summary KPI Strip */}
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="rounded-xl border border-[#F59E0B]/30 bg-[#070d19] px-3.5 py-2.5">
+                  <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#9eb0c9]">
+                    Champion
+                  </div>
+                  <div className="mt-0.5 truncate font-display text-[17px] font-bold text-[#fcd34d]">
+                    {exportData.championName}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/[0.08] bg-[#070d19] px-3.5 py-2.5">
+                  <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#9eb0c9]">
+                    Players
+                  </div>
+                  <div className="mt-0.5 font-display text-[17px] font-bold tabular-nums text-white">
+                    {exportData.totalPlayers}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/[0.08] bg-[#070d19] px-3.5 py-2.5">
+                  <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#9eb0c9]">
+                    Cleared / Total
+                  </div>
+                  <div className="mt-0.5 font-display text-[17px] font-bold tabular-nums text-[#38bdf8]">
+                    {exportData.clearedCount} / {exportData.activeCount}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#10B981]/30 bg-[#070d19] px-3.5 py-2.5">
+                  <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#9eb0c9]">
+                    Fastest Time
+                  </div>
+                  <div className="mt-0.5 font-display text-[17px] font-bold tabular-nums text-[#6ee7b7]">
+                    {exportData.fastestClearLabel}
+                  </div>
+                </div>
+              </div>
+
+              {/* View Switcher: Standings vs Round History */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-lg border border-white/[0.1] bg-[#070d19] p-0.5 font-mono text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setResultsModalTab('standings')}
+                    className={`cursor-pointer rounded-md px-3 py-1 font-bold transition-colors ${
+                      resultsModalTab === 'standings'
+                        ? 'bg-[#F59E0B] text-slate-950'
+                        : 'text-[#9eb0c9] hover:text-white'
+                    }`}
+                  >
+                    Official Standings ({sortedPlayers.length})
+                  </button>
+                  {roundHistory.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setResultsModalTab('history')}
+                      className={`cursor-pointer rounded-md px-3 py-1 font-bold transition-colors ${
+                        resultsModalTab === 'history'
+                          ? 'bg-[#F59E0B] text-slate-950'
+                          : 'text-[#9eb0c9] hover:text-white'
+                      }`}
+                    >
+                      Round History ({roundHistory.length})
+                    </button>
+                  )}
+                </div>
+                <span className="font-mono text-[10.5px] text-[#7e93b0]">
+                  {exportData.difficultyLabel} · {exportData.visionLabel} · Seed {exportData.seed}
+                </span>
+              </div>
+
+              {/* Table Area */}
+              <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-white/[0.08] bg-[#070d19]">
+                {resultsModalTab === 'standings' || roundHistory.length === 0 ? (
+                  <table className="w-full border-collapse text-left font-mono text-[12px] tabular-nums">
+                    <thead className="sticky top-0 bg-[#0d172b] text-[10px] uppercase tracking-wider text-[#8da2bf]">
+                      <tr className="border-b border-white/[0.08]">
+                        <th className="px-3 py-2.5 text-center">#</th>
+                        <th className="px-3 py-2.5">Player</th>
+                        <th className="px-2.5 py-2.5 text-center">Status</th>
+                        <th className="px-2.5 py-2.5 text-right">Mapped %</th>
+                        <th className="px-2.5 py-2.5 text-right">To Finish</th>
+                        <th className="px-2.5 py-2.5 text-right">Wall Bumps</th>
+                        <th className="px-3 py-2.5 text-right">Clear Time</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sortedPlayers.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-8 text-center text-[#7e93b0]">
+                            No standings recorded yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        sortedPlayers.map((p, idx) => (
+                          <tr
+                            key={p.playerId}
+                            className={`border-b border-white/[0.05] ${
+                              idx === 0 && p.runStatus !== 'DQ' ? 'bg-[#F59E0B]/[0.07]' : ''
+                            } ${p.runStatus === 'DQ' ? 'opacity-60' : ''}`}
+                          >
+                            <td
+                              className={`px-3 py-2.5 text-center font-extrabold ${
+                                p.runStatus === 'DQ'
+                                  ? 'text-rose-400'
+                                  : idx === 0
+                                    ? 'text-[#fcd34d]'
+                                    : idx === 1
+                                      ? 'text-slate-200'
+                                      : idx === 2
+                                        ? 'text-orange-300'
+                                        : 'text-slate-400'
+                              }`}
+                            >
+                              {p.runStatus === 'DQ' ? 'DQ' : `#${idx + 1}`}
+                            </td>
+                            <td className="px-3 py-2.5 font-bold text-white">
+                              <span className="inline-flex items-center gap-1.5">
+                                {idx === 0 && p.runStatus !== 'DQ' && (
+                                  <Crown className="h-3.5 w-3.5 text-[#fcd34d]" />
+                                )}
+                                <span
+                                  className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/40"
+                                  style={{ backgroundColor: sanitizeHexColor(p.bodyColor) || '#181C24' }}
+                                />
+                                <span>{p.name}</span>
+                                {p.isAi && <Bot className="h-3 w-3 text-amber-300" aria-label="AI runner" />}
+                              </span>
+                            </td>
+                            <td className="px-2.5 py-2.5 text-center">
+                              <span
+                                className={`rounded border px-1.5 py-0.5 text-[9.5px] font-extrabold ${playerStatusClass(p)}`}
+                              >
+                                {playerStatusLabel(p)}
+                              </span>
+                            </td>
+                            <td className="px-2.5 py-2.5 text-right text-cyan-300">{p.mappedPct}%</td>
+                            <td
+                              className={`px-2.5 py-2.5 text-right ${
+                                isPlayerTimedOut(p) ? 'font-bold text-amber-300' : 'text-emerald-300'
+                              }`}
+                            >
+                              {isPlayerTimedOut(p)
+                                ? typeof p.distanceToFinishM === 'number' && Number.isFinite(p.distanceToFinishM)
+                                  ? `${p.distanceToFinishM.toFixed(2)} m left`
+                                  : '—'
+                                : p.runStatus === 'FINISHED'
+                                  ? 'Cleared'
+                                  : typeof p.distanceToFinishM === 'number' && Number.isFinite(p.distanceToFinishM)
+                                    ? `${p.distanceToFinishM.toFixed(2)} m`
+                                    : '—'}
+                            </td>
+                            <td className="px-2.5 py-2.5 text-right text-slate-200">{p.wallBumps}</td>
+                            <td className="px-3 py-2.5 text-right font-extrabold">
+                              {p.clearTimeMs !== null && !isPlayerTimedOut(p) ? (
+                                <span className="text-[#6ee7b7]">{fmtMazeTime(p.clearTimeMs)}</span>
+                              ) : isPlayerTimedOut(p) ? (
+                                <span className="text-amber-300">{fmtMazeTime(p.elapsedMs)}</span>
+                              ) : (
+                                <span className="text-slate-500">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                ) : (
+                  <div className="space-y-3 p-3">
+                    {roundHistory.map((rec) => {
+                      const recPlayers = sortMazeTournamentPlayers(rec.players);
+                      return (
+                        <div
+                          key={`round-rec-${rec.roundNumber}-${rec.finishedAt}`}
+                          className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#0b1324]"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] bg-[#0d172b] px-3 py-2 font-mono text-[11px]">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-extrabold text-[#F59E0B]">Round {rec.roundNumber}</span>
+                              <span className="text-cyan-300">
+                                {getMazeDifficultyLabel(rec.difficulty, rec.visionMode)}
+                              </span>
+                              <span className="text-slate-400">· {getMazeVisionLabel(rec.visionMode)}</span>
+                              <span className="text-slate-500">· Seed {rec.seed}</span>
+                            </div>
+                            <span className="inline-flex items-center gap-1 font-bold text-[#fcd34d]">
+                              <Crown className="h-3 w-3" />
+                              {rec.championName}
+                            </span>
+                          </div>
+                          <table className="w-full border-collapse text-left font-mono text-[11.5px] tabular-nums">
+                            <tbody>
+                              {recPlayers.map((rp, rIdx) => {
+                                const rpTimedOut =
+                                  rp.runStatus === 'FINISHED' && Boolean(rp.timedOut || rp.clearTimeMs === null);
+                                return (
+                                  <tr key={`${rec.roundNumber}-${rp.playerId}`} className="border-b border-white/[0.04] last:border-b-0">
+                                    <td className="w-10 px-3 py-1.5 text-center font-bold text-slate-400">
+                                      {rp.runStatus === 'DQ' ? 'DQ' : `#${rIdx + 1}`}
+                                    </td>
+                                    <td className="px-2 py-1.5 font-bold text-white">{rp.name}</td>
+                                    <td className="px-2 py-1.5 text-right text-cyan-300">{rp.mappedPct}%</td>
+                                    <td className="px-2 py-1.5 text-right text-slate-300">{rp.wallBumps} bumps</td>
+                                    <td className="px-3 py-1.5 text-right font-bold">
+                                      {rp.clearTimeMs !== null && !rpTimedOut ? (
+                                        <span className="text-[#6ee7b7]">{fmtMazeTime(rp.clearTimeMs)}</span>
+                                      ) : rpTimedOut ? (
+                                        <span className="text-amber-300">TIME&apos;S UP</span>
+                                      ) : (
+                                        <span className="text-slate-500">{rp.runStatus}</span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Post-Game Action Footer: Start Next Round (Same Players & Same Room) | Finish & Archive */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] pt-3.5">
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                  <span className="font-bold uppercase tracking-wider text-[#9eb0c9]">
+                    Next Round ({shortCode}):
+                  </span>
+                  <div className="inline-flex rounded-lg border border-white/[0.1] bg-[#070d19] p-0.5">
+                    {(
+                      [
+                        { id: 'easy', label: 'Easy 3:00' },
+                        { id: 'medium', label: 'Medium 4:30' },
+                        { id: 'hard', label: 'Hard 5:00' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setNextRoundDifficulty(opt.id)}
+                        className={`cursor-pointer rounded-md px-2.5 py-1 text-[10.5px] font-bold transition-colors ${
+                          nextRoundDifficulty === opt.id
+                            ? 'bg-cyan-500 text-slate-950'
+                            : 'text-[#9eb0c9] hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleStartNextRound}
+                    className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 font-display text-xs font-extrabold uppercase tracking-wider text-slate-950 transition-colors hover:bg-emerald-400 active:scale-95"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    Start Next Round
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmAction({
+                      eyebrow: 'Finish & Archive Tournament',
+                      title: `Finish & archive "${eventMeta.eventName}"?`,
+                      message: `This locks the tournament and archives Round ${roundNumber}${
+                        roundHistory.length > 0 ? ` along with ${roundHistory.length} previous round(s)` : ''
+                      } permanently.`,
+                      confirmLabel: 'Finish & Archive',
+                      onConfirm: executeFinishArchive,
+                    })
+                  }
+                  className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/12 px-3.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-rose-200 transition-colors hover:bg-rose-500/22"
+                >
+                  <Flag className="h-3.5 w-3.5" />
+                  Finish &amp; Archive
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* CONFIRMATION DIALOG */}
       {confirmAction && (

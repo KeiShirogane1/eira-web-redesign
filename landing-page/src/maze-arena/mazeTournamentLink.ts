@@ -44,6 +44,18 @@ export interface MazeTournamentNotice {
   at: number;
 }
 
+export interface MazeTournamentRoundRecord {
+  roundNumber: number;
+  difficulty: MazeDifficulty;
+  visionMode: MazeVisionMode;
+  algorithm: MazeAlgorithm;
+  finishPlacement: FinishPlacement;
+  seed: string;
+  finishedAt: number;
+  championName: string;
+  players: MazeTournamentPlayerRow[];
+}
+
 export interface MazeTournamentSnapshot {
   tournamentId: string;
   shortCode?: string;
@@ -63,9 +75,12 @@ export interface MazeTournamentSnapshot {
   updatedAt: number;
   paused?: boolean;
   notice?: MazeTournamentNotice | null;
+  roundNumber?: number;
+  roundHistory?: MazeTournamentRoundRecord[];
 }
 
 export const MAZE_TOURNAMENT_STORAGE_KEY = 'erovoutika_maze_tournaments_v1';
+export const MAZE_TOURNAMENT_BACKUP_KEY = 'erovoutika_maze_tournaments_backup_v1';
 export const MAZE_TOURNAMENT_CHANNEL = 'erovoutika-maze-tournaments-v1';
 
 export type MazeTournamentMessage =
@@ -423,12 +438,48 @@ export function sortMazeTournamentPlayers(
   });
 }
 
+function parseSnapshotMapRaw(raw: string | null): Record<string, MazeTournamentSnapshot> | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, MazeTournamentSnapshot>;
+    }
+  } catch {
+    // corrupted JSON
+  }
+  return null;
+}
+
+function writeSnapshotMap(map: Record<string, MazeTournamentSnapshot>): void {
+  const json = JSON.stringify(map);
+  try {
+    window.localStorage.setItem(MAZE_TOURNAMENT_STORAGE_KEY, json);
+  } catch {
+    // ignore storage quota errors on primary
+  }
+  try {
+    window.localStorage.setItem(MAZE_TOURNAMENT_BACKUP_KEY, json);
+  } catch {
+    // ignore storage quota errors on backup
+  }
+}
+
 function readSnapshotMap(): Record<string, MazeTournamentSnapshot> {
   try {
-    const raw = window.localStorage.getItem(MAZE_TOURNAMENT_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, MazeTournamentSnapshot>) : {};
+    const primary = parseSnapshotMapRaw(window.localStorage.getItem(MAZE_TOURNAMENT_STORAGE_KEY));
+    if (primary) return primary;
+    const backup = parseSnapshotMapRaw(window.localStorage.getItem(MAZE_TOURNAMENT_BACKUP_KEY));
+    if (backup) {
+      // Auto-heal primary key from backup after crash/corruption
+      try {
+        window.localStorage.setItem(MAZE_TOURNAMENT_STORAGE_KEY, JSON.stringify(backup));
+      } catch {
+        // ignore heal failure
+      }
+      return backup;
+    }
+    return {};
   } catch {
     return {};
   }
@@ -462,7 +513,7 @@ export function saveMazeTournamentSnapshot(snapshot: MazeTournamentSnapshot): vo
     const key = sanitizeMazeTournamentId(snapshot.tournamentId);
     const map = readSnapshotMap();
     map[key] = snapshot;
-    window.localStorage.setItem(MAZE_TOURNAMENT_STORAGE_KEY, JSON.stringify(map));
+    writeSnapshotMap(map);
   } catch {
     // ignore storage quota errors
   }
@@ -474,7 +525,7 @@ export function deleteMazeTournamentSnapshot(tournamentId: string): void {
     const map = readSnapshotMap();
     if (key in map) {
       delete map[key];
-      window.localStorage.setItem(MAZE_TOURNAMENT_STORAGE_KEY, JSON.stringify(map));
+      writeSnapshotMap(map);
     }
   } catch {
     // ignore storage errors
@@ -503,7 +554,7 @@ export function pruneMazeTournamentSnapshots(validIds: Iterable<string>): void {
       }
     }
     if (changed) {
-      window.localStorage.setItem(MAZE_TOURNAMENT_STORAGE_KEY, JSON.stringify(map));
+      writeSnapshotMap(map);
     }
   } catch {
     // ignore storage errors
