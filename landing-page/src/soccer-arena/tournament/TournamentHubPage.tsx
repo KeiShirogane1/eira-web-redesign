@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -178,7 +178,9 @@ import {
 } from './tournamentExport';
 import {
   connectMazeTournamentTransport,
+  generateMazeShortCode,
   getMazeTournamentReadyCounts,
+  getMazeTournamentShortCode,
   loadMazeTournamentSnapshot,
   mazeRoomBroadcastChannel,
   sanitizeMazeTournamentId,
@@ -189,6 +191,7 @@ import {
   type MazeTournamentTransport,
 } from '../../maze-arena/mazeTournamentLink';
 import { MazeAlgoPreview } from '../../maze-arena/BlindMinimap';
+import { MazeLiveCameraCard } from '../../maze-arena/MazeLiveCameraCard';
 import { computeShortestPathToFinish, generateMaze } from '../../maze-arena/mazeGenerator';
 import { MazeSim } from '../../maze-arena/sensorPhysics';
 
@@ -601,26 +604,16 @@ function getMazeAlgorithmLabel(algo: MazeTournamentConfig['algorithm']): string 
   return MAZE_ALGORITHM_OPTIONS.find((a) => a.id === algo)?.label ?? algo;
 }
 
-function getMazeFinishLabel(finish: MazeTournamentConfig['finishPlacement']): string {
-  return MAZE_FINISH_OPTIONS.find((f) => f.id === finish)?.label ?? finish;
-}
-
-function getMazeControlPolicyLabel(policy: TournamentControlPolicy): string {
-  if (policy === 'joystick') return 'Joystick Only';
-  if (policy === 'erovoutika') return 'Erovoutika Only';
-  return 'Any';
-}
-
 function buildMazePilotJoinUrl(
-  slotId: string,
+  slotIdOrCode: string,
   cfg: MazeTournamentConfig,
   controlPolicy: TournamentControlPolicy,
 ): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://erovoutika-soccer.pages.dev';
   const base = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
-  const u = new URL(`${base}maze`, origin);
+  const u = new URL(`${base}maze.html`, origin);
   u.searchParams.set('mode', 'tournament');
-  u.searchParams.set('tourn', sanitizeMazeTournamentId(slotId));
+  u.searchParams.set('tourn', getMazeTournamentShortCode(slotIdOrCode));
   u.searchParams.set('seed', cfg.seed);
   u.searchParams.set('difficulty', cfg.difficulty);
   u.searchParams.set('algorithm', cfg.algorithm);
@@ -633,17 +626,17 @@ function buildMazePilotJoinUrl(
 }
 
 function buildMazeSpectatorUrl(
-  slotId: string,
+  slotIdOrCode: string,
   cfg: MazeTournamentConfig,
   roomCode: string,
   view: 'blind' | 'god',
 ): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://erovoutika-soccer.pages.dev';
   const base = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
-  const u = new URL(`${base}maze`, origin);
+  const u = new URL(`${base}maze.html`, origin);
   u.searchParams.set('mode', 'spectator');
   u.searchParams.set('room', roomCode);
-  u.searchParams.set('tourn', sanitizeMazeTournamentId(slotId));
+  u.searchParams.set('tourn', getMazeTournamentShortCode(slotIdOrCode));
   u.searchParams.set('seed', cfg.seed);
   u.searchParams.set('difficulty', cfg.difficulty);
   u.searchParams.set('algorithm', cfg.algorithm);
@@ -669,10 +662,14 @@ function createInitialMazeSnapshot(
   const tid = sanitizeMazeTournamentId(slotId);
   const existing = loadMazeTournamentSnapshot(tid);
   const targetPlayers = resolveMazeTargetPlayers(cfg);
+  const shortCode = existing
+    ? getMazeTournamentShortCode(existing)
+    : generateMazeShortCode(tid);
   if (existing) {
     return {
       ...existing,
       tournamentId: tid,
+      shortCode,
       eventName: eventMeta.eventName || existing.eventName,
       seed: cfg.seed,
       difficulty: cfg.difficulty,
@@ -686,6 +683,7 @@ function createInitialMazeSnapshot(
   }
   return {
     tournamentId: tid,
+    shortCode,
     eventName: eventMeta.eventName || 'Ero-MazeBot Tournament',
     seed: cfg.seed,
     difficulty: cfg.difficulty,
@@ -706,6 +704,7 @@ function createInitialMazeSnapshot(
 function MazeBotJoinQrModal({
   open,
   slotId,
+  shortCode,
   eventName,
   config,
   controlPolicy,
@@ -713,18 +712,20 @@ function MazeBotJoinQrModal({
 }: {
   open: boolean;
   slotId: string;
+  shortCode?: string;
   eventName: string;
   config: MazeTournamentConfig;
   controlPolicy: TournamentControlPolicy;
   onClose: () => void;
 }) {
   const tid = sanitizeMazeTournamentId(slotId);
-  const joinUrl = buildMazePilotJoinUrl(tid, config, controlPolicy);
-  const blindUrl = buildMazeSpectatorUrl(tid, config, tid, 'blind');
-  const godUrl = buildMazeSpectatorUrl(tid, config, tid, 'god');
+  const displayCode = getMazeTournamentShortCode({ tournamentId: tid, shortCode });
+  const joinUrl = buildMazePilotJoinUrl(displayCode, config, controlPolicy);
+  const blindUrl = buildMazeSpectatorUrl(displayCode, config, tid, 'blind');
+  const godUrl = buildMazeSpectatorUrl(displayCode, config, tid, 'god');
   const [joinQr, setJoinQr] = useState<string>('');
   const [specQr, setSpecQr] = useState<string>('');
-  const [copiedKey, setCopiedKey] = useState<'join' | 'spec' | 'god' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'join' | 'spec' | 'god' | 'code' | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -759,7 +760,7 @@ function MazeBotJoinQrModal({
 
   if (!open) return null;
 
-  const handleCopy = (key: 'join' | 'spec' | 'god', value: string) => {
+  const handleCopy = (key: 'join' | 'spec' | 'god' | 'code', value: string) => {
     navigator.clipboard?.writeText(value).catch(() => undefined);
     setCopiedKey(key);
     window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1500);
@@ -767,14 +768,14 @@ function MazeBotJoinQrModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[85] flex items-center justify-center bg-black/80 p-4"
       role="dialog"
       aria-modal="true"
       aria-label="MazeBot Join and Spectator QR Codes"
       onClick={onClose}
     >
       <div
-        className="flex w-full max-w-2xl flex-col gap-4 rounded-2xl border border-cyan-400/35 bg-[#070d19] p-5 shadow-2xl"
+        className="flex w-full max-w-2xl flex-col gap-4 rounded-2xl border border-cyan-400/35 bg-[#060D19] p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] pb-3">
@@ -782,7 +783,7 @@ function MazeBotJoinQrModal({
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1 rounded-md border border-cyan-400/45 bg-cyan-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider text-cyan-300">
                 <QrCode className="h-3 w-3" />
-                Join QR · {tid}
+                Join QR
               </span>
               <span className="rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-300">
                 Seed {config.seed}
@@ -802,16 +803,36 @@ function MazeBotJoinQrModal({
           </button>
         </div>
 
+        {/* Prominent 4-char Tournament Code */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/40 bg-[#040914] px-4 py-3">
+          <div className="min-w-0">
+            <span className="block font-mono text-[10px] font-bold uppercase tracking-wider text-amber-300">
+              Tournament Join Code
+            </span>
+            <span className="font-mono text-2xl font-black tracking-[0.28em] text-white sm:text-3xl">
+              {displayCode}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleCopy('code', displayCode)}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3.5 py-2 font-mono text-xs font-extrabold text-amber-200 transition-colors hover:bg-amber-500/25"
+          >
+            {copiedKey === 'code' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+            {copiedKey === 'code' ? 'Code Copied' : 'Copy Code'}
+          </button>
+        </div>
+
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="flex flex-col items-center gap-2.5 rounded-xl border border-emerald-400/30 bg-[#0b1324] p-4">
+          <div className="flex flex-col items-center gap-2.5 rounded-xl border border-emerald-400/30 bg-[#040914] p-4">
             <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
               <Users className="h-3.5 w-3.5" />
-              Pilot Join QR
+              Player Join QR
             </span>
             {joinQr ? (
               <img
                 src={joinQr}
-                alt={`Pilot Join QR for ${tid}`}
+                alt={`Player Join QR for ${displayCode}`}
                 className="h-44 w-44 rounded-xl bg-white p-1.5"
               />
             ) : (
@@ -835,12 +856,12 @@ function MazeBotJoinQrModal({
                 className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#F05A1A] px-2.5 py-2 text-white transition-colors hover:bg-[#d94e12]"
               >
                 <Play className="h-3.5 w-3.5 fill-current" />
-                Launch Pilot
+                Launch Player
               </a>
             </div>
           </div>
 
-          <div className="flex flex-col items-center gap-2.5 rounded-xl border border-cyan-400/30 bg-[#0b1324] p-4">
+          <div className="flex flex-col items-center gap-2.5 rounded-xl border border-cyan-400/30 bg-[#040914] p-4">
             <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-cyan-300">
               <Eye className="h-3.5 w-3.5" />
               Spectator QR
@@ -848,7 +869,7 @@ function MazeBotJoinQrModal({
             {specQr ? (
               <img
                 src={specQr}
-                alt={`Spectator QR for ${tid}`}
+                alt={`Spectator QR for ${displayCode}`}
                 className="h-44 w-44 rounded-xl bg-white p-1.5"
               />
             ) : (
@@ -901,7 +922,7 @@ function ActionTooltip({
   return (
     <span
       role="tooltip"
-      className={`pointer-events-none absolute bottom-full z-50 mb-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#040914] px-2.5 py-1 font-mono text-[10px] font-semibold text-slate-100 opacity-0 shadow-xl transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 ${
+      className={`pointer-events-none absolute top-full z-40 mt-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#040914] px-2.5 py-1 font-mono text-[10px] font-semibold text-slate-100 opacity-0 shadow-xl transition-opacity duration-150 group-focus-visible:opacity-100 group-hover:opacity-100 ${
         align === 'right' ? 'right-0' : 'left-1/2 -translate-x-1/2'
       }`}
     >
@@ -1085,6 +1106,37 @@ function MazeBotTournamentOpsPanel({
   const [draft, setDraft] = useState<MazeTournamentConfig>(activeConfig);
   const [draftPolicy, setDraftPolicy] = useState<TournamentControlPolicy>(controlPolicy);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [camViewMode, setCamViewMode] = useState<'pov' | 'god'>('pov');
+  const [focusedPlayerId, setFocusedPlayerId] = useState<string | null>(null);
+
+  const shortCode = getMazeTournamentShortCode(snapshot);
+  const activeMaze = useMemo(
+    () =>
+      generateMaze({
+        seed: activeConfig.seed,
+        difficulty: activeConfig.difficulty,
+        algorithm: activeConfig.algorithm,
+        finishPlacement: activeConfig.finishPlacement,
+        visionMode: resolveMazeVisionMode(activeConfig),
+      }),
+    [
+      activeConfig.algorithm,
+      activeConfig.difficulty,
+      activeConfig.finishPlacement,
+      activeConfig.seed,
+      activeConfig.visionMode,
+    ],
+  );
+
+  useEffect(() => {
+    if (!editing) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEditing(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editing]);
 
   const clearCountdownTimers = useCallback(() => {
     for (const id of countdownTimersRef.current) {
@@ -1095,9 +1147,11 @@ function MazeBotTournamentOpsPanel({
 
   const commitSnapshot = useCallback(
     (updater: (prev: MazeTournamentSnapshot) => MazeTournamentSnapshot) => {
+      const updated = updater(snapshotRef.current);
       const next: MazeTournamentSnapshot = {
-        ...updater(snapshotRef.current),
+        ...updated,
         tournamentId: tid,
+        shortCode: getMazeTournamentShortCode({ tournamentId: tid, shortCode: updated.shortCode }),
         updatedAt: Date.now(),
       };
       snapshotRef.current = next;
@@ -1142,6 +1196,7 @@ function MazeBotTournamentOpsPanel({
           if (msg.snapshot.updatedAt > (snapshotRef.current.updatedAt ?? 0)) {
             const normalized: MazeTournamentSnapshot = {
               ...msg.snapshot,
+              shortCode: getMazeTournamentShortCode(msg.snapshot),
               visionMode: msg.snapshot.visionMode ?? 'blind',
             };
             snapshotRef.current = normalized;
@@ -1254,6 +1309,18 @@ function MazeBotTournamentOpsPanel({
                   elapsedMs,
                   clearTimeMs: nextClear,
                   distanceToFinishM: nextDist,
+                  posX:
+                    typeof msg.posX === 'number' && Number.isFinite(msg.posX)
+                      ? Number(msg.posX.toFixed(3))
+                      : cur.posX,
+                  posZ:
+                    typeof msg.posZ === 'number' && Number.isFinite(msg.posZ)
+                      ? Number(msg.posZ.toFixed(3))
+                      : cur.posZ,
+                  yaw:
+                    typeof msg.yaw === 'number' && Number.isFinite(msg.yaw)
+                      ? Number(msg.yaw.toFixed(3))
+                      : cur.yaw,
                   runStatus: nextStatus,
                   lastSeenAt: now,
                 };
@@ -1275,6 +1342,18 @@ function MazeBotTournamentOpsPanel({
                 elapsedMs,
                 clearTimeMs: msg.finished ? Math.max(0, Math.round(msg.clearTimeMs ?? elapsedMs)) : null,
                 distanceToFinishM: nextDist,
+                posX:
+                  typeof msg.posX === 'number' && Number.isFinite(msg.posX)
+                    ? Number(msg.posX.toFixed(3))
+                    : undefined,
+                posZ:
+                  typeof msg.posZ === 'number' && Number.isFinite(msg.posZ)
+                    ? Number(msg.posZ.toFixed(3))
+                    : undefined,
+                yaw:
+                  typeof msg.yaw === 'number' && Number.isFinite(msg.yaw)
+                    ? Number(msg.yaw.toFixed(3))
+                    : undefined,
                 lastSeenAt: now,
               });
             }
@@ -1736,6 +1815,9 @@ function MazeBotTournamentOpsPanel({
           elapsedMs: Math.round(res.stats.elapsedMs),
           clearTimeMs: res.stats.finished ? Math.round(res.stats.elapsedMs) : null,
           distanceToFinishM: Number(remDistM.toFixed(3)),
+          posX: Number(res.state.x.toFixed(3)),
+          posZ: Number(res.state.z.toFixed(3)),
+          yaw: Number(res.state.yaw.toFixed(3)),
           runStatus: res.stats.finished ? 'FINISHED' : 'RACING',
           lastSeenAt: Date.now(),
         });
@@ -1779,10 +1861,6 @@ function MazeBotTournamentOpsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot.phase, tid, activeConfig.seed, activeConfig.difficulty, activeConfig.algorithm, activeConfig.finishPlacement, activeConfig.visionMode]);
 
-  const handleRandomizeSeed = () => {
-    onUpdateConfig({ ...activeConfig, seed: generateMazeSeed(), targetPlayers });
-  };
-
   const handleSaveEdit = () => {
     const cleanedSeed = draft.seed.trim().toUpperCase().slice(0, 24) || generateMazeSeed();
     const cleanedRange = Math.max(80, Math.min(150, Math.round(draft.sensorRangeCm || 110)));
@@ -1809,23 +1887,52 @@ function MazeBotTournamentOpsPanel({
           ? 'border-sky-400/50 bg-sky-500/15 text-sky-300'
           : 'border-slate-600 bg-slate-800/80 text-slate-200';
 
+  const racingCount = sortedPlayers.filter((p) => p.runStatus === 'RACING').length;
+  const cameraPlayers = useMemo(() => {
+    const racing = sortedPlayers.filter((p) => p.runStatus === 'RACING');
+    const rest = sortedPlayers.filter((p) => p.runStatus !== 'RACING');
+    return [...racing, ...rest];
+  }, [sortedPlayers]);
+
+  const effectiveFocusedId =
+    focusedPlayerId && cameraPlayers.some((p) => p.playerId === focusedPlayerId)
+      ? focusedPlayerId
+      : cameraPlayers[0]?.playerId ?? null;
+  const focusedIdx = effectiveFocusedId
+    ? cameraPlayers.findIndex((p) => p.playerId === effectiveFocusedId)
+    : -1;
+  const focusedPlayer = focusedIdx >= 0 ? cameraPlayers[focusedIdx] : null;
+
+  const cycleFocusedPlayer = (dir: -1 | 1) => {
+    if (cameraPlayers.length === 0) return;
+    const baseIdx = focusedIdx >= 0 ? focusedIdx : 0;
+    const nextIdx = (baseIdx + dir + cameraPlayers.length) % cameraPlayers.length;
+    setFocusedPlayerId(cameraPlayers[nextIdx].playerId);
+  };
+
+  const handleCopyCode = () => {
+    navigator.clipboard?.writeText(shortCode).catch(() => undefined);
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 1500);
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
-      {/* TOP COMMAND STRIP */}
-      <div className="rounded-2xl border border-cyan-400/30 bg-[#070d19]/95 p-4">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-          <div className="flex min-w-0 flex-col gap-2">
+      {/* CLEAN TOP COMMAND HEADER (matches SoccerBot Management Hub) */}
+      <div className="relative z-30 overflow-visible rounded-2xl border border-cyan-400/30 bg-[#060D19] px-4 py-3">
+        <div className="flex flex-col gap-2.5 overflow-visible lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex min-w-0 flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-md border border-cyan-400/45 bg-cyan-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider text-cyan-300">
                 <Compass className="h-3 w-3" />
-                Ero-MazeBot Operations
+                MazeBot Hub
               </span>
               <span
                 className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider ${phaseBadgeClass}`}
               >
                 {snapshot.phase}
               </span>
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-[#0b1324] px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-slate-300">
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-[#040914] px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-slate-300">
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
                     linkStatus === 'online'
@@ -1837,335 +1944,685 @@ function MazeBotTournamentOpsPanel({
                 />
                 {linkStatus}
               </span>
-              <span className="font-display text-base font-extrabold text-white">
+              <button
+                type="button"
+                onClick={handleCopyCode}
+                title="Click to copy 4-character tournament code"
+                className="group relative inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-amber-400/55 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] font-black tracking-[0.18em] text-amber-200 transition-colors hover:bg-amber-500/25"
+              >
+                <ActionTooltip label={copiedCode ? 'Copied code!' : 'Click to copy 4-char join code'} />
+                {copiedCode ? <Check className="h-3 w-3 text-emerald-300" /> : <Copy className="h-3 w-3" />}
+                {shortCode}
+              </button>
+              <span className="truncate font-display text-base font-extrabold text-white">
                 {eventMeta.eventName}
-              </span>
-              <span className="font-mono text-[11px] text-slate-400">
-                {formatEventDate(eventMeta.eventDate)} · {formatScheduleWindow(eventMeta.startTime, eventMeta.endTime)}
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-              <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
-                Difficulty: <strong className="text-cyan-300">{getMazeDifficultyLabel(activeConfig.difficulty, activeConfig.visionMode)}</strong>
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-extrabold tabular-nums ${
+                  allReady
+                    ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                    : 'border-amber-400/55 bg-amber-500/15 text-amber-200'
+                }`}
+              >
+                <Users className="h-3 w-3" />
+                {readyCount}/{totalCount} Ready
               </span>
-              <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
-                Algorithm: <strong className="text-white">{getMazeAlgorithmLabel(activeConfig.algorithm)}</strong>
+              <span className="rounded-lg border border-white/10 bg-[#040914] px-2 py-1 text-slate-300">
+                <strong className="text-cyan-300">{getMazeDifficultyLabel(activeConfig.difficulty, activeConfig.visionMode)}</strong>
               </span>
-              <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
-                Finish: <strong className="text-emerald-300">{getMazeFinishLabel(activeConfig.finishPlacement)}</strong>
-              </span>
-              <span className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-2.5 py-1 text-amber-200">
-                Seed: <strong className="tracking-wider text-white">{activeConfig.seed}</strong>
-              </span>
-              <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
-                Range: <strong className="text-cyan-200">{activeConfig.sensorRangeCm} cm</strong>
-              </span>
-              <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
-                Vision:{' '}
-                <strong
-                  className={
-                    resolveMazeVisionMode(activeConfig) === 'open-eyes'
-                      ? 'text-cyan-300'
-                      : 'text-[#fb923c]'
-                  }
-                >
+              <span className="rounded-lg border border-white/10 bg-[#040914] px-2 py-1 text-slate-300">
+                <strong className={resolveMazeVisionMode(activeConfig) === 'open-eyes' ? 'text-cyan-300' : 'text-[#fb923c]'}>
                   {getMazeVisionLabel(activeConfig.visionMode)}
                 </strong>
               </span>
-              <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
-                Controls: <strong className="text-emerald-200">{getMazeControlPolicyLabel(controlPolicy)}</strong>
+              <span className="rounded-lg border border-white/10 bg-[#040914] px-2 py-1 text-slate-400">
+                {getMazeAlgorithmLabel(activeConfig.algorithm)}
               </span>
-              <span className="rounded-lg border border-white/10 bg-[#0b1324] px-2.5 py-1 text-slate-200">
-                Slots: <strong className="text-white">{totalCount}</strong>
-              </span>
+              {snapshot.phase === 'COUNTDOWN' && (
+                <span className="rounded-lg border border-amber-400/60 bg-amber-500/20 px-2.5 py-1 font-extrabold text-amber-200">
+                  Launching in {snapshot.countdown === 0 ? 'GO!' : `${snapshot.countdown}…`}
+                </span>
+              )}
+              {snapshot.phase === 'LIVE' && (
+                <span className="font-bold text-emerald-300">
+                  · Heat live
+                </span>
+              )}
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2 font-mono text-[11px]">
+          {/* ONLY ESSENTIAL LIVE ACTIONS OUTSIDE */}
+          <div className="flex shrink-0 flex-wrap items-center gap-2 overflow-visible font-mono text-[11px]">
             <button
               type="button"
               onClick={() => setQrModalOpen(true)}
-              className="group relative inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3 py-2 font-bold text-emerald-200 transition-colors hover:bg-emerald-500/25"
+              className="group relative inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3 font-bold text-emerald-200 transition-colors hover:bg-emerald-500/25"
             >
-              <ActionTooltip label="Open QR code & tournament code so players can join" />
+              <ActionTooltip label="Open QR code & 4-char code for players to join" />
               <QrCode className="h-3.5 w-3.5" />
               Join QR
             </button>
-            {confirmReset ? (
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={handleResetHeat}
-                  className="cursor-pointer rounded-xl bg-rose-500 px-3 py-2 font-extrabold text-white transition-colors hover:bg-rose-400"
-                >
-                  Confirm Reset
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(false)}
-                  className="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2 font-bold text-slate-300 hover:bg-slate-800"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
+
+            {openSlotCount > 0 && snapshot.phase === 'LOBBY' && (
               <button
                 type="button"
-                onClick={() => setConfirmReset(true)}
-                className="group relative inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 font-bold text-rose-200 transition-colors hover:bg-rose-500/20"
+                onClick={() => handleAddAi('hard')}
+                className="group relative inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-cyan-400/45 bg-cyan-500/15 px-3 font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25"
               >
-                <ActionTooltip label="Clear times and reset all players back to Standby" />
-                <RotateCcw className="h-3.5 w-3.5" />
-                Reset Heat
+                <ActionTooltip label="Add an automated Erovoutika AI runner to an open slot" />
+                <Bot className="h-3.5 w-3.5" />
+                + Add AI
               </button>
             )}
-            <button
-              type="button"
-              onClick={handleRandomizeSeed}
-              className="group relative inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/45 bg-amber-500/15 px-3 py-2 font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
-            >
-              <ActionTooltip label="Generate a new random maze layout for the next heat" />
-              <Shuffle className="h-3.5 w-3.5" />
-              Randomize Seed
-            </button>
+
             <button
               type="button"
               onClick={() => {
                 setDraft(activeConfig);
                 setDraftPolicy(controlPolicy);
-                setEditing((v) => !v);
+                setConfirmReset(false);
+                setEditing(true);
               }}
-              className="group relative inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-cyan-400/45 bg-cyan-500/15 px-3 py-2 font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25"
+              className="group relative inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/55 bg-amber-500/15 px-3 font-extrabold text-amber-200 transition-colors hover:bg-amber-500/25 hover:text-white"
             >
-              <ActionTooltip label="Edit maze difficulty, algorithm, vision mode, slots & controls" align="right" />
+              <ActionTooltip label="Edit difficulty, algorithm, vision, seed, slots & reset heat" align="right" />
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              {editing ? 'Close Edit' : 'Edit'}
+              Game Settings
             </button>
-          </div>
-        </div>
 
-        {/* READY-ALL START GATE BAR */}
-        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] pt-3.5">
-          <div className="flex flex-wrap items-center gap-3">
-            <div
-              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 font-mono text-sm font-extrabold tabular-nums ${
-                allReady
-                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
-                  : 'border-amber-400/55 bg-amber-500/15 text-amber-200'
-              }`}
-            >
-              <Users className="h-4 w-4" />
-              <span>
-                {readyCount}/{totalCount} players are ready
-              </span>
-            </div>
-
-            {!allReady && snapshot.phase === 'LOBBY' && (
-              <span className="font-mono text-xs text-amber-200/90">
-                Waiting for all players to ready up ({readyCount}/{totalCount})
-              </span>
-            )}
-            {snapshot.phase === 'COUNTDOWN' && (
-              <span className="font-mono text-sm font-extrabold tracking-wider text-amber-300">
-                Launching heat in {snapshot.countdown === 0 ? 'GO!' : `${snapshot.countdown}…`}
-              </span>
-            )}
-            {snapshot.phase === 'LIVE' && (
-              <span className="font-mono text-xs font-bold text-emerald-300">
-                Heat live · Time-trial telemetry updating automatically
-              </span>
-            )}
-            {snapshot.phase === 'FINISHED' && (
-              <span className="font-mono text-xs font-bold text-sky-300">
-                Heat complete · Ranked by fastest clear time, then closest distance to finish
-              </span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {snapshot.phase === 'LIVE' && (
+            {snapshot.phase === 'LIVE' ? (
               <button
                 type="button"
                 onClick={handleEndHeat}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-400/55 bg-rose-500/20 px-4 py-2.5 font-display text-sm font-extrabold text-rose-100 transition-colors hover:bg-rose-500/30"
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-rose-400/55 bg-rose-500/20 px-4 font-display text-xs font-extrabold uppercase tracking-wider text-rose-100 transition-colors hover:bg-rose-500/30"
               >
                 <Square className="h-3.5 w-3.5 fill-current" />
                 End Heat
               </button>
-            )}
-            <button
-              type="button"
-              disabled={!canStart}
-              onClick={handleStartTournament}
-              className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 font-display text-sm font-extrabold transition-colors ${
-                canStart
-                  ? 'cursor-pointer bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                  : 'cursor-not-allowed border border-slate-700 bg-slate-900 text-slate-500'
-              }`}
-            >
-              <Play className="h-4 w-4 fill-current" />
-              {snapshot.phase === 'COUNTDOWN'
-                ? snapshot.countdown === 0
-                  ? 'GO!'
-                  : `Starting in ${snapshot.countdown}…`
-                : snapshot.phase === 'LIVE'
-                  ? 'Heat In Progress'
+            ) : (
+              <button
+                type="button"
+                disabled={!canStart}
+                onClick={handleStartTournament}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 font-display text-xs font-extrabold uppercase tracking-wider transition-colors ${
+                  canStart
+                    ? 'cursor-pointer bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                    : 'cursor-not-allowed border border-slate-700 bg-slate-900 text-slate-500'
+                }`}
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                {snapshot.phase === 'COUNTDOWN'
+                  ? snapshot.countdown === 0
+                    ? 'GO!'
+                    : `Starting ${snapshot.countdown}…`
                   : 'Start Tournament'}
-            </button>
+              </button>
+            )}
           </div>
         </div>
 
         {/* LIVE COUNTDOWN STRIP */}
         {snapshot.phase === 'COUNTDOWN' && (
-          <div className="mt-3 flex items-center justify-center rounded-xl border border-amber-400/50 bg-amber-500/15 py-4">
+          <div className="mt-3 flex items-center justify-center rounded-xl border border-amber-400/50 bg-amber-500/15 py-3">
             <span className="font-display text-4xl font-black tracking-wider text-amber-200 tabular-nums sm:text-5xl">
               {snapshot.countdown === 0 ? 'GO!' : snapshot.countdown}
             </span>
           </div>
         )}
+      </div>
 
-        {/* INLINE EDIT PANEL */}
-        {editing && (
-          <div className="mt-3.5 grid grid-cols-1 gap-3 border-t border-white/[0.08] pt-3.5 font-mono text-xs sm:grid-cols-2 lg:grid-cols-4">
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Difficulty</span>
-              <select
-                value={draft.difficulty}
-                onChange={(e) =>
-                  setDraft((p) => ({ ...p, difficulty: e.target.value as MazeTournamentConfig['difficulty'] }))
-                }
-                className="rounded-xl border border-slate-700 bg-[#060d19] px-3 py-2 font-bold text-white outline-none focus:border-cyan-400"
+      {/* 2-COLUMN SPLIT: LEFT LEADERBOARD | RIGHT LIVE PLAYER CAMERAS */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 xl:grid-cols-[minmax(320px,420px)_minmax(0,1fr)]">
+        {/* LEFT: Ranked Time-Trial Leaderboard */}
+        <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[#060D19]">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#040914] px-3.5 py-2.5">
+            <div className="min-w-0">
+              <h2 className="font-mono text-[11px] font-extrabold uppercase tracking-[0.18em] text-cyan-300">
+                Leaderboard ({sortedPlayers.length}/{totalCount})
+              </h2>
+              <p className="truncate font-mono text-[10px] text-slate-500">
+                Clear time, then shortest path to finish
+              </p>
+            </div>
+            {openSlotCount > 0 && snapshot.phase === 'LOBBY' && (
+              <button
+                type="button"
+                onClick={() => handleAddAi('hard')}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 px-2 py-1 font-mono text-[10px] font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
               >
-                {MAZE_DIFFICULTY_OPTIONS.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.label} ({getMazeDifficultySize(o.id, draft.visionMode)})
-                  </option>
-                ))}
-              </select>
-            </label>
+                <Bot className="h-3 w-3" />
+                + AI
+              </button>
+            )}
+          </div>
 
-            <div className="flex flex-col gap-1 sm:col-span-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Algorithm (hover to preview map)
-              </span>
-              <MazeAlgorithmPicker
-                value={draft.algorithm}
-                onChange={(algorithm) => setDraft((p) => ({ ...p, algorithm }))}
-              />
+          <div className="flex flex-1 flex-col gap-1.5 overflow-y-auto p-2.5">
+            {sortedPlayers.map((p, idx) => {
+              const rank = idx + 1;
+              const isDq = p.runStatus === 'DQ';
+              const isFocused = p.playerId === effectiveFocusedId;
+              return (
+                <div
+                  key={p.playerId}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setFocusedPlayerId(p.playerId)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setFocusedPlayerId(p.playerId);
+                    }
+                  }}
+                  className={`flex cursor-pointer flex-col gap-1.5 rounded-xl border p-2.5 font-mono text-xs transition-colors ${
+                    isFocused
+                      ? 'border-cyan-400/75 bg-cyan-500/10'
+                      : 'border-white/[0.07] bg-[#040914] hover:border-cyan-400/35'
+                  } ${isDq ? 'opacity-60' : ''}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={`w-7 shrink-0 text-[11px] font-extrabold tabular-nums ${
+                          isDq
+                            ? 'text-rose-400'
+                            : rank === 1
+                              ? 'text-amber-300'
+                              : rank === 2
+                                ? 'text-slate-200'
+                                : rank === 3
+                                  ? 'text-orange-300'
+                                  : 'text-slate-400'
+                        }`}
+                      >
+                        {isDq ? 'DQ' : `#${rank}`}
+                      </span>
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          p.connected ? 'bg-emerald-400' : 'bg-slate-600'
+                        }`}
+                      />
+                      <span className="truncate font-bold text-white">{p.name}</span>
+                      {p.isAi && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCycleAiDiff(p.playerId);
+                          }}
+                          disabled={snapshot.phase === 'LIVE'}
+                          title="Click to cycle AI difficulty (Easy / Normal / Hard)"
+                          className="shrink-0 cursor-pointer rounded border border-amber-400/45 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-amber-200 hover:bg-amber-500/25 disabled:cursor-default disabled:opacity-70"
+                        >
+                          {p.aiDifficulty ?? 'hard'}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[9px] font-extrabold ${
+                          p.runStatus === 'FINISHED'
+                            ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                            : p.runStatus === 'RACING'
+                              ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
+                              : p.runStatus === 'DQ'
+                                ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                                : p.ready
+                                  ? 'border-amber-400/45 bg-amber-500/15 text-amber-200'
+                                  : 'border-slate-700 bg-slate-800/80 text-slate-400'
+                        }`}
+                      >
+                        {p.runStatus === 'STANDBY' ? (p.ready ? 'READY' : 'WAIT') : p.runStatus}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleDq(p.playerId)}
+                        title={isDq ? 'Restore player to the heat' : 'Disqualify player'}
+                        className={`cursor-pointer rounded border px-1.5 py-0.5 text-[9px] font-bold transition-colors ${
+                          isDq
+                            ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                            : 'border-rose-500/45 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20'
+                        }`}
+                      >
+                        {isDq ? 'Undo' : 'DQ'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemovePlayer(p.playerId)}
+                        aria-label={`Remove ${p.name}`}
+                        title="Remove player"
+                        className="cursor-pointer rounded border border-slate-700 bg-slate-900 p-1 text-slate-400 transition-colors hover:border-rose-500/50 hover:text-rose-300"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 items-center gap-2 pl-9 text-[10px] tabular-nums">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-bold text-cyan-300">{p.mappedPct}%</span>
+                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className={`h-full rounded-full ${
+                            p.runStatus === 'FINISHED' ? 'bg-emerald-400' : 'bg-cyan-400'
+                          }`}
+                          style={{ width: `${Math.max(0, Math.min(100, p.mappedPct))}%` }}
+                        />
+                      </div>
+                    </div>
+                    <div className="text-center text-emerald-300">
+                      {p.runStatus === 'FINISHED'
+                        ? 'Cleared'
+                        : typeof p.distanceToFinishM === 'number' && Number.isFinite(p.distanceToFinishM)
+                          ? `${p.distanceToFinishM.toFixed(2)} m`
+                          : '—'}
+                    </div>
+                    <div className="text-right font-extrabold">
+                      {p.clearTimeMs !== null ? (
+                        <span className="text-emerald-300">{fmtMazeTime(p.clearTimeMs)}</span>
+                      ) : p.runStatus === 'RACING' ? (
+                        <span className="text-cyan-300">{fmtMazeTime(p.elapsedMs)}</span>
+                      ) : (
+                        <span className="text-slate-500">—</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
+            {Array.from({ length: openSlotCount }, (_, i) => {
+              const slotNum = sortedPlayers.length + i + 1;
+              return (
+                <div
+                  key={`open-slot-${slotNum}`}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-white/[0.08] bg-[#040914]/50 px-3 py-2 font-mono text-[11px] text-slate-500"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="w-7 tabular-nums">#{slotNum}</span>
+                    <span className="h-1.5 w-1.5 rounded-full border border-slate-600" />
+                    <span className="font-bold tracking-wider">OPEN SLOT</span>
+                  </div>
+                  {snapshot.phase === 'LOBBY' && (
+                    <button
+                      type="button"
+                      onClick={() => handleAddAi('hard')}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-200 transition-colors hover:border-amber-400/60 hover:bg-amber-500/20"
+                    >
+                      <Bot className="h-3 w-3" />
+                      + Add AI
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* RIGHT: LIVE PLAYER CAMERAS */}
+        <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[#060D19]">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#040914] px-3.5 py-2.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <Camera className="h-4 w-4 shrink-0 text-cyan-300" />
+              <h2 className="font-mono text-[11px] font-extrabold uppercase tracking-[0.18em] text-white">
+                Live Player Cameras
+              </h2>
+              {racingCount > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/45 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold text-emerald-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  {racingCount} racing
+                </span>
+              )}
+              {focusedPlayer && (
+                <span className="hidden truncate font-mono text-[10.5px] text-slate-400 sm:inline">
+                  · Focus: <strong className="text-cyan-200">{focusedPlayer.name}</strong>
+                </span>
+              )}
             </div>
 
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Finish Placement</span>
-              <select
-                value={draft.finishPlacement}
-                onChange={(e) =>
-                  setDraft((p) => ({
-                    ...p,
-                    finishPlacement: e.target.value as MazeTournamentConfig['finishPlacement'],
-                  }))
-                }
-                className="rounded-xl border border-slate-700 bg-[#060d19] px-3 py-2 font-bold text-white outline-none focus:border-cyan-400"
-              >
-                {MAZE_FINISH_OPTIONS.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <div className="flex flex-col gap-1 sm:col-span-2 lg:col-span-4">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Player Slots (custom 2–64)
-              </span>
-              <MazeSlotPicker
-                value={resolveMazeTargetPlayers(draft)}
-                onChange={(targetPlayers) => setDraft((p) => ({ ...p, targetPlayers }))}
-              />
-            </div>
-
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Shared Seed</span>
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  maxLength={24}
-                  value={draft.seed}
-                  onChange={(e) => setDraft((p) => ({ ...p, seed: e.target.value.toUpperCase() }))}
-                  className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#060d19] px-3 py-2 font-bold text-white outline-none focus:border-amber-400"
-                />
+            <div className="flex items-center gap-2 font-mono text-[10px]">
+              <div className="inline-flex rounded-lg border border-white/10 bg-[#060D19] p-0.5">
                 <button
                   type="button"
-                  onClick={() => setDraft((p) => ({ ...p, seed: generateMazeSeed() }))}
-                  title="Generate random seed"
-                  className="cursor-pointer rounded-xl border border-amber-400/45 bg-amber-500/15 px-3 font-bold text-amber-200 hover:bg-amber-500/25"
+                  onClick={() => setCamViewMode('pov')}
+                  className={`cursor-pointer rounded-md px-2.5 py-1 font-extrabold transition-colors ${
+                    camViewMode === 'pov'
+                      ? 'bg-[#F05A1A] text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
                 >
-                  <Shuffle className="h-3.5 w-3.5" />
+                  POV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCamViewMode('god')}
+                  className={`cursor-pointer rounded-md px-2.5 py-1 font-extrabold transition-colors ${
+                    camViewMode === 'god'
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  God View
                 </button>
               </div>
-            </label>
 
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Sensor Range ({draft.sensorRangeCm} cm)
-              </span>
-              <input
-                type="range"
-                min={80}
-                max={150}
-                step={5}
-                value={draft.sensorRangeCm}
-                onChange={(e) => setDraft((p) => ({ ...p, sensorRangeCm: Number(e.target.value) }))}
-                className="mt-2 h-2 w-full cursor-pointer accent-cyan-400"
-              />
-            </label>
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={cameraPlayers.length <= 1}
+                  onClick={() => cycleFocusedPlayer(-1)}
+                  aria-label="Previous live player camera"
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-white/12 bg-[#060D19] text-slate-300 transition-colors hover:border-cyan-400/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={cameraPlayers.length <= 1}
+                  onClick={() => cycleFocusedPlayer(1)}
+                  aria-label="Next live player camera"
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-white/12 bg-[#060D19] text-slate-300 transition-colors hover:border-cyan-400/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
 
-            <div className="flex flex-col gap-1 sm:col-span-2 lg:col-span-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Vision Mode
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                {MAZE_VISION_OPTIONS.map((opt) => {
-                  const selected = resolveMazeVisionMode(draft) === opt.id;
+          <div className="flex-1 overflow-y-auto p-3">
+            {cameraPlayers.length === 0 ? (
+              <div className="flex h-full min-h-[260px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-white/[0.1] bg-[#040914]/60 p-6 text-center">
+                <Camera className="h-8 w-8 text-slate-600" />
+                <div className="space-y-1">
+                  <p className="font-display text-base font-bold text-white">No players in arena yet</p>
+                  <p className="max-w-sm font-mono text-xs text-slate-400">
+                    Share code <strong className="tracking-widest text-amber-300">{shortCode}</strong> via Join QR or add AI runners to preview live maze feeds.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setQrModalOpen(true)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3.5 py-2 font-bold text-emerald-200 hover:bg-emerald-500/25"
+                  >
+                    <QrCode className="h-3.5 w-3.5" />
+                    Show Join QR
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAddAi('hard')}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-cyan-400/45 bg-cyan-500/15 px-3.5 py-2 font-bold text-cyan-200 hover:bg-cyan-500/25"
+                  >
+                    <Bot className="h-3.5 w-3.5" />
+                    + Add AI Runner
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-3">
+                {cameraPlayers.map((p) => {
+                  const rank = sortedPlayers.findIndex((s) => s.playerId === p.playerId) + 1;
+                  const pilotRoom = `${tid}-${p.playerId}`;
                   return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setDraft((p) => ({ ...p, visionMode: opt.id }))}
-                      className={`w-full cursor-pointer whitespace-nowrap rounded-xl border px-3 py-2 text-[11px] font-extrabold transition-colors ${
-                        selected
-                          ? opt.id === 'blind'
-                            ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-[#fb923c]'
-                            : 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
-                          : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
+                    <MazeLiveCameraCard
+                      key={p.playerId}
+                      tournamentId={tid}
+                      player={p}
+                      rank={rank > 0 ? rank : undefined}
+                      maze={activeMaze}
+                      viewMode={camViewMode}
+                      focused={p.playerId === effectiveFocusedId}
+                      watchUrl={buildMazeSpectatorUrl(shortCode, activeConfig, pilotRoom, 'blind')}
+                      godUrl={buildMazeSpectatorUrl(shortCode, activeConfig, pilotRoom, 'god')}
+                      onSelect={() => setFocusedPlayerId(p.playerId)}
+                    />
                   );
                 })}
               </div>
-            </div>
+            )}
+          </div>
+        </section>
+      </div>
 
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Control Policy</span>
-              <select
-                value={draftPolicy}
-                onChange={(e) => setDraftPolicy(e.target.value as TournamentControlPolicy)}
-                className="rounded-xl border border-slate-700 bg-[#060d19] px-3 py-2 font-bold text-white outline-none focus:border-emerald-400"
-              >
-                <option value="any">Any (Player Chooses)</option>
-                <option value="joystick">Joystick Only</option>
-                <option value="erovoutika">Erovoutika Only</option>
-              </select>
-            </label>
-
-            <div className="flex items-end justify-end gap-2 sm:col-span-1 lg:col-span-3">
+      {/* GAME SETTINGS MODAL (matches SoccerBot sticky-header modal UX) */}
+      {editing && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="maze-game-settings-title"
+          onClick={() => setEditing(false)}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 p-3 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-[#060D19] text-slate-100 shadow-2xl"
+          >
+            {/* Sticky Header */}
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.08] bg-[#040914] px-5 py-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/15 text-amber-300">
+                  <SlidersHorizontal className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 id="maze-game-settings-title" className="truncate font-display text-lg font-bold text-white">
+                    Game Settings
+                  </h2>
+                  <p className="truncate font-mono text-[11px] text-slate-400">
+                    {eventMeta.eventName} · Code {shortCode} · {sortedPlayers.length}/{totalCount} players
+                  </p>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setEditing(false)}
-                className="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 font-bold text-slate-300 hover:bg-slate-800"
+                aria-label="Close Game Settings"
+                className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.12] bg-[#060D19] text-slate-300 transition-colors hover:border-white/[0.25] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4 font-mono text-xs">
+              <section className="space-y-3 rounded-xl border border-white/[0.08] bg-[#040914] p-3.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Maze &amp; Rules
+                </span>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Difficulty</span>
+                    <select
+                      value={draft.difficulty}
+                      onChange={(e) =>
+                        setDraft((p) => ({ ...p, difficulty: e.target.value as MazeTournamentConfig['difficulty'] }))
+                      }
+                      className="rounded-xl border border-slate-700 bg-[#060D19] px-3 py-2 font-bold text-white outline-none focus:border-cyan-400"
+                    >
+                      {MAZE_DIFFICULTY_OPTIONS.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.label} ({getMazeDifficultySize(o.id, draft.visionMode)})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Finish Placement</span>
+                    <select
+                      value={draft.finishPlacement}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          finishPlacement: e.target.value as MazeTournamentConfig['finishPlacement'],
+                        }))
+                      }
+                      className="rounded-xl border border-slate-700 bg-[#060D19] px-3 py-2 font-bold text-white outline-none focus:border-cyan-400"
+                    >
+                      {MAZE_FINISH_OPTIONS.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Algorithm (hover to preview map)
+                  </span>
+                  <MazeAlgorithmPicker
+                    value={draft.algorithm}
+                    onChange={(algorithm) => setDraft((p) => ({ ...p, algorithm }))}
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Vision Mode</span>
+                  <div className="grid grid-cols-2 gap-2">
+                    {MAZE_VISION_OPTIONS.map((opt) => {
+                      const selected = resolveMazeVisionMode(draft) === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setDraft((p) => ({ ...p, visionMode: opt.id }))}
+                          className={`w-full cursor-pointer whitespace-nowrap rounded-xl border px-3 py-2 text-[11px] font-extrabold transition-colors ${
+                            selected
+                              ? opt.id === 'blind'
+                                ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-[#fb923c]'
+                                : 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                              : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Player Slots (custom 2–64)
+                  </span>
+                  <MazeSlotPicker
+                    value={resolveMazeTargetPlayers(draft)}
+                    onChange={(targetPlayers) => setDraft((p) => ({ ...p, targetPlayers }))}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Shared Seed</span>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        maxLength={24}
+                        value={draft.seed}
+                        onChange={(e) => setDraft((p) => ({ ...p, seed: e.target.value.toUpperCase() }))}
+                        className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#060D19] px-3 py-2 font-bold text-white outline-none focus:border-amber-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setDraft((p) => ({ ...p, seed: generateMazeSeed() }))}
+                        title="Generate random seed"
+                        className="cursor-pointer rounded-xl border border-amber-400/45 bg-amber-500/15 px-3 font-bold text-amber-200 hover:bg-amber-500/25"
+                      >
+                        <Shuffle className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Control Policy</span>
+                    <select
+                      value={draftPolicy}
+                      onChange={(e) => setDraftPolicy(e.target.value as TournamentControlPolicy)}
+                      className="rounded-xl border border-slate-700 bg-[#060D19] px-3 py-2 font-bold text-white outline-none focus:border-emerald-400"
+                    >
+                      <option value="any">Any (Player Chooses)</option>
+                      <option value="joystick">Joystick Only</option>
+                      <option value="erovoutika">Erovoutika Only</option>
+                    </select>
+                  </label>
+                </div>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Sensor Range ({draft.sensorRangeCm} cm)
+                  </span>
+                  <input
+                    type="range"
+                    min={80}
+                    max={150}
+                    step={5}
+                    value={draft.sensorRangeCm}
+                    onChange={(e) => setDraft((p) => ({ ...p, sensorRangeCm: Number(e.target.value) }))}
+                    className="mt-1 h-2 w-full cursor-pointer accent-cyan-400"
+                  />
+                </label>
+              </section>
+
+              <section className="space-y-2 rounded-xl border border-white/[0.08] bg-[#040914] p-3.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Heat Actions
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextSeed = generateMazeSeed();
+                      onUpdateConfig({ ...activeConfig, seed: nextSeed, targetPlayers });
+                      setDraft((p) => ({ ...p, seed: nextSeed }));
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/45 bg-amber-500/15 px-3 py-2 font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
+                  >
+                    <Shuffle className="h-3.5 w-3.5" />
+                    Randomize Seed Now
+                  </button>
+
+                  {confirmReset ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleResetHeat}
+                        className="cursor-pointer rounded-xl bg-rose-500 px-3 py-2 font-extrabold text-white transition-colors hover:bg-rose-400"
+                      >
+                        Confirm Reset Heat
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmReset(false)}
+                        className="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-bold text-slate-300 hover:bg-slate-800"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReset(true)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 font-bold text-rose-200 transition-colors hover:bg-rose-500/20"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Reset Heat
+                    </button>
+                  )}
+                </div>
+              </section>
+            </div>
+
+            {/* Sticky Footer */}
+            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-white/[0.08] bg-[#040914] px-5 py-3 font-mono text-xs">
+              <button
+                type="button"
+                onClick={() => setEditing(false)}
+                className="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 px-4 py-2 font-bold text-slate-300 hover:bg-slate-800"
               >
                 Cancel
               </button>
@@ -2175,272 +2632,17 @@ function MazeBotTournamentOpsPanel({
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 font-extrabold text-slate-950 hover:bg-emerald-400"
               >
                 <Check className="h-3.5 w-3.5" />
-                Save
+                Save Settings
               </button>
             </div>
           </div>
-        )}
-      </div>
-
-      {/* LIVE ROWS & COLUMNS TIME-TRIAL TABLE */}
-      <section className="flex flex-col gap-2.5 rounded-2xl border border-white/[0.09] bg-[#070d19]/90 p-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] pb-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-mono text-xs font-extrabold uppercase tracking-[0.2em] text-cyan-300">
-              Time-Trial Standings ({sortedPlayers.length}/{totalCount})
-            </h2>
-            <span className="font-mono text-[10.5px] text-slate-400">
-              Ranked by fastest Clear Time, then closest Distance to Finish (shortest path)
-            </span>
-          </div>
-          <div className="flex items-center gap-2 font-mono text-[10.5px] text-slate-400">
-            {openSlotCount > 0 && snapshot.phase === 'LOBBY' && (
-              <button
-                type="button"
-                onClick={() => handleAddAi('hard')}
-                className="group relative inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 px-2.5 py-1 font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
-              >
-                <ActionTooltip label="Add an automated Erovoutika AI runner to an open slot" align="right" />
-                <Bot className="h-3 w-3" />
-                + Add AI
-              </button>
-            )}
-            <span>
-              Channel <code className="text-slate-200">MZ_TOURN_{tid}</code>
-            </span>
-          </div>
         </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[820px] border-collapse text-left font-mono text-xs">
-            <thead>
-              <tr className="border-b border-white/[0.09] bg-[#0b1324]/70 text-[10px] uppercase tracking-wider text-slate-400">
-                <th className="px-3 py-2.5">Rank</th>
-                <th className="px-3 py-2.5">Player</th>
-                <th className="px-3 py-2.5">Ready Status</th>
-                <th className="px-3 py-2.5">Run Status</th>
-                <th className="px-3 py-2.5">Mapped %</th>
-                <th className="px-3 py-2.5">To Finish</th>
-                <th className="px-3 py-2.5">Wall Bumps</th>
-                <th className="px-3 py-2.5">Clear Time</th>
-                <th className="px-3 py-2.5 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {sortedPlayers.map((p, idx) => {
-                const rank = idx + 1;
-                const isDq = p.runStatus === 'DQ';
-                const pilotRoom = `${tid}-${p.playerId}`;
-                const watchUrl = buildMazeSpectatorUrl(tid, activeConfig, pilotRoom, 'blind');
-                const godUrl = buildMazeSpectatorUrl(tid, activeConfig, pilotRoom, 'god');
-                return (
-                  <tr
-                    key={p.playerId}
-                    className={`border-b border-white/[0.05] text-slate-200 transition-colors hover:bg-white/[0.03] ${
-                      isDq ? 'opacity-60' : ''
-                    }`}
-                  >
-                    <td className="px-3 py-2.5 font-extrabold tabular-nums">
-                      {isDq ? (
-                        <span className="text-rose-400">DQ</span>
-                      ) : (
-                        <span
-                          className={
-                            rank === 1
-                              ? 'text-amber-300'
-                              : rank === 2
-                                ? 'text-slate-200'
-                                : rank === 3
-                                  ? 'text-orange-300'
-                                  : 'text-slate-400'
-                          }
-                        >
-                          #{rank}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`h-2 w-2 shrink-0 rounded-full ${
-                            p.connected ? 'bg-emerald-400' : 'bg-slate-600'
-                          }`}
-                          title={p.connected ? 'Connected' : 'Disconnected'}
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 truncate font-bold text-white">
-                            <span className="truncate">{p.name}</span>
-                            {p.isAi && (
-                              <button
-                                type="button"
-                                onClick={() => handleCycleAiDiff(p.playerId)}
-                                disabled={snapshot.phase === 'LIVE'}
-                                title="Click to cycle AI difficulty (Easy / Normal / Hard)"
-                                className="shrink-0 cursor-pointer rounded border border-amber-400/45 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-amber-200 hover:bg-amber-500/25 disabled:cursor-default disabled:opacity-70"
-                              >
-                                AI · {p.aiDifficulty ?? 'hard'}
-                              </button>
-                            )}
-                          </div>
-                          <div className="text-[10px] text-slate-500">{p.playerId}</div>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-3 py-2.5">
-                      {isDq ? (
-                        <span className="text-slate-500">—</span>
-                      ) : p.ready ? (
-                        <span className="inline-flex items-center rounded-md border border-emerald-400/50 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300">
-                          READY
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center rounded-md border border-amber-400/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold text-amber-200">
-                          NOT READY
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <span
-                        className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-extrabold ${
-                          p.runStatus === 'FINISHED'
-                            ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
-                            : p.runStatus === 'RACING'
-                              ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
-                              : p.runStatus === 'DQ'
-                                ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
-                                : 'border-slate-700 bg-slate-800/80 text-slate-300'
-                        }`}
-                      >
-                        {p.runStatus}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2.5 tabular-nums">
-                      <div className="flex items-center gap-2">
-                        <span className="w-9 font-bold text-slate-100">{p.mappedPct}%</span>
-                        <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-800">
-                          <div
-                            className={`h-full rounded-full ${
-                              p.runStatus === 'FINISHED' ? 'bg-emerald-400' : 'bg-cyan-400'
-                            }`}
-                            style={{ width: `${Math.max(0, Math.min(100, p.mappedPct))}%` }}
-                          />
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-3 py-2.5 tabular-nums">
-                      {p.runStatus === 'FINISHED' ? (
-                        <span className="font-extrabold text-emerald-300">Cleared</span>
-                      ) : typeof p.distanceToFinishM === 'number' && Number.isFinite(p.distanceToFinishM) ? (
-                        <span className="font-bold text-emerald-300">{p.distanceToFinishM.toFixed(2)} m</span>
-                      ) : (
-                        <span className="text-slate-500">—</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2.5 tabular-nums text-slate-200">{p.wallBumps}</td>
-                    <td className="px-3 py-2.5 font-extrabold tabular-nums">
-                      {p.clearTimeMs !== null ? (
-                        <span className="text-emerald-300">{fmtMazeTime(p.clearTimeMs)}</span>
-                      ) : p.runStatus === 'RACING' ? (
-                        <span className="text-cyan-300">{fmtMazeTime(p.elapsedMs)}</span>
-                      ) : (
-                        <span className="text-slate-500">—</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <div className="flex items-center justify-end gap-1.5 text-[10px] font-bold">
-                        <a
-                          href={watchUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="group relative inline-flex items-center gap-1 rounded-md border border-cyan-400/40 bg-cyan-500/15 px-2 py-1 text-cyan-200 transition-colors hover:bg-cyan-500/25"
-                        >
-                          <ActionTooltip label="Watch this player live in 3D from their actual visibility POV" />
-                          <Eye className="h-3 w-3" />
-                          Watch
-                        </a>
-                        <a
-                          href={godUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="group relative inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-1 text-amber-200 transition-colors hover:bg-amber-500/25"
-                        >
-                          <ActionTooltip label="Watch in 3D with ALL maze walls revealed & fully lit (referee view)" align="right" />
-                          <ExternalLink className="h-3 w-3" />
-                          God View
-                        </a>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleDq(p.playerId)}
-                          className={`group relative cursor-pointer rounded-md border px-2 py-1 transition-colors ${
-                            isDq
-                              ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
-                              : 'border-rose-500/45 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20'
-                          }`}
-                        >
-                          <ActionTooltip label={isDq ? 'Restore this player to the heat' : 'Disqualify this player from the current heat'} align="right" />
-                          {isDq ? 'Undo DQ' : 'DQ'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRemovePlayer(p.playerId)}
-                          aria-label={`Remove ${p.name}`}
-                          className="group relative cursor-pointer rounded-md border border-slate-700 bg-slate-900 p-1 text-slate-400 transition-colors hover:border-rose-500/50 hover:text-rose-300"
-                        >
-                          <ActionTooltip label="Remove this player from the roster" align="right" />
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-
-              {Array.from({ length: openSlotCount }, (_, i) => {
-                const slotNum = sortedPlayers.length + i + 1;
-                return (
-                  <tr
-                    key={`open-slot-${slotNum}`}
-                    className="border-b border-white/[0.04] bg-[#060d19]/40 text-slate-500"
-                  >
-                    <td className="px-3 py-2.5 tabular-nums">#{slotNum}</td>
-                    <td className="px-3 py-2.5">
-                      <span className="inline-flex items-center gap-2 font-bold tracking-wider text-slate-500">
-                        <span className="h-2 w-2 rounded-full border border-slate-700 bg-transparent" />
-                        OPEN SLOT
-                      </span>
-                    </td>
-                    <td className="px-3 py-2.5">—</td>
-                    <td className="px-3 py-2.5">—</td>
-                    <td className="px-3 py-2.5">—</td>
-                    <td className="px-3 py-2.5">—</td>
-                    <td className="px-3 py-2.5">—</td>
-                    <td className="px-3 py-2.5">—</td>
-                    <td className="px-3 py-2.5 text-right">
-                      {snapshot.phase === 'LOBBY' ? (
-                        <button
-                          type="button"
-                          onClick={() => handleAddAi('hard')}
-                          className="group relative inline-flex cursor-pointer items-center gap-1 rounded-md border border-amber-400/35 bg-amber-500/10 px-2 py-1 text-[10px] font-bold text-amber-200 transition-colors hover:border-amber-400/60 hover:bg-amber-500/20"
-                        >
-                          <ActionTooltip label="Add an automated Erovoutika AI runner to this slot" align="right" />
-                          <Bot className="h-3 w-3" />
-                          + Add AI
-                        </button>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      )}
 
       <MazeBotJoinQrModal
         open={qrModalOpen}
         slotId={tid}
+        shortCode={shortCode}
         eventName={eventMeta.eventName}
         config={activeConfig}
         controlPolicy={controlPolicy}
@@ -9088,7 +9290,7 @@ export function TournamentHubPage() {
               </>
             ) : activeGameType === 'mazebot' ? (
               <a
-                href="/maze"
+                href={`${import.meta.env.BASE_URL}maze.html`}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-cyan-400/45 bg-cyan-500/15 px-3 font-mono text-[10.5px] font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25"

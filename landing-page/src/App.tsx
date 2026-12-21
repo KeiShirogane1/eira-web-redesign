@@ -403,7 +403,7 @@ export default function App() {
               onBackToChooser={() => {
                 try {
                   window.sessionStorage.removeItem('eira_soccer_public_choice_v1');
-                  window.history.replaceState({}, '', '/soccer');
+                  window.history.replaceState({}, '', `${import.meta.env.BASE_URL}soccer.html`);
                 } catch {
                   // ignore
                 }

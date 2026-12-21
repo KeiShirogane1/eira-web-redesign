@@ -422,14 +422,14 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               className="inline-flex shrink-0 items-center gap-0.5 rounded-xl border border-white/[0.1] bg-[#0b1324] p-1"
             >
               <a
-                href={`${import.meta.env.BASE_URL}soccer`}
+                href={`${import.meta.env.BASE_URL}soccer.html`}
                 aria-current="page"
                 className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg bg-[#F05A1A] px-2.5 py-1 text-[12px] font-semibold text-white transition-colors duration-150 hover:bg-[#ff6a2b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1324] sm:min-h-[32px] sm:px-3 sm:text-[13px]"
               >
                 E-Robot Soccer
               </a>
               <a
-                href={`${import.meta.env.BASE_URL}maze`}
+                href={`${import.meta.env.BASE_URL}maze.html`}
                 className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:bg-white/[0.05] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1324] sm:min-h-[32px] sm:px-3 sm:text-[13px]"
               >
                 Ero-MazeBot

@@ -15,6 +15,9 @@ export interface MazeTournamentPlayerRow {
   elapsedMs: number;
   clearTimeMs: number | null;
   distanceToFinishM?: number | null;
+  posX?: number;
+  posZ?: number;
+  yaw?: number;
   lastSeenAt: number;
   isAi?: boolean;
   aiDifficulty?: 'easy' | 'normal' | 'hard';
@@ -22,6 +25,7 @@ export interface MazeTournamentPlayerRow {
 
 export interface MazeTournamentSnapshot {
   tournamentId: string;
+  shortCode?: string;
   eventName: string;
   seed: string;
   difficulty: MazeDifficulty;
@@ -58,8 +62,62 @@ export type MazeTournamentMessage =
       finished: boolean;
       clearTimeMs: number | null;
       distanceToFinishM?: number | null;
+      posX?: number;
+      posZ?: number;
+      yaw?: number;
     }
   | { kind: 'mz_tourn_leave'; tournamentId: string; playerId: string };
+
+const MAZE_SHORT_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const MAZE_SHORT_CODE_RE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$/;
+
+export function generateMazeShortCode(seed?: string): string {
+  const len = MAZE_SHORT_CODE_ALPHABET.length;
+  if (seed !== undefined && seed.trim().length > 0) {
+    const clean = seed.trim().toUpperCase();
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < clean.length; i++) {
+      h ^= clean.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    let out = '';
+    for (let i = 0; i < 4; i++) {
+      h = Math.imul(h ^ (h >>> 13), 1597334677) >>> 0;
+      h ^= h >>> 15;
+      out += MAZE_SHORT_CODE_ALPHABET[(h >>> 0) % len];
+    }
+    return out;
+  }
+  let out = '';
+  for (let i = 0; i < 4; i++) {
+    out += MAZE_SHORT_CODE_ALPHABET[Math.floor(Math.random() * len)];
+  }
+  return out;
+}
+
+export function getMazeTournamentShortCode(
+  snapOrId: Pick<MazeTournamentSnapshot, 'tournamentId' | 'shortCode'> | string,
+): string {
+  if (typeof snapOrId === 'string') {
+    const trimmed = snapOrId.trim().toUpperCase();
+    if (MAZE_SHORT_CODE_RE.test(trimmed)) return trimmed;
+    return generateMazeShortCode(sanitizeMazeTournamentId(trimmed));
+  }
+  const existing = (snapOrId.shortCode ?? '').trim().toUpperCase();
+  if (MAZE_SHORT_CODE_RE.test(existing)) return existing;
+  return generateMazeShortCode(sanitizeMazeTournamentId(snapOrId.tournamentId));
+}
+
+export function matchesMazeTournamentCode(
+  snap: MazeTournamentSnapshot,
+  input: string,
+): boolean {
+  const raw = input.trim().toUpperCase();
+  if (!raw) return false;
+  const code = getMazeTournamentShortCode(snap);
+  if (raw.replace(/[^A-Z0-9]/g, '') === code) return true;
+  return sanitizeMazeTournamentId(raw) === sanitizeMazeTournamentId(snap.tournamentId);
+}
 
 export function sanitizeMazeTournamentId(raw: string | null | undefined): string {
   const cleaned = (raw ?? '')
@@ -158,12 +216,22 @@ export function loadMazeTournamentSnapshot(tournamentId: string): MazeTournament
   const key = sanitizeMazeTournamentId(tournamentId);
   const map = readSnapshotMap();
   const snap = map[key];
-  return snap ? { ...snap, visionMode: snap.visionMode ?? 'blind' } : null;
+  return snap
+    ? {
+        ...snap,
+        shortCode: getMazeTournamentShortCode(snap),
+        visionMode: snap.visionMode ?? 'blind',
+      }
+    : null;
 }
 
 export function listMazeTournamentSnapshots(): MazeTournamentSnapshot[] {
   return Object.values(readSnapshotMap())
-    .map((snap) => ({ ...snap, visionMode: snap.visionMode ?? 'blind' }))
+    .map((snap) => ({
+      ...snap,
+      shortCode: getMazeTournamentShortCode(snap),
+      visionMode: snap.visionMode ?? 'blind',
+    }))
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 

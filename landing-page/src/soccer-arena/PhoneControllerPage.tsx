@@ -6411,7 +6411,7 @@ export function PhoneControllerPage({
                 } else if (onBack) {
                   onBack();
                 } else {
-                  window.location.replace('/soccer');
+                  window.location.replace(`${import.meta.env.BASE_URL}soccer.html`);
                 }
               }}
               className="mt-1 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-sky-500 px-5 py-3 font-display text-sm font-extrabold text-slate-950 transition-colors hover:bg-sky-400"
