@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   ArrowUpRight,
-  ChevronDown,
   Gamepad2,
   LayoutDashboard,
   LogOut,
@@ -10,6 +9,7 @@ import {
   Sun,
   X,
 } from 'lucide-react';
+import { VirtualArenaModal } from './VirtualArenaModal';
 
 export interface UserSession {
   name: string;
@@ -43,27 +43,7 @@ export function Navbar({
 }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [arenaOpen, setArenaOpen] = useState(false);
-  const [mobileArenaOpen, setMobileArenaOpen] = useState(false);
   const [logoError, setLogoError] = useState(false);
-  const arenaMenuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!arenaOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (arenaMenuRef.current && !arenaMenuRef.current.contains(e.target as Node)) {
-        setArenaOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setArenaOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [arenaOpen]);
 
   const handleSection = (id: string) => {
     setMobileOpen(false);
@@ -108,7 +88,7 @@ export function Navbar({
           </span>
           <span className="flex shrink-0 flex-col whitespace-nowrap leading-none">
             <span className="font-display text-xs font-semibold tracking-tight text-[var(--sc-ink)] sm:text-sm">
-              Erovoutika <span className="hidden xl:inline">International Academy</span>
+              Erovoutika <span className="hidden 2xl:inline">International Academy</span>
             </span>
             <span className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.11em] text-[var(--sc-accent)] sm:text-[10px]">
               Robotics &amp; Automation
@@ -117,18 +97,18 @@ export function Navbar({
         </button>
 
         {/* Desktop Nav */}
-        <nav className="hidden items-center gap-0.5 lg:flex xl:gap-1" aria-label="Primary navigation">
+        <nav className="hidden items-center gap-0.5 lg:flex 2xl:gap-1" aria-label="Primary navigation">
           <button
             type="button"
             onClick={handleReplayStory}
-            className="inline-flex h-9 cursor-pointer items-center rounded-lg px-2 text-[13px] whitespace-nowrap text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)] xl:px-2.5 xl:text-sm"
+            className="inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[13px] whitespace-nowrap text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)] 2xl:px-2.5 2xl:text-sm"
           >
             3D Story
           </button>
           <button
             type="button"
             onClick={() => handleSection('fleet')}
-            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-2 text-[13px] whitespace-nowrap transition-colors duration-150 xl:px-2.5 xl:text-sm ${
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 2xl:px-2.5 2xl:text-sm ${
               activeSection === 'fleet' || activeSection === 'lab'
                 ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
                 : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
@@ -139,7 +119,7 @@ export function Navbar({
           <button
             type="button"
             onClick={() => handleSection('how-it-works')}
-            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-2 text-[13px] whitespace-nowrap transition-colors duration-150 xl:px-2.5 xl:text-sm ${
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 2xl:px-2.5 2xl:text-sm ${
               activeSection === 'how-it-works'
                 ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
                 : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
@@ -150,7 +130,7 @@ export function Navbar({
           <button
             type="button"
             onClick={() => handleSection('catalog')}
-            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-2 text-[13px] whitespace-nowrap transition-colors duration-150 xl:px-2.5 xl:text-sm ${
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 2xl:px-2.5 2xl:text-sm ${
               activeSection === 'catalog' || activeSection === 'credentials'
                 ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
                 : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
@@ -161,7 +141,7 @@ export function Navbar({
           <button
             type="button"
             onClick={() => handleSection('partners')}
-            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-2 text-[13px] whitespace-nowrap transition-colors duration-150 xl:px-2.5 xl:text-sm ${
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 2xl:px-2.5 2xl:text-sm ${
               activeSection === 'partners' || activeSection === 'ecosystem' || activeSection === 'community'
                 ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
                 : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
@@ -172,7 +152,7 @@ export function Navbar({
           <button
             type="button"
             onClick={() => handleSection('contact')}
-            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-2 text-[13px] whitespace-nowrap transition-colors duration-150 xl:px-2.5 xl:text-sm ${
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 2xl:px-2.5 2xl:text-sm ${
               activeSection === 'contact'
                 ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
                 : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
@@ -180,105 +160,29 @@ export function Navbar({
           >
             Contact
           </button>
-          <div ref={arenaMenuRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setArenaOpen((prev) => !prev)}
-              aria-haspopup="menu"
-              aria-expanded={arenaOpen}
-              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-[#F05A1A]/40 bg-[#F05A1A]/10 px-2.5 text-[13px] font-medium whitespace-nowrap text-[#F05A1A] transition-colors duration-150 hover:bg-[#F05A1A]/20 xl:px-3 xl:text-sm"
-            >
-              <Gamepad2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>Virtual Arena</span>
-              <ChevronDown
-                className={`h-3.5 w-3.5 transition-transform duration-150 ${arenaOpen ? 'rotate-180' : ''}`}
-                strokeWidth={1.75}
-              />
-            </button>
-
-            {arenaOpen && (
-              <div
-                role="menu"
-                aria-label="Virtual Arena games"
-                className="absolute right-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-xl border border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)] p-1.5 shadow-2xl"
-              >
-                <a
-                  role="menuitem"
-                  href={`${import.meta.env.BASE_URL}soccer.html`}
-                  onClick={() => setArenaOpen(false)}
-                  className="group flex items-start justify-between gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-[var(--sc-raised)]"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-[var(--sc-ink)]">
-                        E-Robot Soccer
-                      </span>
-                      <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-emerald-400">
-                        LIVE
-                      </span>
-                    </div>
-                    <p className="mt-0.5 text-xs text-[var(--sc-ink-muted)]">
-                      1v1 &amp; 5v5 physics arena
-                    </p>
-                  </div>
-                  <ArrowUpRight
-                    className="mt-0.5 h-4 w-4 shrink-0 text-[var(--sc-ink-muted)] transition-colors group-hover:text-[#F05A1A]"
-                    strokeWidth={1.5}
-                  />
-                </a>
-
-                <a
-                  role="menuitem"
-                  href={`${import.meta.env.BASE_URL}maze.html`}
-                  onClick={() => setArenaOpen(false)}
-                  className="group flex items-start justify-between gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-[var(--sc-raised)]"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-[var(--sc-ink)]">
-                        Ero-MazeBot
-                      </span>
-                      <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-emerald-400">
-                        LIVE
-                      </span>
-                    </div>
-                    <p className="mt-0.5 text-xs text-[var(--sc-ink-muted)]">
-                      180&deg; blind-sensor maze
-                    </p>
-                  </div>
-                  <ArrowUpRight
-                    className="mt-0.5 h-4 w-4 shrink-0 text-[var(--sc-ink-muted)] transition-colors group-hover:text-[#06B6D4]"
-                    strokeWidth={1.5}
-                  />
-                </a>
-
-                <div
-                  role="menuitem"
-                  aria-disabled="true"
-                  className="flex cursor-not-allowed items-start justify-between gap-3 rounded-lg px-3 py-2.5 opacity-65"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-[var(--sc-ink-soft)]">
-                        E-Sumo
-                      </span>
-                      <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-amber-400">
-                        SOON
-                      </span>
-                    </div>
-                    <p className="mt-0.5 text-xs text-[var(--sc-ink-muted)]">
-                      120 cm Dohyo arena
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={() => setArenaOpen(true)}
+            aria-haspopup="dialog"
+            aria-expanded={arenaOpen}
+            className="group relative inline-flex h-9 cursor-pointer items-center gap-1.5 overflow-hidden rounded-lg border border-[#F05A1A]/50 bg-[#F05A1A]/12 px-2.5 text-[13px] font-semibold whitespace-nowrap text-[#F05A1A] shadow-[0_0_0_rgba(240,90,26,0)] transition-all duration-200 hover:-translate-y-[1px] hover:border-[#F05A1A] hover:bg-[#F05A1A]/20 hover:text-white hover:shadow-[0_6px_22px_rgba(240,90,26,0.28)] active:scale-[0.97] 2xl:px-3.5 2xl:text-sm"
+          >
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/15 to-transparent transition-transform duration-700 ease-out group-hover:translate-x-full"
+            />
+            <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#F05A1A] opacity-65" />
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-[#F05A1A]" />
+            </span>
+            <Gamepad2 className="relative h-3.5 w-3.5 shrink-0 transition-transform duration-200 group-hover:rotate-[-8deg] group-hover:scale-110" strokeWidth={1.9} />
+            <span className="relative">Virtual Arena</span>
+          </button>
           <a
             href="https://robocrabs.com/"
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex h-9 items-center gap-1 rounded-lg px-2 text-[13px] whitespace-nowrap text-[var(--sc-ink-muted)] transition-colors duration-150 hover:text-[var(--sc-ink)] xl:px-2.5 xl:text-sm"
+            className="inline-flex h-9 items-center gap-1 rounded-lg px-1.5 text-[13px] whitespace-nowrap text-[var(--sc-ink-muted)] transition-colors duration-150 hover:text-[var(--sc-ink)] 2xl:px-2.5 2xl:text-sm"
           >
             CRABS
             <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -401,94 +305,22 @@ export function Navbar({
             >
               Contact
             </button>
-            <div className="overflow-hidden rounded-lg border border-[#F05A1A]/35 bg-[#F05A1A]/5">
-              <button
-                type="button"
-                onClick={() => setMobileArenaOpen((prev) => !prev)}
-                aria-expanded={mobileArenaOpen}
-                className="flex min-h-[44px] w-full items-center justify-between px-3 text-sm font-medium text-[#F05A1A]"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <Gamepad2 className="h-4 w-4" strokeWidth={1.75} />
-                  Virtual Arena
-                </span>
-                <ChevronDown
-                  className={`h-4 w-4 transition-transform duration-150 ${mobileArenaOpen ? 'rotate-180' : ''}`}
-                  strokeWidth={1.75}
-                />
-              </button>
-
-              {mobileArenaOpen && (
-                <div className="flex flex-col gap-1 border-t border-[#F05A1A]/20 p-2">
-                  <a
-                    href={`${import.meta.env.BASE_URL}soccer.html`}
-                    onClick={() => {
-                      setMobileArenaOpen(false);
-                      setMobileOpen(false);
-                    }}
-                    className="flex min-h-[44px] items-center justify-between rounded-lg px-3 py-2 hover:bg-[var(--sc-raised)]"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-[var(--sc-ink)]">
-                          E-Robot Soccer
-                        </span>
-                        <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-emerald-400">
-                          LIVE
-                        </span>
-                      </div>
-                      <span className="text-xs text-[var(--sc-ink-muted)]">
-                        1v1 &amp; 5v5 physics arena
-                      </span>
-                    </div>
-                    <ArrowUpRight className="h-4 w-4 text-[var(--sc-ink-muted)]" strokeWidth={1.5} />
-                  </a>
-
-                  <a
-                    href={`${import.meta.env.BASE_URL}maze.html`}
-                    onClick={() => {
-                      setMobileArenaOpen(false);
-                      setMobileOpen(false);
-                    }}
-                    className="flex min-h-[44px] items-center justify-between rounded-lg px-3 py-2 hover:bg-[var(--sc-raised)]"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-[var(--sc-ink)]">
-                          Ero-MazeBot
-                        </span>
-                        <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-emerald-400">
-                          LIVE
-                        </span>
-                      </div>
-                      <span className="text-xs text-[var(--sc-ink-muted)]">
-                        180&deg; blind-sensor maze
-                      </span>
-                    </div>
-                    <ArrowUpRight className="h-4 w-4 text-[var(--sc-ink-muted)]" strokeWidth={1.5} />
-                  </a>
-
-                  <div
-                    aria-disabled="true"
-                    className="flex min-h-[44px] cursor-not-allowed items-center justify-between rounded-lg px-3 py-2 opacity-65"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-[var(--sc-ink-soft)]">
-                          E-Sumo
-                        </span>
-                        <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-amber-400">
-                          SOON
-                        </span>
-                      </div>
-                      <span className="text-xs text-[var(--sc-ink-muted)]">
-                        120 cm Dohyo arena
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                setArenaOpen(true);
+              }}
+              aria-haspopup="dialog"
+              className="flex min-h-[44px] w-full items-center justify-between rounded-lg border border-[#F05A1A]/45 bg-[#F05A1A]/12 px-3 text-sm font-semibold text-[#F05A1A] transition-colors hover:bg-[#F05A1A]/20 active:scale-[0.98]"
+            >
+              <span className="inline-flex items-center gap-2">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-[#F05A1A]" aria-hidden="true" />
+                <Gamepad2 className="h-4 w-4" strokeWidth={1.9} />
+                Virtual Arena
+              </span>
+              <ArrowUpRight className="h-4 w-4" strokeWidth={1.75} />
+            </button>
             <a
               href="https://robocrabs.com/"
               target="_blank"
@@ -551,6 +383,7 @@ export function Navbar({
           </div>
         </div>
       )}
+      <VirtualArenaModal open={arenaOpen} onClose={() => setArenaOpen(false)} />
     </header>
   );
 }
