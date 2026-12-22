@@ -292,21 +292,38 @@ export function getActiveStoryChapter(rawP: number): StoryChapterMeta {
   return STORY_CHAPTERS[0];
 }
 
+export interface HyperframeStepOptions {
+  /** Coarse/touch pointer (phone/tablet) gets a stricter cinema speed ceiling against inertial thumb flings. */
+  isTouch?: boolean;
+  /** True briefly after an explicit nav/chapter-dot jump so intentional jumps arrive briskly. */
+  isJump?: boolean;
+}
+
 /**
- * Velocity-adaptive hyperframe scroll smoother.
- * Gentle scrolls glide like cinema keyframes; fast flicks stay responsive without feeling syrupy.
+ * Velocity-capped cinema hyperframe scroll smoother.
+ * Even when a visitor flings their thumb fast on a phone, the 3D story plays through
+ * every robot beat at a controlled film-reel pace instead of teleporting past chapters.
  */
 export function stepHyperframeProgress(
   current: number,
   target: number,
   dt: number,
   reducedMotion: boolean,
+  opts: HyperframeStepOptions = {},
 ): number {
   if (reducedMotion) return target;
   const delta = target - current;
   if (Math.abs(delta) < 0.00004) return target;
-  const speedBoost = Math.min(8.0, Math.abs(delta) * 95);
-  const lambda = 7.5 + speedBoost;
-  const factor = 1 - Math.exp(-dt * lambda);
-  return current + delta * factor;
+
+  const isJump = Boolean(opts.isJump);
+  const isTouch = Boolean(opts.isTouch);
+  const lambda = isJump ? 9.5 : isTouch ? 5.0 : 6.2;
+  const maxRate = isJump ? 0.48 : isTouch ? 0.062 : 0.11;
+
+  const rawStep = delta * (1 - Math.exp(-dt * lambda));
+  const maxStep = maxRate * dt;
+  const clampedStep =
+    Math.abs(rawStep) > maxStep ? Math.sign(rawStep) * maxStep : rawStep;
+
+  return current + clampedStep;
 }

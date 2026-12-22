@@ -1716,9 +1716,12 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     };
   }, []);
 
+  const jumpUntilRef = useRef<number>(0);
+
   const jumpToProgress = (targetP: number) => {
     const track = trackRef.current;
     if (!track) return;
+    jumpUntilRef.current = performance.now() + 1400;
     const maxScroll = Math.max(0, track.offsetHeight - window.innerHeight);
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     window.scrollTo({
@@ -2537,7 +2540,10 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
       lastNow = now;
       const damp = reducedMotion ? 1 : 1 - Math.exp(-dt * 4.8);
-      smoothP = stepHyperframeProgress(smoothP, scrollPRef.current, dt, reducedMotion);
+      smoothP = stepHyperframeProgress(smoothP, scrollPRef.current, dt, reducedMotion, {
+        isTouch: !finePointer,
+        isJump: now < jumpUntilRef.current,
+      });
 
       // 100% locked 3D / DOM hyperframe synchronization
       if (
@@ -3801,7 +3807,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     <div
       ref={trackRef}
       style={{ backgroundColor: colorGrade.bgCss }}
-      className="relative h-[3200svh] w-full overflow-x-clip font-sans antialiased sm:h-[4000svh] lg:h-[4800svh]"
+      className="relative h-[4600svh] w-full overflow-x-clip overscroll-y-none font-sans antialiased sm:h-[4800svh] lg:h-[5200svh]"
     >
       <style>{`
         @keyframes eiraScrollGlide {
@@ -4058,15 +4064,40 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
               <ChevronLeft className="h-4 w-4" />
             </button>
 
-            <div className="flex items-center gap-1.5 px-1.5 text-[11px] font-medium whitespace-nowrap">
-              <span
+            <div className="flex flex-col items-center gap-1 px-1.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap">
+                <span
+                  aria-hidden="true"
+                  style={{ backgroundColor: colorGrade.accentHex }}
+                  className="h-1.5 w-1.5 rounded-full"
+                />
+                <span className="font-mono tabular-nums">{activeChapter.num}/13</span>
+                <span className="opacity-45">·</span>
+                <span className="max-w-[128px] truncate">{activeChapter.shortLabel}</span>
+              </div>
+              <div
                 aria-hidden="true"
-                style={{ backgroundColor: colorGrade.accentHex }}
-                className="h-1.5 w-1.5 rounded-full"
-              />
-              <span className="font-mono tabular-nums">{activeChapter.num}/13</span>
-              <span className="opacity-45">·</span>
-              <span className="max-w-[128px] truncate">{activeChapter.shortLabel}</span>
+                style={{
+                  backgroundColor: isLightTheme
+                    ? 'rgba(10, 10, 10, 0.10)'
+                    : 'rgba(255, 255, 255, 0.14)',
+                }}
+                className="h-[2px] w-full overflow-hidden rounded-full"
+              >
+                <div
+                  style={{
+                    transform: `scaleX(${clamp(
+                      (scrollP - activeChapter.startP) /
+                        Math.max(0.001, activeChapter.endP - activeChapter.startP),
+                      0.06,
+                      1,
+                    ).toFixed(4)})`,
+                    transformOrigin: 'left',
+                    backgroundColor: colorGrade.accentHex,
+                  }}
+                  className="h-full w-full rounded-full"
+                />
+              </div>
             </div>
 
             <button
