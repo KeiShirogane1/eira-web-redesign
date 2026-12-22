@@ -39,6 +39,11 @@ const PhoneControllerPage = lazy(() =>
 const SpectatorPage = lazy(() =>
   import('../soccer-arena/tournament/SpectatorPage').then((m) => ({ default: m.SpectatorPage })),
 );
+const TournamentTeamPortal = lazy(() =>
+  import('../soccer-arena/tournament/TournamentTeamPortal').then((m) => ({
+    default: m.TournamentTeamPortal,
+  })),
+);
 
 function detectIsMobileDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -52,12 +57,14 @@ function detectIsMobileDevice(): boolean {
   return uaMobile || ((coarsePointer || hoverNone) && maxTouch > 0 && shortSide <= 1024);
 }
 
-type SumoRoleChoice = 'choose' | 'pvp' | 'practice' | 'controller' | 'spectator';
+type SumoRoleChoice = 'choose' | 'pvp' | 'tournament' | 'practice' | 'controller' | 'spectator';
 
 export function ESumoPage() {
   const base = import.meta.env.BASE_URL;
   const [isMobileDevice, setIsMobileDevice] = useState<boolean>(() => detectIsMobileDevice());
   const [choice, setChoice] = useState<SumoRoleChoice>('choose');
+  const [openTournamentRejoin, setOpenTournamentRejoin] = useState(false);
+  const [joinRoomCode, setJoinRoomCode] = useState('');
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [playerHistoryOpen, setPlayerHistoryOpen] = useState(false);
   const [tournamentEntryOpen, setTournamentEntryOpen] = useState(false);
@@ -163,7 +170,34 @@ export function ESumoPage() {
   if (choice === 'controller') {
     return (
       <Suspense fallback={<div className="fixed inset-0 bg-[#070d19]" />}>
-        <PhoneControllerPage onBackToChooser={() => setChoice('choose')} />
+        <PhoneControllerPage
+          initialRoomCode={joinRoomCode || undefined}
+          onBack={() => {
+            setJoinRoomCode('');
+            setChoice('choose');
+          }}
+          onBackToChooser={() => {
+            setJoinRoomCode('');
+            setChoice('choose');
+          }}
+        />
+      </Suspense>
+    );
+  }
+
+  if (choice === 'tournament') {
+    return (
+      <Suspense fallback={<div className="fixed inset-0 bg-[#070d19]" />}>
+        <TournamentTeamPortal
+          gameType="sumo"
+          onBack={() => setChoice('choose')}
+          onJoinRoomCode={(code) => {
+            setJoinRoomCode(code);
+            setChoice('controller');
+          }}
+          initialRejoinOpen={openTournamentRejoin}
+          onConsumeInitialRejoin={() => setOpenTournamentRejoin(false)}
+        />
       </Suspense>
     );
   }
@@ -171,7 +205,7 @@ export function ESumoPage() {
   if (choice === 'spectator') {
     return (
       <Suspense fallback={<div className="fixed inset-0 bg-[#070d19]" />}>
-        <SpectatorPage onBack={() => setChoice('choose')} />
+        <SpectatorPage gameFilter="sumo" onBack={() => setChoice('choose')} />
       </Suspense>
     );
   }
@@ -625,7 +659,9 @@ export function ESumoPage() {
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="relative flex max-h-[92dvh] w-full max-w-[520px] flex-col gap-4 overflow-y-auto rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-5 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)] sm:p-6"
+              className={`relative flex max-h-[92dvh] w-full flex-col gap-4 overflow-y-auto rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-5 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)] sm:p-6 ${
+                sumoTournaments.length > 1 ? 'max-w-[820px] md:overflow-hidden' : 'max-w-[520px]'
+              }`}
             >
               <span
                 className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
@@ -642,7 +678,7 @@ export function ESumoPage() {
 
               <div className="flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-wider text-[#F59E0B]">
                 <Trophy className="h-4 w-4" aria-hidden="true" />
-                <span>{activeChoice ? 'E-Sumo Official Tournament' : 'Waiting for Management'}</span>
+                <span>{activeChoice ? 'E-Sumo Official 1v1 Tournament' : 'Waiting for Management'}</span>
               </div>
 
               {!activeChoice ? (
@@ -654,8 +690,8 @@ export function ESumoPage() {
                     No Active E-Sumo Tournament Yet
                   </h2>
                   <p className="text-[13.5px] leading-relaxed text-[#9eb0c9]">
-                    Management has not scheduled an E-Sumo tournament yet. Once an organizer creates
-                    one in Room Management, it will appear here automatically.
+                    Management has not scheduled an E-Sumo 1v1 tournament yet. Once an organizer
+                    creates one in Room Management, it will appear here automatically.
                   </p>
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
@@ -678,84 +714,120 @@ export function ESumoPage() {
                   </div>
                 </>
               ) : (
-                <>
-                  <h2
-                    id="sumo-tournament-entry-title"
-                    className="font-display text-2xl font-bold text-[#f1f5fb]"
-                  >
-                    {activeChoice.eventMeta.eventName}
-                  </h2>
-
+                <div
+                  className={
+                    sumoTournaments.length > 1
+                      ? 'grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] md:items-start'
+                      : 'flex flex-col gap-4'
+                  }
+                >
                   {sumoTournaments.length > 1 && (
-                    <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto pr-1">
-                      {sumoTournaments.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => setSelectedEntryTournamentId(item.id)}
-                          className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 text-left text-xs ${
-                            item.id === activeChoice.id
-                              ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-white'
-                              : 'border-white/10 bg-[#060d19] text-slate-300 hover:border-white/25'
-                          }`}
-                        >
-                          <span className="font-semibold">{item.eventMeta.eventName}</span>
-                          <span className="font-mono text-[10px] text-amber-300">1v1 Dohyo</span>
-                        </button>
-                      ))}
+                    <div className="flex flex-col gap-2">
+                      <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Choose Tournament ({sumoTournaments.length})
+                      </span>
+                      <div className="flex max-h-[320px] flex-col gap-1.5 overflow-y-auto pr-1">
+                        {sumoTournaments.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setSelectedEntryTournamentId(item.id)}
+                            className={`flex cursor-pointer flex-col gap-1 rounded-xl border px-3 py-2.5 text-left text-xs transition-colors ${
+                              item.id === activeChoice.id
+                                ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-white'
+                                : 'border-white/10 bg-[#060d19] text-slate-300 hover:border-white/25'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-bold">{item.eventMeta.eventName}</span>
+                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold text-amber-300">
+                                1V1
+                              </span>
+                            </div>
+                            <span className="font-mono text-[10px] text-slate-400">
+                              {formatEventDate(item.eventMeta.eventDate)} ·{' '}
+                              {formatScheduleWindow(item.eventMeta.startTime, item.eventMeta.endTime)}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-[#060d19] px-3.5 py-2.5 text-xs text-slate-300">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Calendar className="h-3.5 w-3.5 text-amber-400" />
-                      {formatEventDate(activeChoice.eventMeta.eventDate)}
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <Clock className="h-3.5 w-3.5 text-sky-400" />
-                      {formatScheduleWindow(
-                        activeChoice.eventMeta.startTime,
-                        activeChoice.eventMeta.endTime,
-                      )}
-                    </span>
-                    <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase text-emerald-300">
-                      {activeChoice.tournamentLocked ? (
-                        <>
-                          <Lock className="h-3 w-3 text-rose-400" />
-                          <span className="text-rose-300">Locked</span>
-                        </>
-                      ) : (
-                        <>
-                          <Unlock className="h-3 w-3 text-emerald-400" />
-                          <span>Open Lobby</span>
-                        </>
-                      )}
-                    </span>
-                  </div>
+                  <div className="flex flex-col gap-3">
+                    <h2
+                      id="sumo-tournament-entry-title"
+                      className="font-display text-2xl font-bold text-[#f1f5fb]"
+                    >
+                      {activeChoice.eventMeta.eventName}
+                    </h2>
 
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTournamentEntryOpen(false);
-                        setChoice('pvp');
-                      }}
-                      className="inline-flex h-10 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#F05A1A] px-4 text-xs font-bold text-white hover:bg-[#ff6a2b]"
-                    >
-                      Enter Sumo Room
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTournamentEntryOpen(false);
-                        setChoice('spectator');
-                      }}
-                      className="inline-flex h-10 cursor-pointer items-center justify-center rounded-lg border border-sky-400/40 bg-sky-500/15 px-4 text-xs font-semibold text-sky-200 hover:bg-sky-500/25"
-                    >
-                      Spectate
-                    </button>
+                    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-[#060d19] px-3.5 py-2.5 text-xs text-slate-300">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Calendar className="h-3.5 w-3.5 text-amber-400" />
+                        {formatEventDate(activeChoice.eventMeta.eventDate)}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 text-sky-400" />
+                        {formatScheduleWindow(
+                          activeChoice.eventMeta.startTime,
+                          activeChoice.eventMeta.endTime,
+                        )}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase text-amber-300">
+                        1v1 Dohyo · First to {activeChoice.targetScore ?? 2}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase text-emerald-300">
+                        {activeChoice.tournamentLocked ? (
+                          <>
+                            <Lock className="h-3 w-3 text-rose-400" />
+                            <span className="text-rose-300">Locked</span>
+                          </>
+                        ) : (
+                          <>
+                            <Unlock className="h-3 w-3 text-emerald-400" />
+                            <span>Open Lobby</span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-col gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenTournamentRejoin(Boolean(activeChoice.tournamentLocked));
+                          setTournamentEntryOpen(false);
+                          setChoice('tournament');
+                        }}
+                        className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#F05A1A] px-4 text-xs font-extrabold text-white hover:bg-[#ff6a2b]"
+                      >
+                        {activeChoice.tournamentLocked
+                          ? 'Rejoin Existing Match'
+                          : 'Enter 1v1 Sumo Tournament'}
+                      </button>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTournamentEntryOpen(false);
+                            setChoice('spectator');
+                          }}
+                          className="inline-flex h-10 cursor-pointer items-center justify-center rounded-xl border border-sky-400/40 bg-sky-500/15 px-4 text-xs font-semibold text-sky-200 hover:bg-sky-500/25"
+                        >
+                          Watch / View Bracket
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTournamentEntryOpen(false)}
+                          className="inline-flex h-10 cursor-pointer items-center justify-center rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-semibold text-slate-300 hover:text-white"
+                        >
+                          Close
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </>
+                </div>
               )}
             </div>
           </div>

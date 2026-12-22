@@ -50,6 +50,7 @@ import {
   type GraphicsQuality,
   type SoccerArenaSceneController,
 } from '../scene';
+import { createSumoArenaSceneCompat } from '../../sumo-arena/sumoScene';
 import { isSoundMuted, setSoundMuted } from '../soundFx';
 import {
   cameraModeLabel,
@@ -113,6 +114,7 @@ export interface TournamentTeamPortalProps {
   onJoinRoomCode: (roomCode: string) => void;
   initialRejoinOpen?: boolean;
   onConsumeInitialRejoin?: () => void;
+  gameType?: 'soccer' | 'sumo';
 }
 
 type PortalStep = 'format' | 'rule' | 'team' | 'screen' | 'duel1v1';
@@ -427,10 +429,13 @@ export function TournamentTeamPortal({
   onJoinRoomCode,
   initialRejoinOpen = false,
   onConsumeInitialRejoin,
+  gameType = 'soccer',
 }: TournamentTeamPortalProps) {
+  const isSumoPortal = gameType === 'sumo';
   const initialNav = useRef<SavedPortalNav | null>(loadSavedPortalNav());
   const initialTeamSession = useRef<SavedPortalTeamSession | null>(loadPortalTeamSession());
   const [step, setStep] = useState<PortalStep>(() => {
+    if (isSumoPortal) return 'duel1v1';
     if (initialTeamSession.current) {
       return initialTeamSession.current.mode === '2p-1v1' ? 'duel1v1' : 'screen';
     }
@@ -441,7 +446,7 @@ export function TournamentTeamPortal({
     return 'format';
   });
   const [selectedMode, setSelectedMode] = useState<GameMode>(
-    () => initialTeamSession.current?.mode ?? initialNav.current?.mode ?? '3v3-cpu',
+    () => (isSumoPortal ? '2p-1v1' : initialTeamSession.current?.mode ?? initialNav.current?.mode ?? '3v3-cpu'),
   );
   const [selectedRule, setSelectedRule] = useState<TournamentRule>(
     () => initialTeamSession.current?.rule ?? initialNav.current?.rule ?? 'race7',
@@ -453,8 +458,9 @@ export function TournamentTeamPortal({
   const [tournamentState, setTournamentState] = useState<SavedTournamentState>(() =>
     loadSavedTournamentState(7, null),
   );
-  const mgmtLockedMode: GameMode =
-    tournamentState.eventMeta?.format ?? tournamentState.seedRooms[0]?.mode ?? '2v2-cpu';
+  const mgmtLockedMode: GameMode = isSumoPortal
+    ? '2p-1v1'
+    : tournamentState.eventMeta?.format ?? tournamentState.seedRooms[0]?.mode ?? '2v2-cpu';
   const mgmtLockedRule: TournamentRule =
     tournamentState.targetScore === null ? 'deathmatch' : 'race7';
   const isTournamentCreatedByMgmt = Boolean(
@@ -770,7 +776,7 @@ export function TournamentTeamPortal({
       setDuelArenaOpen(false);
       setTeamArenaOpen(false);
       setLeaveConfirmOpen(false);
-      setStep('format');
+      setStep(isSumoPortal ? 'duel1v1' : 'format');
       setKickedNotice(
         incoming.disconnectAllReason ||
           'Tournament was deleted or canceled by Management. All players have been disconnected — rejoin when ready.',
@@ -1858,7 +1864,9 @@ export function TournamentTeamPortal({
       myRow?.finalPlacement ??
       (progress?.isChampion ? 1 : myRow?.rank ?? null);
     const totalParticipants = leaderboard.length > 0 ? leaderboard.length : null;
-    const eventName = tournamentState.eventMeta?.eventName?.trim() || 'E-Robot Soccer Tournament';
+    const eventName =
+      tournamentState.eventMeta?.eventName?.trim() ||
+      (isSumoPortal ? 'E-Sumo 1v1 Tournament' : 'E-Robot Soccer Tournament');
     const resolvedTournamentId =
       tournamentState.activeSlotId?.trim() ||
       eventName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') ||
@@ -2146,9 +2154,11 @@ export function TournamentTeamPortal({
       duelMatchRef.current = m;
     }
 
-    const controller = createSoccerArenaScene(container, {
-      darkMode: true,
-    });
+    const controller = isSumoPortal
+      ? createSumoArenaSceneCompat(container, { cameraMode: 'overhead' })
+      : createSoccerArenaScene(container, {
+          darkMode: true,
+        });
     controller.setCameraMode('overhead');
     controller.resize();
     controller.syncState(duelMatchRef.current, 0.016);
@@ -2274,7 +2284,7 @@ export function TournamentTeamPortal({
       controller.dispose();
       duelSceneRef.current = null;
     };
-  }, [isLiveArenaVisible, activeArenaMode]);
+  }, [isLiveArenaVisible, activeArenaMode, isSumoPortal]);
 
   // Focus Mode: lock WebGL DPR & GPU priority while actively playing or in fullscreen (huge 2v2 & 3v3 FPS boost!)
   useEffect(() => {
@@ -2380,7 +2390,12 @@ export function TournamentTeamPortal({
     matchState.phase = 'READY';
     inlineSpecMatchRef.current = matchState;
 
-    const controller = createSoccerArenaScene(container, { darkMode: true });
+    const controller = isSumoPortal
+      ? createSumoArenaSceneCompat(container, {
+          cameraMode: inlineSpecCamera,
+          flippedOverhead: inlineSpecFlipped,
+        })
+      : createSoccerArenaScene(container, { darkMode: true });
     controller.setCameraMode(inlineSpecCamera);
     controller.setFlippedOverhead(inlineSpecFlipped);
     controller.resize();
@@ -2465,7 +2480,7 @@ export function TournamentTeamPortal({
       inlineSpecSceneRef.current = null;
       inlineSpecFrameRef.current = null;
     };
-  }, [inlineSpectateTarget]);
+  }, [inlineSpectateTarget, isSumoPortal]);
 
   useEffect(() => {
     inlineSpecSceneRef.current?.setCameraMode(inlineSpecCamera);
@@ -2977,7 +2992,7 @@ export function TournamentTeamPortal({
     duelRegisteredRef.current = { p1: '' };
     setTeamNameInput('');
     setTeamTab('create');
-    setStep('format');
+    setStep(isSumoPortal ? 'duel1v1' : 'format');
   };
 
   const handleDeleteActiveTeam = () => {
@@ -4451,8 +4466,8 @@ export function TournamentTeamPortal({
               );
             })()}
 
-            {/* Ally-Only Bottom-Right Repair PiP Camera (strictly own team only; never visible to enemies) */}
-            {liveBrokenAllies.length > 0 && <AllyRepairPipCamera allies={liveBrokenAllies} />}
+            {/* Ally-Only Bottom-Right Repair PiP Camera (strictly own team only; disabled in E-Sumo) */}
+            {!isSumoPortal && liveBrokenAllies.length > 0 && <AllyRepairPipCamera allies={liveBrokenAllies} />}
 
             {/* Arena Settings & Re-Scan QR Modal */}
             {duelSettingsOpen && (

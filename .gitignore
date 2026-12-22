@@ -23,3 +23,6 @@ __pycache__/
 
 # Raw unoptimized video downloads
 raw-videos/
+
+# Local Tree-sitter code-review-graph SQLite index
+.code-review-graph/

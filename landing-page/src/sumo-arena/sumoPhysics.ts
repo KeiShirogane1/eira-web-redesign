@@ -606,3 +606,59 @@ export function stepSumoPhysics(
 
   return events;
 }
+
+/**
+ * Mirror an interpolated tournament/spectator MatchState (from TournamentHubPage snapshots)
+ * into a SumoMatchState so TournamentTeamPortal and SpectatorPage render the real 3D Dohyo.
+ */
+export function syncMatchStateToSumoView(
+  src: {
+    phase: string;
+    scoreHome: number;
+    scoreAway: number;
+    matchTimeRemaining: number;
+    countdownTimer: number;
+    robots: Array<{
+      x: number;
+      z: number;
+      heading: number;
+      wheelAngleLeft?: number;
+      hidden?: boolean;
+      playerName?: string;
+    }>;
+  },
+  dst: SumoMatchState,
+): void {
+  dst.scoreP1 = src.scoreHome;
+  dst.scoreP2 = src.scoreAway;
+  dst.roundTimeLeft = src.matchTimeRemaining;
+  dst.countdownTimer = src.countdownTimer;
+  dst.phase =
+    src.phase === 'GAME_OVER'
+      ? 'MATCH_OVER'
+      : src.phase === 'COUNTDOWN'
+        ? 'COUNTDOWN'
+        : src.phase === 'READY'
+          ? 'READY'
+          : 'PLAYING';
+  const r0 = src.robots[0];
+  if (r0) {
+    dst.bots[0].x = r0.x;
+    dst.bots[0].z = r0.z;
+    dst.bots[0].yaw = r0.heading;
+    dst.bots[0].wheelDist = (r0.wheelAngleLeft ?? 0) / 8;
+    dst.bots[0].ringOut = Math.hypot(r0.x, r0.z) > DOHYO_RADIUS + 0.05;
+    dst.bots[0].fallY = dst.bots[0].ringOut ? -0.25 : 0;
+    if (r0.playerName) dst.bots[0].name = r0.playerName;
+  }
+  const r1 = src.robots[1];
+  if (r1) {
+    dst.bots[1].x = r1.x;
+    dst.bots[1].z = r1.z;
+    dst.bots[1].yaw = r1.heading;
+    dst.bots[1].wheelDist = (r1.wheelAngleLeft ?? 0) / 8;
+    dst.bots[1].ringOut = Boolean(r1.hidden) || Math.hypot(r1.x, r1.z) > DOHYO_RADIUS + 0.05;
+    dst.bots[1].fallY = dst.bots[1].ringOut ? -0.25 : 0;
+    if (r1.playerName) dst.bots[1].name = r1.playerName;
+  }
+}

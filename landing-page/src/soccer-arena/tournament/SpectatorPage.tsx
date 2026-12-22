@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { createInitialMatchState } from '../physics';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from '../scene';
+import { createSumoArenaSceneCompat } from '../../sumo-arena/sumoScene';
 import {
   isSoundMuted,
   playChampionFanfare,
@@ -98,6 +99,7 @@ import {
 
 export interface SpectatorPageProps {
   onBack?: () => void;
+  gameFilter?: 'soccer' | 'sumo';
 }
 
 type HubCategory = 'tournament' | 'pvp' | 'practice';
@@ -120,11 +122,12 @@ const LIVE_ROOMS_CHANNEL = 'erovoutika-live-rooms-v1';
 const LIVE_ROOM_STALE_MS = 16000;
 const UNLOCKED_FINISHED_SOCCER_KEY = 'erovoutika_spec_unlocked_soccer_v1';
 
-function isSoccerTournament(
+function isMatchingGameTournament(
   meta?: { gameType?: string } | null,
   gameType?: string | null,
+  expectedGame: 'soccer' | 'sumo' = 'soccer',
 ): boolean {
-  return (gameType ?? meta?.gameType ?? 'soccer') === 'soccer';
+  return (gameType ?? meta?.gameType ?? 'soccer') === expectedGame;
 }
 
 function normalizeTournamentName(name?: string | null): string {
@@ -163,19 +166,24 @@ function persistUnlockedFinishedCodes(codes: string[]): void {
   }
 }
 
-function filterSoccerArchives(archives?: ArchivedTournamentRecord[]): ArchivedTournamentRecord[] {
+function filterGameArchives(
+  archives?: ArchivedTournamentRecord[],
+  expectedGame: 'soccer' | 'sumo' = 'soccer',
+): ArchivedTournamentRecord[] {
   return (archives ?? []).filter((a) => {
     const ext = a as ArchivedTournamentRecord & {
       gameType?: string;
       eventMeta?: { gameType?: string };
     };
-    return isSoccerTournament(ext.eventMeta, ext.gameType);
+    return isMatchingGameTournament(ext.eventMeta, ext.gameType, expectedGame);
   });
 }
 
-function loadSoccerSlotsFromStorage(): SavedTournamentSlot[] {
+function loadGameSlotsFromStorage(
+  expectedGame: 'soccer' | 'sumo' = 'soccer',
+): SavedTournamentSlot[] {
   return loadAllTournaments()
-    .slots.filter((slot) => isSoccerTournament(slot.eventMeta, slot.gameType))
+    .slots.filter((slot) => isMatchingGameTournament(slot.eventMeta, slot.gameType, expectedGame))
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
@@ -545,7 +553,9 @@ function StaticPitchPreviewSvg({
   );
 }
 
-export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
+export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPageProps = {}) {
+  const isSumoSpectator = gameFilter === 'sumo';
+  const gameDisplayName = isSumoSpectator ? 'E-Sumo' : 'E-Robot Soccer';
   const initialCode = getInitialRoomCode();
   const [viewMode, setViewMode] = useState<'hub' | 'live'>(() =>
     initialCode.length >= 4 ? 'live' : 'hub',
@@ -553,7 +563,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
 
   // Hub state
   const [hubCategory, setHubCategory] = useState<HubCategory>('tournament');
-  const [formatFilter, setFormatFilter] = useState<FormatFilter>('all');
+  const [formatFilter, setFormatFilter] = useState<FormatFilter>(isSumoSpectator ? '1v1' : 'all');
   const [tournamentSubView, setTournamentSubView] = useState<'live' | 'finished'>('live');
   const [selectedLiveSlotId, setSelectedLiveSlotId] = useState<string | null>(null);
   const [historyDateFilter, setHistoryDateFilter] = useState<string>('all');
@@ -567,13 +577,13 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   );
   const [syncedSoccerState, setSyncedSoccerState] = useState<SavedTournamentState | null>(() => {
     const loaded = loadSavedTournamentState();
-    return isSoccerTournament(loaded.eventMeta) ? loaded : null;
+    return isMatchingGameTournament(loaded.eventMeta, undefined, gameFilter) ? loaded : null;
   });
   const [soccerArchives, setSoccerArchives] = useState<ArchivedTournamentRecord[]>(() =>
-    filterSoccerArchives(loadSavedTournamentState().archivedTournaments),
+    filterGameArchives(loadSavedTournamentState().archivedTournaments, gameFilter),
   );
   const [soccerSlots, setSoccerSlots] = useState<SavedTournamentSlot[]>(() =>
-    loadSoccerSlotsFromStorage(),
+    loadGameSlotsFromStorage(gameFilter),
   );
   const [playerSoccerHistory, setPlayerSoccerHistory] = useState<PersonalTournamentHistoryEntry[]>(
     () => loadPlayerTournamentHistory('soccer'),
@@ -682,17 +692,17 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
 
     const applyIncomingTournamentState = (raw: SavedTournamentState | null | undefined) => {
       if (disposed || !raw || typeof raw !== 'object') return;
-      const incomingArchives = filterSoccerArchives(raw.archivedTournaments);
-      if (incomingArchives.length > 0 || isSoccerTournament(raw.eventMeta)) {
+      const incomingArchives = filterGameArchives(raw.archivedTournaments, gameFilter);
+      if (incomingArchives.length > 0 || isMatchingGameTournament(raw.eventMeta, undefined, gameFilter)) {
         setSoccerArchives(incomingArchives);
       }
-      if (isSoccerTournament(raw.eventMeta)) {
+      if (isMatchingGameTournament(raw.eventMeta, undefined, gameFilter)) {
         setSyncedSoccerState(raw);
       } else {
-        // Non-soccer tournament (e.g. MazeBot or Sumo) must NEVER display in Soccer Spectator
+        // Other games' tournaments must NEVER bleed into this game's Spectator Hub
         setSyncedSoccerState(null);
       }
-      setSoccerSlots(loadSoccerSlotsFromStorage());
+      setSoccerSlots(loadGameSlotsFromStorage(gameFilter));
     };
 
     const refreshTournamentStores = () => {
@@ -855,11 +865,16 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     const container = canvasHostRef.current;
     if (!container) return;
 
-    const scene = createSoccerArenaScene(container, {
-      darkMode: true,
-      cameraMode: cameraModeRef.current,
-      flippedOverhead: flippedOverheadRef.current,
-    });
+    const scene = isSumoSpectator
+      ? createSumoArenaSceneCompat(container, {
+          cameraMode: cameraModeRef.current,
+          flippedOverhead: flippedOverheadRef.current,
+        })
+      : createSoccerArenaScene(container, {
+          darkMode: true,
+          cameraMode: cameraModeRef.current,
+          flippedOverhead: flippedOverheadRef.current,
+        });
     sceneRef.current = scene;
 
     const ro = new ResizeObserver(() => scene.resize());
@@ -1069,7 +1084,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
       scene.dispose();
       sceneRef.current = null;
     };
-  }, [viewMode]);
+  }, [viewMode, isSumoSpectator]);
 
   const applyMetaIfChanged = useCallback(
     (rooms: SpectatorRoomDirectoryItem[], bracket: SpectatorBracketItem[]) => {
@@ -1597,25 +1612,25 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     [liveRooms],
   );
 
-  // Strict Soccer-only LIVE tournaments (never includes MazeBot/Sumo, never includes FINISHED tournaments)
+  // Strict game-filtered LIVE tournaments (Soccer or E-Sumo only, never includes FINISHED tournaments)
   const liveSoccerTournaments = useMemo<Array<{ id: string; state: SavedTournamentState }>>(() => {
     const items: Array<{ id: string; state: SavedTournamentState }> = [];
     const seenIds = new Set<string>();
 
     if (
       syncedSoccerState &&
-      isSoccerTournament(syncedSoccerState.eventMeta) &&
+      isMatchingGameTournament(syncedSoccerState.eventMeta, undefined, gameFilter) &&
       hasActiveSoccerTournamentData(syncedSoccerState) &&
       !isStateFinished(syncedSoccerState)
     ) {
       const id =
-        syncedSoccerState.activeSlotId || syncedSoccerState.tournamentId || 'active-soccer';
+        syncedSoccerState.activeSlotId || syncedSoccerState.tournamentId || `active-${gameFilter}`;
       seenIds.add(id);
       items.push({ id, state: syncedSoccerState });
     }
 
     for (const slot of soccerSlots) {
-      if (!isSoccerTournament(slot.eventMeta, slot.gameType)) continue;
+      if (!isMatchingGameTournament(slot.eventMeta, slot.gameType, gameFilter)) continue;
       if (isSlotFinished(slot)) continue;
       if (seenIds.has(slot.id)) continue;
       seenIds.add(slot.id);
@@ -1626,7 +1641,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     }
 
     return items;
-  }, [soccerArchives, soccerSlots, syncedSoccerState]);
+  }, [gameFilter, soccerArchives, soccerSlots, syncedSoccerState]);
 
   const activeLiveEntry = useMemo(() => {
     if (liveSoccerTournaments.length === 0) return null;
@@ -1648,14 +1663,14 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   const activeEventMeta = activeLiveSoccerState?.eventMeta ?? null;
   const isTournamentLocked = Boolean(activeLiveSoccerState?.tournamentLocked);
 
-  // Strict Soccer-only FINISHED tournaments (before participant-privacy filtering, used for code unlock lookup)
+  // Strict game-filtered FINISHED tournaments (before participant-privacy filtering, used for code unlock lookup)
   const allFinishedSoccerTournaments = useMemo<FinishedSoccerTournament[]>(() => {
     const list: FinishedSoccerTournament[] = [];
     const seenIds = new Set<string>();
     const seenEventKeys = new Set<string>();
 
     const syncedRoomCodes =
-      syncedSoccerState && isSoccerTournament(syncedSoccerState.eventMeta)
+      syncedSoccerState && isMatchingGameTournament(syncedSoccerState.eventMeta, undefined, gameFilter)
         ? Object.values(syncedSoccerState.roomCodesByMatchId ?? {})
             .map((c) => normalizeCodeToken(c))
             .filter((c) => c.length >= 4)
@@ -1670,7 +1685,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
       list.push(item);
     };
 
-    // 1. Public archived Soccer tournaments
+    // 1. Public archived tournaments
     for (const a of soccerArchives) {
       if (a.visibleToPublic === false) continue;
       const ext = a as ArchivedTournamentRecord & {
@@ -1681,7 +1696,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
         roomCodes?: string[];
         roomCodesByMatchId?: Record<string, string>;
       };
-      if (!isSoccerTournament(ext.eventMeta, ext.gameType)) continue;
+      if (!isMatchingGameTournament(ext.eventMeta, ext.gameType, gameFilter)) continue;
       const eventName = a.eventName || a.label || 'Finished Tournament';
       const extraRoomCodes = [
         ...(Array.isArray(ext.roomCodes) ? ext.roomCodes : []),
@@ -1711,9 +1726,9 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
       });
     }
 
-    // 2. Finished Soccer slots from loadAllTournaments()
+    // 2. Finished slots from loadAllTournaments()
     for (const slot of soccerSlots) {
-      if (!isSoccerTournament(slot.eventMeta, slot.gameType)) continue;
+      if (!isMatchingGameTournament(slot.eventMeta, slot.gameType, gameFilter)) continue;
       if (!isSlotFinished(slot)) continue;
       const champion = slot.championName || extractChampionName(slot.bracket ?? []) || 'Champion';
       const eventName = slot.eventMeta?.eventName || 'Finished Tournament';
@@ -1729,21 +1744,21 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
         startTime: slot.eventMeta?.startTime,
         endTime: slot.eventMeta?.endTime,
         completedAt: slot.updatedAt || Date.now(),
-        format: slot.eventMeta?.format ?? slot.seedRooms[0]?.mode ?? '2v2-cpu',
+        format: slot.eventMeta?.format ?? slot.seedRooms[0]?.mode ?? (isSumoSpectator ? '2p-1v1' : '2v2-cpu'),
         championName: champion,
         matches: slot.bracket ?? [],
         roomCodes: matchesSyncedSlot ? syncedRoomCodes : [],
       });
     }
 
-    // 3. Active synced Soccer state if it is already FINISHED
+    // 3. Active synced state if it is already FINISHED
     if (
       syncedSoccerState &&
-      isSoccerTournament(syncedSoccerState.eventMeta) &&
+      isMatchingGameTournament(syncedSoccerState.eventMeta, undefined, gameFilter) &&
       isStateFinished(syncedSoccerState)
     ) {
       const id =
-        syncedSoccerState.activeSlotId || syncedSoccerState.tournamentId || 'finished-active-soccer';
+        syncedSoccerState.activeSlotId || syncedSoccerState.tournamentId || `finished-active-${gameFilter}`;
       const champion = extractChampionName(syncedSoccerState.bracket ?? []) || 'Champion';
       const eventName = syncedSoccerState.eventMeta?.eventName || 'Finished Tournament';
       addItem({
@@ -1755,7 +1770,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
         startTime: syncedSoccerState.eventMeta?.startTime,
         endTime: syncedSoccerState.eventMeta?.endTime,
         completedAt: syncedSoccerState.updatedAt || Date.now(),
-        format: syncedSoccerState.eventMeta?.format ?? syncedSoccerState.seedRooms[0]?.mode ?? '2v2-cpu',
+        format: syncedSoccerState.eventMeta?.format ?? syncedSoccerState.seedRooms[0]?.mode ?? (isSumoSpectator ? '2p-1v1' : '2v2-cpu'),
         championName: champion,
         matches: syncedSoccerState.bracket ?? [],
         roomCodes: syncedRoomCodes,
@@ -1763,7 +1778,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     }
 
     return list.sort((a, b) => b.completedAt - a.completedAt);
-  }, [soccerArchives, soccerSlots, syncedSoccerState]);
+  }, [gameFilter, isSumoSpectator, soccerArchives, soccerSlots, syncedSoccerState]);
 
   // Privacy gate: Finished Soccer tournaments are visible ONLY to participants or code-unlocked watchers
   const visibleFinishedTournaments = useMemo<FinishedSoccerTournament[]>(() => {
@@ -1896,7 +1911,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     } else {
       setFinishedUnlockFeedback({
         tone: 'error',
-        text: 'No finished E-Robot Soccer tournament matched that code.',
+        text: `No finished ${gameDisplayName} tournament matched that code.`,
       });
     }
   };
@@ -2201,9 +2216,9 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
               </button>
             </div>
 
-            {/* Right Controls: 1v1 / 2v2 / 3v3 / 5v5 filter + Previous Tournaments toggle */}
+            {/* Right Controls: Format filter (Soccer only; Sumo is strictly 1v1) + Live/Finished toggle */}
             <div className="flex flex-wrap items-center gap-2">
-              {(hubCategory === 'tournament' || hubCategory === 'practice') && (
+              {!isSumoSpectator && (hubCategory === 'tournament' || hubCategory === 'practice') && (
                 <div className="flex items-center rounded-lg border border-white/[0.1] bg-[#0c1526] p-1">
                   {(
                     hubCategory === 'practice'
@@ -2232,7 +2247,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                   <button
                     type="button"
                     onClick={() => setTournamentSubView('live')}
-                    title="Browse public live E-Robot Soccer tournaments"
+                    title={`Browse public live ${gameDisplayName} tournaments`}
                     className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold transition-colors ${
                       tournamentSubView === 'live'
                         ? 'bg-[#F59E0B]/20 text-[#fde68a]'
@@ -2247,7 +2262,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                   <button
                     type="button"
                     onClick={() => setTournamentSubView('finished')}
-                    title="View finished E-Robot Soccer tournaments you participated in or unlocked by code"
+                    title={`View finished ${gameDisplayName} tournaments you participated in or unlocked by code`}
                     className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold transition-colors ${
                       tournamentSubView === 'finished'
                         ? 'bg-[#F59E0B]/20 text-[#fde68a]'
@@ -2514,8 +2529,8 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                         {tournamentSubView === 'finished'
                           ? selectedArchive?.eventName ||
                             selectedArchive?.label ||
-                            'Finished Soccer Tournaments'
-                          : activeEventMeta?.eventName || 'E-Robot Soccer Tournaments'}
+                            `Finished ${gameDisplayName} Tournaments`
+                          : activeEventMeta?.eventName || `${gameDisplayName} Tournaments`}
                       </h2>
                       {tournamentSubView === 'live' && activeLiveSoccerState && isTournamentLocked && (
                         <span className="inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-rose-300">
@@ -2770,10 +2785,10 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                       <Trophy className="h-5 w-5" aria-hidden="true" />
                     </span>
                     <p className="font-display text-[16px] font-semibold text-[#f1f5fb]">
-                      No active E-Robot Soccer tournaments
+                      No active {gameDisplayName} tournaments
                     </p>
                     <p className="max-w-sm text-[13px] leading-relaxed text-[#8da2bf]">
-                      Live E-Robot Soccer brackets appear here as soon as Management creates one.
+                      Live {gameDisplayName} brackets appear here as soon as Management creates one.
                       You can also enter a Room Code above or switch to Finished.
                     </p>
                   </div>
@@ -3065,7 +3080,9 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                   <div className="flex flex-1 flex-col items-center justify-center gap-1.5 py-10 text-center">
                     <p className="text-[13.5px] font-semibold text-[#cbd5e1]">No standings yet</p>
                     <p className="text-[12.5px] text-[#7e93b0]">
-                      Rankings, W-L, and exact Goals Scored update live as matches play.
+                      {isSumoSpectator
+                        ? 'Rankings, W-L, and Ring-Out rounds update live as matches play.'
+                        : 'Rankings, W-L, and exact Goals Scored update live as matches play.'}
                     </p>
                   </div>
                 ) : (

@@ -66,6 +66,14 @@ import {
 } from '../physics';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from '../scene';
 import {
+  computeSumoCpuInput,
+  createInitialSumoMatch,
+  resetSumoRound,
+  stepSumoPhysics,
+} from '../../sumo-arena/sumoPhysics';
+import { createSumoArenaScene, type SumoSceneController } from '../../sumo-arena/sumoScene';
+import type { SumoInput, SumoMatchState } from '../../sumo-arena/types';
+import {
   isSoundMuted,
   playChampionFanfare,
   playCountdownTick,
@@ -252,6 +260,10 @@ interface RoomRuntime {
   chaseSlots: Partial<Record<PlayerSlot, boolean>>;
   /** Serialized signature of broken slots to broadcast lobby_state only when breakdown/repair state changes */
   lastBrokenSig?: string;
+  /** Authoritative 1v1 E-Sumo Dohyo simulation state when activeGameType === 'sumo' */
+  sumoMatch?: SumoMatchState;
+  /** Timestamp (ms) when POSITIONING phase began in a Sumo tournament room */
+  sumoPosStartAt?: number;
 }
 
 const AUTO_START_DELAY_MS = 1500;
@@ -5358,64 +5370,6 @@ function MazeBotTournamentOpsPanel({
   );
 }
 
-function SumoScheduledEventPanel({
-  eventMeta,
-  onOpenSwitcher,
-  onOpenCreate,
-}: {
-  eventMeta: TournamentEventSchedule;
-  onOpenSwitcher: () => void;
-  onOpenCreate: () => void;
-}) {
-  return (
-    <div className="flex min-h-[60dvh] flex-1 flex-col items-center justify-center rounded-2xl border border-amber-400/35 bg-[#070d19]/95 p-6 text-center">
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-500/15 px-3 py-1 font-mono text-[10.5px] font-extrabold uppercase tracking-wider text-amber-300">
-        <Shield className="h-3.5 w-3.5" />
-        E-Sumo · Scheduled Event
-      </span>
-      <h2 className="mt-4 font-display text-2xl font-extrabold text-white sm:text-3xl">
-        {eventMeta.eventName}
-      </h2>
-      <p className="mt-1.5 font-mono text-xs text-slate-400">
-        {formatEventDate(eventMeta.eventDate)} · {formatScheduleWindow(eventMeta.startTime, eventMeta.endTime)}
-      </p>
-
-      <div className="mt-5 grid w-full max-w-lg grid-cols-2 gap-2.5 font-mono text-xs">
-        <div className="rounded-xl border border-white/[0.08] bg-[#0b1324] px-3 py-2.5">
-          <div className="text-[9.5px] uppercase tracking-wider text-slate-400">Arena Spec</div>
-          <div className="mt-0.5 font-extrabold text-amber-300">120 cm Dohyo</div>
-        </div>
-        <div className="rounded-xl border border-white/[0.08] bg-[#0b1324] px-3 py-2.5">
-          <div className="text-[9.5px] uppercase tracking-wider text-slate-400">Match Format</div>
-          <div className="mt-0.5 font-extrabold text-white">1v1 Autonomous / RC</div>
-        </div>
-      </div>
-
-      <p className="mt-5 max-w-md text-sm text-slate-300">
-        This E-Sumo event slot is saved cleanly with the locked <strong className="text-amber-300">120 cm Dohyo · 1v1</strong> spec. The E-Sumo 3D arena module is queued next in the roadmap, so no placeholder matches are shown here yet.
-      </p>
-
-      <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5 font-mono text-xs">
-        <button
-          type="button"
-          onClick={onOpenSwitcher}
-          className="cursor-pointer rounded-xl border border-slate-700 bg-[#0b1324] px-4 py-2.5 font-bold text-slate-200 transition-colors hover:border-slate-500 hover:text-white"
-        >
-          Switch Tournament
-        </button>
-        <button
-          type="button"
-          onClick={onOpenCreate}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500 px-5 py-2.5 font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
-        >
-          <Plus className="h-4 w-4" />
-          Create Soccer / MazeBot
-        </button>
-      </div>
-    </div>
-  );
-}
-
 export function TournamentHubPage({
   onActiveTournamentChange,
 }: {
@@ -5846,7 +5800,9 @@ export function TournamentHubPage({
   const onlineTournamentJoinUrl = (() => {
     if (typeof window === 'undefined') return '';
     const base = new URL(import.meta.env.BASE_URL || './', window.location.href);
-    const u = new URL('soccer.html', base);
+    const gt = eventMeta.gameType ?? tournamentSlots.find((s) => s.id === activeSlotId)?.gameType ?? 'soccer';
+    const pageFile = gt === 'sumo' ? 'sumo.html' : gt === 'mazebot' ? 'maze.html' : 'soccer.html';
+    const u = new URL(pageFile, base);
     if (tournamentId) {
       u.searchParams.set('tid', tournamentId);
     }
@@ -5977,8 +5933,13 @@ export function TournamentHubPage({
 
   const executeSaveEventMeta = useCallback(
     (nextMeta: TournamentEventSchedule) => {
-      const prevFormat: GameMode = eventMetaRef.current.format ?? seedRoomsRef.current[0]?.mode ?? '2v2-cpu';
-      const nextFormat: GameMode = nextMeta.format ?? prevFormat;
+      const targetGameType: TournamentGameType =
+        nextMeta.gameType ?? eventMetaRef.current.gameType ?? editingTournamentGameType ?? 'soccer';
+      const isSumo = targetGameType === 'sumo';
+      const prevFormat: GameMode = isSumo
+        ? '2p-1v1'
+        : (eventMetaRef.current.format ?? seedRoomsRef.current[0]?.mode ?? '2v2-cpu');
+      const nextFormat: GameMode = isSumo ? '2p-1v1' : (nextMeta.format ?? prevFormat);
       const formatChanged = nextFormat !== prevFormat;
       const cleaned: TournamentEventSchedule = {
         eventName: nextMeta.eventName.trim().slice(0, 40) || 'Tournament 1',
@@ -5986,12 +5947,14 @@ export function TournamentHubPage({
         startTime: nextMeta.startTime || '09:00',
         endTime: nextMeta.endTime || '11:00',
         format: nextFormat,
+        gameType: targetGameType,
       };
       const parsedScore = Math.max(
         1,
-        Math.min(99, parseInt(draftScore, 10) || defaultRaceTargetForMode(nextFormat)),
+        Math.min(99, parseInt(draftScore, 10) || (isSumo ? 2 : defaultRaceTargetForMode(nextFormat))),
       );
-      const nextTarget: number | null = draftRule === 'deathmatch' ? null : parsedScore;
+      const nextTarget: number | null =
+        !isSumo && draftRule === 'deathmatch' ? null : parsedScore;
       const desiredRooms = Math.max(
         0,
         Math.min(32, parseInt(draftRoomCount, 10) || 0),
@@ -6435,12 +6398,13 @@ export function TournamentHubPage({
   const handleCreateNewTournament = useCallback(() => {
     const curState = buildCurrentSavedState();
     const gameType = newTournamentGameType;
-    const fmt: GameMode = newTournamentDraft.format ?? '2v2-cpu';
+    const fmt: GameMode = gameType === 'sumo' ? '2p-1v1' : (newTournamentDraft.format ?? '2v2-cpu');
     const parsedScore = Math.max(
       1,
-      Math.min(99, parseInt(newTournamentScore, 10) || defaultRaceTargetForMode(fmt)),
+      Math.min(99, parseInt(newTournamentScore, 10) || (gameType === 'sumo' ? 2 : defaultRaceTargetForMode(fmt))),
     );
-    const chosenTarget: number | null = newTournamentRule === 'deathmatch' ? null : parsedScore;
+    const chosenTarget: number | null =
+      gameType === 'sumo' ? parsedScore : newTournamentRule === 'deathmatch' ? null : parsedScore;
     const cleanedMaze: MazeTournamentConfig | undefined =
       gameType === 'mazebot'
         ? {
@@ -6454,7 +6418,7 @@ export function TournamentHubPage({
     const res = createNewTournamentSlot(
       {
         ...newTournamentDraft,
-        format: gameType === 'sumo' ? '2p-1v1' : fmt,
+        format: fmt,
         gameType,
         ...(cleanedMaze ? { mazeConfig: cleanedMaze } : {}),
       },
@@ -6464,9 +6428,9 @@ export function TournamentHubPage({
       {
         targetScore: chosenTarget,
         placersAutoMode: true,
-        initialRoomCount: gameType === 'soccer' ? newTournamentRooms : 0,
-        breakdownEnabled: true,
-        breakdownChancePct: defaultBreakdownPctForMode(fmt),
+        initialRoomCount: gameType === 'soccer' || gameType === 'sumo' ? newTournamentRooms : 0,
+        breakdownEnabled: gameType !== 'sumo',
+        breakdownChancePct: gameType === 'sumo' ? 0 : defaultBreakdownPctForMode(fmt),
         breakdownRequiredAttackers: Math.max(
           1,
           Math.min(maxBreakdownAttackersForMode(fmt), newTournamentBreakdownAttackers),
@@ -7808,6 +7772,10 @@ export function TournamentHubPage({
   const spectatorWrapRef = useRef<HTMLDivElement>(null);
   const [spectatorCanvasEl, setSpectatorCanvasEl] = useState<HTMLDivElement | null>(null);
   const sceneRef = useRef<SoccerArenaSceneController | null>(null);
+  const sumoSceneRef = useRef<SumoSceneController | null>(null);
+  const activeGameTypeRef = useRef<TournamentGameType>(
+    initialSaved.current.eventMeta?.gameType ?? 'soccer',
+  );
   const povDragRef = useRef<{ pointerId: number | null; lastX: number; lastY: number }>({
     pointerId: null,
     lastX: 0,
@@ -9383,9 +9351,36 @@ export function TournamentHubPage({
     };
   }, [clearAllTransferTimers]);
 
-  // Mount SINGLE Three.js 3D Spectator Scene whenever the canvas container mounts (survives onboarding gate!)
+  // Mount SINGLE Three.js 3D Spectator Scene whenever the canvas container mounts (Soccer Pitch or Sumo Dohyo)
   useEffect(() => {
     if (!spectatorCanvasEl) return;
+    const isSumoHub =
+      (eventMeta.gameType ??
+        tournamentSlots.find((s) => s.id === activeSlotId)?.gameType ??
+        'soccer') === 'sumo';
+
+    if (isSumoHub) {
+      const sumoScene = createSumoArenaScene(spectatorCanvasEl, 'overhead');
+      sumoSceneRef.current = sumoScene;
+      const ro = new ResizeObserver(() => sumoScene.resize());
+      ro.observe(spectatorCanvasEl);
+
+      if (liveCameraOpenRef.current) {
+        const spot = roomsRef.current.get(spotlightRoomRef.current);
+        if (spot?.sumoMatch) {
+          sumoScene.resize();
+          sumoScene.updateFrame(spot.sumoMatch, 0.016);
+        }
+      }
+
+      return () => {
+        ro.disconnect();
+        sumoScene.dispose();
+        if (sumoSceneRef.current === sumoScene) {
+          sumoSceneRef.current = null;
+        }
+      };
+    }
 
     const scene = createSoccerArenaScene(spectatorCanvasEl, {
       darkMode: true,
@@ -9412,7 +9407,7 @@ export function TournamentHubPage({
         sceneRef.current = null;
       }
     };
-  }, [spectatorCanvasEl]);
+  }, [spectatorCanvasEl, eventMeta.gameType, activeSlotId, tournamentSlots]);
 
   // Unified multi-room physics & live broadcast loop (always active regardless of 3D modal state)
   useEffect(() => {
@@ -9519,10 +9514,125 @@ export function TournamentHubPage({
               })
             : null;
 
-        rt.match.breakdownEnabled = breakdownEnabledRef.current;
-        rt.match.breakdownChancePct = breakdownChancePctRef.current;
+        rt.match.breakdownEnabled = activeGameTypeRef.current === 'sumo' ? false : breakdownEnabledRef.current;
+        rt.match.breakdownChancePct = activeGameTypeRef.current === 'sumo' ? 0 : breakdownChancePctRef.current;
         rt.match.breakdownRequiredAttackers = breakdownRequiredAttackersRef.current;
-        if (rt.match.phase !== 'PAUSED' && rt.match.phase !== 'GAME_OVER') {
+
+        if (activeGameTypeRef.current === 'sumo') {
+          // Authoritative 1v1 E-Sumo Dohyo Ring-Out Simulation (mirrors into rt.match for unified Bracket & Broadcast!)
+          const targetWins = Math.max(1, rt.match.targetScore ?? 2);
+          if (!rt.sumoMatch) {
+            rt.sumoMatch = createInitialSumoMatch({
+              playMode: '1v1-local',
+              difficulty: rt.cpuDifficultyBySide.away ?? 'medium',
+              targetWins,
+            });
+          }
+          const sm = rt.sumoMatch;
+          sm.targetWins = targetWins;
+          sm.bots[0].name = rt.teamNames.home || 'P1';
+          sm.bots[1].name = rt.teamNames.away || 'P2';
+
+          // Sync Management Start / Countdown into Sumo state
+          if (
+            (rt.match.phase === 'COUNTDOWN' || rt.match.phase === 'PLAYING') &&
+            (sm.phase === 'READY' || sm.phase === 'MATCH_OVER')
+          ) {
+            sm.scoreP1 = 0;
+            sm.scoreP2 = 0;
+            sm.roundNumber = 1;
+            sm.matchWinner = null;
+            resetSumoRound(sm, 'POSITIONING');
+            rt.sumoPosStartAt = now;
+          } else if (rt.match.phase === 'READY' && sm.phase !== 'READY') {
+            sm.scoreP1 = 0;
+            sm.scoreP2 = 0;
+            sm.roundNumber = 1;
+            sm.matchWinner = null;
+            resetSumoRound(sm, 'READY');
+          }
+
+          if (rt.match.phase !== 'PAUSED' && rt.match.phase !== 'GAME_OVER') {
+            const nowSec = now / 1000;
+            const p1IsCpu =
+              Boolean(rt.cpuFilledSlots.p1) ||
+              isAiOpponentName(rt.teamNames.home) ||
+              (rt.byeAiActive && !remoteInputs.p1);
+            const p2IsCpu =
+              Boolean(rt.cpuFilledSlots.p2) ||
+              isAiOpponentName(rt.teamNames.away) ||
+              (rt.byeAiActive && !remoteInputs.p2);
+
+            if (sm.phase === 'POSITIONING') {
+              if (!rt.sumoPosStartAt) rt.sumoPosStartAt = now;
+              const posElapsed = now - rt.sumoPosStartAt;
+              if (p1IsCpu) sm.p1Ready = true;
+              if (p2IsCpu) sm.p2Ready = true;
+              // Auto-lock positioning after 3.5s in live tournament rooms so matches never stall
+              if (posElapsed >= 3500 || (p1IsCpu && p2IsCpu)) {
+                sm.p1Ready = true;
+                sm.p2Ready = true;
+              }
+            } else {
+              rt.sumoPosStartAt = undefined;
+            }
+
+            const p1In: SumoInput = p1IsCpu
+              ? computeSumoCpuInput(sm.bots[0], sm.bots[1], rt.cpuDifficultyBySide.home ?? 'medium', nowSec)
+              : {
+                  throttle: p1Fallback.throttle,
+                  steer: -p1Fallback.turn,
+                  boost: p1Fallback.speedLevel >= 10,
+                  speedLevel: 9,
+                  controlMode: p1Fallback.controlMode === 'car' ? 'car' : 'arcade',
+                };
+            const p2In: SumoInput = p2IsCpu
+              ? computeSumoCpuInput(sm.bots[1], sm.bots[0], rt.cpuDifficultyBySide.away ?? 'medium', nowSec)
+              : {
+                  throttle: p2Fallback?.throttle ?? 0,
+                  steer: -(p2Fallback?.turn ?? 0),
+                  boost: (p2Fallback?.speedLevel ?? 0) >= 10,
+                  speedLevel: 9,
+                  controlMode: p2Fallback?.controlMode === 'car' ? 'car' : 'arcade',
+                };
+
+            for (let k = 0; k < subStepCount; k++) {
+              stepSumoPhysics(sm, p1In, p2In, stepDt, nowSec);
+            }
+
+            // Mirror live Sumo state into rt.match so Bracket, Leaderboard, Spectator & Snapshots work 1:1
+            rt.match.scoreHome = sm.scoreP1;
+            rt.match.scoreAway = sm.scoreP2;
+            rt.match.matchTimeRemaining = sm.roundTimeLeft;
+            rt.match.countdownTimer = sm.countdownTimer;
+            rt.match.phase =
+              sm.phase === 'MATCH_OVER'
+                ? 'GAME_OVER'
+                : sm.phase === 'COUNTDOWN'
+                  ? 'COUNTDOWN'
+                  : sm.phase === 'READY'
+                    ? 'READY'
+                    : 'PLAYING';
+            if (rt.match.robots[0]) {
+              rt.match.robots[0].x = sm.bots[0].x;
+              rt.match.robots[0].z = sm.bots[0].z;
+              rt.match.robots[0].heading = sm.bots[0].yaw;
+              rt.match.robots[0].vx = sm.bots[0].vx;
+              rt.match.robots[0].vz = sm.bots[0].vz;
+              rt.match.robots[0].wheelAngleLeft = sm.bots[0].wheelDist * 8;
+              rt.match.robots[0].wheelAngleRight = sm.bots[0].wheelDist * 8;
+            }
+            if (rt.match.robots[1]) {
+              rt.match.robots[1].x = sm.bots[1].x;
+              rt.match.robots[1].z = sm.bots[1].z;
+              rt.match.robots[1].heading = sm.bots[1].yaw;
+              rt.match.robots[1].vx = sm.bots[1].vx;
+              rt.match.robots[1].vz = sm.bots[1].vz;
+              rt.match.robots[1].wheelAngleLeft = sm.bots[1].wheelDist * 8;
+              rt.match.robots[1].wheelAngleRight = sm.bots[1].wheelDist * 8;
+            }
+          }
+        } else if (rt.match.phase !== 'PAUSED' && rt.match.phase !== 'GAME_OVER') {
           for (let k = 0; k < subStepCount; k++) {
             stepMatchPhysics(rt.match, p1Fallback, p2Fallback, stepDt, remoteInputs, {
               allowUnconnectedCpuFallback: rt.byeAiActive,
@@ -9640,7 +9750,11 @@ export function TournamentHubPage({
       const spot = roomsRef.current.get(spotlightRoomRef.current);
       if (spot) {
         if (render3D && liveCameraOpenRef.current) {
-          sceneRef.current?.syncState(spot.match, dt);
+          if (activeGameTypeRef.current === 'sumo' && spot.sumoMatch) {
+            sumoSceneRef.current?.updateFrame(spot.sumoMatch, dt);
+          } else {
+            sceneRef.current?.syncState(spot.match, dt);
+          }
         }
         const m = spot.match;
         const cInt =
@@ -9797,10 +9911,18 @@ export function TournamentHubPage({
   useEffect(() => {
     if (!liveCameraOpen) return;
     const syncAndResize = () => {
-      sceneRef.current?.resize();
-      const spot = roomsRef.current.get(spotlightRoomRef.current);
-      if (spot) {
-        sceneRef.current?.syncState(spot.match, 0.016);
+      if (activeGameTypeRef.current === 'sumo') {
+        sumoSceneRef.current?.resize();
+        const spot = roomsRef.current.get(spotlightRoomRef.current);
+        if (spot?.sumoMatch) {
+          sumoSceneRef.current?.updateFrame(spot.sumoMatch, 0.016);
+        }
+      } else {
+        sceneRef.current?.resize();
+        const spot = roomsRef.current.get(spotlightRoomRef.current);
+        if (spot) {
+          sceneRef.current?.syncState(spot.match, 0.016);
+        }
       }
     };
     const raf = window.requestAnimationFrame(syncAndResize);
@@ -11786,6 +11908,7 @@ export function TournamentHubPage({
     eventMeta.gameType ??
     tournamentSlots.find((s) => s.id === activeSlotId)?.gameType ??
     'soccer';
+  activeGameTypeRef.current = activeGameType;
   const activeGameBadge = getGameTypeBadgeMeta(activeGameType);
 
   useEffect(() => {
@@ -11831,17 +11954,19 @@ export function TournamentHubPage({
                     {activeGameBadge.label}
                   </span>
                 )}
-                {tournamentCreated && tournamentSlots.length > 0 && activeGameType === 'soccer' && (
+                {tournamentCreated && tournamentSlots.length > 0 && (activeGameType === 'soccer' || activeGameType === 'sumo') && (
                   <span
                     className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-extrabold uppercase ${
-                      lockedTournamentFormat === '2p-1v1'
-                        ? 'bg-sky-500/20 text-sky-300'
-                        : lockedTournamentFormat === '2v2-cpu'
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'bg-[#F05A1A]/20 text-[#fb923c]'
+                      activeGameType === 'sumo'
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : lockedTournamentFormat === '2p-1v1'
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : lockedTournamentFormat === '2v2-cpu'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-[#F05A1A]/20 text-[#fb923c]'
                     }`}
                   >
-                    {modeShortLabel(lockedTournamentFormat)}
+                    {activeGameType === 'sumo' ? '1v1 Dohyo' : modeShortLabel(lockedTournamentFormat)}
                   </span>
                 )}
                 {tournamentCreated && tournamentSlots.length > 0 && (
@@ -11894,7 +12019,7 @@ export function TournamentHubPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {activeGameType === 'soccer' ? (
+            {activeGameType === 'soccer' || activeGameType === 'sumo' ? (
               <>
             <button
               type="button"
@@ -12169,15 +12294,6 @@ export function TournamentHubPage({
             setTournamentSlots(updatedBundle.slots);
             saveAndBroadcastTournamentState(baseState, tournamentId);
           }}
-        />
-      ) : activeGameType === 'sumo' ? (
-        <SumoScheduledEventPanel
-          eventMeta={eventMeta}
-          onOpenSwitcher={() => {
-            setSwitcherTab('switch');
-            setSwitcherModalOpen(true);
-          }}
-          onOpenCreate={handleOpenCreateTournament}
         />
       ) : (
       <>
@@ -14187,7 +14303,8 @@ export function TournamentHubPage({
       {/* EDIT TOURNAMENT SETTINGS, FORMAT, RULE, ROOMS & SCHEDULE MODAL */}
       {eventModalOpen && (() => {
         const isMazeEdit = editingTournamentGameType === 'mazebot';
-        const editFmt: GameMode = draftEventMeta.format ?? '2v2-cpu';
+        const isSumoEdit = editingTournamentGameType === 'sumo';
+        const editFmt: GameMode = isSumoEdit ? '2p-1v1' : (draftEventMeta.format ?? '2v2-cpu');
         const editRoomNum = Math.max(0, Math.min(32, parseInt(draftRoomCount, 10) || 0));
         return (
           <div
@@ -14479,6 +14596,21 @@ export function TournamentHubPage({
                   </>
                 ) : (
                   <>
+                {isSumoEdit ? (
+                  <div className="flex items-center justify-between rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2.5">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                        E-Sumo Format (Locked)
+                      </span>
+                      <p className="mt-0.5 text-[11px] font-bold text-white">
+                        1v1 Autonomous Dohyo · Pure Ring-Out Knockout
+                      </p>
+                    </div>
+                    <span className="rounded-lg border border-amber-400/50 bg-slate-950 px-2.5 py-1 font-mono text-xs font-extrabold text-amber-300">
+                      1V1 ONLY
+                    </span>
+                  </div>
+                ) : (
                 <div className="flex flex-col gap-1.5">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                     Tournament Format (Switching mode asks confirmation &amp; notifies extra phones)
@@ -14516,6 +14648,7 @@ export function TournamentHubPage({
                     })}
                   </div>
                 </div>
+                )}
 
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <div className="flex flex-col gap-1">
@@ -14689,7 +14822,8 @@ export function TournamentHubPage({
                   </div>
                 </div>
 
-                {/* Repair Push Rule (Players Pushing to Wall) */}
+                {/* Repair Push Rule (Soccer only — hidden for E-Sumo) */}
+                {!isSumoEdit && (
                 <div className="flex flex-col gap-1">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                     Repair Push Rule (Players Pushing to Wall)
@@ -14722,15 +14856,18 @@ export function TournamentHubPage({
                     })}
                   </div>
                 </div>
+                )}
 
                 <div className="rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 text-[11px] text-amber-300">
                   Preview: <strong className="text-white">{draftEventMeta.eventName || 'Tournament 1'}</strong> ·{' '}
-                  <strong>{modeShortLabel(editFmt)}</strong> ·{' '}
-                  {draftRule === 'deathmatch'
+                  <strong>{isSumoEdit ? '1v1 Dohyo' : modeShortLabel(editFmt)}</strong> ·{' '}
+                  {!isSumoEdit && draftRule === 'deathmatch'
                     ? 'Deathmatch 3:00'
-                    : `Race to ${draftScore || defaultRaceTargetForMode(editFmt)}`}{' '}
-                  · Repair: {Math.min(draftBreakdownAttackers, maxBreakdownAttackersForMode(editFmt))}P Push ·{' '}
-                  {editRoomNum} Rooms ({editRoomNum * 2} Teams) ·{' '}
+                    : `First to ${draftScore || (isSumoEdit ? 2 : defaultRaceTargetForMode(editFmt))}`}{' '}
+                  {!isSumoEdit && (
+                    <>· Repair: {Math.min(draftBreakdownAttackers, maxBreakdownAttackersForMode(editFmt))}P Push </>
+                  )}
+                  · {editRoomNum} Rooms ({editRoomNum * 2} {isSumoEdit ? 'Players' : 'Teams'}) ·{' '}
                   {formatEventDate(draftEventMeta.eventDate)} ·{' '}
                   {formatScheduleWindow(draftEventMeta.startTime, draftEventMeta.endTime)}
                 </div>
@@ -14791,10 +14928,16 @@ export function TournamentHubPage({
                       className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider ${
                         newTournamentGameType === 'mazebot'
                           ? 'border-cyan-400/45 bg-cyan-500/15 text-cyan-300'
-                          : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#fb923c]'
+                          : newTournamentGameType === 'sumo'
+                            ? 'border-amber-400/45 bg-amber-500/15 text-amber-300'
+                            : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#fb923c]'
                       }`}
                     >
-                      {newTournamentGameType === 'mazebot' ? 'Ero-MazeBot' : 'E-Robot Soccer'}
+                      {newTournamentGameType === 'mazebot'
+                        ? 'Ero-MazeBot'
+                        : newTournamentGameType === 'sumo'
+                          ? 'E-Sumo 1v1'
+                          : 'E-Robot Soccer'}
                     </span>
                     <h2 className="font-display text-lg font-extrabold text-white">
                       Setup Tournament
@@ -14921,29 +15064,37 @@ export function TournamentHubPage({
                       </span>
                     </button>
 
-                    {/* E-Sumo (Coming Soon) */}
+                    {/* E-Sumo (LIVE 1v1 Dohyo Knockout Bracket) */}
                     <button
                       type="button"
-                      disabled
-                      title="E-Sumo is coming soon"
-                      className="relative flex min-h-[196px] cursor-not-allowed flex-col justify-between overflow-hidden rounded-2xl border border-slate-800 bg-slate-950/70 p-4 text-left opacity-70"
+                      onClick={() => {
+                        setNewTournamentGameType('sumo');
+                        setNewTournamentDraft((prev) => ({ ...prev, format: '2p-1v1' }));
+                        setNewTournamentRule('score');
+                        setNewTournamentScore('2');
+                        setNewTournamentRooms(4);
+                        setNewTournamentRoomsInput('4');
+                        setCreateModalStep('setup');
+                      }}
+                      className="group relative flex min-h-[196px] cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border border-amber-400/35 bg-[#0b1526] p-4 text-left transition-[transform,background-color,border-color] duration-150 hover:-translate-y-[2px] hover:border-amber-400/80 hover:bg-[#0f1d33]"
                     >
-                      <span className="absolute right-3 top-3 rounded-full border border-amber-400/40 bg-[#0b1324] px-2 py-0.5 font-mono text-[9px] font-extrabold uppercase tracking-wider text-amber-300">
-                        Coming Soon
-                      </span>
+                      <span
+                        className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-amber-400"
+                        aria-hidden="true"
+                      />
                       <div>
-                        <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700/80 bg-slate-900 text-slate-500">
+                        <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-400/30 bg-amber-500/15 text-amber-300">
                           <Shield className="h-5 w-5" />
                         </span>
-                        <h4 className="mt-3.5 font-display text-lg font-extrabold leading-tight text-slate-400">
+                        <h4 className="mt-3.5 font-display text-lg font-extrabold leading-tight text-white">
                           E-Sumo
                         </h4>
-                        <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
-                          120 cm Dohyo · 1v1 Autonomous &amp; RC sumo arena.
+                        <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                          120 cm Dohyo · 1v1 ring-out knockout &amp; placement bracket.
                         </p>
                       </div>
-                      <span className="mt-4 inline-flex items-center justify-center rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 font-mono text-[11px] font-bold text-slate-500">
-                        Coming Soon
+                      <span className="mt-4 inline-flex items-center justify-center rounded-xl border border-amber-400/45 bg-amber-500/15 px-3 py-2 font-mono text-[11px] font-extrabold text-amber-200 transition-colors group-hover:bg-amber-500/25 group-hover:text-white">
+                        Configure E-Sumo →
                       </span>
                     </button>
                   </div>
@@ -15341,19 +15492,126 @@ export function TournamentHubPage({
                   )}
 
                   {newTournamentGameType === 'sumo' && (
-                    <div className="flex flex-col gap-2 rounded-2xl border border-amber-400/35 bg-amber-500/10 p-3.5 text-amber-100">
+                    <div className="flex flex-col gap-3 rounded-2xl border border-amber-400/35 bg-amber-500/10 p-3.5 text-amber-100">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 font-display text-sm font-extrabold text-white">
                           <Shield className="h-4 w-4 text-amber-300" />
-                          E-Sumo Setup
+                          E-Sumo 1v1 Bracket Setup
                         </span>
-                        <span className="rounded-md border border-amber-400/50 bg-slate-950/60 px-2 py-0.5 text-[10px] font-extrabold uppercase text-amber-300">
-                          120 cm Dohyo · 1v1 Autonomous/RC
+                        <span className="rounded-md border border-amber-400/50 bg-slate-950/70 px-2 py-0.5 text-[10px] font-extrabold uppercase text-amber-300">
+                          1v1 Only · 120 cm Dohyo
                         </span>
                       </div>
-                      <p className="text-[11px] leading-relaxed text-slate-200">
-                        The E-Sumo 3D arena module is next in the roadmap. You can create and schedule this event slot now — no placeholder matches will be generated.
-                      </p>
+
+                      {/* Series Format (First to 2 = Bo3, First to 3 = Bo5, or Custom) */}
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                            Series Format (Ring-Outs to Win)
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {[
+                              { label: 'Bo3 (2)', val: '2' },
+                              { label: 'Bo5 (3)', val: '3' },
+                            ].map((opt) => (
+                              <button
+                                key={opt.val}
+                                type="button"
+                                onClick={() => {
+                                  setNewTournamentRule('score');
+                                  setNewTournamentScore(opt.val);
+                                }}
+                                className={`flex-1 cursor-pointer rounded-xl border px-2 py-2 text-[11px] font-extrabold ${
+                                  newTournamentScore === opt.val
+                                    ? 'border-amber-400 bg-amber-500/25 text-white'
+                                    : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={newTournamentScore}
+                              onChange={(e) => {
+                                setNewTournamentRule('score');
+                                setNewTournamentScore(e.target.value.replace(/[^0-9]/g, '').slice(0, 2));
+                              }}
+                              aria-label="Ring-out wins target"
+                              title="Ring-out wins needed to advance (1–15)"
+                              className="w-12 rounded-xl border border-amber-400/60 bg-slate-950 px-2 py-2 text-center text-xs font-extrabold text-white outline-none focus:border-amber-300"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                            Match Rooms ({newTournamentRooms * 2} Players Max)
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {[2, 4, 6, 8].map((cnt) => (
+                              <button
+                                key={cnt}
+                                type="button"
+                                onClick={() => {
+                                  setNewTournamentRooms(cnt);
+                                  setNewTournamentRoomsInput(String(cnt));
+                                }}
+                                className={`flex-1 cursor-pointer rounded-lg border py-2 text-[11px] font-extrabold ${
+                                  newTournamentRooms === cnt
+                                    ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
+                                    : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
+                                }`}
+                              >
+                                {cnt}
+                              </button>
+                            ))}
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={newTournamentRoomsInput}
+                              onChange={(e) => {
+                                const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
+                                setNewTournamentRoomsInput(raw);
+                                const n = parseInt(raw, 10);
+                                setNewTournamentRooms(Number.isNaN(n) ? 0 : Math.min(32, n));
+                              }}
+                              aria-label="Custom Sumo match rooms"
+                              className="w-12 rounded-lg border border-emerald-400/60 bg-slate-950 px-1.5 py-2 text-center text-xs font-extrabold text-white outline-none focus:border-emerald-300"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Control Policy */}
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                          Control Policy
+                        </span>
+                        <div className="grid grid-cols-3 gap-2">
+                          {(
+                            [
+                              { id: 'any', label: 'Any' },
+                              { id: 'joystick', label: 'Joystick' },
+                              { id: 'erovoutika', label: 'Erovoutika' },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setNewTournamentControlPolicy(opt.id)}
+                              className={`cursor-pointer rounded-xl border py-2 text-[10.5px] font-extrabold transition-colors ${
+                                newTournamentControlPolicy === opt.id
+                                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                                  : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     </div>
                   )}
 
@@ -15425,7 +15683,9 @@ export function TournamentHubPage({
                       </>
                     ) : (
                       <>
-                        · <strong className="text-amber-300">120 cm Dohyo · 1v1 Autonomous/RC</strong> ·{' '}
+                        · <strong className="text-amber-300">1v1 Dohyo</strong>{' '}
+                        · First to {newTournamentScore || '2'}{' '}
+                        · {newTournamentRooms} Rooms ({newTournamentRooms * 2} Players) ·{' '}
                       </>
                     )}
                     {formatEventDate(newTournamentDraft.eventDate)} ·{' '}
@@ -15560,7 +15820,7 @@ export function TournamentHubPage({
                                 {slotGameType === 'mazebot'
                                   ? `${getMazeDifficultyLabel((slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.difficulty ?? 'medium', (slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.visionMode)} · Seed ${(slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.seed ?? 'AUTO'} · ${resolveMazeTargetPlayers(slot.mazeConfig ?? slot.eventMeta.mazeConfig)} Slots`
                                   : slotGameType === 'sumo'
-                                    ? '120 cm Dohyo · 1v1'
+                                    ? `1v1 Dohyo · ${slot.seedRooms.length} Room${slot.seedRooms.length === 1 ? '' : 's'}`
                                     : `${slot.seedRooms.length} Room${slot.seedRooms.length === 1 ? '' : 's'}`}
                               </span>
                             </div>
@@ -16161,7 +16421,11 @@ export function TournamentHubPage({
                         </button>
                       </div>
                       <span className="text-[10px] text-slate-500">
-                        {targetScoreState === null ? 'Deathmatch 3:00 timer' : `First team to ${targetScoreState} goals`}
+                        {targetScoreState === null
+                          ? 'Deathmatch 3:00 timer'
+                          : activeGameType === 'sumo'
+                            ? `First to ${targetScoreState} ring-out rounds`
+                            : `First team to ${targetScoreState} goals`}
                       </span>
                     </div>
 
@@ -16270,7 +16534,8 @@ export function TournamentHubPage({
                     </div>
                   </div>
 
-                  {/* Sidewall Breakdown */}
+                  {/* Sidewall Breakdown (Soccer only; disabled in E-Sumo Dohyo) */}
+                  {activeGameType !== 'sumo' && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#0b1324] px-3 py-2">
                     <div className="flex items-center gap-2">
                       <button
@@ -16328,6 +16593,7 @@ export function TournamentHubPage({
                       </div>
                     </div>
                   </div>
+                  )}
                 </section>
 
                 {/* Section 3 — Security · Management PIN Lock */}

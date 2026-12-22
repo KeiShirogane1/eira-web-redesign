@@ -10,6 +10,13 @@ import {
   type SumoCameraMode,
   type SumoMatchState,
 } from './types';
+import { createInitialSumoMatch, syncMatchStateToSumoView } from './sumoPhysics';
+import {
+  resolveRobotHex,
+  type CameraMode,
+  type MatchState,
+} from '../soccer-arena/types';
+import type { SoccerArenaSceneController } from '../soccer-arena/scene';
 
 export interface SumoSceneController {
   updateFrame(state: SumoMatchState, dt: number): void;
@@ -169,7 +176,7 @@ export function createSumoArenaScene(
   pmrem.dispose();
 
   const camera = new THREE.PerspectiveCamera(44, width / height, 0.1, 60);
-  camera.position.set(0, 2.55, 3.35);
+  camera.position.set(0, 3.05, 2.85);
   camera.lookAt(0, 0, 0);
 
   // 3-point stadium lighting (zero violet/lavender)
@@ -522,7 +529,7 @@ export function createSumoArenaScene(
     },
   );
 
-  const curCamPos = new THREE.Vector3(0, 2.55, 3.35);
+  const curCamPos = new THREE.Vector3(0, 3.05, 2.85);
   const curLookAt = new THREE.Vector3(0, 0, 0);
   const targetCamPos = new THREE.Vector3();
   const targetLookAt = new THREE.Vector3();
@@ -676,9 +683,9 @@ export function createSumoArenaScene(
           p1.z + Math.cos(p1.yaw) * 0.65,
         );
       } else {
-        // Default Overhead — EXACT Soccer high-angled 3/4 overhead POV
-        targetCamPos.set(midX * 0.12, 3.55 * portraitZoom, 2.15 * portraitZoom * flipSign);
-        targetLookAt.set(midX * 0.08, -0.02, midZ * 0.08);
+        // Default Overhead — slightly lowered 3/4 overhead angle for clear 3D robot wedge depth + full Dohyo view
+        targetCamPos.set(midX * 0.14, 3.05 * portraitZoom, 2.85 * portraitZoom * flipSign);
+        targetLookAt.set(midX * 0.10, -0.03, midZ * 0.10);
       }
 
       const damp = dt > 0 ? 1 - Math.exp(-dt * 7.5) : 1;
@@ -714,6 +721,88 @@ export function createSumoArenaScene(
       clashRing.geometry.dispose();
       clashRingMat.dispose();
       renderer.dispose();
+    },
+  };
+}
+
+function mapSoccerCamToSumo(mode: CameraMode): SumoCameraMode {
+  if (mode === 'chase') return 'chase';
+  if (mode === 'top') return 'top';
+  return 'overhead';
+}
+
+/**
+ * Adapter that wraps createSumoArenaScene behind SoccerArenaSceneController
+ * so TournamentTeamPortal and SpectatorPage render the 3D Sumo Dohyo identically
+ * with zero duplicated Three.js lifecycle code.
+ */
+export function createSumoArenaSceneCompat(
+  container: HTMLElement,
+  opts?: {
+    cameraMode?: CameraMode;
+    flippedOverhead?: boolean;
+  },
+): SoccerArenaSceneController {
+  const sumoScene = createSumoArenaScene(
+    container,
+    opts?.cameraMode ? mapSoccerCamToSumo(opts.cameraMode) : 'overhead',
+  );
+  if (opts?.flippedOverhead) {
+    sumoScene.setFlippedOverhead(true);
+  }
+  const viewState = createInitialSumoMatch({
+    playMode: '1v1-local',
+    difficulty: 'medium',
+    targetWins: 2,
+  });
+  let lastColorSig = '';
+
+  return {
+    syncState(state: MatchState, dt: number) {
+      const r0 = state.robots[0];
+      const r1 = state.robots[1];
+      const p1Hex = r0 ? resolveRobotHex(r0.color) : '#F05A1A';
+      const p2Hex = r1 ? resolveRobotHex(r1.color) : '#0EA5E9';
+      const sig = `${p1Hex}|${p2Hex}`;
+      if (sig !== lastColorSig) {
+        lastColorSig = sig;
+        sumoScene.setBotColors(p1Hex, p2Hex);
+      }
+      syncMatchStateToSumoView(state, viewState);
+      sumoScene.updateFrame(viewState, dt);
+    },
+    setCameraMode(mode: CameraMode) {
+      sumoScene.setCameraMode(mapSoccerCamToSumo(mode));
+    },
+    setFlippedOverhead(flipped: boolean) {
+      sumoScene.setFlippedOverhead(flipped);
+    },
+    setSpectateTarget() {
+      // 1v1 Dohyo always frames both SumoBots
+    },
+    rotateChasePov() {
+      // no-op on Dohyo
+    },
+    resetChasePov() {
+      // no-op on Dohyo
+    },
+    setTheme() {
+      // Dohyo uses dark competition lighting
+    },
+    setArenaBackdrop() {
+      // Pure dark Dohyo without backdrop image
+    },
+    setFocusMode() {
+      // no-op
+    },
+    setGraphicsQuality() {
+      // no-op
+    },
+    resize() {
+      sumoScene.resize();
+    },
+    dispose() {
+      sumoScene.dispose();
     },
   };
 }

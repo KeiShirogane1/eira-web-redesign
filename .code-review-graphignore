@@ -1,0 +1,12 @@
+dist/**
+node_modules/**
+raw-videos/**
+cloudflare-relay/.wrangler/**
+blender-scripts/**
+*.blend
+*.blend1
+*.glb
+*.mp4
+*.webp
+*.png
+*.jpg
