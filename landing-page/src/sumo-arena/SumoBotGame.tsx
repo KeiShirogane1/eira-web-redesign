@@ -179,7 +179,20 @@ export function SumoBotGame({
 
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+    const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    const uaMobile = /Android|iPhone|iPad|iPod|Mobile|webOS|BlackBerry|IEMobile|Opera Mini/i.test(
+      navigator.userAgent,
+    );
+    return coarse || uaMobile || 'ontouchstart' in window;
+  });
+
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() => {
+    if (typeof window === 'undefined') return { w: 1280, h: 800 };
+    const vv = window.visualViewport;
+    return {
+      w: Math.round(vv?.width ?? window.innerWidth),
+      h: Math.round(vv?.height ?? window.innerHeight),
+    };
   });
 
   const matchRef = useRef<SumoMatchState>(
@@ -214,20 +227,45 @@ export function SumoBotGame({
     }, 650);
   }, []);
 
-  // Re-evaluate touch capability if device changes pointer type
+  // Track iOS/Android visualViewport + pointer capability + orientation
   useEffect(() => {
-    const mq = window.matchMedia('(pointer: coarse)');
-    const onChange = () => setIsTouchDevice(mq.matches || 'ontouchstart' in window);
-    mq.addEventListener?.('change', onChange);
-    return () => mq.removeEventListener?.('change', onChange);
+    const mq = window.matchMedia?.('(pointer: coarse)');
+    const updateViewport = () => {
+      const vv = window.visualViewport;
+      setViewport({
+        w: Math.round(vv?.width ?? window.innerWidth),
+        h: Math.round(vv?.height ?? window.innerHeight),
+      });
+      const uaMobile = /Android|iPhone|iPad|iPod|Mobile|webOS|BlackBerry|IEMobile|Opera Mini/i.test(
+        navigator.userAgent,
+      );
+      setIsTouchDevice(Boolean(mq?.matches) || uaMobile || 'ontouchstart' in window);
+    };
+    updateViewport();
+    window.addEventListener('resize', updateViewport);
+    window.addEventListener('orientationchange', updateViewport);
+    window.visualViewport?.addEventListener('resize', updateViewport);
+    mq?.addEventListener?.('change', updateViewport);
+    return () => {
+      window.removeEventListener('resize', updateViewport);
+      window.removeEventListener('orientationchange', updateViewport);
+      window.visualViewport?.removeEventListener('resize', updateViewport);
+      mq?.removeEventListener?.('change', updateViewport);
+    };
   }, []);
 
-  // Track browser fullscreen state
+  // Track browser fullscreen state (Android/Desktop native fullscreen)
   useEffect(() => {
-    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFs = () => {
+      if (!document.fullscreenElement && !isTouchDevice) {
+        setIsFullscreen(false);
+      } else if (document.fullscreenElement) {
+        setIsFullscreen(true);
+      }
+    };
     document.addEventListener('fullscreenchange', onFs);
     return () => document.removeEventListener('fullscreenchange', onFs);
-  }, []);
+  }, [isTouchDevice]);
 
   // Mount Three.js Sumo Arena Scene once
   useEffect(() => {
@@ -442,13 +480,34 @@ export function SumoBotGame({
     configureMatch(next, difficulty, targetWins, !inReady);
   }, [configureMatch, difficulty, playMode, targetWins]);
 
-  const handleToggleFullscreen = useCallback(() => {
-    if (!document.fullscreenElement) {
-      rootRef.current?.requestFullscreen?.().catch(() => {});
+  const handleToggleFullscreen = useCallback(async () => {
+    if (!isFullscreen) {
+      setIsFullscreen(true);
+      try {
+        if (!document.fullscreenElement && rootRef.current?.requestFullscreen) {
+          await rootRef.current.requestFullscreen();
+        }
+        const orient = screen.orientation as ScreenOrientation & {
+          lock?: (o: string) => Promise<void>;
+        };
+        if (isTouchDevice && orient?.lock) {
+          await orient.lock('landscape').catch(() => {});
+        }
+      } catch {
+        // iOS Safari falls back to CSS-rotated fullscreen cleanly
+      }
     } else {
-      document.exitFullscreen?.().catch(() => {});
+      setIsFullscreen(false);
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen();
+        }
+        screen.orientation?.unlock?.();
+      } catch {
+        // ignore
+      }
     }
-  }, []);
+  }, [isFullscreen, isTouchDevice]);
 
   // Keyboard listeners
   useEffect(() => {
@@ -710,85 +769,160 @@ export function SumoBotGame({
   const isPlayingOrCountdown =
     hud.phase === 'PLAYING' || hud.phase === 'COUNTDOWN' || hud.phase === 'POSITIONING';
   const showTouchControls = isTouchDevice && isPlayingOrCountdown && !paused;
+  const erovoutikaDockVisible =
+    showTouchControls && touchControlStyle === 'erovoutika' && playMode !== '1v1-local';
+  const isCssRotatedLandscape = isFullscreen && isTouchDevice && viewport.h > viewport.w;
+  const effectiveW = isCssRotatedLandscape ? viewport.h : viewport.w;
+  const effectiveH = isCssRotatedLandscape ? viewport.w : viewport.h;
+  const isShortLandscape = effectiveH <= 540 && effectiveW > effectiveH;
+  const isCompactHud = isFullscreen || isShortLandscape || effectiveW < 900 || erovoutikaDockVisible;
+
+  // Resize WebGL canvas whenever fullscreen, orientation, or Erovoutika side dock changes
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      sceneRef.current?.resize();
+    });
+    const t = window.setTimeout(() => {
+      sceneRef.current?.resize();
+    }, 180);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
+  }, [isFullscreen, isCssRotatedLandscape, erovoutikaDockVisible, viewport.w, viewport.h]);
+
   const connectedPhoneCount = wirelessStatus
     ? (wirelessStatus.connectedSlots.p1 ? 1 : 0) + (wirelessStatus.connectedSlots.p2 ? 1 : 0)
     : 0;
 
   return (
-    <div
-      ref={rootRef}
-      className={
-        isFullscreen
-          ? 'fixed inset-0 z-[75] flex flex-col overflow-hidden bg-[#070d19] text-slate-100 select-none'
-          : embedded
-            ? 'relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[#F05A1A] bg-[#070d19] text-slate-100 ring-2 ring-[#F05A1A]/35 select-none'
-            : 'relative flex h-dvh w-screen flex-col overflow-hidden bg-[#060D19] text-slate-100 select-none'
-      }
-    >
-      {/* Top HUD Bar — Exact 1:1 E-Robot Soccer layout, button order, names & colors */}
-      <header className="relative z-30 flex shrink-0 items-center justify-between gap-1.5 border-b border-white/10 bg-slate-950/95 px-2 py-1 text-slate-100 sm:px-3 sm:py-1.5">
-        {/* Left: EROVOUTIKA ARENA + Live Controller Status Pill */}
-        <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
-          {!embedded && (onBackToRoles ? (
-            <button
-              type="button"
-              onClick={onBackToRoles}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-[#0B1526] px-2 font-mono text-[10px] font-semibold text-slate-200 hover:border-white/30 hover:text-white"
-            >
-              <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline">Back</span>
-            </button>
-          ) : (
-            <a
-              href={`${base}?entered=1`}
-              className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/15 bg-[#0B1526] px-2 font-mono text-[10px] font-semibold text-slate-200 hover:border-white/30 hover:text-white"
-            >
-              <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline">Back</span>
-            </a>
-          ))}
+    <>
+      {isFullscreen && <div aria-hidden="true" className="fixed inset-0 z-[74] bg-[#070d19]" />}
+      <div
+        ref={rootRef}
+        style={
+          isCssRotatedLandscape
+            ? {
+                width: `${viewport.h}px`,
+                height: `${viewport.w}px`,
+                top: '50%',
+                left: '50%',
+                transform: 'translate(-50%, -50%) rotate(90deg)',
+                transformOrigin: 'center center',
+                paddingTop: 'env(safe-area-inset-right, 0px)',
+                paddingRight: 'env(safe-area-inset-bottom, 0px)',
+                paddingBottom: 'env(safe-area-inset-left, 0px)',
+                paddingLeft: 'env(safe-area-inset-top, 0px)',
+              }
+            : isFullscreen
+              ? {
+                  paddingTop: 'env(safe-area-inset-top, 0px)',
+                  paddingRight: 'env(safe-area-inset-right, 0px)',
+                  paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+                  paddingLeft: 'env(safe-area-inset-left, 0px)',
+                }
+              : undefined
+        }
+        className={
+          isFullscreen
+            ? isCssRotatedLandscape
+              ? 'fixed z-[75] flex flex-col overflow-hidden bg-[#070d19] text-slate-100 touch-none overscroll-none select-none'
+              : 'fixed inset-0 z-[75] flex flex-col overflow-hidden bg-[#070d19] text-slate-100 touch-none overscroll-none select-none'
+            : embedded
+              ? 'relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[#F05A1A] bg-[#070d19] text-slate-100 ring-2 ring-[#F05A1A]/35 touch-none overscroll-none select-none'
+              : 'relative flex h-dvh w-screen flex-col overflow-hidden bg-[#060D19] text-slate-100 touch-none overscroll-none select-none'
+        }
+      >
+      {/* Top HUD Bar — Exact 1:1 E-Robot Soccer layout, responsive across iOS/Android/Desktop */}
+      <header
+        className={`relative z-30 flex shrink-0 gap-1.5 border-b border-white/10 bg-slate-950/95 px-2 py-1 text-slate-100 sm:px-3 sm:py-1.5 ${
+          isFullscreen || isShortLandscape
+            ? 'flex-row items-center justify-between'
+            : 'flex-col sm:flex-row sm:items-center sm:justify-between'
+        }`}
+      >
+        {/* Left: EROVOUTIKA ARENA + Live Controller Status Pill + Mobile Portrait Fullscreen */}
+        <div className="flex min-w-0 shrink-0 items-center justify-between gap-1.5 sm:gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+            {!embedded && (onBackToRoles ? (
+              <button
+                type="button"
+                onClick={onBackToRoles}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-[#0B1526] px-2 font-mono text-[10px] font-semibold text-slate-200 hover:border-white/30 hover:text-white"
+              >
+                <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Back</span>
+              </button>
+            ) : (
+              <a
+                href={`${base}?entered=1`}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/15 bg-[#0B1526] px-2 font-mono text-[10px] font-semibold text-slate-200 hover:border-white/30 hover:text-white"
+              >
+                <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Back</span>
+              </a>
+            ))}
 
-          <div className="flex min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-[10px] font-bold tracking-wider sm:text-[11px]">
-            <span className="h-2 w-2 shrink-0 rounded-full bg-[#F05A1A]" />
-            <span className="opacity-85">EROVOUTIKA ARENA</span>
+            <div className="flex min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-[10px] font-bold tracking-wider sm:text-[11px]">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-[#F05A1A]" />
+              <span className={isFullscreen ? 'hidden xl:inline opacity-85' : 'opacity-85'}>
+                EROVOUTIKA ARENA
+              </span>
+              {isFullscreen && <span className="opacity-85 xl:hidden">ARENA</span>}
+            </div>
+
+            {!isTouchDevice && (
+              <button
+                type="button"
+                onClick={handleOpenPhoneQr}
+                title={
+                  connectedPhoneCount > 0
+                    ? `Phone Controller Connected (${connectedPhoneCount}/${playMode === '1v1-local' ? 2 : 1}) — Click to manage Phone QR Hub`
+                    : 'Controller Not Connected · Playing on Keyboard — Click to connect Phone via QR'
+                }
+                className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold transition-colors ${
+                  connectedPhoneCount > 0
+                    ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                    : 'border-amber-400/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    connectedPhoneCount > 0 ? 'animate-pulse bg-emerald-400' : 'bg-amber-400'
+                  }`}
+                />
+                {connectedPhoneCount > 0 ? (
+                  <span>
+                    Phone Connected ({connectedPhoneCount}/{playMode === '1v1-local' ? 2 : 1})
+                  </span>
+                ) : (
+                  <>
+                    <span className="hidden lg:inline">Controller Not Connected · Keyboard</span>
+                    <span className="lg:hidden">Not Connected · KB</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
-          {!isTouchDevice && (
+          {!isFullscreen && (
             <button
               type="button"
-              onClick={handleOpenPhoneQr}
-              title={
-                connectedPhoneCount > 0
-                  ? `Phone Controller Connected (${connectedPhoneCount}/${playMode === '1v1-local' ? 2 : 1}) — Click to manage Phone QR Hub`
-                  : 'Controller Not Connected · Playing on Keyboard — Click to connect Phone via QR'
-              }
-              className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold transition-colors ${
-                connectedPhoneCount > 0
-                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
-                  : 'border-amber-400/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-              }`}
+              onClick={() => void handleToggleFullscreen()}
+              title="Fullscreen Arena (Landscape on Mobile)"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-white/20 px-2 py-1 font-mono text-xs transition-colors hover:bg-white/10 sm:hidden"
             >
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  connectedPhoneCount > 0 ? 'animate-pulse bg-emerald-400' : 'bg-amber-400'
-                }`}
-              />
-              {connectedPhoneCount > 0 ? (
-                <span>
-                  Phone Connected ({connectedPhoneCount}/{playMode === '1v1-local' ? 2 : 1})
-                </span>
-              ) : (
-                <>
-                  <span className="hidden lg:inline">Controller Not Connected · Keyboard</span>
-                  <span className="lg:hidden">Not Connected · KB</span>
-                </>
-              )}
+              <Maximize2 className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
 
-        {/* Right: Exact Soccer Action Controls Order */}
-        <div className="flex min-w-0 items-center gap-1 whitespace-nowrap sm:gap-1.5">
+        {/* Right: Exact Soccer Action Controls Order (zero overflow on all phones & desktops) */}
+        <div
+          className={`flex min-w-0 items-center gap-1 whitespace-nowrap sm:gap-1.5 ${
+            isFullscreen || isShortLandscape ? 'flex-nowrap overflow-x-auto' : 'flex-wrap sm:flex-nowrap'
+          }`}
+        >
           <button
             type="button"
             onClick={() => {
@@ -876,38 +1010,65 @@ export function SumoBotGame({
             <span className="hidden lg:inline">Flip</span>
           </button>
 
-          {isTouchDevice && (
+          {isTouchDevice && playMode !== '1v1-local' && (
             <button
               type="button"
               onClick={() =>
                 setTouchControlStyle((prev) => (prev === 'joystick' ? 'erovoutika' : 'joystick'))
               }
-              title="Switch Touch Controls (Joystick / Erovoutika)"
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/15 px-2 py-1 font-mono text-[10px] transition-colors hover:bg-white/10"
+              title="Switch Touch Controls (Erovoutika Pad vs Joystick)"
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] font-bold transition-colors sm:text-[11px] ${
+                touchControlStyle === 'erovoutika'
+                  ? 'border-[#F05A1A]/60 bg-[#F05A1A]/20 text-[#F05A1A]'
+                  : 'border-sky-400/50 bg-sky-500/15 text-sky-300'
+              }`}
             >
-              <Gamepad2 className="h-3.5 w-3.5 shrink-0 text-[#F05A1A]" />
-              <span>{touchControlStyle === 'erovoutika' ? 'Ero' : 'Joy'}</span>
+              {touchControlStyle === 'erovoutika' ? (
+                <>
+                  <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                  <span>{effectiveW < 420 ? 'Pad' : 'Erovoutika'}</span>
+                </>
+              ) : (
+                <>
+                  <Gamepad2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>{effectiveW < 420 ? 'Stick' : 'Joystick'}</span>
+                </>
+              )}
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleOpenPhoneQr}
-            title="Pair Phone Controller (Same as E-Soccer)"
-            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] font-semibold transition-colors sm:text-[11px] ${
-              connectedPhoneCount > 0
-                ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
-                : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
-            }`}
-          >
-            <QrCode className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden sm:inline">Phone QR</span>
-            {connectedPhoneCount > 0 && (
-              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-400 px-1 text-[10px] font-extrabold text-[#060D19]">
-                {connectedPhoneCount}
-              </span>
-            )}
-          </button>
+          {isTouchDevice && (
+            <button
+              type="button"
+              onClick={() => setColorModalOpen(true)}
+              title="Customize Car Color"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 px-1.5 py-1 font-mono text-[10px] font-bold text-amber-300 sm:px-2 sm:text-[11px]"
+            >
+              <Palette className="h-3.5 w-3.5 shrink-0" />
+              {effectiveW >= 480 && <span>Color</span>}
+            </button>
+          )}
+
+          {!isTouchDevice && (
+            <button
+              type="button"
+              onClick={handleOpenPhoneQr}
+              title="Pair Phone Controller (Same as E-Soccer)"
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] font-semibold transition-colors sm:text-[11px] ${
+                connectedPhoneCount > 0
+                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
+                  : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
+              }`}
+            >
+              <QrCode className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">Phone QR</span>
+              {connectedPhoneCount > 0 && (
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-400 px-1 text-[10px] font-extrabold text-[#060D19]">
+                  {connectedPhoneCount}
+                </span>
+              )}
+            </button>
+          )}
 
           {!isTouchDevice && (
             <button
@@ -941,83 +1102,104 @@ export function SumoBotGame({
 
           <button
             type="button"
-            onClick={handleToggleFullscreen}
+            onClick={() => void handleToggleFullscreen()}
             aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-            title="Fullscreen"
-            className="hidden cursor-pointer items-center justify-center rounded-lg border border-white/15 px-1.5 py-1 text-slate-200 transition-colors hover:bg-white/10 sm:inline-flex"
+            title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Arena (Landscape on Mobile)'}
+            className={`${
+              isFullscreen ? 'inline-flex' : 'hidden sm:inline-flex'
+            } cursor-pointer items-center justify-center rounded-lg border border-white/15 px-1.5 py-1 text-slate-200 transition-colors hover:bg-white/10`}
           >
             {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
           </button>
         </div>
       </header>
 
-      {/* Main 3D WebGL Arena Viewport */}
-      <main className="relative min-h-0 flex-1 overflow-hidden">
-        {/* Three.js Canvas Host */}
-        <div ref={canvasHostRef} className="absolute inset-0 h-full w-full" />
-
-        {/* Exact E-Robot Soccer 3-Pill Scoreboard (Top-Left P1, Top-Center Clock, Top-Right CPU/P2) */}
-        <div className="pointer-events-none absolute inset-x-0 top-2.5 z-20 flex items-start justify-between px-3 sm:top-3 sm:px-5">
-          {/* Left: Home / P1 Score Pill */}
-          <div className="inline-flex items-center gap-2 rounded-xl border border-[#F05A1A]/40 bg-[#26120b]/92 px-3 py-1.5 font-mono text-sm font-extrabold tracking-wider text-[#F05A1A] shadow-lg sm:text-base">
-            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#F05A1A]" />
-            <span>{playMode === '1v1-local' ? 'P1' : 'YOU'}</span>
-            <span className="ml-0.5 text-base sm:text-lg tabular-nums">{hud.scoreP1}</span>
-          </div>
-
-          {/* Center: Match Clock + Round Sub-pill */}
-          <div className="flex flex-col items-center gap-1">
-            <div className="rounded-xl border border-white/15 bg-slate-950/92 px-3.5 py-1 font-mono text-lg font-extrabold tracking-widest text-white shadow-lg tabular-nums sm:text-2xl">
-              {formatClock(hud.roundTimeLeft)}
-            </div>
-            <span className="rounded-full border border-white/10 bg-slate-950/85 px-2.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.16em] text-slate-300">
-              ROUND {hud.roundNumber} · FIRST TO {hud.targetWins}
-            </span>
-          </div>
-
-          {/* Right: Away / CPU Score Pill */}
-          <div className="inline-flex items-center gap-2 rounded-xl border border-sky-400/40 bg-sky-950/92 px-3 py-1.5 font-mono text-sm font-extrabold tracking-wider text-sky-300 shadow-lg sm:text-base">
-            <span className="mr-0.5 text-base sm:text-lg tabular-nums">{hud.scoreP2}</span>
-            <span>{playMode === '1v1-local' ? 'P2' : 'CPU'}</span>
-            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-sky-400" />
-          </div>
-        </div>
-
-        {/* Mobile Touch Controls (Exact E-Robot Soccer Joystick & Erovoutika Side Dock) */}
-        {showTouchControls && touchControlStyle === 'joystick' && (
-          <MobileJoystick
-            darkMode
+      {/* Main 3D WebGL Arena Viewport — Exact Soccer 3-Col Flex Row for Erovoutika Side Dock */}
+      <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        {erovoutikaDockVisible && (
+          <ErovoutikaThrottleWing
             speedLevel={FIXED_HIGH_SPEED}
-            dualMode={playMode === '1v1-local'}
-            boosting={mobileBoostP1}
-            boostEnergy={Math.round(hud.p1Boost * 100)}
-            onChange={handleTouchP1}
-            onChangeP2={playMode === '1v1-local' ? handleTouchP2 : undefined}
+            rotatedLandscape={isCssRotatedLandscape}
+            onThrottleChange={handleEroThrottle}
             onSpeedChange={() => {}}
             onStop={handleTouchStop}
-            onBoostChange={handleMobileBoost}
           />
         )}
-        {showTouchControls && touchControlStyle === 'erovoutika' && (
-          <div className="pointer-events-none absolute inset-0 z-25 flex items-end justify-between p-2 sm:p-3">
-            <div className="pointer-events-auto">
-              <ErovoutikaThrottleWing
-                speedLevel={FIXED_HIGH_SPEED}
-                onThrottleChange={handleEroThrottle}
-                onSpeedChange={() => {}}
-                onStop={handleTouchStop}
+
+        {/* Center Unobstructed 3D Arena Stage */}
+        <div className="relative h-full min-w-0 flex-1 overflow-hidden">
+          {/* Three.js Canvas Host */}
+          <div ref={canvasHostRef} className="absolute inset-0 h-full w-full" />
+
+          {/* Exact E-Robot Soccer 3-Pill Scoreboard (Compact on Mobile & Landscape) */}
+          <div
+            className={`pointer-events-none absolute inset-x-0 z-20 flex items-start justify-between ${
+              isCompactHud ? 'top-1.5 px-2' : 'top-2.5 px-3 sm:top-3 sm:px-5'
+            }`}
+          >
+            {/* Left: Home / P1 Score Pill */}
+            <div
+              className={`inline-flex items-center rounded-xl border border-[#F05A1A]/40 bg-[#26120b]/92 font-mono font-extrabold tracking-wider text-[#F05A1A] shadow-lg ${
+                isCompactHud ? 'gap-1.5 px-2.5 py-0.5 text-xs' : 'gap-2 px-3 py-1.5 text-sm sm:text-base'
+              }`}
+            >
+              <span
+                className={`shrink-0 rounded-full bg-[#F05A1A] ${isCompactHud ? 'h-2 w-2' : 'h-2.5 w-2.5'}`}
               />
+              <span>{playMode === '1v1-local' ? 'P1' : 'YOU'}</span>
+              <span className={`ml-0.5 tabular-nums ${isCompactHud ? 'text-sm' : 'text-base sm:text-lg'}`}>
+                {hud.scoreP1}
+              </span>
             </div>
-            <div className="pointer-events-auto">
-              <ErovoutikaSteerWing
-                boosting={mobileBoostP1}
-                boostEnergy={Math.round(hud.p1Boost * 100)}
-                onTurnChange={handleEroTurn}
-                onBoostChange={handleMobileBoost}
+
+            {/* Center: Match Clock + Round Sub-pill */}
+            <div className="flex flex-col items-center gap-0.5">
+              <div
+                className={`rounded-xl border border-white/15 bg-slate-950/92 font-mono font-extrabold tracking-widest text-white shadow-lg tabular-nums ${
+                  isCompactHud ? 'px-2.5 py-0.5 text-sm' : 'px-3.5 py-1 text-lg sm:text-2xl'
+                }`}
+              >
+                {formatClock(hud.roundTimeLeft)}
+              </div>
+              {!isShortLandscape && (
+                <span className="rounded-full border border-white/10 bg-slate-950/85 px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-slate-300">
+                  ROUND {hud.roundNumber} · FIRST TO {hud.targetWins}
+                </span>
+              )}
+            </div>
+
+            {/* Right: Away / CPU Score Pill */}
+            <div
+              className={`inline-flex items-center rounded-xl border border-sky-400/40 bg-sky-950/92 font-mono font-extrabold tracking-wider text-sky-300 shadow-lg ${
+                isCompactHud ? 'gap-1.5 px-2.5 py-0.5 text-xs' : 'gap-2 px-3 py-1.5 text-sm sm:text-base'
+              }`}
+            >
+              <span className={`mr-0.5 tabular-nums ${isCompactHud ? 'text-sm' : 'text-base sm:text-lg'}`}>
+                {hud.scoreP2}
+              </span>
+              <span>{playMode === '1v1-local' ? 'P2' : 'CPU'}</span>
+              <span
+                className={`shrink-0 rounded-full bg-sky-400 ${isCompactHud ? 'h-2 w-2' : 'h-2.5 w-2.5'}`}
               />
             </div>
           </div>
-        )}
+
+          {/* Mobile Joystick Overlay (Exact Soccer MobileJoystick with rotatedLandscape support) */}
+          {showTouchControls && (touchControlStyle === 'joystick' || playMode === '1v1-local') && (
+            <MobileJoystick
+              darkMode
+              speedLevel={FIXED_HIGH_SPEED}
+              rotatedLandscape={isCssRotatedLandscape}
+              dualMode={playMode === '1v1-local'}
+              boosting={mobileBoostP1}
+              boostEnergy={Math.round(hud.p1Boost * 100)}
+              onChange={handleTouchP1}
+              onChangeP2={playMode === '1v1-local' ? handleTouchP2 : undefined}
+              onSpeedChange={() => {}}
+              onStop={handleTouchStop}
+              onBoostChange={handleMobileBoost}
+            />
+          )}
 
         {/* READY Overlay — Full Setup before Round 1, Compact Ready Gate before every subsequent round */}
         {hud.phase === 'READY' && (hud.roundNumber > 1 || hud.scoreP1 > 0 || hud.scoreP2 > 0) && (
@@ -1425,10 +1607,21 @@ export function SumoBotGame({
           </div>
         )}
 
+        </div>
+
+        {erovoutikaDockVisible && (
+          <ErovoutikaSteerWing
+            rotatedLandscape={isCssRotatedLandscape}
+            boosting={mobileBoostP1}
+            boostEnergy={Math.round(hud.p1Boost * 100)}
+            onTurnChange={handleEroTurn}
+            onBoostChange={handleMobileBoost}
+          />
+        )}
       </main>
 
       {/* Docked Bottom Controls & Boost Bar — Exact 1:1 E-Robot Soccer Footer inside Framed Border */}
-      {!showTouchControls && (
+      {!showTouchControls && !isTouchDevice && (
         <footer className="relative z-20 shrink-0 border-t border-white/10 bg-slate-950/95 px-3 py-1.5 font-mono text-[10px] text-slate-300 sm:text-[11px]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -1747,6 +1940,7 @@ export function SumoBotGame({
             </div>
           </div>
         )}
-    </div>
+      </div>
+    </>
   );
 }
