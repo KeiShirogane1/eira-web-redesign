@@ -176,9 +176,41 @@ export function generateMaze(opts: GenerateMazeOptions = {}): MazeData {
   }
 
   // Start / finish cells
+  // When finishPlacement is 'corner-end' (default), pick a deterministic seeded cell
+  // anywhere in the far 38% of BFS-reachable chambers (not always top-right).
   const startCell: [number, number] = [0, rows - 1];
-  const finishCell: [number, number] =
-    finishPlacement === 'corner-end' ? [cols - 1, 0] : [Math.floor(cols / 2), Math.floor(rows / 2)];
+  let finishCell: [number, number] = [Math.floor(cols / 2), Math.floor(rows / 2)];
+  if (finishPlacement === 'corner-end') {
+    const dist = Array.from({ length: cols }, () => new Array<number>(rows).fill(-1));
+    const bfsQ: Array<[number, number]> = [startCell];
+    dist[startCell[0]][startCell[1]] = 0;
+    let maxDist = 0;
+    for (let qi = 0; qi < bfsQ.length; qi++) {
+      const [c, r] = bfsQ[qi];
+      const nextD = dist[c][r] + 1;
+      for (let d = 0; d < 4; d++) {
+        if (!open[c][r][d]) continue;
+        const nc = c + DX[d];
+        const nr = r + DZ[d];
+        if (dist[nc][nr] === -1) {
+          dist[nc][nr] = nextD;
+          if (nextD > maxDist) maxDist = nextD;
+          bfsQ.push([nc, nr]);
+        }
+      }
+    }
+    const minFarDist = Math.max(3, Math.floor(maxDist * 0.62));
+    const farCells: Array<[number, number]> = [];
+    for (let c = 0; c < cols; c++) {
+      for (let r = 0; r < rows; r++) {
+        if (c === startCell[0] && r === startCell[1]) continue;
+        if (dist[c][r] >= minFarDist) farCells.push([c, r]);
+      }
+    }
+    finishCell = farCells.length
+      ? farCells[Math.floor(rng() * farCells.length)]
+      : [cols - 1, 0];
+  }
 
   // Dead-end cap: total-blackout uses denser dead ends (easy: 5, medium: 6, hard: 7);
   // blind & open-eyes stay compact (easy: 1-2, medium: 3, hard: 4).
