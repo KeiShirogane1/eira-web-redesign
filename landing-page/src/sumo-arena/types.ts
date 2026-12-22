@@ -1,7 +1,7 @@
 export type SumoPlayMode = '1vcpu' | '1v1-local';
 export type SumoDifficulty = 'easy' | 'medium' | 'hard';
 export type SumoCameraMode = 'broadcast' | 'overhead' | 'chase';
-export type SumoBackdropId = 'summer' | 'volcano' | 'winter' | 'forest' | 'galaxy';
+export type SumoControlStyle = 'joystick' | 'erovoutika';
 export type SumoMatchPhase = 'READY' | 'COUNTDOWN' | 'PLAYING' | 'ROUND_OVER' | 'MATCH_OVER';
 
 export const DOHYO_RADIUS = 1.54;
@@ -11,10 +11,12 @@ export const SHIKIRI_OFFSET_X = 0.42;
 export const ROUND_DURATION_S = 180;
 
 export interface SumoInput {
-  throttle: number; // -1..1
-  steer: number; // -1..1 (+1 = right, -1 = left)
+  throttle: number; // -1..1 (car: forward/rev; arcade: screen up/down)
+  steer: number; // -1..1 (car: +1 right / -1 left; arcade: screen right/left)
   boost: boolean;
   speedLevel: number; // 1..9
+  /** 'arcade' = screen-relative steering (Overhead/Broadcast), 'car' = forward/reverse + steer (Chase/Erovoutika) */
+  controlMode?: 'arcade' | 'car';
 }
 
 export interface SumoBotState {

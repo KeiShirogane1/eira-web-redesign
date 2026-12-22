@@ -185,8 +185,24 @@ function stepBot(bot: SumoBotState, input: SumoInput, dt: number): boolean {
   }
 
   const prevBoost = bot.boostActive;
-  const throttle = clamp(input.throttle, -1, 1);
-  const steer = clamp(input.steer, -1, 1);
+  let throttle = clamp(input.throttle, -1, 1);
+  let steer = clamp(input.steer, -1, 1);
+
+  // Soccer-identical screen-relative arcade steering for Overhead / Broadcast views
+  if (input.controlMode === 'arcade') {
+    const sx = steer; // +1 = screen right (+X)
+    const sz = -throttle; // +1 throttle = screen up (-Z)
+    const mag = Math.hypot(sx, sz);
+    if (mag > 0.08) {
+      const desiredYaw = Math.atan2(sx, sz);
+      const err = wrapAngle(desiredYaw - bot.yaw);
+      steer = clamp(-err * 3.4, -1, 1);
+      throttle = clamp(Math.cos(err) * Math.min(1, mag), -0.55, 1);
+    } else {
+      throttle = 0;
+      steer = 0;
+    }
+  }
 
   const wantsBoost = Boolean(input.boost) && Math.abs(throttle) > 0.12 && bot.boostEnergy > 0.04;
   bot.boostActive = wantsBoost;

@@ -3,20 +3,31 @@ import {
   ArrowLeft,
   Camera,
   Cpu,
+  Gamepad2,
   Maximize2,
   Minimize2,
-  Palette,
   Pause,
   Play,
+  QrCode,
   RotateCcw,
   Swords,
   Trophy,
   Users,
   Volume2,
   VolumeX,
+  X,
   Zap,
 } from 'lucide-react';
+import QRCode from 'qrcode';
+import { ErovoutikaSteerWing, ErovoutikaThrottleWing } from '../soccer-arena/ErovoutikaSideDock';
 import { MobileJoystick, type JoystickOutput } from '../soccer-arena/MobileJoystick';
+import {
+  buildRoomJoinUrl,
+  createArenaWirelessHost,
+  type ArenaWirelessHost,
+  type ControllerDrivePacket,
+  type WirelessHostStatus,
+} from '../soccer-arena/wirelessLink';
 import {
   computeSumoCpuInput,
   createInitialSumoMatch,
@@ -32,8 +43,8 @@ import {
   setSumoMuted,
 } from './sumoSound';
 import type {
-  SumoBackdropId,
   SumoCameraMode,
+  SumoControlStyle,
   SumoDifficulty,
   SumoInput,
   SumoMatchPhase,
@@ -46,15 +57,6 @@ const CAMERA_LABELS: Record<SumoCameraMode, string> = {
   broadcast: 'Broadcast',
   overhead: 'Overhead',
   chase: 'Chase',
-};
-
-const BACKDROP_ORDER: SumoBackdropId[] = ['summer', 'volcano', 'winter', 'forest', 'galaxy'];
-const BACKDROP_LABELS: Record<SumoBackdropId, string> = {
-  summer: 'Summer',
-  volcano: 'Volcano',
-  winter: 'Winter',
-  forest: 'Forest',
-  galaxy: 'Galaxy',
 };
 
 const DIFFICULTY_ORDER: SumoDifficulty[] = ['easy', 'medium', 'hard'];
@@ -127,13 +129,23 @@ export function SumoBotGame() {
   const [difficulty, setDifficulty] = useState<SumoDifficulty>('medium');
   const [targetWins, setTargetWins] = useState<number>(2);
   const [cameraMode, setCameraMode] = useState<SumoCameraMode>('broadcast');
-  const [backdrop, setBackdrop] = useState<SumoBackdropId>('summer');
+  const [touchControlStyle, setTouchControlStyle] = useState<SumoControlStyle>('joystick');
   const [speedLevel, setSpeedLevel] = useState<number>(6);
   const [muted, setMuted] = useState<boolean>(false);
   const [paused, setPaused] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [fightFlash, setFightFlash] = useState<boolean>(false);
   const [mobileBoostP1, setMobileBoostP1] = useState<boolean>(false);
+
+  // Global Erovoutika Phone QR Controller (identical to E-Robot Soccer)
+  const [qrModalOpen, setQrModalOpen] = useState<boolean>(false);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [wirelessStatus, setWirelessStatus] = useState<WirelessHostStatus | null>(null);
+  const wirelessHostRef = useRef<ArenaWirelessHost | null>(null);
+  const phoneDriveRef = useRef<{
+    p1: { throttle: number; turn: number; speedLevel: number; boost: boolean; controlMode?: 'arcade' | 'car'; at: number } | null;
+    p2: { throttle: number; turn: number; speedLevel: number; boost: boolean; controlMode?: 'arcade' | 'car'; at: number } | null;
+  }>({ p1: null, p2: null });
 
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -148,9 +160,15 @@ export function SumoBotGame() {
   const keysRef = useRef<Set<string>>(new Set());
   const touchP1Ref = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
   const touchP2Ref = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
+  const eroThrottleRef = useRef<number>(0);
+  const eroTurnRef = useRef<number>(0);
   const mobileBoostP1Ref = useRef<boolean>(false);
   const speedLevelRef = useRef<number>(speedLevel);
   speedLevelRef.current = speedLevel;
+  const cameraModeRef = useRef<SumoCameraMode>(cameraMode);
+  cameraModeRef.current = cameraMode;
+  const touchControlStyleRef = useRef<SumoControlStyle>(touchControlStyle);
+  touchControlStyleRef.current = touchControlStyle;
   const pausedRef = useRef<boolean>(paused);
   pausedRef.current = paused;
   const fightTimerRef = useRef<number | null>(null);
@@ -187,7 +205,7 @@ export function SumoBotGame() {
   useEffect(() => {
     const host = canvasHostRef.current;
     if (!host) return;
-    const ctrl = createSumoArenaScene(host, cameraMode, backdrop);
+    const ctrl = createSumoArenaScene(host, cameraMode);
     sceneRef.current = ctrl;
 
     const onResize = () => ctrl.resize();
@@ -200,14 +218,92 @@ export function SumoBotGame() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync camera & backdrop into scene controller
+  // Sync camera mode into scene controller
   useEffect(() => {
     sceneRef.current?.setCameraMode(cameraMode);
   }, [cameraMode]);
 
+  // Cleanup wireless phone host on unmount
   useEffect(() => {
-    sceneRef.current?.setBackdrop(backdrop);
-  }, [backdrop]);
+    return () => {
+      wirelessHostRef.current?.destroy();
+      wirelessHostRef.current = null;
+    };
+  }, []);
+
+  const ensureWirelessHost = useCallback(() => {
+    if (wirelessHostRef.current) return wirelessHostRef.current;
+    const host = createArenaWirelessHost({
+      initialMode: '2p-1v1',
+      initialTeamNames: { home: 'P1', away: 'P2' },
+      initialMatchPhase: 'READY',
+      onStatus: (status) => {
+        setWirelessStatus(status);
+      },
+      onProfileChange: (profile) => {
+        const cleanName = profile.playerName?.trim();
+        if (!cleanName) return;
+        if (profile.slot === 'p1') {
+          matchRef.current.bots[0].name = cleanName.slice(0, 14).toUpperCase();
+          syncHudNow();
+        } else if (profile.slot === 'p2' && matchRef.current.playMode === '1v1-local') {
+          matchRef.current.bots[1].name = cleanName.slice(0, 14).toUpperCase();
+          syncHudNow();
+        }
+      },
+      onDrive: (pkt: ControllerDrivePacket) => {
+        const rawBoost = Boolean((pkt as { boost?: unknown }).boost) || pkt.speedLevel >= 10;
+        const clampedBase = Math.min(9, Math.max(1, Math.round(pkt.speedLevel || speedLevelRef.current)));
+        const slotKey: 'p1' | 'p2' = pkt.slot === 'p2' ? 'p2' : 'p1';
+        phoneDriveRef.current[slotKey] = {
+          throttle: pkt.throttle,
+          turn: pkt.turn,
+          speedLevel: clampedBase,
+          boost: rawBoost,
+          controlMode: pkt.controlMode === 'car' ? 'car' : 'arcade',
+          at: performance.now(),
+        };
+      },
+      onAction: (pkt) => {
+        if (pkt.action === 'pause') {
+          if (matchRef.current.phase === 'PLAYING') setPaused((p) => !p);
+        } else if (pkt.action === 'start') {
+          if (matchRef.current.phase === 'READY' || matchRef.current.phase === 'MATCH_OVER') {
+            const st = matchRef.current;
+            resetSumoRound(st, 'COUNTDOWN');
+            st.scoreP1 = 0;
+            st.scoreP2 = 0;
+            st.roundNumber = 1;
+            st.matchWinner = null;
+            playCountdownBeep(false);
+            syncHudNow();
+          }
+        } else if (pkt.action === 'restart') {
+          const st = matchRef.current;
+          resetSumoRound(st, 'COUNTDOWN');
+          playCountdownBeep(false);
+          syncHudNow();
+        } else if (pkt.action === 'camera') {
+          setCameraMode((prev) => CAMERA_ORDER[(CAMERA_ORDER.indexOf(prev) + 1) % CAMERA_ORDER.length]);
+        }
+      },
+    });
+    wirelessHostRef.current = host;
+    const joinUrl = buildRoomJoinUrl(host.roomCode, '2p-1v1');
+    QRCode.toDataURL(joinUrl, {
+      width: 240,
+      margin: 2,
+      color: { dark: '#060D19', light: '#FFFFFF' },
+    })
+      .then((url) => setQrDataUrl(url))
+      .catch(() => {});
+    return host;
+  }, [syncHudNow]);
+
+  const handleOpenPhoneQr = useCallback(() => {
+    ensureWirelessHost();
+    setQrModalOpen(true);
+  }, [ensureWirelessHost]);
 
   // Sync mute state
   useEffect(() => {
@@ -268,10 +364,6 @@ export function SumoBotGame() {
 
   const handleCycleCamera = useCallback(() => {
     setCameraMode((prev) => CAMERA_ORDER[(CAMERA_ORDER.indexOf(prev) + 1) % CAMERA_ORDER.length]);
-  }, []);
-
-  const handleCycleBackdrop = useCallback(() => {
-    setBackdrop((prev) => BACKDROP_ORDER[(BACKDROP_ORDER.indexOf(prev) + 1) % BACKDROP_ORDER.length]);
   }, []);
 
   const handleCycleDifficulty = useCallback(() => {
@@ -381,6 +473,9 @@ export function SumoBotGame() {
       const keys = keysRef.current;
       const lvl = speedLevelRef.current;
       const is1v1 = state.playMode === '1v1-local';
+      const nowMs = performance.now();
+      const camIsChase = cameraModeRef.current === 'chase';
+      const defaultControlMode: 'arcade' | 'car' = camIsChase ? 'car' : 'arcade';
 
       // P1 keyboard (WASD + Arrows in 1vCPU)
       let p1Throttle =
@@ -394,34 +489,65 @@ export function SumoBotGame() {
         keys.has('Space') ||
         (!is1v1 && keys.has('ShiftRight')) ||
         mobileBoostP1Ref.current;
+      let p1Speed = lvl;
+      let p1Mode: 'arcade' | 'car' = defaultControlMode;
 
-      // Blend touch joystick P1 when active
-      if (touchP1Ref.current.active) {
+      // Mobile touch controls (Erovoutika hardware wings OR Joystick)
+      if (touchControlStyleRef.current === 'erovoutika') {
+        if (Math.abs(eroThrottleRef.current) > 0.02 || Math.abs(eroTurnRef.current) > 0.02) {
+          p1Throttle = eroThrottleRef.current;
+          p1Steer = -eroTurnRef.current;
+          p1Mode = 'car';
+        }
+      } else if (touchP1Ref.current.active) {
         p1Throttle = touchP1Ref.current.throttle;
         p1Steer = -touchP1Ref.current.turn;
+        p1Mode = defaultControlMode;
+      }
+
+      // Global Phone QR Controller (P1) — seamless override when fresh (<2.5s)
+      const phoneP1 = phoneDriveRef.current.p1;
+      if (phoneP1 && nowMs - phoneP1.at < 2500) {
+        p1Throttle = phoneP1.throttle;
+        p1Steer = -phoneP1.turn;
+        p1Boost = p1Boost || phoneP1.boost;
+        p1Speed = phoneP1.speedLevel;
+        p1Mode = phoneP1.controlMode === 'car' || camIsChase ? 'car' : 'arcade';
       }
 
       const inputP1: SumoInput = {
         throttle: p1Throttle,
         steer: p1Steer,
         boost: p1Boost,
-        speedLevel: lvl,
+        speedLevel: p1Speed,
+        controlMode: p1Mode,
       };
 
       let inputP2: SumoInput;
       if (is1v1) {
         let p2Throttle = (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0);
         let p2Steer = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
-        const p2Boost = keys.has('ShiftRight') || keys.has('Enter');
+        let p2Boost = keys.has('ShiftRight') || keys.has('Enter');
+        let p2Speed = lvl;
+        let p2Mode: 'arcade' | 'car' = defaultControlMode;
         if (touchP2Ref.current.active) {
           p2Throttle = touchP2Ref.current.throttle;
           p2Steer = -touchP2Ref.current.turn;
+        }
+        const phoneP2 = phoneDriveRef.current.p2;
+        if (phoneP2 && nowMs - phoneP2.at < 2500) {
+          p2Throttle = phoneP2.throttle;
+          p2Steer = -phoneP2.turn;
+          p2Boost = p2Boost || phoneP2.boost;
+          p2Speed = phoneP2.speedLevel;
+          p2Mode = phoneP2.controlMode === 'car' || camIsChase ? 'car' : 'arcade';
         }
         inputP2 = {
           throttle: p2Throttle,
           steer: p2Steer,
           boost: p2Boost,
-          speedLevel: lvl,
+          speedLevel: p2Speed,
+          controlMode: p2Mode,
         };
       } else {
         inputP2 = computeSumoCpuInput(state.bots[1], state.bots[0], state.difficulty, nowSec);
@@ -502,8 +628,18 @@ export function SumoBotGame() {
   const handleTouchStop = useCallback(() => {
     touchP1Ref.current = { throttle: 0, turn: 0, active: false };
     touchP2Ref.current = { throttle: 0, turn: 0, active: false };
+    eroThrottleRef.current = 0;
+    eroTurnRef.current = 0;
     mobileBoostP1Ref.current = false;
     setMobileBoostP1(false);
+  }, []);
+
+  const handleEroThrottle = useCallback((v: number) => {
+    eroThrottleRef.current = v;
+  }, []);
+
+  const handleEroTurn = useCallback((v: number) => {
+    eroTurnRef.current = v;
   }, []);
 
   const handleMobileBoost = useCallback((boosting: boolean) => {
@@ -513,6 +649,9 @@ export function SumoBotGame() {
 
   const isPlayingOrCountdown = hud.phase === 'PLAYING' || hud.phase === 'COUNTDOWN';
   const showTouchControls = isTouchDevice && isPlayingOrCountdown && !paused;
+  const connectedPhoneCount = wirelessStatus
+    ? (wirelessStatus.connectedSlots.p1 ? 1 : 0) + (wirelessStatus.connectedSlots.p2 ? 1 : 0)
+    : 0;
 
   return (
     <div
@@ -576,14 +715,37 @@ export function SumoBotGame() {
             <span>{CAMERA_LABELS[cameraMode]}</span>
           </button>
 
+          {isTouchDevice && (
+            <button
+              type="button"
+              onClick={() =>
+                setTouchControlStyle((prev) => (prev === 'joystick' ? 'erovoutika' : 'joystick'))
+              }
+              title="Switch Touch Controls (Joystick / Erovoutika)"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B1526] px-2.5 font-mono text-[11px] font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white active:scale-[0.98]"
+            >
+              <Gamepad2 className="h-3.5 w-3.5 shrink-0 text-[#F05A1A]" />
+              <span>{touchControlStyle === 'erovoutika' ? 'Erovoutika' : 'Joystick'}</span>
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={handleCycleBackdrop}
-            title="Cycle Arena Theme"
-            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B1526] px-2.5 font-mono text-[11px] font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white active:scale-[0.98]"
+            onClick={handleOpenPhoneQr}
+            title="Pair Phone Controller (Same as E-Soccer)"
+            className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 font-mono text-[11px] font-semibold transition-colors active:scale-[0.98] ${
+              connectedPhoneCount > 0
+                ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
+                : 'border-white/15 bg-[#0B1526] text-slate-200 hover:border-[#F05A1A]/60 hover:text-white'
+            }`}
           >
-            <Palette className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-            <span className="hidden sm:inline">{BACKDROP_LABELS[backdrop]}</span>
+            <QrCode className="h-3.5 w-3.5 shrink-0 text-[#F05A1A]" />
+            <span className="hidden sm:inline">Phone QR</span>
+            {connectedPhoneCount > 0 && (
+              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-400 px-1 text-[10px] font-extrabold text-[#060D19]">
+                {connectedPhoneCount}
+              </span>
+            )}
           </button>
 
           {hud.phase === 'PLAYING' && (
@@ -711,8 +873,8 @@ export function SumoBotGame() {
           </div>
         </div>
 
-        {/* Mobile Touch Controls (reuses MobileJoystick) */}
-        {showTouchControls && (
+        {/* Mobile Touch Controls (Exact E-Robot Soccer Joystick & Erovoutika Side Dock) */}
+        {showTouchControls && touchControlStyle === 'joystick' && (
           <MobileJoystick
             darkMode
             speedLevel={speedLevel}
@@ -725,6 +887,26 @@ export function SumoBotGame() {
             onStop={handleTouchStop}
             onBoostChange={handleMobileBoost}
           />
+        )}
+        {showTouchControls && touchControlStyle === 'erovoutika' && (
+          <div className="pointer-events-none absolute inset-0 z-25 flex items-end justify-between p-2 sm:p-3">
+            <div className="pointer-events-auto">
+              <ErovoutikaThrottleWing
+                speedLevel={speedLevel}
+                onThrottleChange={handleEroThrottle}
+                onSpeedChange={setSpeedLevel}
+                onStop={handleTouchStop}
+              />
+            </div>
+            <div className="pointer-events-auto">
+              <ErovoutikaSteerWing
+                boosting={mobileBoostP1}
+                boostEnergy={Math.round(hud.p1Boost * 100)}
+                onTurnChange={handleEroTurn}
+                onBoostChange={handleMobileBoost}
+              />
+            </div>
+          </div>
         )}
 
         {/* READY Setup Overlay */}
@@ -830,28 +1012,6 @@ export function SumoBotGame() {
                   </div>
                 </div>
 
-                {/* Arena Backdrop */}
-                <div>
-                  <div className="mb-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
-                    Arena Backdrop
-                  </div>
-                  <div className="grid grid-cols-5 gap-1.5">
-                    {BACKDROP_ORDER.map((id) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setBackdrop(id)}
-                        className={`h-8 cursor-pointer rounded-lg border font-mono text-[10px] font-bold transition-colors ${
-                          backdrop === id
-                            ? 'border-sky-400 bg-sky-400/20 text-sky-200'
-                            : 'border-white/12 bg-[#0B1526] text-slate-300 hover:border-white/25'
-                        }`}
-                      >
-                        {BACKDROP_LABELS[id]}
-                      </button>
-                    ))}
-                  </div>
-                </div>
               </div>
 
               <button
@@ -1078,6 +1238,81 @@ export function SumoBotGame() {
                 {playMode === '1vcpu'
                   ? 'WASD / Arrows Drive · Shift Push Boost · Push opponent off the white ring!'
                   : 'P1 WASD+LShift · P2 Arrows+RShift · Push opponent off the white ring!'}
+              </div>
+            </div>
+          </div>
+        )}
+        {/* Phone QR Controller Pairing Modal (Same Global Controller as E-Robot Soccer) */}
+        {qrModalOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#02050B]/80 p-4"
+            onClick={() => setQrModalOpen(false)}
+          >
+            <div
+              className="w-full max-w-[360px] rounded-2xl border border-white/15 bg-[#060D19] p-5 shadow-[0_28px_80px_rgba(0,0,0,0.9)]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <div className="flex items-center gap-2">
+                  <QrCode className="h-4 w-4 text-[#F05A1A]" />
+                  <h2 className="font-display text-base font-bold text-white">Phone Controller</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setQrModalOpen(false)}
+                  aria-label="Close Phone QR modal"
+                  className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0B1526] text-slate-300 transition-colors hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <p className="mt-3 text-xs leading-relaxed text-slate-300">
+                Scan with your phone to drive using the Erovoutika or Joystick controller — same wireless controller as E-Robot Soccer.
+              </p>
+
+              <div className="mt-4 flex flex-col items-center">
+                {qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt="Phone controller QR code"
+                    className="h-48 w-48 rounded-xl border border-white/15 bg-white p-2"
+                  />
+                ) : (
+                  <div className="flex h-48 w-48 items-center justify-center rounded-xl border border-white/15 bg-[#0B1526] font-mono text-xs text-slate-400">
+                    Generating QR…
+                  </div>
+                )}
+
+                <div className="mt-3 flex items-center gap-2 rounded-lg border border-white/15 bg-[#0B1526] px-4 py-1.5">
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                    Room Code
+                  </span>
+                  <span className="font-mono text-lg font-extrabold tracking-[0.22em] text-[#F05A1A]">
+                    {wirelessHostRef.current?.roomCode ?? '----'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                {(['p1', 'p2'] as const).map((slot) => {
+                  const connected = Boolean(wirelessStatus?.connectedSlots[slot]);
+                  return (
+                    <div
+                      key={slot}
+                      className={`flex items-center justify-between rounded-xl border px-3 py-2 font-mono text-xs ${
+                        connected
+                          ? 'border-emerald-400/50 bg-emerald-500/12 text-emerald-200'
+                          : 'border-white/12 bg-[#0B1526] text-slate-400'
+                      }`}
+                    >
+                      <span className="font-bold uppercase">{slot}</span>
+                      <span className="text-[10px] font-semibold">
+                        {connected ? 'Connected' : 'Waiting'}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>

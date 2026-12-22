@@ -6,7 +6,6 @@ import {
   DOHYO_RADIUS,
   SHIKIRI_OFFSET_X,
   TAWARA_INNER_RADIUS,
-  type SumoBackdropId,
   type SumoBotState,
   type SumoCameraMode,
   type SumoMatchState,
@@ -15,7 +14,6 @@ import {
 export interface SumoSceneController {
   updateFrame(state: SumoMatchState, dt: number): void;
   setCameraMode(mode: SumoCameraMode): void;
-  setBackdrop(id: SumoBackdropId): void;
   resize(): void;
   dispose(): void;
 }
@@ -138,7 +136,6 @@ function buildFallbackSumoBot(accentHex: string): THREE.Group {
 export function createSumoArenaScene(
   container: HTMLElement,
   initialCamera: SumoCameraMode = 'broadcast',
-  initialBackdrop: SumoBackdropId = 'summer',
 ): SumoSceneController {
   const width = Math.max(container.clientWidth, 320);
   const height = Math.max(container.clientHeight, 240);
@@ -197,36 +194,20 @@ export function createSumoArenaScene(
   rimCyan.position.set(4.0, 2.6, -2.5);
   scene.add(rimCyan);
 
-  // Backdrop texture loader (reuses the 5 arena-bg/*.webp files)
+  // Pure dark studio arena ground (zero background image — pure focus on the Dohyo & SumoBots)
   const base = import.meta.env.BASE_URL;
-  const texLoader = new THREE.TextureLoader();
-  const backdropCache = new Map<SumoBackdropId, THREE.Texture>();
-  let currentBackdrop: SumoBackdropId = initialBackdrop;
   let cameraMode: SumoCameraMode = initialCamera;
+  scene.background = new THREE.Color(0x060d19);
+  scene.fog = new THREE.FogExp2(0x060d19, 0.055);
 
-  const applyBackdrop = (id: SumoBackdropId) => {
-    currentBackdrop = id;
-    const cached = backdropCache.get(id);
-    if (cached) {
-      scene.background = cached;
-      return;
-    }
-    texLoader.load(
-      `${base}arena-bg/${id}.webp`,
-      (tex) => {
-        tex.colorSpace = THREE.SRGBColorSpace;
-        backdropCache.set(id, tex);
-        if (currentBackdrop === id) {
-          scene.background = tex;
-        }
-      },
-      undefined,
-      () => {
-        scene.background = new THREE.Color(0x060d19);
-      },
-    );
-  };
-  applyBackdrop(initialBackdrop);
+  const arenaFloor = new THREE.Mesh(
+    new THREE.CircleGeometry(14, 64),
+    new THREE.MeshStandardMaterial({ color: 0x070e1c, roughness: 0.88, metalness: 0.12 }),
+  );
+  arenaFloor.rotation.x = -Math.PI / 2;
+  arenaFloor.position.y = -0.36;
+  arenaFloor.receiveShadow = true;
+  scene.add(arenaFloor);
 
   // Raised Official Circular Dohyo Platform
   const dohyoTex = createDohyoTexture();
@@ -415,10 +396,6 @@ export function createSumoArenaScene(
       cameraMode = mode;
     },
 
-    setBackdrop(id: SumoBackdropId) {
-      applyBackdrop(id);
-    },
-
     updateFrame(state: SumoMatchState, dt: number) {
       if (disposed) return;
       const p1 = state.bots[0];
@@ -513,7 +490,8 @@ export function createSumoArenaScene(
       draco.dispose();
       dohyoTex.dispose();
       envTex.dispose();
-      backdropCache.forEach((t) => t.dispose());
+      arenaFloor.geometry.dispose();
+      (arenaFloor.material as THREE.Material).dispose();
       sparkGeo.dispose();
       sparks.forEach((s) => s.mat.dispose());
       clashRing.geometry.dispose();
