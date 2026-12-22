@@ -362,24 +362,16 @@ export function ESumoPage() {
                 <span>E-SumoBot V1</span>
                 <span>120 cm Dohyo · 1v1 · 60 Hz</span>
               </div>
-              <div className="relative flex aspect-[16/10] max-h-[250px] w-full items-center justify-center bg-[#060d19]">
-                <svg
-                  viewBox="0 0 420 250"
-                  className="h-full w-full"
-                  role="img"
-                  aria-label="E-Sumo competition Dohyo ring diagram"
-                >
-                  <circle cx="210" cy="125" r="96" fill="#0b1324" stroke="#f59e0b" strokeWidth="3" />
-                  <circle cx="210" cy="125" r="89" fill="#111827" stroke="#e2e8f0" strokeWidth="10" />
-                  <line x1="126" y1="125" x2="294" y2="125" stroke="rgba(255,255,255,0.08)" strokeWidth="2" />
-                  <line x1="184" y1="100" x2="184" y2="150" stroke="#e2e8f0" strokeWidth="3.5" strokeLinecap="round" />
-                  <line x1="236" y1="100" x2="236" y2="150" stroke="#e2e8f0" strokeWidth="3.5" strokeLinecap="round" />
-                  <rect x="148" y="109" width="30" height="32" rx="6" fill="#0b1324" stroke="#F05A1A" strokeWidth="2.5" />
-                  <rect x="242" y="109" width="30" height="32" rx="6" fill="#0b1324" stroke="#0EA5E9" strokeWidth="2.5" />
-                  <text x="163" y="129" textAnchor="middle" fill="#F05A1A" fontSize="10" fontFamily="monospace" fontWeight="700">P1</text>
-                  <text x="257" y="129" textAnchor="middle" fill="#0EA5E9" fontSize="10" fontFamily="monospace" fontWeight="700">P2</text>
-                </svg>
-              </div>
+              <video
+                src={`${base}videos/fleet-megasumo.mp4`}
+                autoPlay
+                loop
+                muted
+                playsInline
+                preload="metadata"
+                aria-label="E-SumoBot V1 real Dohyo match reference video"
+                className="aspect-[16/10] max-h-[250px] w-full bg-[#050a14] object-cover"
+              />
             </div>
           </div>
 
