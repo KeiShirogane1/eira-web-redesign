@@ -7950,32 +7950,25 @@ function MenuScreen(p: MenuProps) {
                                 <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                                   Bot Color
                                 </span>
-                                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-white">
-                                  <span
-                                    className="h-3.5 w-3.5 rounded-full border border-white/50"
-                                    style={{ backgroundColor: p.tourn.bodyColor }}
-                                  />
-                                  <span>{p.tourn.bodyColor.toUpperCase()}</span>
-                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => p.tourn.setBodyColor(DEFAULT_CHASSIS_BLACK)}
+                                  className="inline-flex cursor-pointer items-center rounded-md border border-white/15 bg-white/[0.05] px-2 py-1 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/10 hover:text-white"
+                                >
+                                  Reset Black
+                                </button>
                               </div>
-                              <div className="flex items-center gap-3 rounded-lg border border-white/10 bg-[#040914] p-2">
-                                <ColorWheelPicker
-                                  value={p.tourn.bodyColor}
-                                  onChange={p.tourn.setBodyColor}
-                                  size={96}
-                                />
-                                <div className="flex min-w-0 flex-1 flex-col gap-2">
-                                  <p className="text-[11px] leading-snug text-slate-400">
-                                    Live color on your 3D MazeBot and Management leaderboard.
-                                  </p>
-                                  <button
-                                    type="button"
-                                    onClick={() => p.tourn.setBodyColor(DEFAULT_CHASSIS_BLACK)}
-                                    className="cursor-pointer whitespace-nowrap rounded-md border border-white/15 bg-white/[0.05] px-2.5 py-1.5 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:bg-white/10"
-                                  >
-                                    Reset Black
-                                  </button>
+                              <div className="flex flex-col items-center gap-2 rounded-xl border border-white/10 bg-[#040914] p-3">
+                                <div className="w-full">
+                                  <ColorWheelPicker
+                                    value={p.tourn.bodyColor}
+                                    onChange={p.tourn.setBodyColor}
+                                    size={112}
+                                  />
                                 </div>
+                                <p className="text-center text-[11px] leading-snug text-slate-400">
+                                  Syncs live to your 3D MazeBot &amp; leaderboard.
+                                </p>
                               </div>
                             </div>
 
