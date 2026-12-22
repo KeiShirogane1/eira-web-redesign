@@ -558,7 +558,10 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   const [selectedLiveSlotId, setSelectedLiveSlotId] = useState<string | null>(null);
   const [historyDateFilter, setHistoryDateFilter] = useState<string>('all');
   const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(null);
+  const [finishedDetailArchiveId, setFinishedDetailArchiveId] = useState<string | null>(null);
   const specBracketStageRef = useRef<HTMLDivElement | null>(null);
+  const finishedModalBracketStageRef = useRef<HTMLDivElement | null>(null);
+  const [finishedModalZoom, setFinishedModalZoom] = useState<number>(0.88);
   const [liveRooms, setLiveRooms] = useState<LiveRoomDirectoryEntry[]>(() =>
     readLiveRoomsFromStorage(),
   );
@@ -1837,6 +1840,8 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
       setTournamentSubView('finished');
       setHistoryDateFilter('all');
       setSelectedArchiveId(matched.id);
+      setFinishedDetailArchiveId(matched.id);
+      setFinishedModalZoom(0.88);
       return matched;
     },
     [allFinishedSoccerTournaments],
@@ -1917,6 +1922,72 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     if (filteredArchives.length === 0) return null;
     return filteredArchives.find((a) => a.id === selectedArchiveId) ?? filteredArchives[0];
   }, [filteredArchives, selectedArchiveId]);
+
+  useEffect(() => {
+    if (!finishedDetailArchiveId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFinishedDetailArchiveId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [finishedDetailArchiveId]);
+
+  const finishedDetailArchive = useMemo(() => {
+    if (!finishedDetailArchiveId) return null;
+    return (
+      visibleFinishedTournaments.find((a) => a.id === finishedDetailArchiveId) ?? null
+    );
+  }, [finishedDetailArchiveId, visibleFinishedTournaments]);
+
+  const finishedDetailLeaderboard = useMemo(() => {
+    if (!finishedDetailArchive) return [];
+    if (
+      finishedDetailArchive.leaderboard &&
+      finishedDetailArchive.leaderboard.length > 0
+    ) {
+      return finishedDetailArchive.leaderboard;
+    }
+    return computeTournamentLeaderboard(finishedDetailArchive.matches, undefined);
+  }, [finishedDetailArchive]);
+
+  const finishedDetailMainMatches = useMemo(
+    () =>
+      (finishedDetailArchive?.matches ?? []).filter(
+        (m) => !m.placementTier || m.placementTier === 'grand-final',
+      ),
+    [finishedDetailArchive],
+  );
+
+  const finishedDetailPlacementMatches = useMemo(
+    () =>
+      (finishedDetailArchive?.matches ?? []).filter(
+        (m) => Boolean(m.placementTier) && m.placementTier !== 'grand-final' && !m.isBye,
+      ),
+    [finishedDetailArchive],
+  );
+
+  const finishedDetailBracketRounds = useMemo(() => {
+    if (finishedDetailMainMatches.length === 0) return [];
+    const roundIndices = Array.from(
+      new Set(finishedDetailMainMatches.map((m) => m.roundIndex)),
+    ).sort((a, b) => a - b);
+    return roundIndices.map((r) =>
+      finishedDetailMainMatches.filter((m) => m.roundIndex === r),
+    );
+  }, [finishedDetailMainMatches]);
+
+  const getFinishedSummaryCounts = useCallback((archive: FinishedSoccerTournament) => {
+    const matchCount = archive.matches.filter((m) => !m.isBye).length;
+    if (archive.leaderboard && archive.leaderboard.length > 0) {
+      return { teamCount: archive.leaderboard.length, matchCount };
+    }
+    const teams = new Set<string>();
+    for (const m of archive.matches) {
+      if (!isTbdTeam(m.homeTeam)) teams.add(m.homeTeam.trim().toUpperCase());
+      if (!m.isBye && !isTbdTeam(m.awayTeam)) teams.add(m.awayTeam.trim().toUpperCase());
+    }
+    return { teamCount: teams.size, matchCount };
+  }, []);
 
   const activeHubMatches = useMemo(() => {
     if (tournamentSubView === 'finished' && showHistoryPublic && selectedArchive) {
@@ -2194,9 +2265,244 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
           </div>
 
           {/* ================================================================ */}
-          {/* TOURNAMENT TAB: Interactive Bracket (Left) + Overall Leaderboard (Right) */}
+          {/* TOURNAMENT TAB: Finished List -> Details Modal OR Live 2-Column  */}
           {/* ================================================================ */}
-          {hubCategory === 'tournament' ? (
+          {hubCategory === 'tournament' && tournamentSubView === 'finished' ? (
+            <section className="flex min-h-[420px] flex-1 flex-col rounded-xl border border-white/[0.1] bg-[#0b1324] p-4 sm:p-5">
+              {/* Header Bar */}
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5">
+                <div className="flex flex-col gap-0.5">
+                  <div className="flex items-center gap-2">
+                    <Trophy className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
+                    <h2 className="font-display text-[17px] font-semibold text-[#f1f5fb]">
+                      Finished Soccer Tournaments
+                    </h2>
+                  </div>
+                  <p className="text-[12px] text-[#8da2bf]">Private to participants</p>
+                </div>
+
+                {visibleFinishedTournaments.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {archiveDates.length > 1 && (
+                      <select
+                        value={historyDateFilter}
+                        onChange={(e) => {
+                          setHistoryDateFilter(e.target.value);
+                          setSelectedArchiveId(null);
+                        }}
+                        aria-label="Filter finished tournaments by date"
+                        className="h-9 rounded-lg border border-white/[0.14] bg-[#0c1629] px-2.5 text-[12.5px] font-medium text-[#e2e8f0] focus:border-[#F59E0B] focus:outline-none"
+                      >
+                        <option value="all">
+                          All Dates ({visibleFinishedTournaments.length})
+                        </option>
+                        {archiveDates.map((d) => (
+                          <option key={d} value={d}>
+                            {formatEventDate(d)}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    <form
+                      onSubmit={handleFinishedUnlockSubmit}
+                      className="flex flex-wrap items-center gap-1.5"
+                      aria-label="Unlock another finished tournament by code"
+                    >
+                      <input
+                        type="text"
+                        value={finishedUnlockInput}
+                        onChange={(e) => {
+                          setFinishedUnlockInput(sanitizeTournamentCodeInput(e.target.value));
+                          if (finishedUnlockFeedback) setFinishedUnlockFeedback(null);
+                        }}
+                        placeholder="ROOM / TOURNAMENT CODE"
+                        maxLength={24}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-label="Finished tournament unlock code"
+                        className="h-9 w-44 rounded-lg border border-white/[0.14] bg-[#0c1629] px-2.5 font-mono text-[11.5px] font-bold uppercase tracking-[0.12em] text-white placeholder:text-[#647a98] focus:border-[#0EA5E9] focus:outline-none sm:w-48"
+                      />
+                      <button
+                        type="submit"
+                        disabled={normalizeCodeToken(finishedUnlockInput).length < 4}
+                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-[#0284C7] px-3 text-[12.5px] font-semibold text-white transition-colors hover:bg-[#0EA5E9] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+                      >
+                        <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Unlock</span>
+                      </button>
+                    </form>
+                  </div>
+                )}
+              </div>
+
+              {visibleFinishedTournaments.length > 0 && finishedUnlockFeedback && (
+                <p
+                  className={`mb-3.5 rounded-lg border px-3 py-2 text-[12px] font-medium ${
+                    finishedUnlockFeedback.tone === 'success'
+                      ? 'border-[#10B981]/35 bg-[#10B981]/10 text-[#6ee7b7]'
+                      : 'border-rose-500/35 bg-rose-500/10 text-rose-300'
+                  }`}
+                >
+                  {finishedUnlockFeedback.text}
+                </p>
+              )}
+
+              {visibleFinishedTournaments.length === 0 ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-4 px-4 py-12 text-center">
+                  <span className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#0EA5E9]/35 bg-[#0EA5E9]/10 text-[#38bdf8]">
+                    <Lock className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <div className="space-y-1.5">
+                    <p className="font-display text-[16px] font-semibold text-[#f1f5fb]">
+                      Unlock Finished Tournament by Code
+                    </p>
+                    <p className="max-w-md text-[13px] leading-relaxed text-[#8da2bf]">
+                      Finished tournaments are private to participants. Enter a room or tournament
+                      code shared by a player to watch.
+                    </p>
+                  </div>
+                  <form
+                    onSubmit={handleFinishedUnlockSubmit}
+                    className="flex w-full max-w-md flex-col items-center gap-2 sm:flex-row"
+                    aria-label="Unlock finished tournament by code"
+                  >
+                    <input
+                      type="text"
+                      value={finishedUnlockInput}
+                      onChange={(e) => {
+                        setFinishedUnlockInput(sanitizeTournamentCodeInput(e.target.value));
+                        if (finishedUnlockFeedback) setFinishedUnlockFeedback(null);
+                      }}
+                      placeholder="ROOM OR TOURNAMENT CODE"
+                      maxLength={24}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-label="Room or tournament code"
+                      className="h-10 w-full flex-1 rounded-lg border border-white/[0.14] bg-[#0c1629] px-3.5 text-center font-mono text-[13px] font-bold uppercase tracking-[0.14em] text-white placeholder:text-[#647a98] focus:border-[#0EA5E9] focus:outline-none sm:text-left"
+                    />
+                    <button
+                      type="submit"
+                      disabled={normalizeCodeToken(finishedUnlockInput).length < 4}
+                      className="inline-flex h-10 w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#0284C7] px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#0EA5E9] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] sm:w-auto"
+                    >
+                      <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Unlock</span>
+                    </button>
+                  </form>
+                  {finishedUnlockFeedback && (
+                    <p
+                      className={`text-[12px] font-medium ${
+                        finishedUnlockFeedback.tone === 'success'
+                          ? 'text-[#34d399]'
+                          : 'text-rose-400'
+                      }`}
+                    >
+                      {finishedUnlockFeedback.text}
+                    </p>
+                  )}
+                </div>
+              ) : filteredArchives.length === 0 ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 py-12 text-center">
+                  <p className="text-[14px] font-semibold text-[#cbd5e1]">
+                    No finished tournaments on this date
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryDateFilter('all')}
+                    className="inline-flex h-9 cursor-pointer items-center rounded-lg border border-white/[0.14] bg-white/[0.04] px-3.5 text-[12.5px] font-semibold text-[#e2e8f0] transition-colors hover:border-white/[0.25] hover:bg-white/[0.08]"
+                  >
+                    Show All Dates
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {filteredArchives.map((a) => {
+                    const { teamCount, matchCount } = getFinishedSummaryCounts(a);
+                    const dateStr = a.eventDate
+                      ? formatEventDate(a.eventDate)
+                      : formatEventDate(new Date(a.completedAt).toISOString().slice(0, 10));
+                    const timeStr =
+                      a.startTime || a.endTime
+                        ? formatScheduleWindow(a.startTime, a.endTime)
+                        : '';
+                    return (
+                      <button
+                        key={a.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedArchiveId(a.id);
+                          setFinishedDetailArchiveId(a.id);
+                          setFinishedModalZoom(0.88);
+                        }}
+                        className="group flex cursor-pointer flex-col justify-between gap-3 rounded-xl border border-white/[0.1] bg-[#0f1a30]/90 p-4 text-left transition-[transform,border-color,background-color] duration-150 hover:-translate-y-[2px] hover:border-[#0EA5E9]/65 hover:bg-[#13223d] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+                      >
+                        <div className="flex flex-col gap-2">
+                          <div className="flex items-start justify-between gap-2.5">
+                            <h3 className="font-display text-[15.5px] font-semibold leading-snug text-[#f1f5fb] group-hover:text-white">
+                              {a.eventName || a.label}
+                            </h3>
+                            {a.accessSource && (
+                              <span
+                                className={`inline-flex shrink-0 items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${
+                                  a.accessSource === 'participant'
+                                    ? 'border-[#10B981]/45 bg-[#10B981]/15 text-[#6ee7b7]'
+                                    : 'border-[#0EA5E9]/45 bg-[#0EA5E9]/15 text-[#7dd3fc]'
+                                }`}
+                              >
+                                {a.accessSource === 'participant' ? (
+                                  'PARTICIPANT'
+                                ) : (
+                                  <>
+                                    <Unlock className="h-2.5 w-2.5" aria-hidden="true" />
+                                    CODE UNLOCKED
+                                  </>
+                                )}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[#9eb0c9]">
+                            {dateStr && (
+                              <span className="inline-flex items-center gap-1">
+                                <Calendar className="h-3.5 w-3.5 text-[#F59E0B]" aria-hidden="true" />
+                                <span>{dateStr}</span>
+                              </span>
+                            )}
+                            {timeStr && (
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="h-3.5 w-3.5 text-[#0EA5E9]" aria-hidden="true" />
+                                <span>{timeStr}</span>
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-[#F59E0B]/25 bg-[#F59E0B]/[0.08] px-2.5 py-1 font-mono text-[11.5px] font-bold text-[#fde68a]">
+                            <Crown className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" aria-hidden="true" />
+                            <span>Champion: {a.championName}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 border-t border-white/[0.07] pt-3">
+                          <span className="font-mono text-[11.5px] font-semibold tabular-nums text-[#8da2bf]">
+                            {teamCount} {teamCount === 1 ? 'Team' : 'Teams'} · {matchCount}{' '}
+                            {matchCount === 1 ? 'Match' : 'Matches'}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-md border border-[#0EA5E9]/35 bg-[#0EA5E9]/10 px-2.5 py-1 font-mono text-[11px] font-bold text-[#7dd3fc] transition-colors group-hover:border-[#0EA5E9]/70 group-hover:bg-[#0EA5E9]/20 group-hover:text-white">
+                            <span>View Details</span>
+                            <ChevronRight
+                              className="h-3.5 w-3.5 transition-transform group-hover:translate-x-[2px]"
+                              aria-hidden="true"
+                            />
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ) : hubCategory === 'tournament' ? (
             <div className="grid flex-1 grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_350px]">
               {/* Left / Main Area: Interactive Tournament Bracket */}
               <section className="flex min-h-[420px] flex-col rounded-xl border border-white/[0.1] bg-[#0b1324] p-4 sm:p-5">
@@ -2976,6 +3282,507 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
             </section>
           )}
         </main>
+
+        {/* ================================================================ */}
+        {/* FINISHED TOURNAMENT DETAILS MODAL                                */}
+        {/* ================================================================ */}
+        {finishedDetailArchive && (() => {
+          const { teamCount, matchCount } = getFinishedSummaryCounts(finishedDetailArchive);
+          const modalDateStr = finishedDetailArchive.eventDate
+            ? formatEventDate(finishedDetailArchive.eventDate)
+            : formatEventDate(new Date(finishedDetailArchive.completedAt).toISOString().slice(0, 10));
+          const modalTimeStr =
+            finishedDetailArchive.startTime || finishedDetailArchive.endTime
+              ? formatScheduleWindow(
+                  finishedDetailArchive.startTime,
+                  finishedDetailArchive.endTime,
+                )
+              : '';
+
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="finished-detail-modal-title"
+              onClick={() => setFinishedDetailArchiveId(null)}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-[#020408]/85 p-3 backdrop-blur-sm sm:p-6"
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="flex max-h-[90dvh] w-full max-w-[1180px] flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-[#0b1324] shadow-2xl"
+              >
+                {/* Modal Header */}
+                <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] px-4 py-4 sm:px-6">
+                  <div className="flex min-w-0 flex-col gap-1.5">
+                    <span className="font-mono text-[10.5px] font-bold uppercase tracking-[0.18em] text-[#F59E0B]">
+                      FINISHED SOCCER TOURNAMENT
+                    </span>
+                    <h2
+                      id="finished-detail-modal-title"
+                      className="truncate font-display text-[19px] font-semibold leading-tight text-[#f1f5fb] sm:text-[21px]"
+                    >
+                      {finishedDetailArchive.eventName || finishedDetailArchive.label}
+                    </h2>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-[#9eb0c9]">
+                      {modalDateStr && (
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="h-3.5 w-3.5 text-[#F59E0B]" aria-hidden="true" />
+                          <span>{modalDateStr}</span>
+                        </span>
+                      )}
+                      {modalTimeStr && (
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3.5 w-3.5 text-[#0EA5E9]" aria-hidden="true" />
+                          <span>{modalTimeStr}</span>
+                        </span>
+                      )}
+                      {finishedDetailArchive.accessSource && (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${
+                            finishedDetailArchive.accessSource === 'participant'
+                              ? 'border-[#10B981]/45 bg-[#10B981]/15 text-[#6ee7b7]'
+                              : 'border-[#0EA5E9]/45 bg-[#0EA5E9]/15 text-[#7dd3fc]'
+                          }`}
+                        >
+                          {finishedDetailArchive.accessSource === 'participant' ? (
+                            'PARTICIPANT'
+                          ) : (
+                            <>
+                              <Unlock className="h-2.5 w-2.5" aria-hidden="true" />
+                              CODE UNLOCKED
+                            </>
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setFinishedDetailArchiveId(null)}
+                    aria-label="Close tournament details"
+                    className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.14] bg-white/[0.04] px-3 text-[13px] font-semibold text-[#cbd5e1] transition-colors hover:border-white/[0.28] hover:bg-white/[0.1] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                    <span>Close</span>
+                  </button>
+                </div>
+
+                {/* Modal Scrollable Body */}
+                <div className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
+                  {/* KPI Strip (3 compact boxes) */}
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className="flex flex-col gap-1 rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/[0.07] px-4 py-3">
+                      <span className="font-mono text-[10.5px] font-bold uppercase tracking-wider text-[#fcd34d]">
+                        Champion
+                      </span>
+                      <div className="flex items-center gap-2 font-display text-[16px] font-semibold text-[#fef3c7]">
+                        <Crown className="h-4 w-4 shrink-0 text-[#F59E0B]" aria-hidden="true" />
+                        <span className="truncate">{finishedDetailArchive.championName}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1 rounded-xl border border-white/[0.08] bg-[#070d19]/80 px-4 py-3">
+                      <span className="font-mono text-[10.5px] font-bold uppercase tracking-wider text-[#8da2bf]">
+                        Total Teams
+                      </span>
+                      <span className="font-mono text-[18px] font-bold tabular-nums text-[#f1f5fb]">
+                        {teamCount}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-col gap-1 rounded-xl border border-white/[0.08] bg-[#070d19]/80 px-4 py-3">
+                      <span className="font-mono text-[10.5px] font-bold uppercase tracking-wider text-[#8da2bf]">
+                        Matches Played
+                      </span>
+                      <span className="font-mono text-[18px] font-bold tabular-nums text-[#f1f5fb]">
+                        {matchCount}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Standings + Full Tournament Bracket */}
+                  <div className="grid grid-cols-1 gap-5 lg:grid-cols-[340px_minmax(0,1fr)]">
+                    {/* Official Standings */}
+                    <section className="flex flex-col rounded-xl border border-white/[0.08] bg-[#070d19]/75 p-4">
+                      <div className="mb-3 flex items-center justify-between gap-2 border-b border-white/[0.08] pb-2.5">
+                        <div className="flex items-center gap-2">
+                          <Crown className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
+                          <h3 className="font-display text-[15px] font-semibold text-[#f1f5fb]">
+                            Official Standings
+                          </h3>
+                        </div>
+                        <span className="font-mono text-[10.5px] font-bold uppercase text-[#8da2bf]">
+                          {finishedDetailLeaderboard.length} Ranked
+                        </span>
+                      </div>
+
+                      {finishedDetailLeaderboard.length === 0 ? (
+                        <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
+                          <p className="text-[13px] text-[#8da2bf]">No standings recorded</p>
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full border-collapse text-left font-mono text-[12px]">
+                            <thead>
+                              <tr className="border-b border-white/[0.08] text-[10.5px] uppercase tracking-wider text-[#7e93b0]">
+                                <th className="py-2 pr-1.5" title="Overall rank">
+                                  #
+                                </th>
+                                <th className="py-2 pr-2" title="Team or player name">
+                                  Team / Player
+                                </th>
+                                <th
+                                  className="py-2 px-1 text-center"
+                                  title="Wins – Losses (Matches won and lost)"
+                                >
+                                  W-L
+                                </th>
+                                <th
+                                  className="py-2 px-1 text-right"
+                                  title="Goals For (Total goals scored)"
+                                >
+                                  GF
+                                </th>
+                                <th
+                                  className="py-2 px-1 text-right"
+                                  title="Goals Against (Total goals conceded)"
+                                >
+                                  GA
+                                </th>
+                                <th
+                                  className="py-2 pl-1 text-right"
+                                  title="Goal Difference (Goals For minus Goals Against)"
+                                >
+                                  GD
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-white/[0.06]">
+                              {finishedDetailLeaderboard.map((row) => (
+                                <tr
+                                  key={row.teamName}
+                                  className={
+                                    row.status === 'CHAMPION'
+                                      ? 'bg-[#F59E0B]/10 text-[#fef3c7]'
+                                      : row.rank === 1
+                                        ? 'bg-white/[0.03] text-white'
+                                        : 'text-[#cbd5e1]'
+                                  }
+                                >
+                                  <td className="py-2.5 pr-1.5 font-bold">
+                                    {row.status === 'CHAMPION' ? (
+                                      <Crown className="h-3.5 w-3.5 text-[#F59E0B]" />
+                                    ) : (
+                                      row.rank
+                                    )}
+                                  </td>
+                                  <td className="max-w-[120px] truncate py-2.5 pr-2 font-semibold uppercase">
+                                    {row.teamName}
+                                  </td>
+                                  <td className="py-2.5 px-1 text-center font-bold">
+                                    {row.wins}-{row.losses}
+                                  </td>
+                                  <td className="py-2.5 px-1 text-right font-bold text-[#38bdf8]">
+                                    {row.goalsFor}
+                                  </td>
+                                  <td className="py-2.5 px-1 text-right font-semibold text-[#94a8c4]">
+                                    {row.goalsAgainst}
+                                  </td>
+                                  <td
+                                    className={`py-2.5 pl-1 text-right font-bold ${
+                                      row.goalDiff > 0
+                                        ? 'text-[#34d399]'
+                                        : row.goalDiff < 0
+                                          ? 'text-rose-400'
+                                          : 'text-[#94a8c4]'
+                                    }`}
+                                  >
+                                    {row.goalDiff > 0 ? `+${row.goalDiff}` : row.goalDiff}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </section>
+
+                    {/* Full Tournament Bracket */}
+                    <section className="flex min-h-[380px] flex-col rounded-xl border border-white/[0.08] bg-[#070d19]/75 p-4">
+                      <div className="mb-3 flex items-center justify-between gap-2 border-b border-white/[0.08] pb-2.5">
+                        <div className="flex items-center gap-2">
+                          <Trophy className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
+                          <h3 className="font-display text-[15px] font-semibold text-[#f1f5fb]">
+                            Full Tournament Bracket
+                          </h3>
+                        </div>
+                        <span className="font-mono text-[10.5px] font-bold uppercase text-[#8da2bf]">
+                          {finishedDetailBracketRounds.length}{' '}
+                          {finishedDetailBracketRounds.length === 1 ? 'Round' : 'Rounds'}
+                        </span>
+                      </div>
+
+                      {finishedDetailBracketRounds.length === 0 ? (
+                        <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
+                          <Trophy className="mb-2 h-6 w-6 text-[#647a98]" />
+                          <p className="text-[13px] text-[#8da2bf]">
+                            No bracket matches recorded for this tournament.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="relative flex flex-1 flex-col overflow-hidden">
+                          <div className="flex-1 overflow-auto rounded-lg border border-white/[0.06] bg-[#050a14]/80 p-4">
+                            <div
+                              className="inline-flex min-w-max flex-col items-start gap-6 origin-top-left transition-transform duration-100"
+                              style={{
+                                transform: `scale(${finishedModalZoom})`,
+                              }}
+                            >
+                              <div
+                                ref={finishedModalBracketStageRef}
+                                className="relative grid items-center gap-x-10 gap-y-4"
+                                style={{
+                                  gridTemplateColumns: `repeat(${finishedDetailBracketRounds.length}, 215px)`,
+                                }}
+                              >
+                                <BracketConnectorOverlay
+                                  containerRef={finishedModalBracketStageRef}
+                                  matches={finishedDetailMainMatches}
+                                  layoutKey={`finished-modal-${finishedDetailArchive.id}-${finishedDetailBracketRounds.length}-${finishedDetailMainMatches.length}-${finishedModalZoom}`}
+                                />
+                                {finishedDetailBracketRounds.map((roundList, rIdx) => (
+                                  <div
+                                    key={rIdx}
+                                    className="relative z-10 flex flex-col justify-around gap-3"
+                                  >
+                                    <span
+                                      className={`text-center font-mono text-[11px] font-bold uppercase tracking-wider ${
+                                        rIdx === finishedDetailBracketRounds.length - 1
+                                          ? 'text-[#F59E0B]'
+                                          : 'text-[#8da2bf]'
+                                      }`}
+                                    >
+                                      {roundList[0]?.roundTitle ?? `Round ${rIdx + 1}`}
+                                    </span>
+
+                                    {roundList.map((m) => {
+                                      const hasHomeTeam = !isTbdTeam(m.homeTeam);
+                                      const hasAwayTeam = !isTbdTeam(m.awayTeam);
+                                      const isSingleTeamBye =
+                                        !m.isBye &&
+                                        m.status !== 'FINISHED' &&
+                                        ((hasHomeTeam && !hasAwayTeam) ||
+                                          (!hasHomeTeam && hasAwayTeam));
+
+                                      return (
+                                        <div
+                                          key={m.id}
+                                          data-bracket-match-id={m.id}
+                                          className={`flex flex-col gap-1.5 rounded-xl border p-3 text-left ${
+                                            m.isBye
+                                              ? 'border-[#F59E0B]/30 bg-[#F59E0B]/[0.04]'
+                                              : 'border-white/[0.08] bg-[#0c1425]/90'
+                                          }`}
+                                        >
+                                          <div className="flex items-center justify-between gap-1.5">
+                                            <span className="truncate font-mono text-[11px] font-bold uppercase text-[#7dd3fc]">
+                                              {m.label}
+                                            </span>
+                                            <span
+                                              className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                                                m.isBye || isSingleTeamBye
+                                                  ? 'bg-[#F59E0B]/15 text-[#fcd34d]'
+                                                  : m.status === 'FINISHED'
+                                                    ? 'bg-[#10B981]/15 text-[#34d399]'
+                                                    : 'bg-white/[0.06] text-[#94a8c4]'
+                                              }`}
+                                            >
+                                              {m.isBye || isSingleTeamBye ? 'BYE' : m.status}
+                                            </span>
+                                          </div>
+
+                                          {!m.isBye && (
+                                            <div className="flex items-center gap-1">
+                                              <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#fb923c]">
+                                                {formatModeBadge(m.mode)}
+                                              </span>
+                                              <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#fcd34d]">
+                                                {m.targetScore === null
+                                                  ? 'DM 3:00'
+                                                  : `FT ${m.targetScore}`}
+                                              </span>
+                                            </div>
+                                          )}
+
+                                          {/* Home Team */}
+                                          <div
+                                            className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[12px] font-bold ${
+                                              m.status === 'FINISHED' && m.winner === 'home'
+                                                ? 'border-[#10B981]/60 bg-[#10B981]/15 text-[#a7f3d0]'
+                                                : m.status === 'FINISHED' && m.winner === 'away'
+                                                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-200/80 line-through'
+                                                  : isTbdTeam(m.homeTeam)
+                                                    ? 'border-white/[0.06] bg-[#080f1d] text-[#647a98]'
+                                                    : 'border-white/[0.08] bg-[#080f1d] text-white'
+                                            }`}
+                                          >
+                                            <span className="truncate uppercase">
+                                              {isSingleTeamBye && !hasHomeTeam ? 'BYE' : m.homeTeam}
+                                            </span>
+                                            {!m.isBye && <span>{m.scoreHome}</span>}
+                                          </div>
+
+                                          {/* Away Team */}
+                                          <div
+                                            className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[12px] font-bold ${
+                                              m.isBye || (isSingleTeamBye && !hasAwayTeam)
+                                                ? 'border-dashed border-[#F59E0B]/35 bg-[#F59E0B]/[0.06] text-[#fcd34d]'
+                                                : m.status === 'FINISHED' && m.winner === 'away'
+                                                  ? 'border-[#10B981]/60 bg-[#10B981]/15 text-[#a7f3d0]'
+                                                  : m.status === 'FINISHED' && m.winner === 'home'
+                                                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-200/80 line-through'
+                                                    : isTbdTeam(m.awayTeam)
+                                                      ? 'border-white/[0.06] bg-[#080f1d] text-[#647a98]'
+                                                      : 'border-white/[0.08] bg-[#080f1d] text-white'
+                                            }`}
+                                          >
+                                            <span className="truncate uppercase">
+                                              {m.isBye || (isSingleTeamBye && !hasAwayTeam)
+                                                ? 'BYE'
+                                                : m.awayTeam}
+                                            </span>
+                                            {!m.isBye && <span>{m.scoreAway}</span>}
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                ))}
+                              </div>
+
+                              {/* Placement Matches */}
+                              {finishedDetailPlacementMatches.length > 0 && (
+                                <div className="flex w-full flex-col items-start gap-2.5 border-t border-white/[0.08] pt-4">
+                                  <span className="font-mono text-[10.5px] font-extrabold uppercase tracking-[0.2em] text-amber-300/90">
+                                    Placement Matches
+                                  </span>
+                                  <div className="flex flex-wrap items-start gap-4">
+                                    {finishedDetailPlacementMatches.map((pm) => (
+                                      <div
+                                        key={pm.id}
+                                        className="flex w-[215px] flex-col gap-1.5"
+                                      >
+                                        <span
+                                          className={`text-center font-display text-xs font-black uppercase tracking-wider ${
+                                            pm.placementTier === '2nd-place'
+                                              ? 'text-amber-300'
+                                              : pm.placementTier === '3rd-place'
+                                                ? 'text-orange-400'
+                                                : pm.placementTier === '5th-place' ||
+                                                    pm.placementTier === '5th-sf'
+                                                  ? 'text-emerald-400'
+                                                  : 'text-sky-400'
+                                          }`}
+                                        >
+                                          {pm.placementBadge || pm.label}
+                                        </span>
+                                        <div className="flex flex-col gap-1.5 rounded-xl border border-white/[0.08] bg-[#0c1425]/90 p-3 text-left">
+                                          <div className="flex items-center justify-between gap-1.5">
+                                            <span className="truncate font-mono text-[11px] font-bold uppercase text-[#7dd3fc]">
+                                              {pm.label}
+                                            </span>
+                                            <span
+                                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                                                pm.status === 'FINISHED'
+                                                  ? 'bg-[#10B981]/15 text-[#34d399]'
+                                                  : 'bg-white/[0.06] text-[#94a8c4]'
+                                              }`}
+                                            >
+                                              {pm.status}
+                                            </span>
+                                          </div>
+                                          <div
+                                            className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[12px] font-bold ${
+                                              pm.status === 'FINISHED' && pm.winner === 'home'
+                                                ? 'border-[#10B981]/60 bg-[#10B981]/15 text-[#a7f3d0]'
+                                                : pm.status === 'FINISHED' && pm.winner === 'away'
+                                                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-200/80 line-through'
+                                                  : 'border-white/[0.08] bg-[#080f1d] text-white'
+                                            }`}
+                                          >
+                                            <span className="truncate uppercase">
+                                              {pm.homeTeam}
+                                            </span>
+                                            <span>{pm.scoreHome}</span>
+                                          </div>
+                                          <div
+                                            className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[12px] font-bold ${
+                                              pm.status === 'FINISHED' && pm.winner === 'away'
+                                                ? 'border-[#10B981]/60 bg-[#10B981]/15 text-[#a7f3d0]'
+                                                : pm.status === 'FINISHED' && pm.winner === 'home'
+                                                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-200/80 line-through'
+                                                  : 'border-white/[0.08] bg-[#080f1d] text-white'
+                                            }`}
+                                          >
+                                            <span className="truncate uppercase">
+                                              {pm.awayTeam}
+                                            </span>
+                                            <span>{pm.scoreAway}</span>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Zoom Controls Pill */}
+                          <div className="absolute bottom-2.5 right-3 z-20 flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#0b1324]/95 p-1 font-mono text-[10px] text-[#cbd5e1] shadow-lg">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFinishedModalZoom((z) =>
+                                  Math.max(0.55, Number((z - 0.1).toFixed(2))),
+                                )
+                              }
+                              title="Zoom out bracket"
+                              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] font-bold text-white hover:bg-white/[0.1]"
+                            >
+                              −
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setFinishedModalZoom(0.88)}
+                              title="Reset bracket zoom"
+                              className="inline-flex h-6 min-w-[44px] cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] px-1.5 font-bold tabular-nums text-[#fcd34d] hover:bg-white/[0.1]"
+                            >
+                              {Math.round(finishedModalZoom * 100)}%
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFinishedModalZoom((z) =>
+                                  Math.min(1.4, Number((z + 0.1).toFixed(2))),
+                                )
+                              }
+                              title="Zoom in bracket"
+                              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] font-bold text-white hover:bg-white/[0.1]"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </section>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   }
