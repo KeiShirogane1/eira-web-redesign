@@ -87,6 +87,8 @@ interface HudSnapshot {
   p2Boost: number;
   p1BoostActive: boolean;
   p2BoostActive: boolean;
+  p1Ready: boolean;
+  p2Ready: boolean;
   lastRoundWinner: 'p1' | 'p2' | 'draw' | null;
   lastRoundReason: string;
   matchWinner: 'p1' | 'p2' | null;
@@ -107,6 +109,8 @@ function makeHudSnapshot(s: SumoMatchState): HudSnapshot {
     p2Boost: s.bots[1].boostEnergy,
     p1BoostActive: s.bots[0].boostActive,
     p2BoostActive: s.bots[1].boostActive,
+    p1Ready: s.p1Ready,
+    p2Ready: s.p2Ready,
     lastRoundWinner: s.lastRoundWinner,
     lastRoundReason: s.lastRoundReason,
     matchWinner: s.matchWinner,
@@ -286,9 +290,13 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
         if (pkt.action === 'pause') {
           if (matchRef.current.phase === 'PLAYING') setPaused((p) => !p);
         } else if (pkt.action === 'start') {
-          if (matchRef.current.phase === 'READY') {
-            resetSumoRound(matchRef.current, 'COUNTDOWN');
+          if (matchRef.current.phase === 'POSITIONING') {
+            if (pkt.slot === 'p2') matchRef.current.p2Ready = true;
+            else matchRef.current.p1Ready = true;
             playCountdownBeep(false);
+            syncHudNow();
+          } else if (matchRef.current.phase === 'READY') {
+            resetSumoRound(matchRef.current, 'POSITIONING');
             syncHudNow();
           } else if (matchRef.current.phase === 'MATCH_OVER') {
             const st = matchRef.current;
@@ -296,14 +304,12 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
             st.scoreP2 = 0;
             st.roundNumber = 1;
             st.matchWinner = null;
-            resetSumoRound(st, 'COUNTDOWN');
-            playCountdownBeep(false);
+            resetSumoRound(st, 'POSITIONING');
             syncHudNow();
           }
         } else if (pkt.action === 'restart') {
           const st = matchRef.current;
-          resetSumoRound(st, 'COUNTDOWN');
-          playCountdownBeep(false);
+          resetSumoRound(st, 'POSITIONING');
           syncHudNow();
         } else if (pkt.action === 'camera') {
           setCameraMode((prev) => CAMERA_ORDER[(CAMERA_ORDER.indexOf(prev) + 1) % CAMERA_ORDER.length]);
@@ -352,9 +358,7 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
         targetWins: nextTarget,
       });
       if (startImmediately) {
-        fresh.phase = 'COUNTDOWN';
-        fresh.countdownTimer = 3.0;
-        playCountdownBeep(false);
+        resetSumoRound(fresh, 'POSITIONING');
       }
       matchRef.current = fresh;
       syncHudNow();
@@ -364,14 +368,32 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
 
   const handleStartFight = useCallback(() => {
     const st = matchRef.current;
-    if (st.phase === 'READY' && (st.roundNumber > 1 || st.scoreP1 > 0 || st.scoreP2 > 0)) {
-      resetSumoRound(st, 'COUNTDOWN');
+    if (st.phase === 'POSITIONING') {
+      st.p1Ready = true;
+      if (st.playMode === '1vcpu') st.p2Ready = true;
       playCountdownBeep(false);
+      syncHudNow();
+      return;
+    }
+    if (st.phase === 'READY' && (st.roundNumber > 1 || st.scoreP1 > 0 || st.scoreP2 > 0)) {
+      resetSumoRound(st, 'POSITIONING');
       syncHudNow();
       return;
     }
     configureMatch(playMode, difficulty, targetWins, true);
   }, [configureMatch, difficulty, playMode, syncHudNow, targetWins]);
+
+  const handleToggleSlotReady = useCallback(
+    (slot: 'p1' | 'p2') => {
+      const st = matchRef.current;
+      if (st.phase !== 'POSITIONING') return;
+      if (slot === 'p1') st.p1Ready = !st.p1Ready;
+      else st.p2Ready = !st.p2Ready;
+      playCountdownBeep(false);
+      syncHudNow();
+    },
+    [syncHudNow],
+  );
 
   const handleRestartRound = useCallback(() => {
     setPaused(false);
@@ -382,8 +404,7 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
       configureMatch(playMode, difficulty, targetWins, true);
       return;
     }
-    resetSumoRound(st, 'COUNTDOWN');
-    playCountdownBeep(false);
+    resetSumoRound(st, 'POSITIONING');
     syncHudNow();
   }, [configureMatch, difficulty, playMode, syncHudNow, targetWins]);
 
@@ -672,7 +693,8 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
     setMobileBoostP1(boosting);
   }, []);
 
-  const isPlayingOrCountdown = hud.phase === 'PLAYING' || hud.phase === 'COUNTDOWN';
+  const isPlayingOrCountdown =
+    hud.phase === 'PLAYING' || hud.phase === 'COUNTDOWN' || hud.phase === 'POSITIONING';
   const showTouchControls = isTouchDevice && isPlayingOrCountdown && !paused;
   const connectedPhoneCount = wirelessStatus
     ? (wirelessStatus.connectedSlots.p1 ? 1 : 0) + (wirelessStatus.connectedSlots.p2 ? 1 : 0)
@@ -1202,6 +1224,71 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
               >
                 <span>READY · FIGHT!</span>
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* POSITIONING Phase — Non-Blocking Banner & Ready Button(s) so player can freely drive in their half */}
+        {hud.phase === 'POSITIONING' && (
+          <>
+            <div className="pointer-events-none absolute inset-x-0 top-[82px] z-25 flex justify-center px-3 sm:top-[92px]">
+              <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/50 bg-[#060D19]/92 px-3.5 py-1.5 font-mono text-[11px] font-bold text-amber-200 shadow-lg">
+                <span className="h-2 w-2 rounded-full bg-amber-400" />
+                <span>
+                  ROUND {hud.roundNumber} · POSITION YOUR BOT ON YOUR SIDE
+                  {playMode === '1vcpu' ? ' · OPPONENT HIDDEN' : ''}
+                </span>
+              </div>
+            </div>
+
+            <div className="pointer-events-none absolute inset-x-0 bottom-16 z-30 flex justify-center px-4 sm:bottom-16">
+              <div className="pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-white/15 bg-[#060D19]/95 p-2 shadow-[0_16px_48px_rgba(0,0,0,0.85)]">
+                <button
+                  type="button"
+                  onClick={() => handleToggleSlotReady('p1')}
+                  className={`flex h-11 cursor-pointer items-center gap-2 rounded-xl px-5 font-display text-sm font-extrabold tracking-wide transition-colors active:scale-[0.98] ${
+                    hud.p1Ready
+                      ? 'border border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                      : 'bg-[#F05A1A] text-white shadow-[0_8px_24px_rgba(240,90,26,0.45)] hover:bg-[#ff6a2b]'
+                  }`}
+                >
+                  <span>
+                    {playMode === '1v1-local'
+                      ? hud.p1Ready
+                        ? 'P1 READY ✓'
+                        : 'P1 READY'
+                      : 'READY · LOCK POSITION'}
+                  </span>
+                </button>
+
+                {playMode === '1v1-local' && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSlotReady('p2')}
+                    className={`flex h-11 cursor-pointer items-center gap-2 rounded-xl px-5 font-display text-sm font-extrabold tracking-wide transition-colors active:scale-[0.98] ${
+                      hud.p2Ready
+                        ? 'border border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                        : 'bg-[#0EA5E9] text-slate-950 shadow-[0_8px_24px_rgba(14,165,233,0.4)] hover:bg-[#38bdf8]'
+                    }`}
+                  >
+                    <span>{hud.p2Ready ? 'P2 READY ✓' : 'P2 READY'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* REVEAL Phase — Both robots revealed in their chosen positions right before 3-2-1 */}
+        {hud.phase === 'REVEAL' && (
+          <div className="pointer-events-none absolute inset-x-0 top-[88px] z-25 flex justify-center px-3">
+            <div className="rounded-xl border border-emerald-400/60 bg-[#060D19]/95 px-5 py-2 text-center shadow-[0_12px_36px_rgba(0,0,0,0.85)]">
+              <div className="font-display text-lg font-extrabold tracking-wider text-emerald-300">
+                POSITIONS REVEALED!
+              </div>
+              <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-300">
+                Get set for 3 · 2 · 1
+              </div>
             </div>
           </div>
         )}

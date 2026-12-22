@@ -2,7 +2,14 @@ export type SumoPlayMode = '1vcpu' | '1v1-local';
 export type SumoDifficulty = 'easy' | 'medium' | 'hard';
 export type SumoCameraMode = 'broadcast' | 'overhead' | 'chase';
 export type SumoControlStyle = 'joystick' | 'erovoutika';
-export type SumoMatchPhase = 'READY' | 'COUNTDOWN' | 'PLAYING' | 'ROUND_OVER' | 'MATCH_OVER';
+export type SumoMatchPhase =
+  | 'READY'
+  | 'POSITIONING'
+  | 'REVEAL'
+  | 'COUNTDOWN'
+  | 'PLAYING'
+  | 'ROUND_OVER'
+  | 'MATCH_OVER';
 
 export const DOHYO_RADIUS = 1.54;
 export const TAWARA_INNER_RADIUS = 1.41;
@@ -59,7 +66,10 @@ export interface SumoMatchState {
   scoreP2: number;
   roundTimeLeft: number;
   countdownTimer: number;
+  revealTimer: number;
   roundOverTimer: number;
+  p1Ready: boolean;
+  p2Ready: boolean;
   lastRoundWinner: 'p1' | 'p2' | 'draw' | null;
   lastRoundReason: string;
   matchWinner: 'p1' | 'p2' | null;

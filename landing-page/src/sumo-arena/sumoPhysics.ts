@@ -72,7 +72,10 @@ export function createInitialSumoMatch(opts: {
     scoreP2: 0,
     roundTimeLeft: ROUND_DURATION_S,
     countdownTimer: 3.0,
+    revealTimer: 0,
     roundOverTimer: 0,
+    p1Ready: false,
+    p2Ready: opts.playMode === '1vcpu',
     lastRoundWinner: null,
     lastRoundReason: '',
     matchWinner: null,
@@ -108,10 +111,26 @@ export function resetSumoRound(
   reset(state.bots[0], true);
   reset(state.bots[1], false);
   state.phase = nextPhase;
+  state.roundTimeLeft = ROUND_DURATION_S;
   state.countdownTimer = nextPhase === 'COUNTDOWN' ? 3.0 : 0;
+  state.revealTimer = 0;
   state.roundOverTimer = 0;
+  state.p1Ready = false;
+  state.p2Ready = state.playMode === '1vcpu';
   state.lastCollision = null;
   state.shakeIntensity = 0;
+
+  // In 1vCPU Positioning phase, CPU secretly chooses a tactical spot & angle on its hidden right half
+  if (nextPhase === 'POSITIONING' && state.playMode === '1vcpu') {
+    const maxR = TAWARA_INNER_RADIUS - ROBOT_RADIUS - 0.14;
+    const cpuX = 0.34 + Math.random() * 0.56;
+    const maxZ = Math.sqrt(Math.max(0.04, maxR * maxR - cpuX * cpuX));
+    const cpuZ = (Math.random() * 2 - 1) * maxZ * 0.82;
+    const aimYaw = Math.atan2(-cpuX, -cpuZ * 0.45) + (Math.random() - 0.5) * 0.38;
+    state.bots[1].x = cpuX;
+    state.bots[1].z = cpuZ;
+    state.bots[1].yaw = wrapAngle(aimYaw);
+  }
 }
 
 export function computeSumoCpuInput(
@@ -299,6 +318,82 @@ export function stepSumoPhysics(
     return events;
   }
 
+  // Hidden-Opponent Pre-Round Positioning Phase:
+  // Each player moves freely inside their half of the Dohyo (cannot cross x = 0 center divider or leave black zone)
+  if (state.phase === 'POSITIONING') {
+    const maxR = TAWARA_INNER_RADIUS - ROBOT_RADIUS - 0.03;
+    const minCenterGap = ROBOT_RADIUS + 0.04;
+
+    const clampToHalf = (bot: SumoBotState, side: 'left' | 'right') => {
+      if (side === 'left') {
+        if (bot.x > -minCenterGap) {
+          bot.x = -minCenterGap;
+          if (bot.vx > 0) bot.vx = 0;
+        }
+      } else {
+        if (bot.x < minCenterGap) {
+          bot.x = minCenterGap;
+          if (bot.vx < 0) bot.vx = 0;
+        }
+      }
+      const r = Math.hypot(bot.x, bot.z);
+      if (r > maxR) {
+        const s = maxR / r;
+        bot.x *= s;
+        bot.z *= s;
+        bot.vx *= 0.2;
+        bot.vz *= 0.2;
+      }
+      bot.boostEnergy = 1.0;
+      bot.boostActive = false;
+      bot.edgeDanger = 0;
+    };
+
+    if (!state.p1Ready) {
+      stepBot(state.bots[0], { ...inP1, boost: false }, dt);
+      clampToHalf(state.bots[0], 'left');
+    } else {
+      state.bots[0].vx = 0;
+      state.bots[0].vz = 0;
+      state.bots[0].omega = 0;
+    }
+
+    if (state.playMode === '1v1-local') {
+      if (!state.p2Ready) {
+        stepBot(state.bots[1], { ...inP2, boost: false }, dt);
+        clampToHalf(state.bots[1], 'right');
+      } else {
+        state.bots[1].vx = 0;
+        state.bots[1].vz = 0;
+        state.bots[1].omega = 0;
+      }
+    }
+
+    if (state.p1Ready && state.p2Ready) {
+      state.bots[0].vx = 0;
+      state.bots[0].vz = 0;
+      state.bots[0].omega = 0;
+      state.bots[1].vx = 0;
+      state.bots[1].vz = 0;
+      state.bots[1].omega = 0;
+      state.phase = 'REVEAL';
+      state.revealTimer = 1.25;
+    }
+    return events;
+  }
+
+  // Reveal Phase: both robots' chosen positions are shown before 3-2-1 countdown starts
+  if (state.phase === 'REVEAL') {
+    state.revealTimer -= dt;
+    if (state.revealTimer <= 0) {
+      state.revealTimer = 0;
+      state.phase = 'COUNTDOWN';
+      state.countdownTimer = 3.0;
+      events.countdownTick = 3;
+    }
+    return events;
+  }
+
   if (state.phase === 'COUNTDOWN') {
     const prevCeil = Math.ceil(state.countdownTimer);
     state.countdownTimer -= dt;
@@ -325,7 +420,7 @@ export function stepSumoPhysics(
         state.matchWinner = state.scoreP1 >= state.targetWins ? 'p1' : 'p2';
       } else {
         state.roundNumber += 1;
-        resetSumoRound(state, 'READY');
+        resetSumoRound(state, 'POSITIONING');
       }
     }
     return events;

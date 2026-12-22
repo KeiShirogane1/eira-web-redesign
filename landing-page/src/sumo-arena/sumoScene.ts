@@ -243,6 +243,34 @@ export function createSumoArenaScene(
   trimRing.position.y = -0.02;
   scene.add(trimRing);
 
+  // Center Divider Line (x = 0) & Hidden-Opponent Half-Dohyo Veil during POSITIONING phase
+  const centerLineMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.9,
+  });
+  const centerDividerLine = new THREE.Mesh(
+    new THREE.BoxGeometry(0.032, 0.014, TAWARA_INNER_RADIUS * 2),
+    centerLineMat,
+  );
+  centerDividerLine.position.set(0, 0.01, 0);
+  centerDividerLine.visible = false;
+  scene.add(centerDividerLine);
+
+  // Opaque dark privacy veil covering the opponent's right half (x > 0) during 1vCPU positioning
+  const veilGeo = new THREE.CircleGeometry(TAWARA_INNER_RADIUS + 0.02, 48, -Math.PI / 2, Math.PI);
+  const veilMat = new THREE.MeshBasicMaterial({
+    color: 0x060d19,
+    transparent: true,
+    opacity: 0.96,
+    side: THREE.DoubleSide,
+  });
+  const opponentVeil = new THREE.Mesh(veilGeo, veilMat);
+  opponentVeil.rotation.x = -Math.PI / 2;
+  opponentVeil.position.set(0.012, 0.018, 0);
+  opponentVeil.visible = false;
+  scene.add(opponentVeil);
+
   // Robot Rigs (P1 Orange, P2 Sky Blue)
   const makeBotRig = (accent: string) => {
     const root = new THREE.Group();
@@ -474,6 +502,13 @@ export function createSumoArenaScene(
       const p2 = state.bots[1];
       syncBotRig(p1, p1Rig);
       syncBotRig(p2, p2Rig);
+
+      // Center divider line & hidden opponent veil during POSITIONING phase
+      const isPositioning = state.phase === 'POSITIONING';
+      const hideOpponent = isPositioning && state.playMode === '1vcpu';
+      centerDividerLine.visible = isPositioning;
+      opponentVeil.visible = hideOpponent;
+      p2Rig.root.visible = !hideOpponent;
 
       // Edge-danger perimeter ring glow
       const maxDanger = Math.max(p1.edgeDanger, p2.edgeDanger);
