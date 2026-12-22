@@ -246,13 +246,18 @@ function stepBot(bot: SumoBotState, input: SumoInput, dt: number): boolean {
   bot.vx += fx * throttle * maxAccel * dt;
   bot.vz += fz * throttle * maxAccel * dt;
 
-  // High rubber traction resists sideways sliding unless shoved hard by opponent's plow
+  // High rubber traction resists sideways sliding unless shoved hard by opponent's plow;
+  // allow knockback impulses above maxSpeed to bleed off smoothly instead of clamping instantly
   const fwdVel = bot.vx * fx + bot.vz * fz;
   const latVel = bot.vx * rx + bot.vz * rz;
-  const dampedFwd =
-    Math.abs(throttle) > 0.05
-      ? clamp(fwdVel, -maxSpeed * 0.78, maxSpeed)
-      : fwdVel * Math.exp(-dt * 5.2);
+  let dampedFwd: number;
+  if (Math.abs(fwdVel) > maxSpeed * 1.05) {
+    dampedFwd = fwdVel * Math.exp(-dt * 4.2);
+  } else if (Math.abs(throttle) > 0.05) {
+    dampedFwd = clamp(fwdVel, -maxSpeed * 0.78, maxSpeed);
+  } else {
+    dampedFwd = fwdVel * Math.exp(-dt * 5.2);
+  }
   const dampedLat = latVel * Math.exp(-dt * 7.8);
 
   bot.vx = fx * dampedFwd + rx * dampedLat;
@@ -405,8 +410,13 @@ export function stepSumoPhysics(
       const bothFrontEdges = p1FwdDot > 0.52 && p2FwdDot > 0.52 && bestEdgeDist < 0.24;
       const bothTurbo10 =
         p1.boostActive && p2.boostActive && p1.boostEnergy >= 0.10 && p2.boostEnergy >= 0.10;
+      // 3-second cooldown between knockback clashes
       const clashCooldownReady =
-        !state.lastCollision || nowSec - state.lastCollision.time >= 0.18;
+        !state.lastCollision || nowSec - state.lastCollision.time >= 3.0;
+      // Knockback disabled if EITHER robot is touching the 2nd layer (white Tawara ring)
+      const p1TouchingWhite = Math.hypot(p1.x, p1.z) + ROBOT_RADIUS >= TAWARA_INNER_RADIUS;
+      const p2TouchingWhite = Math.hypot(p2.x, p2.z) + ROBOT_RADIUS >= TAWARA_INNER_RADIUS;
+      const neitherTouchingWhite = !p1TouchingWhite && !p2TouchingWhite;
 
       if (relNormal > 0) {
         const impulse = 1.25 * relNormal;
@@ -433,14 +443,15 @@ export function stepSumoPhysics(
         p1.vz -= nz * (p2Power - p1Power * 0.42) * pushForce;
       }
 
-      // ONLY spark & mutual knockback when BOTH SumoBots are >=10% turbo clashing on front left/right blade edges!
-      if (bothFrontEdges && bothTurbo10 && clashCooldownReady) {
-        const intensity = clamp(0.55 + Math.max(0, relNormal) * 0.35, 0.55, 1.0);
-        const mutualKnockback = 0.82;
-        p1.vx = p1.vx * 0.35 - nx * mutualKnockback;
-        p1.vz = p1.vz * 0.35 - nz * mutualKnockback;
-        p2.vx = p2.vx * 0.35 + nx * mutualKnockback;
-        p2.vz = p2.vz * 0.35 + nz * mutualKnockback;
+      // ONLY spark & 3x mutual knockback when BOTH SumoBots are >=10% turbo clashing on front left/right blade edges,
+      // 3s cooldown is ready, AND neither robot is touching the white outer ring!
+      if (bothFrontEdges && bothTurbo10 && clashCooldownReady && neitherTouchingWhite) {
+        const intensity = clamp(0.65 + Math.max(0, relNormal) * 0.35, 0.65, 1.0);
+        const mutualKnockback = 2.46; // 3x knockback
+        p1.vx = -nx * mutualKnockback;
+        p1.vz = -nz * mutualKnockback;
+        p2.vx = nx * mutualKnockback;
+        p2.vz = nz * mutualKnockback;
 
         events.clashIntensity = intensity;
         state.lastCollision = {
@@ -449,7 +460,7 @@ export function stepSumoPhysics(
           z: edgeContactZ,
           intensity,
         };
-        state.shakeIntensity = Math.max(state.shakeIntensity, intensity * 0.075);
+        state.shakeIntensity = Math.max(state.shakeIntensity, intensity * 0.11);
       }
     }
   }

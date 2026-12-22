@@ -285,20 +285,37 @@ export function createSumoArenaScene(
   clashRing.visible = false;
   scene.add(clashRing);
 
-  const sparkGeo = new THREE.BoxGeometry(0.08, 0.016, 0.016);
+  // Realistic Metal-Welding Spark Pool (48 incandescent streaks + white-hot welding arc flash)
+  const weldFlashLight = new THREE.PointLight(0xfff3c4, 0, 2.8);
+  weldFlashLight.position.set(0, 0.16, 0);
+  scene.add(weldFlashLight);
+
+  const sparkGeo = new THREE.BoxGeometry(0.007, 0.007, 0.13);
+  const weldHotColor = new THREE.Color(0xfffce8);
+  const weldGoldColor = new THREE.Color(0xfde047);
+  const weldOrangeColor = new THREE.Color(0xf97316);
+  const weldEmberColor = new THREE.Color(0xb91c1c);
+  const sparkLookTarget = new THREE.Vector3();
+
   const sparks: Array<{
     mesh: THREE.Mesh;
     mat: THREE.MeshBasicMaterial;
+    x: number;
+    y: number;
+    z: number;
     vx: number;
     vy: number;
     vz: number;
+    life: number;
+    maxLife: number;
   }> = [];
-  for (let i = 0; i < 14; i++) {
-    const ang = (i / 14) * Math.PI * 2 + (i % 3) * 0.2;
+  for (let i = 0; i < 48; i++) {
     const mat = new THREE.MeshBasicMaterial({
-      color: i % 2 === 0 ? 0xfbbf24 : 0xf05a1a,
+      color: 0xfffce8,
       transparent: true,
       opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
     const mesh = new THREE.Mesh(sparkGeo, mat);
     mesh.visible = false;
@@ -306,11 +323,34 @@ export function createSumoArenaScene(
     sparks.push({
       mesh,
       mat,
-      vx: Math.cos(ang) * (1.2 + (i % 4) * 0.42),
-      vy: 1.1 + (i % 3) * 0.55,
-      vz: Math.sin(ang) * (1.2 + (i % 4) * 0.42),
+      x: 0,
+      y: 0.1,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      life: 1,
+      maxLife: 0.5,
     });
   }
+
+  const spawnWeldingBurst = (cx: number, cz: number, intensity: number) => {
+    for (let i = 0; i < sparks.length; i++) {
+      const sp = sparks[i];
+      const ang = Math.random() * Math.PI * 2;
+      const speed = (1.6 + Math.random() * 3.4) * (0.75 + intensity * 0.45);
+      const lift = 1.2 + Math.random() * 2.8;
+      sp.x = cx + (Math.random() - 0.5) * 0.04;
+      sp.y = 0.09 + Math.random() * 0.05;
+      sp.z = cz + (Math.random() - 0.5) * 0.04;
+      sp.vx = Math.cos(ang) * speed;
+      sp.vy = lift;
+      sp.vz = Math.sin(ang) * speed;
+      sp.life = 0;
+      sp.maxLife = 0.28 + Math.random() * 0.44;
+      sp.mesh.visible = true;
+    }
+  };
 
   // Load real E-Mega Sumo V1 GLB
   let disposed = false;
@@ -439,35 +479,77 @@ export function createSumoArenaScene(
       const maxDanger = Math.max(p1.edgeDanger, p2.edgeDanger);
       trimMat.emissiveIntensity = 0.75 + maxDanger * 1.35;
 
-      // Track latest collision burst
+      // Track latest welding-spark collision burst
       if (state.lastCollision && state.lastCollision.time !== lastCollisionTime) {
         lastCollisionTime = state.lastCollision.time;
         collisionAge = 0;
         collisionX = state.lastCollision.x;
         collisionZ = state.lastCollision.z;
         collisionIntensity = state.lastCollision.intensity;
+        spawnWeldingBurst(collisionX, collisionZ, collisionIntensity);
       }
 
-      if (collisionAge < 0.42) {
-        collisionAge += Math.max(dt, 0.001);
-        const t = Math.min(1, collisionAge / 0.42);
-        clashRing.visible = true;
-        clashRing.position.set(collisionX, 0.14, collisionZ);
-        clashRing.scale.setScalar(0.5 + t * (2.6 + collisionIntensity * 1.4));
-        clashRingMat.opacity = Math.sin(t * Math.PI) * 0.85;
+      if (collisionAge < 0.78) {
+        const stepDt = Math.min(0.05, Math.max(dt, 0.001));
+        collisionAge += stepDt;
 
+        // Brief incandescent welding arc flash + expanding heat ring
+        if (collisionAge < 0.18) {
+          const ft = collisionAge / 0.18;
+          weldFlashLight.position.set(collisionX, 0.16, collisionZ);
+          weldFlashLight.intensity = (1 - ft) * (6.5 + collisionIntensity * 4.5);
+          clashRing.visible = true;
+          clashRing.position.set(collisionX, 0.12, collisionZ);
+          clashRing.scale.setScalar(0.35 + ft * 1.9);
+          clashRingMat.opacity = (1 - ft) * 0.85;
+        } else {
+          weldFlashLight.intensity = 0;
+          clashRing.visible = false;
+        }
+
+        // Simulate realistic ballistic welding sparks with Dohyo floor bounces & blackbody cooling
         for (let i = 0; i < sparks.length; i++) {
           const sp = sparks[i];
+          sp.life += stepDt;
+          if (sp.life >= sp.maxLife) {
+            sp.mesh.visible = false;
+            continue;
+          }
+          sp.vy -= 9.8 * stepDt;
+          sp.vx *= Math.exp(-stepDt * 1.4);
+          sp.vz *= Math.exp(-stepDt * 1.4);
+          sp.x += sp.vx * stepDt;
+          sp.y += sp.vy * stepDt;
+          sp.z += sp.vz * stepDt;
+
+          // Bounce off the Dohyo surface with micro-scatter
+          if (sp.y <= 0.015) {
+            sp.y = 0.015;
+            sp.vy = Math.abs(sp.vy) * 0.42;
+            sp.vx *= 0.76;
+            sp.vz *= 0.76;
+          }
+
+          const p = sp.life / sp.maxLife;
+          const spd = Math.hypot(sp.vx, sp.vy, sp.vz);
           sp.mesh.visible = true;
-          sp.mesh.position.set(
-            collisionX + sp.vx * t * 0.65,
-            Math.max(0.03, 0.12 + sp.vy * t * 0.48 - 1.1 * t * t),
-            collisionZ + sp.vz * t * 0.65,
-          );
-          sp.mesh.rotation.y = Math.atan2(sp.vz, sp.vx);
-          sp.mat.opacity = (1 - t) * 0.95;
+          sp.mesh.position.set(sp.x, sp.y, sp.z);
+          sparkLookTarget.set(sp.x + sp.vx, sp.y + sp.vy, sp.z + sp.vz);
+          sp.mesh.lookAt(sparkLookTarget);
+          sp.mesh.scale.set(1, 1, Math.max(0.28, Math.min(1.65, spd * 0.42)));
+
+          // Incandescent cooling: white-hot -> yellow -> molten orange -> ember red
+          if (p < 0.22) {
+            sp.mat.color.copy(weldHotColor).lerp(weldGoldColor, p / 0.22);
+          } else if (p < 0.58) {
+            sp.mat.color.copy(weldGoldColor).lerp(weldOrangeColor, (p - 0.22) / 0.36);
+          } else {
+            sp.mat.color.copy(weldOrangeColor).lerp(weldEmberColor, (p - 0.58) / 0.42);
+          }
+          sp.mat.opacity = Math.max(0, 1 - p * p);
         }
       } else {
+        weldFlashLight.intensity = 0;
         clashRing.visible = false;
         for (let i = 0; i < sparks.length; i++) sparks[i].mesh.visible = false;
       }
