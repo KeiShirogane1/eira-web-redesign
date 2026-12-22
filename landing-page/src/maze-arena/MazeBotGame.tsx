@@ -10,9 +10,11 @@ import {
   Clock,
   Compass,
   Copy,
+  Crown,
   Eye,
   History,
   Keyboard,
+  Lock,
   LogOut,
   Maximize2,
   Minimize2,
@@ -81,7 +83,11 @@ import {
   type MazeTournamentTransport,
   type RelayMazeTournamentEntry,
 } from './mazeTournamentLink';
-import { savePlayerTournamentHistory } from '../shared/playerTournamentHistory';
+import {
+  loadPlayerTournamentHistory,
+  PLAYER_HISTORY_UPDATED_EVENT,
+  savePlayerTournamentHistory,
+} from '../shared/playerTournamentHistory';
 import { PlayerHistoryModal } from '../shared/PlayerHistoryModal';
 import { DEFAULT_SENSOR_RANGE_CM, MazeSim, type MazeStepResult } from './sensorPhysics';
 import type {
@@ -164,6 +170,42 @@ const DIFF_KEY = 'mazebot_difficulty_v1';
 const HEATS_KEY = 'mazebot_heats_v1';
 const TOUCH_MODE_KEY = 'mazebot_touch_mode_v2';
 const BOOST_MODE_KEY = 'mazebot_boost_mode_v1';
+const SPEC_UNLOCKED_MAZE_KEY = 'erovoutika_spec_unlocked_maze_v1';
+
+function loadUnlockedMazeSpecCodes(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.sessionStorage.getItem(SPEC_UNLOCKED_MAZE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(
+        parsed
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim().toUpperCase()),
+      ),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveUnlockedMazeSpecCodes(codes: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const deduped = Array.from(
+      new Set(
+        codes
+          .map((c) => c.trim().toUpperCase())
+          .filter((c) => c.length > 0),
+      ),
+    );
+    window.sessionStorage.setItem(SPEC_UNLOCKED_MAZE_KEY, JSON.stringify(deduped));
+  } catch {
+    /* ignore storage errors */
+  }
+}
 
 const DEFAULT_CHASSIS_BLACK = '#181C24';
 
@@ -3714,9 +3756,7 @@ export function MazeBotGame() {
   const spectatorTournaments = useMemo(
     () =>
       screen === 'menu' && menuView === 'spectator'
-        ? Object.values(liveSnapshots)
-            .filter((s) => s.players.length > 0)
-            .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+        ? Object.values(liveSnapshots).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
         : [],
     [screen, menuView, liveSnapshots],
   );
@@ -6560,12 +6600,47 @@ function MenuScreen(p: MenuProps) {
   const isMySlotConnected = Boolean(myTournRow?.controllerConnected);
   const openSlotCount = Math.max(0, tournSetupCounts.totalCount - sortedTournPlayers.length);
 
+  const [specHubCategory, setSpecHubCategory] = useState<'tournament' | 'pvp' | 'practice'>('tournament');
+  const [specVisionFilter, setSpecVisionFilter] = useState<'all' | MazeVisionMode>('all');
+  const [specSubView, setSpecSubView] = useState<'live' | 'finished'>('live');
+  const [unlockedSpecCodes, setUnlockedSpecCodes] = useState<string[]>(() => loadUnlockedMazeSpecCodes());
+  const [specUnlockInput, setSpecUnlockInput] = useState('');
+  const [specUnlockError, setSpecUnlockError] = useState('');
+  const [historyVersion, setHistoryVersion] = useState(0);
+
+  useEffect(() => {
+    const onHistoryUpdate = () => setHistoryVersion((v) => v + 1);
+    window.addEventListener(PLAYER_HISTORY_UPDATED_EVENT, onHistoryUpdate);
+    return () => window.removeEventListener(PLAYER_HISTORY_UPDATED_EVENT, onHistoryUpdate);
+  }, []);
+
+  const localMazePlayerId = useMemo(() => getOrCreateMazePlayerId(), []);
+  const mazeHistoryEntries = useMemo(
+    () => loadPlayerTournamentHistory('mazebot'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [historyVersion, p.menuView],
+  );
+
+  const allSpecSnapsById = useMemo(() => {
+    const map = new Map<string, MazeTournamentSnapshot>();
+    for (const snap of listMazeTournamentSnapshots()) {
+      map.set(sanitizeMazeTournamentId(snap.tournamentId), snap);
+    }
+    for (const snap of p.spec.live) {
+      map.set(sanitizeMazeTournamentId(snap.tournamentId), snap);
+    }
+    return map;
+  }, [p.spec.live, p.spec.discovered, p.menuView]);
+
   const specTournOptions = useMemo(() => {
     const byId = new Map<string, DiscoveredMazeTournament>();
     for (const item of p.spec.discovered) {
-      byId.set(item.tournamentId, item);
+      byId.set(sanitizeMazeTournamentId(item.tournamentId), {
+        ...item,
+        tournamentId: sanitizeMazeTournamentId(item.tournamentId),
+      });
     }
-    for (const snap of p.spec.live) {
+    for (const snap of allSpecSnapsById.values()) {
       const id = sanitizeMazeTournamentId(snap.tournamentId);
       const counts = getMazeTournamentReadyCounts(snap);
       byId.set(id, {
@@ -6582,15 +6657,113 @@ function MenuScreen(p: MenuProps) {
       });
     }
     return Array.from(byId.values());
-  }, [p.spec.discovered, p.spec.live]);
+  }, [p.spec.discovered, allSpecSnapsById]);
+
+  const unlockedSpecSet = useMemo(
+    () => new Set(unlockedSpecCodes.map((c) => c.toUpperCase())),
+    [unlockedSpecCodes],
+  );
+
+  const liveSpecTourns = useMemo(
+    () => specTournOptions.filter((t) => t.phase !== 'FINISHED'),
+    [specTournOptions],
+  );
+
+  const authorizedFinishedSpecTourns = useMemo(() => {
+    return specTournOptions.filter((item) => {
+      if (item.phase !== 'FINISHED') return false;
+      const snap = allSpecSnapsById.get(item.tournamentId) ?? loadMazeTournamentSnapshot(item.tournamentId);
+      const normEvent = item.eventName.trim().toLowerCase();
+      const shortUpper = item.shortCode.toUpperCase();
+      const idUpper = item.tournamentId.toUpperCase();
+
+      const participatedInHistory = mazeHistoryEntries.some((h) => {
+        if (sanitizeMazeTournamentId(h.tournamentId) === item.tournamentId) return true;
+        if (h.shortCode && h.shortCode.trim().toUpperCase() === shortUpper) return true;
+        if (normEvent.length > 0 && h.eventName.trim().toLowerCase() === normEvent) return true;
+        return false;
+      });
+      if (participatedInHistory) return true;
+
+      if (snap && snap.players.some((pl) => pl.playerId === localMazePlayerId)) {
+        return true;
+      }
+
+      if (unlockedSpecSet.has(idUpper) || unlockedSpecSet.has(shortUpper)) {
+        return true;
+      }
+
+      if (
+        snap &&
+        snap.players.some((pl) => {
+          const slotCode = (pl.roomCode || getMazeSlotRoomCode(snap.tournamentId, pl.playerId)).toUpperCase();
+          return unlockedSpecSet.has(slotCode);
+        })
+      ) {
+        return true;
+      }
+
+      return false;
+    });
+  }, [specTournOptions, allSpecSnapsById, mazeHistoryEntries, localMazePlayerId, unlockedSpecSet]);
+
+  const filteredLiveSpecTourns = useMemo(
+    () =>
+      specVisionFilter === 'all'
+        ? liveSpecTourns
+        : liveSpecTourns.filter((t) => t.visionMode === specVisionFilter),
+    [liveSpecTourns, specVisionFilter],
+  );
+
+  const filteredFinishedSpecTourns = useMemo(
+    () =>
+      specVisionFilter === 'all'
+        ? authorizedFinishedSpecTourns
+        : authorizedFinishedSpecTourns.filter((t) => t.visionMode === specVisionFilter),
+    [authorizedFinishedSpecTourns, specVisionFilter],
+  );
+
+  const visibleSpecTourns = specSubView === 'live' ? filteredLiveSpecTourns : filteredFinishedSpecTourns;
+
+  // When returning from 3D Spectator of an authorized finished tournament, align sub-view to Finished
+  const prevMenuViewRef = useRef<MenuView>(p.menuView);
+  useEffect(() => {
+    const enteringSpec = prevMenuViewRef.current !== 'spectator' && p.menuView === 'spectator';
+    prevMenuViewRef.current = p.menuView;
+    if (!enteringSpec || !p.spec.selectedTournId) return;
+    const tid = sanitizeMazeTournamentId(p.spec.selectedTournId);
+    if (authorizedFinishedSpecTourns.some((t) => t.tournamentId === tid)) {
+      setSpecHubCategory('tournament');
+      setSpecSubView('finished');
+    }
+  }, [p.menuView, p.spec.selectedTournId, authorizedFinishedSpecTourns]);
+
+  // Keep selectedTournId synced to an authorized visible tournament in the active tab
+  useEffect(() => {
+    if (p.menuView !== 'spectator' || specHubCategory !== 'tournament') return;
+    if (visibleSpecTourns.length === 0) return;
+    const currentTid = p.spec.selectedTournId ? sanitizeMazeTournamentId(p.spec.selectedTournId) : '';
+    if (!visibleSpecTourns.some((t) => t.tournamentId === currentTid)) {
+      const preferred =
+        visibleSpecTourns.find((t) => t.phase === 'LIVE' || t.phase === 'COUNTDOWN' || t.phase === 'READY_GATE') ??
+        visibleSpecTourns[0];
+      p.spec.selectTourn(preferred.tournamentId);
+    }
+  }, [p.menuView, specHubCategory, visibleSpecTourns, p.spec]);
+
+  const activeHubTourn = useMemo(() => {
+    if (visibleSpecTourns.length === 0) return null;
+    const tid = p.spec.selectedTournId ? sanitizeMazeTournamentId(p.spec.selectedTournId) : '';
+    return visibleSpecTourns.find((t) => t.tournamentId === tid) ?? visibleSpecTourns[0];
+  }, [visibleSpecTourns, p.spec.selectedTournId]);
 
   const selectedSpecSnap = useMemo(() => {
-    if (!p.spec.selectedTournId) return null;
-    const tid = sanitizeMazeTournamentId(p.spec.selectedTournId);
-    const fromLive = p.spec.live.find((s) => sanitizeMazeTournamentId(s.tournamentId) === tid);
-    if (fromLive) return fromLive;
-    return loadMazeTournamentSnapshot(tid);
-  }, [p.spec.selectedTournId, p.spec.live]);
+    if (!activeHubTourn) return null;
+    return (
+      allSpecSnapsById.get(activeHubTourn.tournamentId) ??
+      loadMazeTournamentSnapshot(activeHubTourn.tournamentId)
+    );
+  }, [activeHubTourn, allSpecSnapsById]);
 
   const specMaze = useMemo(() => {
     if (!selectedSpecSnap) return null;
@@ -6608,27 +6781,114 @@ function MenuScreen(p: MenuProps) {
     [selectedSpecSnap],
   );
 
-  const buildSpecPlayerUrl = (snap: MazeTournamentSnapshot, pl: MazeTournamentPlayerRow, god: boolean) => {
-    const u = new URL(`${import.meta.env.BASE_URL}maze.html`, window.location.origin);
-    u.searchParams.set('mode', 'spectator');
-    u.searchParams.set('room', pl.roomCode || getMazeSlotRoomCode(snap.tournamentId, pl.playerId));
-    u.searchParams.set('difficulty', snap.difficulty);
-    u.searchParams.set('algorithm', snap.algorithm);
-    u.searchParams.set('finish', snap.finishPlacement);
-    u.searchParams.set('seed', snap.seed);
-    u.searchParams.set('vision', normalizeVisionMode(snap.visionMode));
-    u.searchParams.set('view', god ? 'god' : 'blind');
-    u.searchParams.set('autostart', '1');
-    return u.toString();
-  };
-  const [specFocusPlayerId, setSpecFocusPlayerId] = useState<string>('');
-  const specStepFocus = (delta: -1 | 1) => {
-    if (sortedSpecPlayers.length === 0) return;
-    const racing = sortedSpecPlayers.filter((pl) => pl.runStatus === 'RACING');
-    const pool = racing.length > 0 ? racing : sortedSpecPlayers;
-    const curIdx = pool.findIndex((pl) => pl.playerId === specFocusPlayerId);
-    const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + pool.length) % pool.length;
-    setSpecFocusPlayerId(pool[nextIdx].playerId);
+  const unlockMazeSpecCodes = useCallback((codesToAdd: string[]) => {
+    setUnlockedSpecCodes((prev) => {
+      const next = Array.from(
+        new Set([
+          ...prev,
+          ...codesToAdd.map((c) => c.trim().toUpperCase()).filter((c) => c.length > 0),
+        ]),
+      );
+      saveUnlockedMazeSpecCodes(next);
+      return next;
+    });
+  }, []);
+
+  const handleSpecHubCodeSubmit = (rawInput: string, opts?: { finishedOnly?: boolean }) => {
+    const trimmed = rawInput.trim();
+    const clean = trimmed.toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    const setErr = (msg: string) => {
+      if (opts?.finishedOnly) setSpecUnlockError(msg);
+      else p.spec.selectTournByCode(''); // clears or sets error below
+    };
+    if (clean.length < 4) {
+      if (opts?.finishedOnly) {
+        setSpecUnlockError('Enter a valid 4-character tournament or room code.');
+      } else {
+        p.spec.selectTournByCode('');
+      }
+      return;
+    }
+
+    // 1. Check player slot room codes across all known snapshots
+    for (const snap of allSpecSnapsById.values()) {
+      const matchedPlayer = snap.players.find((pl) => {
+        const slotCode = (pl.roomCode || getMazeSlotRoomCode(snap.tournamentId, pl.playerId)).toUpperCase();
+        return slotCode === clean;
+      });
+      if (matchedPlayer) {
+        const tid = sanitizeMazeTournamentId(snap.tournamentId);
+        const shortCode = getMazeTournamentShortCode(snap).toUpperCase();
+        if (snap.phase === 'FINISHED') {
+          unlockMazeSpecCodes([clean, shortCode, tid]);
+          setSpecHubCategory('tournament');
+          setSpecVisionFilter('all');
+          setSpecSubView('finished');
+          p.spec.selectTourn(tid);
+          p.spec.setCode('');
+          setSpecUnlockInput('');
+          setSpecUnlockError('');
+          return;
+        }
+        if (opts?.finishedOnly) {
+          setSpecHubCategory('tournament');
+          setSpecVisionFilter('all');
+          setSpecSubView('live');
+          p.spec.selectTourn(tid);
+          setSpecUnlockInput('');
+          setSpecUnlockError('');
+          return;
+        }
+        p.spec.setCode('');
+        setSpecUnlockError('');
+        p.spec.watch(snap, matchedPlayer, p.spec.god);
+        return;
+      }
+    }
+
+    // 2. Check tournament short codes or IDs across discovered + snapshots
+    const matchedOpt = specTournOptions.find(
+      (item) =>
+        item.shortCode.toUpperCase() === clean ||
+        item.tournamentId.toUpperCase() === clean ||
+        sanitizeMazeTournamentId(clean) === item.tournamentId,
+    );
+    const matchedSnap =
+      matchedOpt
+        ? allSpecSnapsById.get(matchedOpt.tournamentId) ?? loadMazeTournamentSnapshot(matchedOpt.tournamentId)
+        : Array.from(allSpecSnapsById.values()).find((s) => matchesMazeTournamentCode(s, clean)) ?? null;
+
+    if (matchedOpt || matchedSnap) {
+      const tid = sanitizeMazeTournamentId(matchedOpt?.tournamentId ?? matchedSnap!.tournamentId);
+      const shortCode = (matchedOpt?.shortCode ?? getMazeTournamentShortCode(matchedSnap!)).toUpperCase();
+      const phase = matchedSnap?.phase ?? matchedOpt?.phase ?? 'LOBBY';
+      if (phase === 'FINISHED') {
+        unlockMazeSpecCodes([clean, shortCode, tid]);
+        setSpecHubCategory('tournament');
+        setSpecVisionFilter('all');
+        setSpecSubView('finished');
+        p.spec.selectTourn(tid);
+        p.spec.setCode('');
+        setSpecUnlockInput('');
+        setSpecUnlockError('');
+        return;
+      }
+      setSpecHubCategory('tournament');
+      setSpecVisionFilter('all');
+      setSpecSubView('live');
+      p.spec.selectTourn(tid);
+      p.spec.setCode('');
+      setSpecUnlockInput('');
+      setSpecUnlockError('');
+      return;
+    }
+
+    // 3. Fallback
+    if (opts?.finishedOnly) {
+      setErr('No finished tournament matched that code. Check the 4-character tournament or room code.');
+      return;
+    }
+    p.spec.selectTournByCode(trimmed);
   };
 
   const phaseBadgeClass = (phase: MazeTournamentSnapshot['phase']) =>
@@ -6647,6 +6907,705 @@ function MenuScreen(p: MenuProps) {
     setCopiedCode(true);
     window.setTimeout(() => setCopiedCode(false), 1400);
   };
+
+  /* ── FULL-WIDTH SPECTATOR HUB (1:1 Layout Parity with E-Robot Soccer Spectator Hub) ── */
+  if (p.menuView === 'spectator') {
+    return (
+      <div className="fixed inset-0 z-30 flex flex-col overflow-y-auto bg-[#060d19] text-[#f1f5fb]">
+        {/* Top Bar (zero backdrop-blur over WebGL) */}
+        <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#060d19] px-4 py-3 sm:px-6">
+          <div className="mx-auto flex w-full max-w-[1280px] flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => p.setMenuView('roles')}
+                title="Return to Choose Your Role"
+                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.03] px-3 text-[13px] font-medium text-[#c7d5e8] transition-colors hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4]"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Roles</span>
+              </button>
+
+              <div className="flex items-center gap-2.5">
+                <img
+                  src={`${import.meta.env.BASE_URL}erovoutika-header-logo.png`}
+                  alt="Erovoutika"
+                  className="hidden h-7 w-auto shrink-0 object-contain sm:block sm:h-8"
+                />
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#06B6D4]/35 bg-[#06B6D4]/12 text-[#22d3ee]">
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <div>
+                  <h1 className="font-display text-[16px] font-semibold leading-tight tracking-[-0.015em] text-[#f1f5fb]">
+                    Spectator Hub
+                  </h1>
+                  <p className="text-[12px] text-[#8da2bf]">
+                    Ero-MazeBot · Select a live player camera to watch in 3D
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Right: ROOM / TOURNAMENT CODE direct entry */}
+            <div className="flex flex-col items-end gap-1">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleSpecHubCodeSubmit(p.spec.code);
+                }}
+                className="flex items-center gap-2"
+                aria-label="Watch by room or tournament code"
+              >
+                <input
+                  type="text"
+                  value={p.spec.code}
+                  onChange={(e) => p.spec.setCode(e.target.value.toUpperCase())}
+                  placeholder="ROOM / TOURN CODE"
+                  maxLength={32}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-label="Room or tournament code"
+                  className="h-10 w-40 rounded-lg border border-white/[0.14] bg-[#0b1324] px-3 text-center font-mono text-[12px] font-bold uppercase tracking-[0.14em] text-white placeholder:text-[#647a98] focus:border-[#06B6D4] focus:outline-none sm:w-48"
+                />
+                <button
+                  type="submit"
+                  disabled={p.spec.code.trim().length < 4}
+                  title="Open tournament or watch player room in 3D"
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg bg-[#0891B2] px-3.5 text-[13px] font-semibold text-white transition-colors hover:bg-[#06B6D4] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4]"
+                >
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Watch</span>
+                </button>
+              </form>
+              {p.spec.codeError && (
+                <p className="font-mono text-[11px] text-amber-400">{p.spec.codeError}</p>
+              )}
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto flex w-full max-w-[1280px] flex-1 flex-col gap-5 px-4 py-5 sm:px-6">
+          {/* Filter Bar (Category Tabs + Vision Mode Pills + Live | Finished Toggle) */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5">
+            <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Spectator categories">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={specHubCategory === 'tournament'}
+                onClick={() => setSpecHubCategory('tournament')}
+                className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-lg border px-4 text-[13.5px] font-semibold transition-colors ${
+                  specHubCategory === 'tournament'
+                    ? 'border-[#F59E0B]/70 bg-[#F59E0B]/15 text-[#fde68a]'
+                    : 'border-white/[0.1] bg-[#0b1324] text-[#9eb0c9] hover:border-white/[0.2] hover:text-white'
+                }`}
+              >
+                <Trophy className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
+                <span>Tournament</span>
+                <span className="rounded-md bg-white/[0.08] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#e2e8f0]">
+                  {liveSpecTourns.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={specHubCategory === 'pvp'}
+                onClick={() => setSpecHubCategory('pvp')}
+                className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-lg border px-4 text-[13.5px] font-semibold transition-colors ${
+                  specHubCategory === 'pvp'
+                    ? 'border-[#F05A1A]/70 bg-[#F05A1A]/15 text-[#fed7aa]'
+                    : 'border-white/[0.1] bg-[#0b1324] text-[#9eb0c9] hover:border-white/[0.2] hover:text-white'
+                }`}
+              >
+                <Zap className="h-4 w-4 text-[#F05A1A]" aria-hidden="true" />
+                <span>PVP Online</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={specHubCategory === 'practice'}
+                onClick={() => setSpecHubCategory('practice')}
+                className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-lg border px-4 text-[13.5px] font-semibold transition-colors ${
+                  specHubCategory === 'practice'
+                    ? 'border-[#10B981]/70 bg-[#10B981]/15 text-[#a7f3d0]'
+                    : 'border-white/[0.1] bg-[#0b1324] text-[#9eb0c9] hover:border-white/[0.2] hover:text-white'
+                }`}
+              >
+                <Swords className="h-4 w-4 text-[#10B981]" aria-hidden="true" />
+                <span>Practice</span>
+              </button>
+            </div>
+
+            {/* Right Controls: Vision Mode Pills + Live | Finished Segmented Toggle */}
+            {specHubCategory === 'tournament' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="flex items-center rounded-lg border border-white/[0.1] bg-[#0b1324] p-1"
+                  role="group"
+                  aria-label="Filter by vision mode"
+                >
+                  {(
+                    [
+                      { id: 'all', label: 'ALL' },
+                      { id: 'blind', label: 'SONAR' },
+                      { id: 'total-blackout', label: 'BLACKOUT' },
+                      { id: 'open-eyes', label: 'SPOTLIGHT' },
+                    ] as const
+                  ).map((vm) => (
+                    <button
+                      key={vm.id}
+                      type="button"
+                      onClick={() => setSpecVisionFilter(vm.id)}
+                      className={`min-h-[32px] cursor-pointer rounded-md px-2.5 font-mono text-[11.5px] font-bold uppercase transition-colors ${
+                        specVisionFilter === vm.id
+                          ? 'bg-white/[0.14] text-white'
+                          : 'text-[#8da2bf] hover:text-white'
+                      }`}
+                    >
+                      {vm.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div
+                  className="flex items-center rounded-lg border border-white/[0.1] bg-[#0b1324] p-1"
+                  role="group"
+                  aria-label="Tournament status filter"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSpecSubView('live')}
+                    className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold transition-colors ${
+                      specSubView === 'live'
+                        ? 'bg-[#F59E0B]/20 text-[#fde68a]'
+                        : 'text-[#8da2bf] hover:text-white'
+                    }`}
+                  >
+                    <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Live ({liveSpecTourns.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSpecSubView('finished')}
+                    className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold transition-colors ${
+                      specSubView === 'finished'
+                        ? 'bg-[#06B6D4]/20 text-[#a5f3fc]'
+                        : 'text-[#8da2bf] hover:text-white'
+                    }`}
+                  >
+                    <History className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Finished ({authorizedFinishedSpecTourns.length})</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* ── TOURNAMENT TAB: 2-Column Broadcast Layout (7/5 split) ── */}
+          {specHubCategory === 'tournament' && (
+            <>
+              {/* Finished Tab: Unlock Finished Tournament by Code bar */}
+              {specSubView === 'finished' && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.1] bg-[#0b1324] px-4 py-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#06B6D4]/30 bg-[#06B6D4]/10 text-[#22d3ee]">
+                      <Lock className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <div>
+                      <div className="text-[13px] font-semibold text-white">
+                        Unlock Finished Tournament by Code
+                      </div>
+                      <p className="text-[12px] text-[#8da2bf]">
+                        Enter a 4-character tournament code or player slot room code shared by a participant.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-col items-end gap-1">
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleSpecHubCodeSubmit(specUnlockInput, { finishedOnly: true });
+                      }}
+                      className="flex items-center gap-2"
+                    >
+                      <input
+                        type="text"
+                        value={specUnlockInput}
+                        onChange={(e) => {
+                          setSpecUnlockInput(e.target.value.toUpperCase());
+                          if (specUnlockError) setSpecUnlockError('');
+                        }}
+                        placeholder="e.g. M4K9"
+                        maxLength={32}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-label="Finished tournament or room code"
+                        className="h-9 w-36 rounded-lg border border-white/[0.14] bg-[#060d19] px-3 text-center font-mono text-[12px] font-bold uppercase tracking-[0.14em] text-white placeholder:text-[#647a98] focus:border-[#06B6D4] focus:outline-none sm:w-44"
+                      />
+                      <button
+                        type="submit"
+                        disabled={specUnlockInput.trim().length < 4}
+                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-[#0891B2] px-3.5 text-[12.5px] font-semibold text-white transition-colors hover:bg-[#06B6D4] disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Unlock</span>
+                      </button>
+                    </form>
+                    {specUnlockError && (
+                      <p className="font-mono text-[11px] text-amber-400">{specUnlockError}</p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
+                {/* Left Panel (lg:col-span-7): Tournament Selector + Live Player Cameras */}
+                <section className="flex min-h-[420px] flex-col gap-4 rounded-xl border border-white/[0.1] bg-[#0b1324] p-4 sm:p-5 lg:col-span-7">
+                  {/* Tournament selector strip when multiple tournaments exist in the active tab */}
+                  {visibleSpecTourns.length > 1 && (
+                    <div className="flex flex-wrap gap-2 border-b border-white/[0.08] pb-3">
+                      {visibleSpecTourns.map((item) => {
+                        const isSelected = activeHubTourn?.tournamentId === item.tournamentId;
+                        const snapPlayersCount =
+                          allSpecSnapsById.get(item.tournamentId)?.players.length ?? item.readyCount;
+                        return (
+                          <button
+                            key={item.tournamentId}
+                            type="button"
+                            onClick={() => p.spec.selectTourn(item.tournamentId)}
+                            className={`flex cursor-pointer flex-col gap-1 rounded-lg border px-3 py-2 text-left transition-colors ${
+                              isSelected
+                                ? 'border-[#06B6D4]/75 bg-[#06B6D4]/12 text-white'
+                                : 'border-white/[0.1] bg-[#060d19] text-[#9eb0c9] hover:border-white/[0.24] hover:text-white'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span className="max-w-[150px] truncate text-[12.5px] font-semibold text-white">
+                                {item.eventName}
+                              </span>
+                              <span className="rounded border border-cyan-400/35 bg-cyan-500/12 px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-widest text-cyan-200">
+                                {item.shortCode}
+                              </span>
+                              <span
+                                className={`rounded-full border px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider ${phaseBadgeClass(item.phase)}`}
+                              >
+                                {item.phase}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 font-mono text-[10px] text-[#8da2bf]">
+                              <span>{visionModeLabel(item.visionMode)}</span>
+                              <span>·</span>
+                              <span>
+                                {snapPlayersCount}/{item.totalCount} players
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Active Tournament Header */}
+                  {activeHubTourn ? (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Trophy className="h-4 w-4 shrink-0 text-[#F59E0B]" aria-hidden="true" />
+                            <h2 className="truncate font-display text-[17px] font-semibold text-[#f1f5fb]">
+                              {activeHubTourn.eventName}
+                            </h2>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyShortCode(activeHubTourn.shortCode)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded border border-cyan-400/40 bg-cyan-500/12 px-2 py-0.5 font-mono text-[11px] font-bold tracking-widest text-cyan-200 transition-colors hover:bg-cyan-500/20"
+                              title="Copy 4-character tournament code"
+                            >
+                              <span>{activeHubTourn.shortCode}</span>
+                              {copiedCode ? (
+                                <Check className="h-3 w-3 text-emerald-300" aria-hidden="true" />
+                              ) : (
+                                <Copy className="h-3 w-3" aria-hidden="true" />
+                              )}
+                            </button>
+                            <span
+                              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${phaseBadgeClass(activeHubTourn.phase)}`}
+                            >
+                              {activeHubTourn.phase}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-[#8da2bf]">
+                            <span>{visionModeLabel(activeHubTourn.visionMode)}</span>
+                            <span>·</span>
+                            <span>
+                              {DIFFICULTIES.find((d) => d.id === activeHubTourn.difficulty)?.label ??
+                                activeHubTourn.difficulty}{' '}
+                              {difficultySizeLabel(activeHubTourn.difficulty, activeHubTourn.visionMode)}
+                            </span>
+                            <span>·</span>
+                            <span>
+                              {sortedSpecPlayers.length} player{sortedSpecPlayers.length === 1 ? '' : 's'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="w-[172px] shrink-0">
+                          <Seg
+                            value={p.spec.god ? 'god' : 'pov'}
+                            onChange={(v) => p.spec.setGod(v === 'god')}
+                            items={[
+                              { id: 'pov', label: 'POV' },
+                              { id: 'god', label: 'God View' },
+                            ]}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Live Player Cameras Grid */}
+                      {selectedSpecSnap && specMaze && sortedSpecPlayers.length > 0 ? (
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          {sortedSpecPlayers.map((pl, idx) => (
+                            <MazeLiveCameraCard
+                              key={pl.playerId}
+                              tournamentId={selectedSpecSnap.tournamentId}
+                              player={pl}
+                              rank={idx + 1}
+                              maze={specMaze}
+                              viewMode={p.spec.god ? 'god' : 'pov'}
+                              onSelect={() => p.spec.watch(selectedSpecSnap, pl, p.spec.god)}
+                              onView={() => p.spec.watch(selectedSpecSnap, pl, p.spec.god)}
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-white/[0.12] bg-[#060d19] py-12 text-center">
+                          <Users className="h-7 w-7 text-[#647a98]" aria-hidden="true" />
+                          <p className="text-[14px] font-semibold text-[#cbd5e1]">
+                            Waiting for players to join
+                          </p>
+                          <p className="max-w-sm text-[12.5px] text-[#7e93b0]">
+                            Live player camera feeds appear automatically as soon as racers enter this tournament.
+                          </p>
+                        </div>
+                      )}
+                    </>
+                  ) : specSubView === 'finished' ? (
+                    <div className="flex flex-1 flex-col items-center justify-center gap-2.5 py-12 text-center">
+                      <Lock className="h-7 w-7 text-[#647a98]" aria-hidden="true" />
+                      <p className="text-[14.5px] font-semibold text-[#e2e8f0]">
+                        {authorizedFinishedSpecTourns.length === 0
+                          ? 'No unlocked finished tournaments'
+                          : `No finished tournaments match ${visionModeLabel(specVisionFilter as MazeVisionMode)}`}
+                      </p>
+                      <p className="max-w-md text-[13px] leading-relaxed text-[#8da2bf]">
+                        {authorizedFinishedSpecTourns.length === 0
+                          ? 'Finished tournaments are private to participants. Enter the 4-character tournament or room code shared by a player to watch.'
+                          : 'Switch the vision mode filter back to ALL to view your available finished tournaments.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex flex-1 flex-col items-center justify-center gap-2.5 py-12 text-center">
+                      <Trophy className="h-7 w-7 text-[#647a98]" aria-hidden="true" />
+                      <p className="text-[14.5px] font-semibold text-[#e2e8f0]">
+                        No live MazeBot tournaments
+                        {specVisionFilter !== 'all'
+                          ? ` in ${visionModeLabel(specVisionFilter)}`
+                          : ''}
+                      </p>
+                      <p className="max-w-md text-[13px] leading-relaxed text-[#8da2bf]">
+                        Active tournaments appear automatically once Management opens a lobby. You can also enter a direct room code above or switch to Practice for Auto Preview.
+                      </p>
+                    </div>
+                  )}
+                </section>
+
+                {/* Right Panel (lg:col-span-5): Overall Leaderboard */}
+                <aside className="flex flex-col rounded-xl border border-white/[0.1] bg-[#0b1324] p-4 sm:p-5 lg:col-span-5">
+                  <div className="mb-3 flex items-center justify-between gap-2 border-b border-white/[0.08] pb-3">
+                    <div className="flex items-center gap-2">
+                      <Crown className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
+                      <h2 className="font-display text-[16px] font-semibold text-[#f1f5fb]">
+                        Overall Leaderboard
+                      </h2>
+                    </div>
+                    <span className="font-mono text-[11px] font-bold uppercase text-[#8da2bf]">
+                      {activeHubTourn
+                        ? `${sortedSpecPlayers.length} Racers`
+                        : specVisionFilter === 'all'
+                          ? 'All Modes'
+                          : visionModeLabel(specVisionFilter)}
+                    </span>
+                  </div>
+
+                  {selectedSpecSnap && sortedSpecPlayers.length > 0 ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full border-collapse text-left font-mono text-[12px]">
+                        <thead>
+                          <tr className="border-b border-white/[0.08] text-[10px] uppercase tracking-wider text-[#7e93b0]">
+                            <th className="py-2 pr-1.5">#</th>
+                            <th className="py-2 pr-2">Player</th>
+                            <th className="py-2 px-1.5 text-center">Status</th>
+                            <th className="py-2 px-1.5 text-right">Mapped</th>
+                            <th className="py-2 px-1.5 text-right">To Finish</th>
+                            <th className="py-2 pl-1.5 text-right">Time</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sortedSpecPlayers.map((pl, idx) => {
+                            const isCleared = pl.runStatus === 'FINISHED' && !pl.timedOut;
+                            const isTimedOut = pl.runStatus === 'FINISHED' && Boolean(pl.timedOut);
+                            const isDq = pl.runStatus === 'DQ';
+                            const isAiRunner = Boolean(pl.isAi || pl.controllerKind === 'ai');
+                            const statusLabel = isCleared
+                              ? 'CLEARED'
+                              : isTimedOut
+                                ? 'TIME UP'
+                                : isDq
+                                  ? 'DQ'
+                                  : pl.runStatus === 'RACING'
+                                    ? 'LIVE'
+                                    : 'READY';
+                            const statusTone = isCleared
+                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                              : isTimedOut
+                                ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                                : isDq
+                                  ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                                  : pl.runStatus === 'RACING'
+                                    ? 'border-[#06B6D4]/40 bg-[#06B6D4]/15 text-cyan-200'
+                                    : 'border-white/10 bg-white/[0.04] text-[#9eb0c9]';
+                            const distText = isCleared
+                              ? '0.0 m'
+                              : typeof pl.distanceToFinishM === 'number'
+                                ? `${pl.distanceToFinishM.toFixed(1)} m`
+                                : '—';
+                            const timeText =
+                              pl.clearTimeMs !== null
+                                ? fmtTime(pl.clearTimeMs)
+                                : pl.runStatus === 'RACING' || pl.elapsedMs > 0
+                                  ? fmtTime(pl.elapsedMs)
+                                  : '—';
+
+                            return (
+                              <tr
+                                key={pl.playerId}
+                                onClick={() => p.spec.watch(selectedSpecSnap, pl, p.spec.god)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    p.spec.watch(selectedSpecSnap, pl, p.spec.god);
+                                  }
+                                }}
+                                tabIndex={0}
+                                role="button"
+                                title={`Watch ${pl.name} in 3D`}
+                                className="cursor-pointer border-b border-white/[0.05] transition-colors hover:bg-[#06B6D4]/10 focus-visible:bg-[#06B6D4]/15 focus-visible:outline-none"
+                              >
+                                <td className="py-2.5 pr-1.5 font-extrabold tabular-nums">
+                                  <span
+                                    className={
+                                      idx === 0
+                                        ? 'text-[#F59E0B]'
+                                        : idx === 1
+                                          ? 'text-slate-200'
+                                          : idx === 2
+                                            ? 'text-[#F05A1A]'
+                                            : 'text-[#647a98]'
+                                    }
+                                  >
+                                    #{idx + 1}
+                                  </span>
+                                </td>
+                                <td className="max-w-[140px] py-2.5 pr-2">
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/25"
+                                      style={{ backgroundColor: pl.bodyColor || '#F05A1A' }}
+                                      aria-hidden="true"
+                                    />
+                                    <span className="truncate font-sans text-[12.5px] font-semibold text-white">
+                                      {pl.name}
+                                    </span>
+                                    {isAiRunner && (
+                                      <span className="shrink-0 rounded border border-amber-400/40 bg-amber-500/15 px-1 py-0.5 font-mono text-[9px] font-bold uppercase text-amber-300">
+                                        AI
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-1.5 text-center">
+                                  <span
+                                    className={`inline-block rounded border px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${statusTone}`}
+                                  >
+                                    {statusLabel}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-1.5 text-right tabular-nums text-cyan-300">
+                                  {pl.mappedPct}%
+                                </td>
+                                <td className="py-2.5 px-1.5 text-right tabular-nums text-emerald-300">
+                                  {distText}
+                                </td>
+                                <td className="py-2.5 pl-1.5 text-right font-semibold tabular-nums text-white">
+                                  {timeText}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                      <p className="mt-3 text-[11.5px] text-[#7e93b0]">
+                        Click any player row to jump directly to their 3D camera.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex flex-1 flex-col items-center justify-center gap-1.5 py-12 text-center">
+                      <p className="text-[13.5px] font-semibold text-[#cbd5e1]">No standings yet</p>
+                      <p className="max-w-xs text-[12.5px] text-[#7e93b0]">
+                        Live rank, mapped percentage, distance to finish, and clear time update automatically as racers run.
+                      </p>
+                    </div>
+                  )}
+                </aside>
+              </div>
+            </>
+          )}
+
+          {/* ── PVP ONLINE TAB ── */}
+          {specHubCategory === 'pvp' && (
+            <section className="mx-auto flex w-full max-w-2xl flex-col gap-4 rounded-xl border border-white/[0.1] bg-[#0b1324] p-5 sm:p-6">
+              <div className="flex items-center gap-2.5 border-b border-white/[0.08] pb-3">
+                <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#F05A1A]/40 bg-[#F05A1A]/15 text-[#fb923c]">
+                  <Zap className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <div>
+                  <h2 className="font-display text-[17px] font-semibold text-white">
+                    PVP Online Rooms
+                  </h2>
+                  <p className="text-[12.5px] text-[#8da2bf]">
+                    Enter a live PVP room code to watch head-to-head MazeBot matches in 3D.
+                  </p>
+                </div>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleSpecHubCodeSubmit(p.spec.code);
+                }}
+                className="flex flex-col gap-2.5 sm:flex-row"
+              >
+                <input
+                  type="text"
+                  value={p.spec.code}
+                  onChange={(e) => p.spec.setCode(e.target.value.toUpperCase())}
+                  placeholder="Enter PVP Room Code (e.g. MZ4K)"
+                  maxLength={32}
+                  className={`${field} flex-1 font-mono uppercase tracking-wider`}
+                />
+                <button
+                  type="submit"
+                  disabled={p.spec.code.trim().length < 4}
+                  className="inline-flex min-h-[42px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#F05A1A] px-5 text-[13.5px] font-semibold text-white transition-colors hover:bg-[#d94e12] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                  <span>Watch Match</span>
+                </button>
+              </form>
+              {p.spec.codeError && (
+                <p className="font-mono text-[11px] text-amber-400">{p.spec.codeError}</p>
+              )}
+            </section>
+          )}
+
+          {/* ── PRACTICE TAB (Auto Preview + Difficulty Selector cleanly separated from Tournament) ── */}
+          {specHubCategory === 'practice' && (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <section className="flex flex-col gap-4 rounded-xl border border-white/[0.1] bg-[#0b1324] p-5 sm:p-6 lg:col-span-7">
+                <div className="flex items-center gap-2.5 border-b border-white/[0.08] pb-3">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#10B981]/40 bg-[#10B981]/15 text-[#34d399]">
+                    <Swords className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <div>
+                    <h2 className="font-display text-[17px] font-semibold text-white">
+                      Auto Preview Showcase
+                    </h2>
+                    <p className="text-[12.5px] text-[#8da2bf]">
+                      Watch an autonomous MazeBot explore and solve a live 3D labyrinth.
+                    </p>
+                  </div>
+                </div>
+
+                {diffField}
+
+                <div>
+                  <span className={label}>Camera View</span>
+                  <Seg
+                    value={p.spec.god ? 'god' : 'pov'}
+                    onChange={(v) => p.spec.setGod(v === 'god')}
+                    items={[
+                      { id: 'pov', label: 'Player POV' },
+                      { id: 'god', label: 'God View (Full Maze)' },
+                    ]}
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={p.spec.autoPreview}
+                  className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#F05A1A] px-5 text-[14px] font-semibold text-white transition-colors hover:bg-[#d94e12]"
+                >
+                  <Play className="h-4 w-4" aria-hidden="true" />
+                  <span>Launch Auto Preview</span>
+                </button>
+              </section>
+
+              <section className="flex flex-col justify-between gap-4 rounded-xl border border-white/[0.1] bg-[#0b1324] p-5 sm:p-6 lg:col-span-5">
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2 border-b border-white/[0.08] pb-3">
+                    <Eye className="h-4 w-4 text-[#06B6D4]" aria-hidden="true" />
+                    <h2 className="font-display text-[16px] font-semibold text-white">
+                      Watch a Practice Room
+                    </h2>
+                  </div>
+                  <p className="text-[13px] leading-relaxed text-[#8da2bf]">
+                    Have a friend&apos;s Practice room code? Enter it below to spectate their live run in 3D.
+                  </p>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleSpecHubCodeSubmit(p.spec.code);
+                    }}
+                    className="flex flex-col gap-2.5"
+                  >
+                    <input
+                      type="text"
+                      value={p.spec.code}
+                      onChange={(e) => p.spec.setCode(e.target.value.toUpperCase())}
+                      placeholder="Practice Room Code"
+                      maxLength={32}
+                      className={`${field} font-mono uppercase tracking-wider`}
+                    />
+                    <button
+                      type="submit"
+                      disabled={p.spec.code.trim().length < 4}
+                      className="inline-flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#0891B2] px-4 text-[13.5px] font-semibold text-white transition-colors hover:bg-[#06B6D4] disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <Eye className="h-4 w-4" aria-hidden="true" />
+                      <span>Watch Room in 3D</span>
+                    </button>
+                  </form>
+                  {p.spec.codeError && (
+                    <p className="font-mono text-[11px] text-amber-400">{p.spec.codeError}</p>
+                  )}
+                </div>
+              </section>
+            </div>
+          )}
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-30 flex flex-col overflow-y-auto bg-[#020408]/88">
@@ -7094,13 +8053,11 @@ function MenuScreen(p: MenuProps) {
         ) : (
           <div
             className={`w-full ${
-              p.menuView === 'spectator' && p.spec.selectedTournId
-                ? 'max-w-[1180px]'
-                : p.menuView === 'tournament' && p.tourn.activeId
-                  ? 'max-w-[1040px]'
-                  : p.menuView === 'tournament'
-                    ? 'max-w-[680px]'
-                    : 'max-w-lg'
+              p.menuView === 'tournament' && p.tourn.activeId
+                ? 'max-w-[1040px]'
+                : p.menuView === 'tournament'
+                  ? 'max-w-[680px]'
+                  : 'max-w-lg'
             } space-y-4 rounded-xl border border-white/[0.1] bg-[#0c1526] p-5 shadow-2xl sm:p-6`}
           >
             {/* Focused Panel Header */}
@@ -7109,12 +8066,10 @@ function MenuScreen(p: MenuProps) {
                 <div className="flex items-center gap-2">
                   {p.menuView === 'pvp-queue' && <Zap className="h-4 w-4 text-[#F05A1A]" aria-hidden="true" />}
                   {p.menuView === 'tournament' && <Trophy className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />}
-                  {p.menuView === 'spectator' && <Eye className="h-4 w-4 text-[#38bdf8]" aria-hidden="true" />}
                   {p.menuView === 'practice' && <Compass className="h-4 w-4 text-[#34d399]" aria-hidden="true" />}
                   <h1 className="font-display text-2xl font-semibold tracking-[-0.02em] text-[#f1f5fb]">
                     {p.menuView === 'pvp-queue' && 'PVP Online'}
                     {p.menuView === 'tournament' && (p.tourn.activeId ? 'Tournament Lobby' : 'Select a Tournament')}
-                    {p.menuView === 'spectator' && (p.spec.selectedTournId ? 'Live Player Cameras' : 'Spectator')}
                     {p.menuView === 'practice' && 'Practice'}
                   </h1>
                 </div>
@@ -7124,10 +8079,6 @@ function MenuScreen(p: MenuProps) {
                     (p.tourn.activeId
                       ? 'Connect your controller and pick your bot color to lock in your slot.'
                       : 'Choose an active MazeBot tournament or enter its 4-character code.')}
-                  {p.menuView === 'spectator' &&
-                    (p.spec.selectedTournId
-                      ? 'Watch live player cameras in Player POV or God View.'
-                      : 'Choose an active tournament to view live cameras, or enter a room code.')}
                   {p.menuView === 'practice' && 'Fine-tune your maze size and press Start to enter the ready gate.'}
                 </p>
               </div>
@@ -7209,287 +8160,6 @@ function MenuScreen(p: MenuProps) {
                   <p className={`font-mono text-xs ${p.pvp.queueState === 'error' ? 'text-amber-400' : 'text-cyan-300'}`}>{p.pvp.queueMsg}</p>
                 )}
                 <p className="text-xs text-slate-500">Matched players stream live progress (% mapped, time, finish) over the relay.</p>
-              </div>
-            )}
-
-            {/* SPECTATOR (2-Step: Select Tournament → Live Player Cameras) */}
-            {p.menuView === 'spectator' && (
-              <div className="space-y-4">
-                {!p.spec.selectedTournId ? (
-                  <>
-                    {/* Step 1: Active tournament picker */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className={label}>Active tournaments</span>
-                        <span className="font-mono text-[10px] text-slate-500">
-                          {specTournOptions.length} found
-                        </span>
-                      </div>
-                      {specTournOptions.length > 0 ? (
-                        <div className="grid grid-cols-1 gap-2">
-                          {specTournOptions.map((item) => {
-                            const liveCount =
-                              p.spec.live.find((s) => sanitizeMazeTournamentId(s.tournamentId) === item.tournamentId)
-                                ?.players.length ?? 0;
-                            return (
-                              <button
-                                key={item.tournamentId}
-                                type="button"
-                                onClick={() => p.spec.selectTourn(item.tournamentId)}
-                                className="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#060d19] px-3.5 py-3 text-left transition-colors hover:border-cyan-400/55 hover:bg-[#081322]"
-                              >
-                                <div className="min-w-0 space-y-1">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <span className="truncate font-display text-sm font-semibold text-white">
-                                      {item.eventName}
-                                    </span>
-                                    <span className="rounded border border-cyan-400/40 bg-cyan-500/12 px-1.5 py-0.5 font-mono text-[11px] font-bold tracking-widest text-cyan-200">
-                                      {item.shortCode}
-                                    </span>
-                                    <span
-                                      className={`rounded-full border px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider ${phaseBadgeClass(item.phase)}`}
-                                    >
-                                      {item.phase}
-                                    </span>
-                                  </div>
-                                  <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-slate-400">
-                                    <span>
-                                      {liveCount}/{item.totalCount} players
-                                    </span>
-                                    <span>·</span>
-                                    <span>
-                                      {visionModeLabel(item.visionMode)}
-                                    </span>
-                                  </div>
-                                </div>
-                                <span className="shrink-0 font-mono text-xs font-semibold text-cyan-300 transition-transform group-hover:translate-x-0.5">
-                                  Cameras →
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <div className="rounded-xl border border-dashed border-white/15 bg-[#060d19] p-4 text-center text-xs text-slate-400">
-                          No active MazeBot tournaments detected in this browser yet. Enter a code below or launch Auto Preview.
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Manual room / 4-char code fallback */}
-                    <div className="rounded-xl border border-white/10 bg-[#060d19] p-3">
-                      <label className={label} htmlFor="spec-code">
-                        Manual code fallback (4-char tournament code or room code)
-                      </label>
-                      <div className="flex gap-2">
-                        <input
-                          id="spec-code"
-                          className={`${field} font-mono uppercase tracking-wider`}
-                          value={p.spec.code}
-                          maxLength={48}
-                          placeholder="e.g. M4K9 or MZ4K"
-                          onChange={(e) => p.spec.setCode(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') p.spec.selectTournByCode(p.spec.code);
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className={`${btnGhost} shrink-0 px-3`}
-                          onClick={() => p.spec.selectTournByCode(p.spec.code)}
-                        >
-                          Open
-                        </button>
-                      </div>
-                      {p.spec.codeError && (
-                        <p className="mt-1.5 font-mono text-[11px] text-amber-400">{p.spec.codeError}</p>
-                      )}
-                    </div>
-
-                    <div className="flex flex-col gap-2 sm:flex-row">
-                      <div className="flex-1">{diffField}</div>
-                    </div>
-
-                    <button type="button" className={`${btnPrimary} w-full`} onClick={p.spec.autoPreview}>
-                      Auto Preview
-                    </button>
-                    <p className="text-xs text-slate-500">
-                      Select a live tournament to open player camera tiles, enter a direct room code, or preview autopilot.
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    {/* Step 2: Selected tournament live player cameras */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => p.spec.selectTourn('')}
-                        className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 bg-[#060d19] px-3 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white"
-                      >
-                        <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Change Tournament</span>
-                      </button>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        {selectedSpecSnap && (
-                          <button
-                            type="button"
-                            onClick={() => handleCopyShortCode(getMazeTournamentShortCode(selectedSpecSnap))}
-                            className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/12 px-2.5 font-mono text-xs font-bold tracking-widest text-cyan-200 transition-colors hover:bg-cyan-500/20"
-                            title="Copy 4-character tournament code"
-                          >
-                            <span>{getMazeTournamentShortCode(selectedSpecSnap)}</span>
-                            {copiedCode ? (
-                              <Check className="h-3 w-3 text-emerald-300" aria-hidden="true" />
-                            ) : (
-                              <Copy className="h-3 w-3" aria-hidden="true" />
-                            )}
-                          </button>
-                        )}
-                        <div className="w-[190px]">
-                          <Seg
-                            value={p.spec.god ? 'god' : 'pov'}
-                            onChange={(v) => p.spec.setGod(v === 'god')}
-                            items={[
-                              { id: 'pov', label: 'POV' },
-                              { id: 'god', label: 'God View' },
-                            ]}
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    {selectedSpecSnap && (
-                      <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
-                        <span className="font-sans text-sm font-semibold text-white">
-                          {selectedSpecSnap.eventName || selectedSpecSnap.tournamentId}
-                        </span>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider ${phaseBadgeClass(selectedSpecSnap.phase)}`}
-                        >
-                          {selectedSpecSnap.phase}
-                        </span>
-                        <span className="rounded border border-white/10 bg-[#060d19] px-2 py-0.5">
-                          {visionModeLabel(normalizeVisionMode(selectedSpecSnap.visionMode))}
-                        </span>
-                        <span className="rounded border border-white/10 bg-[#060d19] px-2 py-0.5">
-                          {sortedSpecPlayers.length} player{sortedSpecPlayers.length === 1 ? '' : 's'}
-                        </span>
-                      </div>
-                    )}
-
-                    {selectedSpecSnap && specMaze && sortedSpecPlayers.length > 0 ? (
-                      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[290px_minmax(0,1fr)]">
-                        {/* Left column: Live Leaderboard / Room List */}
-                        <div className="flex flex-col gap-2 rounded-xl border border-white/10 bg-[#050b16] p-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-cyan-300">
-                              Rooms / Leaderboard ({sortedSpecPlayers.length})
-                            </span>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => specStepFocus(-1)}
-                                aria-label="Previous room"
-                                title="Previous live room"
-                                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-white/15 bg-[#081224] text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white"
-                              >
-                                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => specStepFocus(1)}
-                                aria-label="Next room"
-                                title="Next live room"
-                                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-white/15 bg-[#081224] text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white"
-                              >
-                                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
-                            </div>
-                          </div>
-                          <div className="max-h-[460px] space-y-1.5 overflow-y-auto pr-0.5">
-                            {sortedSpecPlayers.map((pl, idx) => {
-                              const rCode =
-                                pl.roomCode || getMazeSlotRoomCode(selectedSpecSnap.tournamentId, pl.playerId);
-                              const isFocused =
-                                specFocusPlayerId
-                                  ? pl.playerId === specFocusPlayerId
-                                  : idx === 0;
-                              return (
-                                <button
-                                  key={pl.playerId}
-                                  type="button"
-                                  onClick={() => setSpecFocusPlayerId(pl.playerId)}
-                                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left font-mono text-[11px] transition-colors ${
-                                    pl.runStatus === 'FINISHED'
-                                      ? 'border-emerald-400/70 bg-emerald-500/12 text-white'
-                                      : isFocused
-                                        ? 'border-cyan-400/70 bg-cyan-500/12 text-white'
-                                        : 'border-white/10 bg-[#040914] text-slate-300 hover:border-cyan-400/35 hover:text-white'
-                                  }`}
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="font-extrabold text-slate-500">#{idx + 1}</span>
-                                      <span
-                                        className="h-2 w-2 shrink-0 rounded-full"
-                                        style={{ backgroundColor: pl.bodyColor || '#F05A1A' }}
-                                      />
-                                      <span className="truncate font-bold">{pl.name}</span>
-                                    </div>
-                                    <div className="mt-1 flex items-center gap-2 text-[9.5px] text-slate-400">
-                                      <span>{pl.mappedPct}%</span>
-                                      <span>·</span>
-                                      <span>
-                                        {pl.runStatus === 'FINISHED'
-                                          ? 'Cleared'
-                                          : typeof pl.distanceToFinishM === 'number'
-                                            ? `${pl.distanceToFinishM.toFixed(1)}m`
-                                            : pl.runStatus}
-                                      </span>
-                                    </div>
-                                  </div>
-                                  <span className="shrink-0 rounded border border-cyan-400/30 bg-[#071122] px-1.5 py-0.5 text-[9.5px] font-bold tracking-wider text-cyan-200">
-                                    {rCode}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Right column: Live Player Cameras */}
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                          {sortedSpecPlayers.map((pl, idx) => {
-                            const isFocused =
-                              specFocusPlayerId
-                                ? pl.playerId === specFocusPlayerId
-                                : idx === 0;
-                            return (
-                              <MazeLiveCameraCard
-                                key={pl.playerId}
-                                tournamentId={selectedSpecSnap.tournamentId}
-                                player={pl}
-                                rank={idx + 1}
-                                maze={specMaze}
-                                viewMode={p.spec.god ? 'god' : 'pov'}
-                                focused={isFocused}
-                                watchUrl={buildSpecPlayerUrl(selectedSpecSnap, pl, false)}
-                                godUrl={buildSpecPlayerUrl(selectedSpecSnap, pl, true)}
-                                onSelect={() => setSpecFocusPlayerId(pl.playerId)}
-                                onView={() => p.spec.watch(selectedSpecSnap, pl, p.spec.god)}
-                              />
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="rounded-xl border border-dashed border-white/15 bg-[#060d19] p-5 text-center text-sm text-slate-400">
-                        No players have joined this tournament yet. Cameras appear automatically as soon as players join.
-                      </div>
-                    )}
-                  </>
-                )}
               </div>
             )}
 

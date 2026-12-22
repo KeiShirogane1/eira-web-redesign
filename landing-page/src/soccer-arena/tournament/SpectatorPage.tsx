@@ -27,6 +27,7 @@ import {
   RefreshCw,
   Swords,
   Trophy,
+  Unlock,
   Volume2,
   VolumeX,
   Wifi,
@@ -70,17 +71,30 @@ import {
 import {
   getTournamentSyncChannel,
   loadSavedTournamentState,
+  TOURNAMENTS_LIST_STORAGE_KEY,
+  type ArchivedTournamentRecord,
+  type BracketMatch,
+  type SavedTournamentSlot,
   type SavedTournamentState,
+  type TournamentLeaderboardEntry,
 } from './tournamentTypes';
 import { BracketConnectorOverlay } from './BracketConnectorOverlay';
 import {
   computeTournamentLeaderboard,
   DEFAULT_TOURNAMENT_VISIBILITY,
+  extractChampionName,
   formatEventDate,
   formatScheduleWindow,
   getDefaultTournamentEventMeta,
+  loadAllTournaments,
   type TournamentVisibilitySettings,
 } from './tournamentEngine';
+import {
+  loadPlayerTournamentHistory,
+  PLAYER_HISTORY_STORAGE_KEY,
+  PLAYER_HISTORY_UPDATED_EVENT,
+  type PersonalTournamentHistoryEntry,
+} from '../../shared/playerTournamentHistory';
 
 export interface SpectatorPageProps {
   onBack?: () => void;
@@ -104,6 +118,135 @@ export interface LiveRoomDirectoryEntry {
 const LIVE_ROOMS_STORAGE_KEY = 'erovoutika_live_rooms_v1';
 const LIVE_ROOMS_CHANNEL = 'erovoutika-live-rooms-v1';
 const LIVE_ROOM_STALE_MS = 16000;
+const UNLOCKED_FINISHED_SOCCER_KEY = 'erovoutika_spec_unlocked_soccer_v1';
+
+function isSoccerTournament(
+  meta?: { gameType?: string } | null,
+  gameType?: string | null,
+): boolean {
+  return (gameType ?? meta?.gameType ?? 'soccer') === 'soccer';
+}
+
+function normalizeTournamentName(name?: string | null): string {
+  return (name ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function normalizeCodeToken(raw?: string | null): string {
+  return (raw ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function sanitizeTournamentCodeInput(raw: string): string {
+  return raw.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
+}
+
+function readUnlockedFinishedCodes(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.sessionStorage.getItem(UNLOCKED_FINISHED_SOCCER_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map((v) => v.trim().toUpperCase());
+  } catch {
+    return [];
+  }
+}
+
+function persistUnlockedFinishedCodes(codes: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(UNLOCKED_FINISHED_SOCCER_KEY, JSON.stringify(codes));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function filterSoccerArchives(archives?: ArchivedTournamentRecord[]): ArchivedTournamentRecord[] {
+  return (archives ?? []).filter((a) => {
+    const ext = a as ArchivedTournamentRecord & {
+      gameType?: string;
+      eventMeta?: { gameType?: string };
+    };
+    return isSoccerTournament(ext.eventMeta, ext.gameType);
+  });
+}
+
+function loadSoccerSlotsFromStorage(): SavedTournamentSlot[] {
+  return loadAllTournaments()
+    .slots.filter((slot) => isSoccerTournament(slot.eventMeta, slot.gameType))
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+}
+
+function isSlotFinished(slot: SavedTournamentSlot): boolean {
+  return (
+    slot.tournamentStatus === 'FINISHED' ||
+    Boolean(slot.championName) ||
+    Boolean(extractChampionName(slot.bracket ?? []))
+  );
+}
+
+function isStateFinished(state: SavedTournamentState): boolean {
+  return (
+    state.tournamentStatus === 'FINISHED' ||
+    Boolean(extractChampionName(state.bracket ?? []))
+  );
+}
+
+function hasActiveSoccerTournamentData(state: SavedTournamentState): boolean {
+  return Boolean(
+    state.tournamentCreated ||
+      (state.seedRooms && state.seedRooms.length > 0) ||
+      (state.bracket && state.bracket.length > 0),
+  );
+}
+
+function slotToSavedTournamentState(
+  slot: SavedTournamentSlot,
+  archivedTournaments: ArchivedTournamentRecord[],
+): SavedTournamentState {
+  return {
+    tournamentId: slot.id,
+    activeSlotId: slot.id,
+    tournamentStatus: slot.tournamentStatus,
+    tournamentCountdown: null,
+    seedRooms: slot.seedRooms,
+    bracket: slot.bracket,
+    targetScore: slot.targetScore,
+    topPlacersCount: slot.topPlacersCount,
+    placersAutoMode: slot.placersAutoMode,
+    breakdownEnabled: slot.breakdownEnabled,
+    breakdownChancePct: slot.breakdownChancePct,
+    breakdownRequiredAttackers: slot.breakdownRequiredAttackers,
+    controlPolicy: slot.controlPolicy,
+    roomCodesByMatchId: {},
+    archivedTournaments,
+    visibility: slot.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
+    eventMeta: slot.eventMeta ?? getDefaultTournamentEventMeta(),
+    tournamentCreated: true,
+    tournamentLocked: Boolean(slot.tournamentLocked),
+    updatedAt: slot.updatedAt,
+  };
+}
+
+interface FinishedSoccerTournament {
+  id: string;
+  tournamentId: string;
+  shortCode?: string;
+  eventName: string;
+  label: string;
+  eventDate?: string;
+  startTime?: string;
+  endTime?: string;
+  completedAt: number;
+  format: GameMode;
+  championName: string;
+  matches: BracketMatch[];
+  leaderboard?: TournamentLeaderboardEntry[];
+  roomCodes: string[];
+  accessSource?: 'participant' | 'code';
+}
 
 const INTERP_DELAY_MS = 45;
 const MAX_EXTRAP_MS = 60;
@@ -411,16 +554,35 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   // Hub state
   const [hubCategory, setHubCategory] = useState<HubCategory>('tournament');
   const [formatFilter, setFormatFilter] = useState<FormatFilter>('all');
-  const [tournamentSubView, setTournamentSubView] = useState<'live' | 'history'>('live');
+  const [tournamentSubView, setTournamentSubView] = useState<'live' | 'finished'>('live');
+  const [selectedLiveSlotId, setSelectedLiveSlotId] = useState<string | null>(null);
   const [historyDateFilter, setHistoryDateFilter] = useState<string>('all');
   const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(null);
   const specBracketStageRef = useRef<HTMLDivElement | null>(null);
   const [liveRooms, setLiveRooms] = useState<LiveRoomDirectoryEntry[]>(() =>
     readLiveRoomsFromStorage(),
   );
-  const [tournamentState, setTournamentState] = useState<SavedTournamentState>(() =>
-    loadSavedTournamentState(),
+  const [syncedSoccerState, setSyncedSoccerState] = useState<SavedTournamentState | null>(() => {
+    const loaded = loadSavedTournamentState();
+    return isSoccerTournament(loaded.eventMeta) ? loaded : null;
+  });
+  const [soccerArchives, setSoccerArchives] = useState<ArchivedTournamentRecord[]>(() =>
+    filterSoccerArchives(loadSavedTournamentState().archivedTournaments),
   );
+  const [soccerSlots, setSoccerSlots] = useState<SavedTournamentSlot[]>(() =>
+    loadSoccerSlotsFromStorage(),
+  );
+  const [playerSoccerHistory, setPlayerSoccerHistory] = useState<PersonalTournamentHistoryEntry[]>(
+    () => loadPlayerTournamentHistory('soccer'),
+  );
+  const [unlockedFinishedCodes, setUnlockedFinishedCodes] = useState<string[]>(() =>
+    readUnlockedFinishedCodes(),
+  );
+  const [finishedUnlockInput, setFinishedUnlockInput] = useState<string>('');
+  const [finishedUnlockFeedback, setFinishedUnlockFeedback] = useState<{
+    tone: 'error' | 'success';
+    text: string;
+  } | null>(null);
   const [hubCodeInput, setHubCodeInput] = useState<string>('');
   const [hubCodeError, setHubCodeError] = useState<string | null>(null);
 
@@ -515,15 +677,48 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     };
     refreshRooms();
 
+    const applyIncomingTournamentState = (raw: SavedTournamentState | null | undefined) => {
+      if (disposed || !raw || typeof raw !== 'object') return;
+      const incomingArchives = filterSoccerArchives(raw.archivedTournaments);
+      if (incomingArchives.length > 0 || isSoccerTournament(raw.eventMeta)) {
+        setSoccerArchives(incomingArchives);
+      }
+      if (isSoccerTournament(raw.eventMeta)) {
+        setSyncedSoccerState(raw);
+      } else {
+        // Non-soccer tournament (e.g. MazeBot or Sumo) must NEVER display in Soccer Spectator
+        setSyncedSoccerState(null);
+      }
+      setSoccerSlots(loadSoccerSlotsFromStorage());
+    };
+
+    const refreshTournamentStores = () => {
+      if (disposed) return;
+      applyIncomingTournamentState(loadSavedTournamentState());
+    };
+
+    const refreshPlayerHistory = () => {
+      if (disposed) return;
+      setPlayerSoccerHistory(loadPlayerTournamentHistory('soccer'));
+    };
+
     const onStorage = (e: StorageEvent) => {
       if (!e.key || e.key === LIVE_ROOMS_STORAGE_KEY) {
         refreshRooms();
       }
-      if (!e.key || e.key.startsWith('erovoutika-tournament-state')) {
-        setTournamentState(loadSavedTournamentState());
+      if (
+        !e.key ||
+        e.key.startsWith('erovoutika-tournament-state') ||
+        e.key === TOURNAMENTS_LIST_STORAGE_KEY
+      ) {
+        refreshTournamentStores();
+      }
+      if (!e.key || e.key === PLAYER_HISTORY_STORAGE_KEY) {
+        refreshPlayerHistory();
       }
     };
     window.addEventListener('storage', onStorage);
+    window.addEventListener(PLAYER_HISTORY_UPDATED_EVENT, refreshPlayerHistory);
 
     let roomsChannel: BroadcastChannel | null = null;
     try {
@@ -542,7 +737,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
         tourneyChannel.onmessage = (ev) => {
           const data = ev.data as { type?: string; payload?: SavedTournamentState } | null;
           if (data?.type === 'TOURNAMENT_STATE_SYNC' && data.payload) {
-            setTournamentState(data.payload);
+            applyIncomingTournamentState(data.payload);
           }
         };
       }
@@ -553,7 +748,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     const mgmtHub = connectToManagementHub({
       onState: (raw) => {
         if (raw && typeof raw === 'object' && Array.isArray((raw as SavedTournamentState).seedRooms)) {
-          setTournamentState(raw as SavedTournamentState);
+          applyIncomingTournamentState(raw as SavedTournamentState);
         }
       },
     });
@@ -563,6 +758,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     return () => {
       disposed = true;
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener(PLAYER_HISTORY_UPDATED_EVENT, refreshPlayerHistory);
       window.clearInterval(pollTimer);
       try {
         roomsChannel?.close();
@@ -639,16 +835,16 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     ctrl?.setFocusMode?.(isFullscreen);
   }, [isFullscreen, viewMode]);
 
-  // Immediately enforce Management visibility changes (hide History or live Bracket overlay)
+  // Immediately enforce Management visibility changes (hide Finished or live Bracket overlay)
   useEffect(() => {
-    const vis = tournamentState.visibility ?? DEFAULT_TOURNAMENT_VISIBILITY;
-    if (vis.showHistory === false && tournamentSubView === 'history') {
+    const vis = syncedSoccerState?.visibility ?? DEFAULT_TOURNAMENT_VISIBILITY;
+    if (vis.showHistory === false && tournamentSubView === 'finished') {
       setTournamentSubView('live');
     }
     if (vis.showBracket === false && bracketView !== 'hidden') {
       setBracketView('hidden');
     }
-  }, [bracketView, tournamentState.visibility, tournamentSubView]);
+  }, [bracketView, syncedSoccerState?.visibility, tournamentSubView]);
 
   // Mount Three.js 3D Spectator Scene ONLY when viewMode === 'live' (zero WebGL in Hub!)
   useEffect(() => {
@@ -1361,18 +1557,6 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     connectToRoom(roomInput, { manualEntry: true });
   };
 
-  const handleHubCodeSubmit = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const clean = sanitizeRoomCode(hubCodeInput);
-    if (clean.length < 4) {
-      setHubCodeError('Enter a 4-letter code');
-      return;
-    }
-    setHubCodeError(null);
-    unlockAudio();
-    connectToRoom(clean, { manualEntry: true });
-  };
-
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (cameraMode !== 'chase' || povDragRef.current.pointerId !== null) return;
     povDragRef.current = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
@@ -1392,7 +1576,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   };
 
   // ============================================================================
-  // HUB DERIVED DATA (PVP Online, Practice, Tournament Bracket & Leaderboard)
+  // HUB DERIVED DATA (PVP Online, Practice, Soccer-Only Live & Finished Tournaments)
   // ============================================================================
   const pvpRooms = useMemo(
     () => liveRooms.filter((r) => r.category === 'pvp'),
@@ -1410,37 +1594,324 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
     [liveRooms],
   );
 
+  // Strict Soccer-only LIVE tournaments (never includes MazeBot/Sumo, never includes FINISHED tournaments)
+  const liveSoccerTournaments = useMemo<Array<{ id: string; state: SavedTournamentState }>>(() => {
+    const items: Array<{ id: string; state: SavedTournamentState }> = [];
+    const seenIds = new Set<string>();
+
+    if (
+      syncedSoccerState &&
+      isSoccerTournament(syncedSoccerState.eventMeta) &&
+      hasActiveSoccerTournamentData(syncedSoccerState) &&
+      !isStateFinished(syncedSoccerState)
+    ) {
+      const id =
+        syncedSoccerState.activeSlotId || syncedSoccerState.tournamentId || 'active-soccer';
+      seenIds.add(id);
+      items.push({ id, state: syncedSoccerState });
+    }
+
+    for (const slot of soccerSlots) {
+      if (!isSoccerTournament(slot.eventMeta, slot.gameType)) continue;
+      if (isSlotFinished(slot)) continue;
+      if (seenIds.has(slot.id)) continue;
+      seenIds.add(slot.id);
+      items.push({
+        id: slot.id,
+        state: slotToSavedTournamentState(slot, soccerArchives),
+      });
+    }
+
+    return items;
+  }, [soccerArchives, soccerSlots, syncedSoccerState]);
+
+  const activeLiveEntry = useMemo(() => {
+    if (liveSoccerTournaments.length === 0) return null;
+    if (selectedLiveSlotId) {
+      const matched = liveSoccerTournaments.find((item) => item.id === selectedLiveSlotId);
+      if (matched) return matched;
+    }
+    return liveSoccerTournaments[0];
+  }, [liveSoccerTournaments, selectedLiveSlotId]);
+
+  const activeLiveSoccerState = activeLiveEntry?.state ?? null;
+
   const visibility: TournamentVisibilitySettings =
-    tournamentState.visibility ?? DEFAULT_TOURNAMENT_VISIBILITY;
+    activeLiveSoccerState?.visibility ?? DEFAULT_TOURNAMENT_VISIBILITY;
   const showBracketPublic = visibility.showBracket !== false;
   const showLeaderboardPublic = visibility.showLeaderboard !== false;
   const showHistoryPublic = visibility.showHistory !== false;
 
-  const activeEventMeta = tournamentState.eventMeta ?? getDefaultTournamentEventMeta();
-  const isTournamentLocked = Boolean(tournamentState.tournamentLocked);
+  const activeEventMeta = activeLiveSoccerState?.eventMeta ?? null;
+  const isTournamentLocked = Boolean(activeLiveSoccerState?.tournamentLocked);
 
-  const publicArchives = useMemo(
-    () =>
-      (tournamentState.archivedTournaments ?? []).filter((a) => a.visibleToPublic !== false),
-    [tournamentState.archivedTournaments],
+  // Strict Soccer-only FINISHED tournaments (before participant-privacy filtering, used for code unlock lookup)
+  const allFinishedSoccerTournaments = useMemo<FinishedSoccerTournament[]>(() => {
+    const list: FinishedSoccerTournament[] = [];
+    const seenIds = new Set<string>();
+    const seenEventKeys = new Set<string>();
+
+    const syncedRoomCodes =
+      syncedSoccerState && isSoccerTournament(syncedSoccerState.eventMeta)
+        ? Object.values(syncedSoccerState.roomCodesByMatchId ?? {})
+            .map((c) => normalizeCodeToken(c))
+            .filter((c) => c.length >= 4)
+        : [];
+    const syncedEventNameNorm = normalizeTournamentName(syncedSoccerState?.eventMeta?.eventName);
+
+    const addItem = (item: FinishedSoccerTournament) => {
+      const eventKey = `${normalizeTournamentName(item.eventName)}|${normalizeTournamentName(item.championName)}|${item.eventDate ?? ''}`;
+      if (seenIds.has(item.id) || (item.eventName && seenEventKeys.has(eventKey))) return;
+      seenIds.add(item.id);
+      if (item.eventName) seenEventKeys.add(eventKey);
+      list.push(item);
+    };
+
+    // 1. Public archived Soccer tournaments
+    for (const a of soccerArchives) {
+      if (a.visibleToPublic === false) continue;
+      const ext = a as ArchivedTournamentRecord & {
+        gameType?: string;
+        eventMeta?: { gameType?: string };
+        tournamentId?: string;
+        shortCode?: string;
+        roomCodes?: string[];
+        roomCodesByMatchId?: Record<string, string>;
+      };
+      if (!isSoccerTournament(ext.eventMeta, ext.gameType)) continue;
+      const eventName = a.eventName || a.label || 'Finished Tournament';
+      const extraRoomCodes = [
+        ...(Array.isArray(ext.roomCodes) ? ext.roomCodes : []),
+        ...Object.values(ext.roomCodesByMatchId ?? {}),
+        ...(syncedEventNameNorm && normalizeTournamentName(eventName) === syncedEventNameNorm
+          ? syncedRoomCodes
+          : []),
+      ]
+        .map((c) => normalizeCodeToken(c))
+        .filter((c) => c.length >= 4);
+
+      addItem({
+        id: a.id,
+        tournamentId: ext.tournamentId || a.id,
+        shortCode: ext.shortCode,
+        eventName,
+        label: a.label || eventName,
+        eventDate: a.eventDate,
+        startTime: a.startTime,
+        endTime: a.endTime,
+        completedAt: a.completedAt,
+        format: a.format,
+        championName: a.championName || 'Champion',
+        matches: a.matches ?? [],
+        leaderboard: a.leaderboard,
+        roomCodes: Array.from(new Set(extraRoomCodes)),
+      });
+    }
+
+    // 2. Finished Soccer slots from loadAllTournaments()
+    for (const slot of soccerSlots) {
+      if (!isSoccerTournament(slot.eventMeta, slot.gameType)) continue;
+      if (!isSlotFinished(slot)) continue;
+      const champion = slot.championName || extractChampionName(slot.bracket ?? []) || 'Champion';
+      const eventName = slot.eventMeta?.eventName || 'Finished Tournament';
+      const matchesSyncedSlot =
+        syncedSoccerState &&
+        (syncedSoccerState.activeSlotId === slot.id || syncedSoccerState.tournamentId === slot.id);
+      addItem({
+        id: slot.id,
+        tournamentId: slot.id,
+        eventName,
+        label: eventName,
+        eventDate: slot.eventMeta?.eventDate,
+        startTime: slot.eventMeta?.startTime,
+        endTime: slot.eventMeta?.endTime,
+        completedAt: slot.updatedAt || Date.now(),
+        format: slot.eventMeta?.format ?? slot.seedRooms[0]?.mode ?? '2v2-cpu',
+        championName: champion,
+        matches: slot.bracket ?? [],
+        roomCodes: matchesSyncedSlot ? syncedRoomCodes : [],
+      });
+    }
+
+    // 3. Active synced Soccer state if it is already FINISHED
+    if (
+      syncedSoccerState &&
+      isSoccerTournament(syncedSoccerState.eventMeta) &&
+      isStateFinished(syncedSoccerState)
+    ) {
+      const id =
+        syncedSoccerState.activeSlotId || syncedSoccerState.tournamentId || 'finished-active-soccer';
+      const champion = extractChampionName(syncedSoccerState.bracket ?? []) || 'Champion';
+      const eventName = syncedSoccerState.eventMeta?.eventName || 'Finished Tournament';
+      addItem({
+        id,
+        tournamentId: syncedSoccerState.tournamentId || id,
+        eventName,
+        label: eventName,
+        eventDate: syncedSoccerState.eventMeta?.eventDate,
+        startTime: syncedSoccerState.eventMeta?.startTime,
+        endTime: syncedSoccerState.eventMeta?.endTime,
+        completedAt: syncedSoccerState.updatedAt || Date.now(),
+        format: syncedSoccerState.eventMeta?.format ?? syncedSoccerState.seedRooms[0]?.mode ?? '2v2-cpu',
+        championName: champion,
+        matches: syncedSoccerState.bracket ?? [],
+        roomCodes: syncedRoomCodes,
+      });
+    }
+
+    return list.sort((a, b) => b.completedAt - a.completedAt);
+  }, [soccerArchives, soccerSlots, syncedSoccerState]);
+
+  // Privacy gate: Finished Soccer tournaments are visible ONLY to participants or code-unlocked watchers
+  const visibleFinishedTournaments = useMemo<FinishedSoccerTournament[]>(() => {
+    const unlockedTokens = new Set(
+      unlockedFinishedCodes.map((c) => normalizeCodeToken(c)).filter(Boolean),
+    );
+
+    const visible: FinishedSoccerTournament[] = [];
+    for (const item of allFinishedSoccerTournaments) {
+      const itemIdToken = normalizeCodeToken(item.id);
+      const itemTidToken = normalizeCodeToken(item.tournamentId);
+      const itemShortToken = normalizeCodeToken(item.shortCode);
+      const itemNameNorm = normalizeTournamentName(item.eventName);
+
+      const isParticipant = playerSoccerHistory.some((h) => {
+        const hTid = normalizeCodeToken(h.tournamentId);
+        const hShort = normalizeCodeToken(h.shortCode);
+        const hName = normalizeTournamentName(h.eventName);
+        if (hTid && (hTid === itemIdToken || hTid === itemTidToken)) return true;
+        if (hShort && (hShort === itemShortToken || hShort === itemIdToken || hShort === itemTidToken)) {
+          return true;
+        }
+        if (hName && itemNameNorm && hName === itemNameNorm) return true;
+        return false;
+      });
+
+      const candidateCodes = [
+        itemIdToken,
+        itemTidToken,
+        itemShortToken,
+        ...item.roomCodes.map((rc) => normalizeCodeToken(rc)),
+      ].filter(Boolean);
+
+      const isUnlockedByCode = candidateCodes.some((c) => unlockedTokens.has(c));
+
+      if (isParticipant || isUnlockedByCode) {
+        visible.push({
+          ...item,
+          accessSource: isParticipant ? 'participant' : 'code',
+        });
+      }
+    }
+    return visible;
+  }, [allFinishedSoccerTournaments, playerSoccerHistory, unlockedFinishedCodes]);
+
+  const tryUnlockFinishedByCode = useCallback(
+    (rawCode: string): FinishedSoccerTournament | null => {
+      const token = normalizeCodeToken(rawCode);
+      if (token.length < 4) return null;
+
+      const matched = allFinishedSoccerTournaments.find((item) => {
+        const candidates = [
+          normalizeCodeToken(item.id),
+          normalizeCodeToken(item.tournamentId),
+          normalizeCodeToken(item.shortCode),
+          ...item.roomCodes.map((rc) => normalizeCodeToken(rc)),
+        ].filter(Boolean);
+        return candidates.includes(token);
+      });
+
+      if (!matched) return null;
+
+      setUnlockedFinishedCodes((prev) => {
+        const nextSet = new Set(prev.map((c) => normalizeCodeToken(c)).filter(Boolean));
+        nextSet.add(token);
+        const idTok = normalizeCodeToken(matched.id);
+        if (idTok) nextSet.add(idTok);
+        const next = Array.from(nextSet);
+        persistUnlockedFinishedCodes(next);
+        return next;
+      });
+
+      setHubCategory('tournament');
+      setTournamentSubView('finished');
+      setHistoryDateFilter('all');
+      setSelectedArchiveId(matched.id);
+      return matched;
+    },
+    [allFinishedSoccerTournaments],
   );
+
+  const handleHubCodeSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const rawTrimmed = hubCodeInput.trim();
+    const token = normalizeCodeToken(rawTrimmed);
+    if (token.length < 4) {
+      setHubCodeError('Enter a valid 4+ character code');
+      return;
+    }
+    // Check if this code unlocks a finished Soccer tournament first
+    const unlockedFinished = tryUnlockFinishedByCode(rawTrimmed);
+    if (unlockedFinished) {
+      setHubCodeError(null);
+      setHubCodeInput('');
+      setFinishedUnlockFeedback({
+        tone: 'success',
+        text: `Unlocked ${unlockedFinished.eventName}`,
+      });
+      return;
+    }
+    const clean = sanitizeRoomCode(rawTrimmed);
+    if (clean.length < 4) {
+      setHubCodeError('Enter a 4-letter room code');
+      return;
+    }
+    setHubCodeError(null);
+    unlockAudio();
+    connectToRoom(clean, { manualEntry: true });
+  };
+
+  const handleFinishedUnlockSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const rawTrimmed = finishedUnlockInput.trim();
+    if (normalizeCodeToken(rawTrimmed).length < 4) {
+      setFinishedUnlockFeedback({
+        tone: 'error',
+        text: 'Enter a room or tournament code (at least 4 characters).',
+      });
+      return;
+    }
+    const matched = tryUnlockFinishedByCode(rawTrimmed);
+    if (matched) {
+      setFinishedUnlockInput('');
+      setFinishedUnlockFeedback({
+        tone: 'success',
+        text: `Unlocked ${matched.eventName}`,
+      });
+    } else {
+      setFinishedUnlockFeedback({
+        tone: 'error',
+        text: 'No finished E-Robot Soccer tournament matched that code.',
+      });
+    }
+  };
 
   const archiveDates = useMemo(() => {
     const dates = new Set<string>();
-    for (const a of publicArchives) {
+    for (const a of visibleFinishedTournaments) {
       const d = a.eventDate || new Date(a.completedAt).toISOString().slice(0, 10);
       if (d) dates.add(d);
     }
     return Array.from(dates).sort((a, b) => b.localeCompare(a));
-  }, [publicArchives]);
+  }, [visibleFinishedTournaments]);
 
   const filteredArchives = useMemo(() => {
-    if (historyDateFilter === 'all') return publicArchives;
-    return publicArchives.filter((a) => {
+    if (historyDateFilter === 'all') return visibleFinishedTournaments;
+    return visibleFinishedTournaments.filter((a) => {
       const d = a.eventDate || new Date(a.completedAt).toISOString().slice(0, 10);
       return d === historyDateFilter;
     });
-  }, [historyDateFilter, publicArchives]);
+  }, [historyDateFilter, visibleFinishedTournaments]);
 
   const selectedArchive = useMemo(() => {
     if (filteredArchives.length === 0) return null;
@@ -1448,11 +1919,19 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
   }, [filteredArchives, selectedArchiveId]);
 
   const activeHubMatches = useMemo(() => {
-    if (tournamentSubView === 'history' && showHistoryPublic && selectedArchive) {
+    if (tournamentSubView === 'finished' && showHistoryPublic && selectedArchive) {
       return selectedArchive.matches.filter((m) => modeMatchesFilter(m.mode, formatFilter));
     }
-    return (tournamentState.bracket ?? []).filter((m) => modeMatchesFilter(m.mode, formatFilter));
-  }, [formatFilter, selectedArchive, showHistoryPublic, tournamentState.bracket, tournamentSubView]);
+    return (activeLiveSoccerState?.bracket ?? []).filter((m) =>
+      modeMatchesFilter(m.mode, formatFilter),
+    );
+  }, [
+    activeLiveSoccerState?.bracket,
+    formatFilter,
+    selectedArchive,
+    showHistoryPublic,
+    tournamentSubView,
+  ]);
 
   const hubMainMatches = useMemo(
     () =>
@@ -1482,16 +1961,22 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
 
   const hubLeaderboard = useMemo(() => {
     const modeArg = formatFilterToGameMode(formatFilter);
-    if (tournamentSubView === 'history' && showHistoryPublic && selectedArchive) {
+    if (tournamentSubView === 'finished' && showHistoryPublic && selectedArchive) {
       if (formatFilter === 'all' && selectedArchive.leaderboard && selectedArchive.leaderboard.length > 0) {
         return selectedArchive.leaderboard;
       }
       return computeTournamentLeaderboard(selectedArchive.matches, modeArg);
     }
-    return computeTournamentLeaderboard(tournamentState.bracket ?? [], modeArg);
-  }, [formatFilter, selectedArchive, showHistoryPublic, tournamentState.bracket, tournamentSubView]);
+    return computeTournamentLeaderboard(activeLiveSoccerState?.bracket ?? [], modeArg);
+  }, [
+    activeLiveSoccerState?.bracket,
+    formatFilter,
+    selectedArchive,
+    showHistoryPublic,
+    tournamentSubView,
+  ]);
 
-  const roomCodesByMatchId = tournamentState.roomCodesByMatchId ?? {};
+  const roomCodesByMatchId = activeLiveSoccerState?.roomCodesByMatchId ?? {};
 
   // ============================================================================
   // SPECTATOR HUB VIEW (ZERO WEBGL — INSTANT, ZERO-LAG DIRECTORY)
@@ -1543,37 +2028,42 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
               </div>
             </div>
 
-            {/* Compact 4-letter Room Code Direct Entry */}
+            {/* Compact Room / Tournament Code Direct Entry */}
             <form
               onSubmit={handleHubCodeSubmit}
-              className="flex items-center gap-2"
-              aria-label="Join room by code"
+              className="flex flex-col items-end gap-1"
+              aria-label="Join room or unlock finished tournament by code"
             >
-              <div className="relative">
-                <input
-                  type="text"
-                  value={hubCodeInput}
-                  onChange={(e) => {
-                    setHubCodeInput(sanitizeRoomCode(e.target.value));
-                    if (hubCodeError) setHubCodeError(null);
-                  }}
-                  placeholder="ROOM CODE"
-                  maxLength={6}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-label="4-letter Room Code"
-                  className="h-10 w-32 rounded-lg border border-white/[0.14] bg-[#0c1629] px-3 text-center font-mono text-[13px] font-bold uppercase tracking-[0.16em] text-white placeholder:text-[#647a98] focus:border-[#0EA5E9] focus:outline-none sm:w-36"
-                />
+              <div className="flex items-center gap-2">
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={hubCodeInput}
+                    onChange={(e) => {
+                      setHubCodeInput(sanitizeTournamentCodeInput(e.target.value));
+                      if (hubCodeError) setHubCodeError(null);
+                    }}
+                    placeholder="ROOM CODE"
+                    maxLength={24}
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-label="Room or Tournament Code"
+                    className="h-10 w-36 rounded-lg border border-white/[0.14] bg-[#0c1629] px-3 text-center font-mono text-[13px] font-bold uppercase tracking-[0.14em] text-white placeholder:text-[#647a98] focus:border-[#0EA5E9] focus:outline-none sm:w-40"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={normalizeCodeToken(hubCodeInput).length < 4}
+                  title="Watch live 3D room or unlock a finished Soccer tournament"
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg bg-[#0284C7] px-3.5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0EA5E9] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>Watch</span>
+                </button>
               </div>
-              <button
-                type="submit"
-                disabled={sanitizeRoomCode(hubCodeInput).length < 4}
-                title="Join and watch this room code in live 3D"
-                className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg bg-[#0284C7] px-3.5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0EA5E9] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
-              >
-                <Eye className="h-3.5 w-3.5" />
-                <span>Watch</span>
-              </button>
+              {hubCodeError && (
+                <span className="text-[11px] font-medium text-rose-400">{hubCodeError}</span>
+              )}
             </form>
           </div>
         </header>
@@ -1671,7 +2161,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                   <button
                     type="button"
                     onClick={() => setTournamentSubView('live')}
-                    title="View the currently active tournament bracket and standings"
+                    title="Browse public live E-Robot Soccer tournaments"
                     className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold transition-colors ${
                       tournamentSubView === 'live'
                         ? 'bg-[#F59E0B]/20 text-[#fde68a]'
@@ -1679,20 +2169,24 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                     }`}
                   >
                     <Trophy className="h-3.5 w-3.5" />
-                    <span>Live</span>
+                    <span>
+                      Live{liveSoccerTournaments.length > 0 ? ` (${liveSoccerTournaments.length})` : ''}
+                    </span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setTournamentSubView('history')}
-                    title="Browse previous completed tournaments by date and time"
+                    onClick={() => setTournamentSubView('finished')}
+                    title="View finished E-Robot Soccer tournaments you participated in or unlocked by code"
                     className={`inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold transition-colors ${
-                      tournamentSubView === 'history'
+                      tournamentSubView === 'finished'
                         ? 'bg-[#F59E0B]/20 text-[#fde68a]'
                         : 'text-[#8da2bf] hover:text-white'
                     }`}
                   >
                     <History className="h-3.5 w-3.5" />
-                    <span>Previous ({publicArchives.length})</span>
+                    <span>
+                      Finished ({visibleFinishedTournaments.length})
+                    </span>
                   </button>
                 </div>
               )}
@@ -1711,19 +2205,39 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                     <div className="flex flex-wrap items-center gap-2">
                       <Trophy className="h-4 w-4 text-[#F59E0B]" />
                       <h2 className="font-display text-[17px] font-semibold text-[#f1f5fb]">
-                        {tournamentSubView === 'history'
-                          ? selectedArchive?.eventName || selectedArchive?.label || 'Previous Tournaments'
-                          : activeEventMeta.eventName || 'Tournament 1'}
+                        {tournamentSubView === 'finished'
+                          ? selectedArchive?.eventName ||
+                            selectedArchive?.label ||
+                            'Finished Soccer Tournaments'
+                          : activeEventMeta?.eventName || 'E-Robot Soccer Tournaments'}
                       </h2>
-                      {tournamentSubView === 'live' && isTournamentLocked && (
+                      {tournamentSubView === 'live' && activeLiveSoccerState && isTournamentLocked && (
                         <span className="inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-rose-300">
                           <Lock className="h-2.5 w-2.5" aria-hidden="true" />
                           LOCKED
                         </span>
                       )}
+                      {tournamentSubView === 'finished' && selectedArchive?.accessSource && (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${
+                            selectedArchive.accessSource === 'participant'
+                              ? 'border-[#10B981]/45 bg-[#10B981]/15 text-[#6ee7b7]'
+                              : 'border-[#0EA5E9]/45 bg-[#0EA5E9]/15 text-[#7dd3fc]'
+                          }`}
+                        >
+                          {selectedArchive.accessSource === 'participant' ? (
+                            'PARTICIPANT'
+                          ) : (
+                            <>
+                              <Unlock className="h-2.5 w-2.5" aria-hidden="true" />
+                              CODE UNLOCKED
+                            </>
+                          )}
+                        </span>
+                      )}
                     </div>
 
-                    {tournamentSubView === 'live' ? (
+                    {tournamentSubView === 'live' && activeEventMeta ? (
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[#9eb0c9]">
                         <span className="inline-flex items-center gap-1">
                           <Calendar className="h-3.5 w-3.5 text-[#F59E0B]" aria-hidden="true" />
@@ -1736,7 +2250,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                           </span>
                         </span>
                       </div>
-                    ) : selectedArchive ? (
+                    ) : tournamentSubView === 'finished' && selectedArchive ? (
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[#9eb0c9]">
                         {selectedArchive.eventDate && (
                           <span className="inline-flex items-center gap-1">
@@ -1759,7 +2273,25 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                     ) : null}
                   </div>
 
-                  {tournamentSubView === 'history' && publicArchives.length > 0 ? (
+                  {tournamentSubView === 'live' && liveSoccerTournaments.length > 1 ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={activeLiveEntry?.id ?? ''}
+                        onChange={(e) => setSelectedLiveSlotId(e.target.value)}
+                        aria-label="Select live Soccer tournament"
+                        className="h-9 max-w-[260px] rounded-lg border border-white/[0.14] bg-[#0c1629] px-2.5 text-[12.5px] font-medium text-[#e2e8f0] focus:border-[#F59E0B] focus:outline-none"
+                      >
+                        {liveSoccerTournaments.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.state.eventMeta?.eventName || item.id}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="text-[12px] text-[#8da2bf]">
+                        Click any active match to watch in 3D
+                      </span>
+                    </div>
+                  ) : tournamentSubView === 'finished' && visibleFinishedTournaments.length > 0 ? (
                     <div className="flex flex-wrap items-center gap-2">
                       <select
                         value={historyDateFilter}
@@ -1767,10 +2299,10 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                           setHistoryDateFilter(e.target.value);
                           setSelectedArchiveId(null);
                         }}
-                        aria-label="Filter previous tournaments by date"
+                        aria-label="Filter finished tournaments by date"
                         className="h-9 rounded-lg border border-white/[0.14] bg-[#0c1629] px-2.5 text-[12.5px] font-medium text-[#e2e8f0] focus:border-[#F59E0B] focus:outline-none"
                       >
-                        <option value="all">All Dates ({publicArchives.length})</option>
+                        <option value="all">All Dates ({visibleFinishedTournaments.length})</option>
                         {archiveDates.map((d) => (
                           <option key={d} value={d}>
                             {formatEventDate(d)}
@@ -1781,7 +2313,7 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                       <select
                         value={selectedArchive?.id ?? ''}
                         onChange={(e) => setSelectedArchiveId(e.target.value)}
-                        aria-label="Select previous tournament"
+                        aria-label="Select finished tournament"
                         className="h-9 max-w-[300px] rounded-lg border border-white/[0.14] bg-[#0c1629] px-2.5 text-[12.5px] font-medium text-[#e2e8f0] focus:border-[#F59E0B] focus:outline-none"
                       >
                         {filteredArchives.map((a) => {
@@ -1805,13 +2337,64 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                   ) : (
                     <span className="text-[12.5px] text-[#8da2bf]">
                       {tournamentSubView === 'live'
-                        ? 'Click any active match to watch in 3D'
-                        : 'Archived results'}
+                        ? activeLiveSoccerState
+                          ? 'Click any active match to watch in 3D'
+                          : 'Public live directory'
+                        : 'Private to participants'}
                     </span>
                   )}
                 </div>
 
-                {!showBracketPublic && tournamentSubView === 'live' ? (
+                {/* Compact Finished Tournament Unlock Bar (shown whenever user already has 1+ finished tournaments) */}
+                {tournamentSubView === 'finished' && visibleFinishedTournaments.length > 0 && (
+                  <form
+                    onSubmit={handleFinishedUnlockSubmit}
+                    className="mb-4 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-white/[0.08] bg-[#070d19]/80 px-3 py-2.5"
+                    aria-label="Unlock another finished tournament by code"
+                  >
+                    <div className="flex items-center gap-2 text-[12px] text-[#9eb0c9]">
+                      <Lock className="h-3.5 w-3.5 shrink-0 text-[#0EA5E9]" aria-hidden="true" />
+                      <span>Unlock another finished tournament with a player-shared code</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={finishedUnlockInput}
+                        onChange={(e) => {
+                          setFinishedUnlockInput(sanitizeTournamentCodeInput(e.target.value));
+                          if (finishedUnlockFeedback) setFinishedUnlockFeedback(null);
+                        }}
+                        placeholder="ROOM / TOURNAMENT CODE"
+                        maxLength={24}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-label="Finished tournament unlock code"
+                        className="h-8 w-44 rounded-md border border-white/[0.14] bg-[#0c1629] px-2.5 font-mono text-[11.5px] font-bold uppercase tracking-[0.12em] text-white placeholder:text-[#647a98] focus:border-[#0EA5E9] focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={normalizeCodeToken(finishedUnlockInput).length < 4}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[#0284C7] px-3 text-[12px] font-semibold text-white transition-colors hover:bg-[#0EA5E9] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+                      >
+                        <Unlock className="h-3 w-3" aria-hidden="true" />
+                        <span>Unlock</span>
+                      </button>
+                    </div>
+                    {finishedUnlockFeedback && (
+                      <p
+                        className={`w-full text-[11.5px] font-medium ${
+                          finishedUnlockFeedback.tone === 'success'
+                            ? 'text-[#34d399]'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {finishedUnlockFeedback.text}
+                      </p>
+                    )}
+                  </form>
+                )}
+
+                {!showBracketPublic && tournamentSubView === 'live' && activeLiveSoccerState ? (
                   <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-center">
                     <Lock className="h-7 w-7 text-[#647a98]" />
                     <p className="text-[14px] font-semibold text-[#cbd5e1]">
@@ -1821,14 +2404,71 @@ export function SpectatorPage({ onBack }: SpectatorPageProps = {}) {
                       Use a direct 4-letter Room Code above if you have a match code.
                     </p>
                   </div>
-                ) : tournamentSubView === 'history' && publicArchives.length === 0 ? (
-                  <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-center">
-                    <History className="h-7 w-7 text-[#647a98]" />
-                    <p className="text-[14px] font-semibold text-[#cbd5e1]">
-                      No previous tournaments recorded yet
+                ) : tournamentSubView === 'finished' && visibleFinishedTournaments.length === 0 ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-4 px-4 py-12 text-center">
+                    <span className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#0EA5E9]/35 bg-[#0EA5E9]/10 text-[#38bdf8]">
+                      <Lock className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <div className="space-y-1.5">
+                      <p className="font-display text-[16px] font-semibold text-[#f1f5fb]">
+                        Unlock Finished Tournament by Code
+                      </p>
+                      <p className="max-w-md text-[13px] leading-relaxed text-[#8da2bf]">
+                        Finished tournaments are private to participants. Enter a room or tournament
+                        code shared by a player to watch.
+                      </p>
+                    </div>
+                    <form
+                      onSubmit={handleFinishedUnlockSubmit}
+                      className="flex w-full max-w-md flex-col items-center gap-2 sm:flex-row"
+                      aria-label="Unlock finished tournament by code"
+                    >
+                      <input
+                        type="text"
+                        value={finishedUnlockInput}
+                        onChange={(e) => {
+                          setFinishedUnlockInput(sanitizeTournamentCodeInput(e.target.value));
+                          if (finishedUnlockFeedback) setFinishedUnlockFeedback(null);
+                        }}
+                        placeholder="ROOM OR TOURNAMENT CODE"
+                        maxLength={24}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-label="Room or tournament code"
+                        className="h-10 w-full flex-1 rounded-lg border border-white/[0.14] bg-[#0c1629] px-3.5 text-center font-mono text-[13px] font-bold uppercase tracking-[0.14em] text-white placeholder:text-[#647a98] focus:border-[#0EA5E9] focus:outline-none sm:text-left"
+                      />
+                      <button
+                        type="submit"
+                        disabled={normalizeCodeToken(finishedUnlockInput).length < 4}
+                        className="inline-flex h-10 w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#0284C7] px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#0EA5E9] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] sm:w-auto"
+                      >
+                        <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Unlock</span>
+                      </button>
+                    </form>
+                    {finishedUnlockFeedback && (
+                      <p
+                        className={`text-[12px] font-medium ${
+                          finishedUnlockFeedback.tone === 'success'
+                            ? 'text-[#34d399]'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {finishedUnlockFeedback.text}
+                      </p>
+                    )}
+                  </div>
+                ) : tournamentSubView === 'live' && !activeLiveSoccerState ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2.5 py-12 text-center">
+                    <span className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#F59E0B]">
+                      <Trophy className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <p className="font-display text-[16px] font-semibold text-[#f1f5fb]">
+                      No active E-Robot Soccer tournaments
                     </p>
-                    <p className="max-w-xs text-[13px] text-[#7e93b0]">
-                      Completed tournaments appear here once a champion is crowned.
+                    <p className="max-w-sm text-[13px] leading-relaxed text-[#8da2bf]">
+                      Live E-Robot Soccer brackets appear here as soon as Management creates one.
+                      You can also enter a Room Code above or switch to Finished.
                     </p>
                   </div>
                 ) : hubBracketRounds.length === 0 ? (
