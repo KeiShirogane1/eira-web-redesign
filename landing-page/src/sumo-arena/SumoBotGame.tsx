@@ -5,7 +5,9 @@ import {
   Camera,
   Check,
   Copy,
+  FlipHorizontal2,
   Gamepad2,
+  Keyboard,
   Maximize2,
   Minimize2,
   Palette,
@@ -57,10 +59,10 @@ import type {
   SumoPlayMode,
 } from './types';
 
-const CAMERA_ORDER: SumoCameraMode[] = ['broadcast', 'overhead', 'chase'];
+const CAMERA_ORDER: SumoCameraMode[] = ['overhead', 'top', 'chase'];
 const CAMERA_LABELS: Record<SumoCameraMode, string> = {
-  broadcast: 'Broadcast',
   overhead: 'Overhead',
+  top: 'Top View',
   chase: 'Chase',
 };
 
@@ -125,15 +127,21 @@ function formatClock(sec: number): string {
 }
 
 export interface SumoBotGameProps {
-  /** Optional callback to return to the E-Sumo role chooser (triggers leave confirmation in ESumoPage) */
+  /** Optional callback to return to the E-Sumo role chooser */
   onBackToRoles?: () => void;
   /** Optional initial mode when launched from a specific card */
   initialPlayMode?: SumoPlayMode;
+  /** True when embedded inside ESumoPage's Practice Match outer header (matches SoccerBotArena practiceSolo) */
+  embedded?: boolean;
 }
 
 const COLOR_PRESETS = ['#F05A1A', '#0EA5E9', '#10B981', '#F59E0B', '#EF4444', '#F8FAFC'] as const;
 
-export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBotGameProps = {}) {
+export function SumoBotGame({
+  onBackToRoles,
+  initialPlayMode = '1vcpu',
+  embedded = false,
+}: SumoBotGameProps = {}) {
   const base = import.meta.env.BASE_URL;
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasHostRef = useRef<HTMLDivElement>(null);
@@ -142,13 +150,15 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
   const [playMode, setPlayMode] = useState<SumoPlayMode>(initialPlayMode);
   const [difficulty, setDifficulty] = useState<SumoDifficulty>('medium');
   const [targetWins, setTargetWins] = useState<number>(2);
-  const [cameraMode, setCameraMode] = useState<SumoCameraMode>('broadcast');
+  const [cameraMode, setCameraMode] = useState<SumoCameraMode>('overhead');
+  const [flippedOverhead, setFlippedOverhead] = useState<boolean>(false);
   const [touchControlStyle, setTouchControlStyle] = useState<SumoControlStyle>('joystick');
   const [muted, setMuted] = useState<boolean>(false);
   const [paused, setPaused] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [fightFlash, setFightFlash] = useState<boolean>(false);
   const [mobileBoostP1, setMobileBoostP1] = useState<boolean>(false);
+  const [showControlsHint, setShowControlsHint] = useState<boolean>(true);
 
   // Car Color Customizer (matches SoccerBotArena ColorWheelPicker)
   const [p1ColorHex, setP1ColorHex] = useState<string>('#F05A1A');
@@ -236,10 +246,14 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync camera mode into scene controller
+  // Sync camera mode & flip into scene controller
   useEffect(() => {
     sceneRef.current?.setCameraMode(cameraMode);
   }, [cameraMode]);
+
+  useEffect(() => {
+    sceneRef.current?.setFlippedOverhead(flippedOverhead);
+  }, [flippedOverhead]);
 
   // Sync live custom robot colors into 3D scene
   useEffect(() => {
@@ -703,32 +717,38 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
   return (
     <div
       ref={rootRef}
-      className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#060D19] text-slate-100 select-none"
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-[75] flex flex-col overflow-hidden bg-[#070d19] text-slate-100 select-none'
+          : embedded
+            ? 'relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[#F05A1A] bg-[#070d19] text-slate-100 ring-2 ring-[#F05A1A]/35 select-none'
+            : 'relative flex h-dvh w-screen flex-col overflow-hidden bg-[#060D19] text-slate-100 select-none'
+      }
     >
-      {/* Top HUD Bar — Exact E-Robot Soccer layout, zero backdrop-blur over WebGL */}
-      <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-slate-950/95 px-2.5 text-slate-100 sm:px-3.5">
-        {/* Left: Back + EROVOUTIKA ARENA + Live Controller Status Pill */}
-        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-          {onBackToRoles ? (
+      {/* Top HUD Bar — Exact 1:1 E-Robot Soccer layout, button order, names & colors */}
+      <header className="relative z-30 flex shrink-0 items-center justify-between gap-1.5 border-b border-white/10 bg-slate-950/95 px-2 py-1 text-slate-100 sm:px-3 sm:py-1.5">
+        {/* Left: EROVOUTIKA ARENA + Live Controller Status Pill */}
+        <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
+          {!embedded && (onBackToRoles ? (
             <button
               type="button"
               onClick={onBackToRoles}
-              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B1526] px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-[#11203A] hover:text-white active:scale-[0.98]"
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-[#0B1526] px-2 font-mono text-[10px] font-semibold text-slate-200 hover:border-white/30 hover:text-white"
             >
               <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline">Roles</span>
+              <span className="hidden sm:inline">Back</span>
             </button>
           ) : (
             <a
               href={`${base}?entered=1`}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B1526] px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-[#11203A] hover:text-white active:scale-[0.98]"
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/15 bg-[#0B1526] px-2 font-mono text-[10px] font-semibold text-slate-200 hover:border-white/30 hover:text-white"
             >
               <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden sm:inline">Back</span>
             </a>
-          )}
+          ))}
 
-          <div className="hidden min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-[10px] font-bold tracking-wider sm:flex sm:text-[11px]">
+          <div className="flex min-w-0 shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-[10px] font-bold tracking-wider sm:text-[11px]">
             <span className="h-2 w-2 shrink-0 rounded-full bg-[#F05A1A]" />
             <span className="opacity-85">EROVOUTIKA ARENA</span>
           </div>
@@ -767,19 +787,19 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
           )}
         </div>
 
-        {/* Right: Exact Soccer Action Controls */}
-        <div className="flex items-center gap-1 sm:gap-1.5">
+        {/* Right: Exact Soccer Action Controls Order */}
+        <div className="flex min-w-0 items-center gap-1 whitespace-nowrap sm:gap-1.5">
           <button
             type="button"
             onClick={() => {
-              if (hud.phase === 'READY' || hud.phase === 'MATCH_OVER') {
+              if (hud.phase === 'READY' || hud.phase === 'MATCH_OVER' || hud.phase === 'POSITIONING') {
                 handleStartFight();
               } else if (hud.phase === 'PLAYING') {
                 setPaused((p) => !p);
               }
             }}
-            title={hud.phase === 'PLAYING' && !paused ? 'Pause match (P)' : 'Play / Resume match'}
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-[#F05A1A] px-2.5 font-mono text-[10px] font-semibold text-white shadow-sm transition-opacity hover:opacity-90 sm:text-[11px]"
+            title={hud.phase === 'PLAYING' && !paused ? 'Pause match (P)' : 'Start or resume match'}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#F05A1A] px-2 py-1 font-mono text-[10px] font-semibold text-white shadow-sm transition-opacity hover:opacity-90 sm:px-2.5 sm:text-[11px]"
           >
             {hud.phase === 'PLAYING' && !paused ? (
               <Pause className="h-3.5 w-3.5" />
@@ -793,8 +813,8 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
             type="button"
             onClick={handleRestartRound}
             aria-label="Reset round"
-            title="Restart Round (R)"
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-[#0B1526] px-2 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white sm:text-[11px]"
+            title="Reset round (R)"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/15 px-1.5 py-1 font-mono text-[10px] transition-colors hover:bg-white/10 sm:px-2 sm:text-[11px]"
           >
             <RotateCcw className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden lg:inline">Reset</span>
@@ -803,8 +823,8 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
           <button
             type="button"
             onClick={handleToggleMode}
-            title="Change game mode (1vCPU / 1v1 Local)"
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/15 px-2 font-mono text-[10px] font-semibold text-sky-400 transition-colors hover:bg-sky-500/25 sm:text-[11px]"
+            title="Change game mode (1vCPU / 1v1)"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/15 px-2 py-1 font-mono text-[10px] text-sky-400 transition-colors hover:bg-sky-500/25 sm:text-[11px]"
           >
             {playMode === '1v1-local' ? (
               <Users className="h-3.5 w-3.5 shrink-0" />
@@ -819,7 +839,7 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
               type="button"
               onClick={handleCycleDifficulty}
               title="Click to cycle CPU Difficulty (Easy / Medium / Hard)"
-              className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border px-2 font-mono text-[10px] font-bold uppercase transition-colors sm:text-[11px] ${
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] font-bold uppercase transition-colors sm:text-[11px] ${
                 difficulty === 'easy'
                   ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
                   : difficulty === 'hard'
@@ -835,22 +855,25 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
           <button
             type="button"
             onClick={handleCycleCamera}
-            title="Cycle Camera (C)"
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-[#0B1526] px-2 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white sm:text-[11px]"
+            title={`Camera: ${CAMERA_LABELS[cameraMode]} — Click to cycle Overhead / Top View / Chase`}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/15 px-1.5 py-1 font-mono text-[10px] transition-colors hover:bg-white/10 sm:px-2 sm:text-[11px]"
           >
-            <Camera className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <Camera className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden md:inline">{CAMERA_LABELS[cameraMode]}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setColorModalOpen(true)}
-            title="Customize Car Color"
-            aria-label="Customize Car Color"
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-[#0B1526] px-2 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-white sm:text-[11px]"
+            onClick={() => setFlippedOverhead((f) => !f)}
+            title="Flip Overhead / Top View 180°"
+            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] transition-colors sm:px-2 sm:text-[11px] ${
+              flippedOverhead
+                ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
+                : 'border-white/15 hover:bg-white/10'
+            }`}
           >
-            <Palette className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-            <span className="hidden xl:inline">Color</span>
+            <FlipHorizontal2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden lg:inline">Flip</span>
           </button>
 
           {isTouchDevice && (
@@ -860,7 +883,7 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
                 setTouchControlStyle((prev) => (prev === 'joystick' ? 'erovoutika' : 'joystick'))
               }
               title="Switch Touch Controls (Joystick / Erovoutika)"
-              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-[#0B1526] px-2 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/15 px-2 py-1 font-mono text-[10px] transition-colors hover:bg-white/10"
             >
               <Gamepad2 className="h-3.5 w-3.5 shrink-0 text-[#F05A1A]" />
               <span>{touchControlStyle === 'erovoutika' ? 'Ero' : 'Joy'}</span>
@@ -871,13 +894,13 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
             type="button"
             onClick={handleOpenPhoneQr}
             title="Pair Phone Controller (Same as E-Soccer)"
-            className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border px-2 font-mono text-[10px] font-semibold transition-colors sm:text-[11px] ${
+            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] font-semibold transition-colors sm:text-[11px] ${
               connectedPhoneCount > 0
-                ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
-                : 'border-white/15 bg-[#0B1526] text-slate-200 hover:border-[#F05A1A]/60 hover:text-white'
+                ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
+                : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
             }`}
           >
-            <QrCode className="h-3.5 w-3.5 shrink-0 text-[#F05A1A]" />
+            <QrCode className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden sm:inline">Phone QR</span>
             {connectedPhoneCount > 0 && (
               <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-400 px-1 text-[10px] font-extrabold text-[#060D19]">
@@ -886,14 +909,30 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
             )}
           </button>
 
+          {!isTouchDevice && (
+            <button
+              type="button"
+              onClick={() => setShowControlsHint((v) => !v)}
+              title="Toggle PC Controls footer bar"
+              className="hidden cursor-pointer items-center gap-1 rounded-lg border border-white/15 px-2 py-1 font-mono text-[10px] transition-colors hover:bg-white/10 sm:inline-flex sm:text-[11px]"
+            >
+              <Keyboard className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden xl:inline">PC Controls</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setMuted((m) => !m)}
             aria-label={muted ? 'Unmute sound' : 'Mute sound'}
             title={muted ? 'Unmute' : 'Mute'}
-            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0B1526] text-slate-200 transition-colors hover:border-white/30 hover:text-white"
+            className={`inline-flex cursor-pointer items-center justify-center rounded-lg border px-1.5 py-1 transition-colors ${
+              muted
+                ? 'border-white/15 text-slate-400 hover:bg-white/10'
+                : 'border-emerald-400/45 bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
+            }`}
           >
-            {muted ? <VolumeX className="h-3.5 w-3.5 text-slate-400" /> : <Volume2 className="h-3.5 w-3.5" />}
+            {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
           </button>
 
           <button
@@ -901,7 +940,7 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
             onClick={handleToggleFullscreen}
             aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
             title="Fullscreen"
-            className="hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0B1526] text-slate-200 transition-colors hover:border-white/30 hover:text-white sm:inline-flex"
+            className="hidden cursor-pointer items-center justify-center rounded-lg border border-white/15 px-1.5 py-1 text-slate-200 transition-colors hover:bg-white/10 sm:inline-flex"
           >
             {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
           </button>
@@ -909,82 +948,34 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
       </header>
 
       {/* Main 3D WebGL Arena Viewport */}
-      <main className="relative flex-1 overflow-hidden">
+      <main className="relative min-h-0 flex-1 overflow-hidden">
         {/* Three.js Canvas Host */}
         <div ref={canvasHostRef} className="absolute inset-0 h-full w-full" />
 
-        {/* Top Broadcast Scoreboard — NO LIFE BAR, Pure Round-Win Dots */}
-        <div className="pointer-events-none absolute inset-x-0 top-2.5 z-20 flex justify-center px-2 sm:top-3 sm:px-4">
-          <div className="grid w-full max-w-[660px] grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-xl border border-white/15 bg-[#060D19]/92 px-3 py-2 shadow-[0_12px_32px_rgba(0,0,0,0.65)] sm:gap-4 sm:px-4">
-            {/* P1 Side (Orange) */}
-            <div className="flex flex-col items-start gap-1">
-              <div className="flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#F05A1A]" />
-                <span className="truncate font-mono text-[11px] font-bold tracking-wider text-white sm:text-xs">
-                  {hud.p1Name}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5" aria-label={`Player 1 score ${hud.scoreP1} of ${hud.targetWins}`}>
-                {Array.from({ length: hud.targetWins }).map((_, idx) => {
-                  const won = idx < hud.scoreP1;
-                  return (
-                    <span
-                      key={idx}
-                      className={`h-3 w-3 rounded-full border-2 transition-colors ${
-                        won
-                          ? 'border-[#F05A1A] bg-[#F05A1A] shadow-[0_0_10px_rgba(240,90,26,0.75)]'
-                          : 'border-white/25 bg-transparent'
-                      }`}
-                    />
-                  );
-                })}
-              </div>
-            </div>
+        {/* Exact E-Robot Soccer 3-Pill Scoreboard (Top-Left P1, Top-Center Clock, Top-Right CPU/P2) */}
+        <div className="pointer-events-none absolute inset-x-0 top-2.5 z-20 flex items-start justify-between px-3 sm:top-3 sm:px-5">
+          {/* Left: Home / P1 Score Pill */}
+          <div className="inline-flex items-center gap-2 rounded-xl border border-[#F05A1A]/40 bg-[#26120b]/92 px-3 py-1.5 font-mono text-sm font-extrabold tracking-wider text-[#F05A1A] shadow-lg sm:text-base">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#F05A1A]" />
+            <span>{playMode === '1v1-local' ? 'P1' : 'YOU'}</span>
+            <span className="ml-0.5 text-base sm:text-lg tabular-nums">{hud.scoreP1}</span>
+          </div>
 
-            {/* Center Broadcast Clock + Brand */}
-            <div className="flex flex-col items-center border-x border-white/10 px-3 text-center sm:px-5">
-              <div className="flex items-center gap-1.5">
-                <img
-                  src={`${base}erovoutika-header-logo.png`}
-                  alt="Erovoutika"
-                  className="h-3.5 w-auto object-contain sm:h-4"
-                />
-                <span className="hidden font-mono text-[9px] font-bold uppercase tracking-[0.2em] text-amber-300 sm:inline">
-                  ROBOT SUMO ARENA
-                </span>
-              </div>
-              <div className="mt-0.5 font-mono text-lg font-extrabold leading-none tracking-tight text-white tabular-nums sm:text-2xl">
-                {formatClock(hud.roundTimeLeft)}
-              </div>
-              <div className="mt-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.16em] text-slate-400">
-                ROUND {hud.roundNumber} · FIRST TO {hud.targetWins}
-              </div>
+          {/* Center: Match Clock + Round Sub-pill */}
+          <div className="flex flex-col items-center gap-1">
+            <div className="rounded-xl border border-white/15 bg-slate-950/92 px-3.5 py-1 font-mono text-lg font-extrabold tracking-widest text-white shadow-lg tabular-nums sm:text-2xl">
+              {formatClock(hud.roundTimeLeft)}
             </div>
+            <span className="rounded-full border border-white/10 bg-slate-950/85 px-2.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.16em] text-slate-300">
+              ROUND {hud.roundNumber} · FIRST TO {hud.targetWins}
+            </span>
+          </div>
 
-            {/* P2 / CPU Side (Sky) */}
-            <div className="flex flex-col items-end gap-1">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate font-mono text-[11px] font-bold tracking-wider text-white sm:text-xs">
-                  {hud.p2Name}
-                </span>
-                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#0EA5E9]" />
-              </div>
-              <div className="flex items-center gap-1.5" aria-label={`Opponent score ${hud.scoreP2} of ${hud.targetWins}`}>
-                {Array.from({ length: hud.targetWins }).map((_, idx) => {
-                  const won = idx < hud.scoreP2;
-                  return (
-                    <span
-                      key={idx}
-                      className={`h-3 w-3 rounded-full border-2 transition-colors ${
-                        won
-                          ? 'border-[#0EA5E9] bg-[#0EA5E9] shadow-[0_0_10px_rgba(14,165,233,0.75)]'
-                          : 'border-white/25 bg-transparent'
-                      }`}
-                    />
-                  );
-                })}
-              </div>
-            </div>
+          {/* Right: Away / CPU Score Pill */}
+          <div className="inline-flex items-center gap-2 rounded-xl border border-sky-400/40 bg-sky-950/92 px-3 py-1.5 font-mono text-sm font-extrabold tracking-wider text-sky-300 shadow-lg sm:text-base">
+            <span className="mr-0.5 text-base sm:text-lg tabular-nums">{hud.scoreP2}</span>
+            <span>{playMode === '1v1-local' ? 'P2' : 'CPU'}</span>
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-sky-400" />
           </div>
         </div>
 
@@ -1293,16 +1284,11 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
           </div>
         )}
 
-        {/* COUNTDOWN Callout (3, 2, 1) */}
+        {/* COUNTDOWN Callout (3, 2, 1) — Exact Soccer Rounded Card */}
         {hud.phase === 'COUNTDOWN' && (
           <div className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center">
-            <div className="flex flex-col items-center">
-              <span className="font-mono text-xs font-bold uppercase tracking-[0.28em] text-amber-300">
-                ROUND {hud.roundNumber}
-              </span>
-              <span className="font-display text-8xl font-black leading-none text-white drop-shadow-[0_10px_30px_rgba(240,90,26,0.75)] sm:text-9xl">
-                {Math.max(1, hud.countdownCeil)}
-              </span>
+            <div className="flex h-28 w-28 items-center justify-center rounded-2xl border border-[#F05A1A]/55 bg-slate-950/92 font-mono text-6xl font-extrabold text-white shadow-2xl sm:h-32 sm:w-32 sm:text-7xl">
+              {Math.max(1, hud.countdownCeil)}
             </div>
           </div>
         )}
@@ -1435,59 +1421,84 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
           </div>
         )}
 
-        {/* Bottom Compact HUD Bar (hidden while touch controls occupy bottom corners on mobile) */}
-        {!showTouchControls && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-3">
-            <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-3 rounded-xl border border-white/15 bg-[#060D19]/92 px-3.5 py-2 shadow-[0_12px_32px_rgba(0,0,0,0.65)]">
-              {/* P1 Boost Gauge */}
-              <div className="flex items-center gap-2">
-                <Zap
-                  className={`h-4 w-4 shrink-0 ${
-                    hud.p1BoostActive ? 'text-amber-300' : 'text-[#F05A1A]'
-                  }`}
+      </main>
+
+      {/* Docked Bottom Controls & Boost Bar — Exact 1:1 E-Robot Soccer Footer inside Framed Border */}
+      {!showTouchControls && showControlsHint && (
+        <footer className="relative z-20 shrink-0 border-t border-white/10 bg-slate-950/95 px-3 py-1.5 font-mono text-[10px] text-slate-300 sm:text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>
+                <strong className="text-[#F05A1A]">WASD</strong> / Arrows: Drive
+              </span>
+              <span className="opacity-35">·</span>
+              <span>
+                <strong className="text-amber-300">Shift</strong>: Turbo Boost
+              </span>
+              <span className="opacity-35">·</span>
+              <span>
+                <strong className="text-slate-100">P</strong>: Pause
+              </span>
+              <span className="opacity-35">·</span>
+              <span>
+                <strong className="text-slate-100">R</strong>: Reset
+              </span>
+              <span className="opacity-35">·</span>
+              <span className="font-semibold text-emerald-400">E-SumoBot GLB Active</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setColorModalOpen(true)}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-slate-200 hover:border-amber-400/50 hover:text-white"
+            >
+              <Palette className="h-3 w-3 text-amber-400" />
+              <span>Car Color</span>
+            </button>
+          </div>
+
+          <div className="mt-1 flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <Zap
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  hud.p1BoostActive ? 'text-amber-300' : 'text-amber-400'
+                }`}
+              />
+              <div className="h-2 w-24 overflow-hidden rounded-full bg-white/10">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-[width] duration-75"
+                  style={{ width: `${Math.round(hud.p1Boost * 100)}%` }}
                 />
-                <div className="h-2 w-24 overflow-hidden rounded-full bg-white/10">
+              </div>
+              <span className="w-9 font-bold text-amber-300 tabular-nums">
+                {Math.round(hud.p1Boost * 100)}%
+              </span>
+            </div>
+
+            {playMode === '1v1-local' && (
+              <div className="flex items-center gap-2 border-l border-white/10 pl-3">
+                <Zap className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                <div className="h-2 w-20 overflow-hidden rounded-full bg-white/10">
                   <div
-                    className="h-full rounded-full bg-[#F05A1A] transition-[width] duration-75"
-                    style={{ width: `${Math.round(hud.p1Boost * 100)}%` }}
+                    className="h-full rounded-full bg-sky-400 transition-[width] duration-75"
+                    style={{ width: `${Math.round(hud.p2Boost * 100)}%` }}
                   />
                 </div>
-                <span className="w-9 font-mono text-[11px] font-bold text-white tabular-nums">
-                  {Math.round(hud.p1Boost * 100)}%
+                <span className="w-9 font-bold text-sky-300 tabular-nums">
+                  {Math.round(hud.p2Boost * 100)}%
                 </span>
               </div>
+            )}
 
-              {/* P2 Boost Gauge in 1v1 Local */}
-              {playMode === '1v1-local' && (
-                <div className="flex items-center gap-2 border-l border-white/10 pl-3">
-                  <Zap
-                    className={`h-4 w-4 shrink-0 ${
-                      hud.p2BoostActive ? 'text-sky-200' : 'text-[#0EA5E9]'
-                    }`}
-                  />
-                  <div className="h-2 w-20 overflow-hidden rounded-full bg-white/10">
-                    <div
-                      className="h-full rounded-full bg-[#0EA5E9] transition-[width] duration-75"
-                      style={{ width: `${Math.round(hud.p2Boost * 100)}%` }}
-                    />
-                  </div>
-                  <span className="w-9 font-mono text-[11px] font-bold text-sky-200 tabular-nums">
-                    {Math.round(hud.p2Boost * 100)}%
-                  </span>
-                </div>
-              )}
-
-              {/* Crisp Keyboard & Blade Physics Hint (Fixed High Competition Speed) */}
-              <div className="hidden border-l border-white/10 pl-3 font-mono text-[11px] text-slate-300 md:block">
-                {playMode === '1vcpu'
-                  ? 'Fixed High Speed · WASD / Arrows Drive · Shift/Space Turbo · Front-edge Turbo clash sparks & rebounds!'
-                  : 'Fixed High Speed · P1 WASD+LShift · P2 Arrows+RShift · Front-edge Turbo clash sparks & rebounds!'}
-              </div>
-            </div>
+            <span className="border-l border-white/10 pl-3 text-[10px] text-slate-400">
+              Fixed High Competition Speed · Front-Edge Turbo Clash (3s CD)
+            </span>
           </div>
-        )}
-        {/* Phone QR Controller Pairing Modal (Same Global Controller as E-Robot Soccer) */}
-        {qrModalOpen && (
+        </footer>
+      )}
+
+      {/* Phone QR Controller Pairing Modal (Same Global Controller as E-Robot Soccer) */}
+      {qrModalOpen && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center bg-[#02050B]/80 p-4"
             onClick={() => setQrModalOpen(false)}
@@ -1658,7 +1669,6 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
             </div>
           </div>
         )}
-      </main>
     </div>
   );
 }

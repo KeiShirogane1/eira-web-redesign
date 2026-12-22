@@ -14,6 +14,7 @@ import {
 export interface SumoSceneController {
   updateFrame(state: SumoMatchState, dt: number): void;
   setCameraMode(mode: SumoCameraMode): void;
+  setFlippedOverhead(flipped: boolean): void;
   setBotColors(p1Hex: string, p2Hex: string): void;
   resize(): void;
   dispose(): void;
@@ -136,8 +137,9 @@ function buildFallbackSumoBot(accentHex: string): THREE.Group {
 
 export function createSumoArenaScene(
   container: HTMLElement,
-  initialCamera: SumoCameraMode = 'broadcast',
+  initialCamera: SumoCameraMode = 'overhead',
 ): SumoSceneController {
+  let flippedOverhead = false;
   const width = Math.max(container.clientWidth, 320);
   const height = Math.max(container.clientHeight, 240);
 
@@ -465,6 +467,10 @@ export function createSumoArenaScene(
       cameraMode = mode;
     },
 
+    setFlippedOverhead(flipped: boolean) {
+      flippedOverhead = flipped;
+    },
+
     setBotColors(p1Hex: string, p2Hex: string) {
       const applyColor = (rig: typeof p1Rig, hex: string) => {
         const c = new THREE.Color(hex);
@@ -589,14 +595,16 @@ export function createSumoArenaScene(
         for (let i = 0; i < sparks.length; i++) sparks[i].mesh.visible = false;
       }
 
-      // Smooth camera tracking
+      // Smooth camera tracking — EXACT Soccer POV naming & angles:
+      // 'overhead' = angled 3/4 stadium overhead (Soccer default), 'top' = straight top-down, 'chase' = behind P1
       const midX = (p1.x + p2.x) * 0.5;
       const midZ = (p1.z + p2.z) * 0.5;
       const aspect = camera.aspect || 1.6;
       const portraitZoom = aspect < 1 ? 1.38 : 1.0;
+      const flipSign = flippedOverhead ? -1 : 1;
 
-      if (cameraMode === 'overhead') {
-        targetCamPos.set(0, 4.55 * portraitZoom, 0.35);
+      if (cameraMode === 'top') {
+        targetCamPos.set(0, 4.55 * portraitZoom, 0.35 * flipSign);
         targetLookAt.set(0, 0, 0);
       } else if (cameraMode === 'chase') {
         const bx = p1.x - Math.sin(p1.yaw) * 1.35;
@@ -608,9 +616,9 @@ export function createSumoArenaScene(
           p1.z + Math.cos(p1.yaw) * 0.65,
         );
       } else {
-        // Broadcast 3/4 stadium angle (default — matches reference image!)
-        targetCamPos.set(midX * 0.18, 2.55 * portraitZoom, 3.35 * portraitZoom);
-        targetLookAt.set(midX * 0.15, -0.05, midZ * 0.15);
+        // Default Overhead (angled 3/4 view matching Soccer's Overhead POV)
+        targetCamPos.set(midX * 0.16, 2.72 * portraitZoom, 3.25 * portraitZoom * flipSign);
+        targetLookAt.set(midX * 0.12, -0.04, midZ * 0.12);
       }
 
       const damp = dt > 0 ? 1 - Math.exp(-dt * 7.5) : 1;

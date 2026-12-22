@@ -1,6 +1,6 @@
 export type SumoPlayMode = '1vcpu' | '1v1-local';
 export type SumoDifficulty = 'easy' | 'medium' | 'hard';
-export type SumoCameraMode = 'broadcast' | 'overhead' | 'chase';
+export type SumoCameraMode = 'overhead' | 'top' | 'chase';
 export type SumoControlStyle = 'joystick' | 'erovoutika';
 export type SumoMatchPhase =
   | 'READY'

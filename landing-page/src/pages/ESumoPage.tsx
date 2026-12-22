@@ -179,29 +179,52 @@ export function ESumoPage() {
   if (choice === 'practice' || choice === 'pvp') {
     const initialPlayMode: SumoPlayMode = choice === 'pvp' ? '1v1-local' : '1vcpu';
     return (
-      <div className="relative h-dvh w-screen overflow-hidden bg-[#060D19]">
-        <Suspense fallback={<div className="fixed inset-0 bg-[#060D19]" />}>
-          <SumoBotGame
-            initialPlayMode={initialPlayMode}
-            onBackToRoles={() => setLeaveConfirmOpen(true)}
-          />
-        </Suspense>
+      <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#060d19] text-slate-100">
+        {/* Exact E-Robot Soccer Practice Match Outer Header */}
+        <header className="sticky top-0 z-30 flex shrink-0 items-center justify-between border-b border-white/10 bg-slate-950/90 px-3 py-1.5 backdrop-blur-md sm:px-4 sm:py-2">
+          <button
+            type="button"
+            onClick={() => setLeaveConfirmOpen(true)}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800 sm:px-3 sm:py-1.5 sm:text-xs"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back
+          </button>
+          <div className="flex min-w-0 items-center gap-2">
+            <img
+              src={`${base}erovoutika-header-logo.png`}
+              alt="Erovoutika"
+              className="h-7 w-auto shrink-0 object-contain sm:h-8"
+            />
+            <span className="hidden rounded-full border border-white/15 bg-white/5 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-300 sm:inline">
+              {choice === 'pvp' ? 'PVP Match' : 'Practice Match'}
+            </span>
+          </div>
+          <div className="w-12 sm:w-16" />
+        </header>
+
+        {/* Exact E-Robot Soccer Centered max-w-6xl Framed Arena Container */}
+        <main className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col overflow-hidden px-2 py-1.5 sm:px-4 sm:py-2">
+          <Suspense fallback={<div className="flex-1 animate-pulse rounded-2xl bg-slate-900" />}>
+            <SumoBotGame initialPlayMode={initialPlayMode} embedded />
+          </Suspense>
+        </main>
 
         {leaveConfirmOpen && (
           <div
-            className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/80 p-4"
+            className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
             onClick={() => setLeaveConfirmOpen(false)}
           >
             <div
-              className="w-full max-w-sm space-y-4 rounded-2xl border border-amber-400/35 bg-slate-950 p-5 text-center shadow-2xl"
+              className="flex w-full max-w-sm flex-col gap-3.5 rounded-3xl border border-slate-700 bg-slate-900 p-5 text-center shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
               <span className="font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300">
-                Leave Sumo Match?
+                Leave Practice Match?
               </span>
               <h3 className="font-display text-xl font-extrabold text-white">Exit to Role Menu?</h3>
               <p className="font-mono text-xs leading-relaxed text-slate-300">
-                Your current match progress will be reset if you leave now.
+                Your current practice match progress will be reset if you leave now.
               </p>
               <div className="flex gap-2.5 pt-1">
                 <button
