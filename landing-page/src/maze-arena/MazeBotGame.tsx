@@ -8579,6 +8579,12 @@ function MenuScreen(p: MenuProps) {
             >
               Ero-MazeBot
             </a>
+            <a
+              href={`${import.meta.env.BASE_URL}sumo.html`}
+              className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] sm:px-3 sm:text-[13px]"
+            >
+              E-Sumo
+            </a>
           </nav>
         </div>
 

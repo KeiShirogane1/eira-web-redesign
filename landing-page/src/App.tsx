@@ -23,8 +23,8 @@ const ERobotSoccerPage = lazy(() =>
 const MazeBotGame = lazy(() =>
   import('./maze-arena/MazeBotGame').then((m) => ({ default: m.MazeBotGame })),
 );
-const SumoBotGame = lazy(() =>
-  import('./sumo-arena/SumoBotGame').then((m) => ({ default: m.SumoBotGame })),
+const ESumoPage = lazy(() =>
+  import('./pages/ESumoPage').then((m) => ({ default: m.ESumoPage })),
 );
 const SpectatorPage = lazy(() =>
   import('./soccer-arena/tournament/SpectatorPage').then((m) => ({ default: m.SpectatorPage })),
@@ -431,7 +431,7 @@ export default function App() {
           </Suspense>
         ) : stage === 'sumo' ? (
           <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
-            <SumoBotGame />
+            <ESumoPage />
           </Suspense>
         ) : stage === 'soccer' ? (
           <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>

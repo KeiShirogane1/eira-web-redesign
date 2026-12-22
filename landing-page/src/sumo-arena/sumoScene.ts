@@ -14,6 +14,7 @@ import {
 export interface SumoSceneController {
   updateFrame(state: SumoMatchState, dt: number): void;
   setCameraMode(mode: SumoCameraMode): void;
+  setBotColors(p1Hex: string, p2Hex: string): void;
   resize(): void;
   dispose(): void;
 }
@@ -394,6 +395,37 @@ export function createSumoArenaScene(
   return {
     setCameraMode(mode: SumoCameraMode) {
       cameraMode = mode;
+    },
+
+    setBotColors(p1Hex: string, p2Hex: string) {
+      const applyColor = (rig: typeof p1Rig, hex: string) => {
+        const c = new THREE.Color(hex);
+        rig.ringMat.color.copy(c);
+        rig.boostLight.color.copy(c);
+        rig.modelWrap.traverse((child) => {
+          if (child instanceof THREE.Mesh) {
+            const mat = child.material;
+            if (mat instanceof THREE.MeshStandardMaterial) {
+              const name = (child.name + ' ' + (mat.name || '')).toLowerCase();
+              const isChassis =
+                name.includes('body') ||
+                name.includes('chassis') ||
+                name.includes('frame') ||
+                name.includes('shell') ||
+                name.includes('cover') ||
+                name.includes('scoop') ||
+                name.includes('plow') ||
+                name.includes('accent');
+              if (isChassis) {
+                mat.color.copy(c);
+                mat.needsUpdate = true;
+              }
+            }
+          }
+        });
+      };
+      applyColor(p1Rig, p1Hex);
+      applyColor(p2Rig, p2Hex);
     },
 
     updateFrame(state: SumoMatchState, dt: number) {
