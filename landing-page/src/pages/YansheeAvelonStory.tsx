@@ -4,6 +4,12 @@ import * as THREE from 'three';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {
+  STORY_CHAPTERS,
+  getActiveStoryChapter,
+  sampleStoryColorGrade,
+  stepHyperframeProgress,
+} from './storyTimeline';
 
 export interface YansheeAvelonStoryProps {
   darkMode?: boolean;
@@ -1675,9 +1681,10 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [specsOpen]);
 
-  // Smooth 0..1 scroll progress across 6000vh (12 rich chapters — zero scroll locks)
+  // Hyperframe 0..1 scroll progress — updates ref only on raw scroll; WebGL RAF drives locked React updates
   useEffect(() => {
     let rafId = 0;
+    let initialized = false;
     const sync = () => {
       rafId = 0;
       const track = trackRef.current;
@@ -1685,7 +1692,14 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       const maxScroll = Math.max(1, track.offsetHeight - window.innerHeight);
       const p = clamp(window.scrollY / maxScroll, 0, 1);
       scrollPRef.current = p;
-      setScrollP(p);
+      if (
+        !initialized ||
+        !canvasHostRef.current?.firstElementChild ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ) {
+        initialized = true;
+        setScrollP(p);
+      }
     };
 
     const onScroll = () => {
@@ -2506,24 +2520,50 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     const mazeLook4 = new THREE.Vector3();
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const finePointer = window.matchMedia('(pointer: fine)').matches;
+    const baseFov = 32;
+    let curFov = baseFov;
+    let lastReactP = scrollPRef.current;
+    const tmpRimColor = new THREE.Color();
     let lastNow = performance.now();
-    let lastRenderAt = 0;
 
     const renderLoop = (now: number) => {
       if (disposed) return;
       rafId = window.requestAnimationFrame(renderLoop);
-      if (document.hidden) return;
-      if (now - lastRenderAt < 22) return; // Crisp ~45fps cap — buttery & zero-stall
-      lastRenderAt = now;
+      if (document.hidden) {
+        lastNow = now;
+        return;
+      }
 
       const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
       lastNow = now;
       const damp = reducedMotion ? 1 : 1 - Math.exp(-dt * 4.8);
-      const scrollDamp = reducedMotion ? 1 : 1 - Math.exp(-dt * 6.5);
-      smoothP = lerp(smoothP, scrollPRef.current, scrollDamp);
+      smoothP = stepHyperframeProgress(smoothP, scrollPRef.current, dt, reducedMotion);
+
+      // 100% locked 3D / DOM hyperframe synchronization
+      if (
+        Math.abs(smoothP - lastReactP) > 0.00035 ||
+        (smoothP === scrollPRef.current && smoothP !== lastReactP)
+      ) {
+        lastReactP = smoothP;
+        setScrollP(smoothP);
+      }
+
+      // Subtle cinema camera velocity breathing
+      const targetFov = reducedMotion
+        ? baseFov
+        : baseFov + Math.min(1.6, Math.abs(scrollPRef.current - smoothP) * 28);
+      curFov = lerp(curFov, targetFov, damp);
+      if (Math.abs(camera.fov - curFov) > 0.02) {
+        camera.fov = curFov;
+        camera.updateProjectionMatrix();
+      }
 
       const p = smoothP;
       const activeIdx = selectedModelIdxRef.current;
+
+      // Live film-LUT rim light tint synchronized to the 13-chapter color grade
+      const frameGrade = sampleStoryColorGrade(p);
+      cyanRim.color.lerp(tmpRimColor.setHex(frameGrade.rimHex), damp);
 
       // Damped normalized pointer for subtle studio camera & head response (no card tilt)
       if (finePointer && !reducedMotion) {
@@ -3654,11 +3694,10 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
 
   const ch2Opacity = smoothstep(0.056, 0.072, scrollP) * (1 - smoothstep(0.096, 0.108, scrollP));
 
-  // White gallery ground active during Ch3..Ch10 (0.106..0.745) and Ch13 Finale (0.960..1.0)
-  const whitePhase1 = smoothstep(0.106, 0.146, scrollP) * (1 - smoothstep(0.738, 0.745, scrollP));
-  const whitePhase2 = smoothstep(0.948, 0.972, scrollP);
-  const lightCanvasProgress = clamp(whitePhase1 + whitePhase2, 0, 1);
-  const isLightTheme = lightCanvasProgress >= 0.45;
+  // Continuous 13-chapter film-LUT color grading & active chapter metadata
+  const colorGrade = sampleStoryColorGrade(scrollP);
+  const activeChapter = getActiveStoryChapter(scrollP);
+  const isLightTheme = colorGrade.isLight;
 
   // Ch10 -> Ch11 White Impact Flash peaking at p = 0.740 before cutting cleanly to Pure Black at 0.745
   const impactFlashOpacity = prefersReducedMotion
@@ -3669,7 +3708,6 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
   const cardMorph = smoothstep(0.106, 0.130, scrollP) * (1 - smoothstep(0.146, 0.166, scrollP));
   const stageScale = 1 - cardMorph * (isMobile ? 0.08 : 0.16);
   const stageRadius = Math.round(cardMorph * 24);
-  const darkStageOpacity = 1 - lightCanvasProgress;
 
   // Ch4 Manifesto word-by-word blur reveal (0.158..0.210)
   const manifestoOpacity =
@@ -3715,32 +3753,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
   const bentoReveal = smoothstep(0.960, 0.982, scrollP);
   const activeShowcase = SHOWCASE_MODELS[selectedModelIdx] ?? SHOWCASE_MODELS[0];
 
-  const activeChapterNum =
-    scrollP < 0.052
-      ? '01'
-      : scrollP < 0.106
-        ? '02'
-        : scrollP < 0.158
-          ? '03'
-          : scrollP < 0.210
-            ? '04'
-            : scrollP < 0.275
-              ? '05'
-              : scrollP < 0.365
-                ? '06'
-                : scrollP < 0.495
-                  ? '07'
-                  : scrollP < 0.565
-                    ? '08'
-                    : scrollP < 0.620
-                      ? '09'
-                      : scrollP < 0.745
-                        ? '10'
-                        : scrollP < 0.915
-                          ? '11'
-                          : scrollP < 0.960
-                            ? '12'
-                            : '13';
+  const activeChapterNum = activeChapter.num;
 
   const activeNav =
     scrollP < 0.106
@@ -3787,11 +3800,8 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
   return (
     <div
       ref={trackRef}
-      style={{
-        backgroundColor: isLightTheme ? '#FFFFFF' : '#000000',
-        transition: 'background-color 320ms cubic-bezier(0.22, 1, 0.36, 1)',
-      }}
-      className="relative h-[6600vh] w-full overflow-x-clip font-sans antialiased"
+      style={{ backgroundColor: colorGrade.bgCss }}
+      className="relative h-[3200svh] w-full overflow-x-clip font-sans antialiased sm:h-[4000svh] lg:h-[4800svh]"
     >
       <style>{`
         @keyframes eiraScrollGlide {
@@ -3803,10 +3813,10 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       <header
         style={{
           color: isLightTheme ? '#0A0A0A' : '#FFFFFF',
-          backgroundColor: isLightTheme ? 'rgba(255, 255, 255, 0.88)' : 'rgba(0, 0, 0, 0.68)',
-          borderColor: isLightTheme ? 'rgba(10, 10, 10, 0.08)' : 'rgba(255, 255, 255, 0.08)',
+          backgroundColor: isLightTheme ? 'rgba(248, 250, 252, 0.78)' : 'rgba(5, 8, 15, 0.64)',
+          borderColor: isLightTheme ? 'rgba(10, 10, 10, 0.08)' : 'rgba(255, 255, 255, 0.10)',
         }}
-        className="fixed inset-x-0 top-0 z-40 h-16 border-b backdrop-blur-md transition-colors duration-300 sm:h-[72px]"
+        className="fixed inset-x-0 top-0 z-40 h-16 border-b backdrop-blur-md transition-colors duration-200 sm:h-[72px]"
       >
         <div className="mx-auto flex h-full max-w-[1360px] items-center justify-between px-5 sm:px-8 lg:px-10">
           <button
@@ -3875,14 +3885,10 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       </header>
 
       {/* Sticky 100svh Full-Viewport 3D + Editorial Stage */}
-      <div className="sticky top-0 h-[100svh] w-full overflow-hidden">
-        {/* White Gallery Ground Layer */}
-        <div
-          aria-hidden="true"
-          style={{ opacity: lightCanvasProgress }}
-          className="pointer-events-none absolute inset-0 bg-[#FFFFFF]"
-        />
-
+      <div
+        style={{ backgroundColor: colorGrade.bgCss }}
+        className="sticky top-0 h-[100svh] w-full overflow-hidden"
+      >
         {/* Morphing Studio Frame holding Unified Three.js Canvas */}
         <div
           onPointerDown={handleStagePointerDown}
@@ -3895,20 +3901,27 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             borderRadius: `${stageRadius}px`,
             border:
               cardMorph > 0.04
-                ? `1px solid rgba(10, 10, 10, ${(cardMorph * 0.09).toFixed(3)})`
+                ? `1px solid ${isLightTheme ? 'rgba(10, 10, 10,' : 'rgba(255, 255, 255,'} ${(cardMorph * 0.1).toFixed(3)})`
                 : '1px solid transparent',
-            backgroundColor: `rgba(0, 0, 0, ${darkStageOpacity.toFixed(3)})`,
+            backgroundColor: colorGrade.bgCss,
             touchAction: 'pan-y',
           }}
           className="relative h-full w-full cursor-grab overflow-hidden active:cursor-grabbing"
         >
-          {/* Subtle studio floor glow in dark chapters */}
+          {/* Dual atmospheric color-graded studio spotlight wash */}
           <div
             aria-hidden="true"
             style={{
-              opacity: darkStageOpacity * 0.85,
-              background:
-                'radial-gradient(46% 42% at 50% 54%, rgba(56, 189, 248, 0.12) 0%, rgba(240, 90, 26, 0.06) 44%, rgba(0, 0, 0, 0) 75%)',
+              background: `radial-gradient(52% 46% at 50% 52%, ${colorGrade.glowPrimaryCss} 0%, ${colorGrade.glowSecondaryCss} 46%, rgba(0, 0, 0, 0) 78%)`,
+            }}
+            className="pointer-events-none absolute inset-0"
+          />
+
+          {/* Subtle cinema edge vignette */}
+          <div
+            aria-hidden="true"
+            style={{
+              background: `radial-gradient(ellipse at center, transparent 58%, rgba(0, 0, 0, ${colorGrade.vignetteAlpha.toFixed(3)}) 100%)`,
             }}
             className="pointer-events-none absolute inset-0"
           />
@@ -3935,38 +3948,144 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           )}
         </div>
 
-        {/* Subtle Right-Edge Vertical Chapter Progress Hairline */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed right-4 top-1/2 z-30 hidden -translate-y-1/2 flex-col items-center gap-2.5 sm:flex lg:right-6"
+        {/* Interactive Right-Edge 13-Chapter Progress Spine (Desktop & Tablet) */}
+        <nav
+          aria-label="Story chapter navigation"
+          className="pointer-events-auto fixed right-3 top-1/2 z-30 hidden -translate-y-1/2 flex-col items-end gap-1 sm:flex lg:right-5"
         >
-          <span
-            style={{ color: isLightTheme ? 'rgba(10, 10, 10, 0.5)' : 'rgba(255, 255, 255, 0.5)' }}
-            className="font-mono text-[10px] font-medium tracking-wider tabular-nums transition-colors duration-300"
-          >
-            {activeChapterNum}
-          </span>
-          <div
-            style={{
-              backgroundColor: isLightTheme ? 'rgba(10, 10, 10, 0.12)' : 'rgba(255, 255, 255, 0.16)',
-            }}
-            className="relative h-24 w-[2px] overflow-hidden rounded-full transition-colors duration-300"
-          >
-            <div
+          <div className="mb-1.5 flex flex-col items-end text-right">
+            <span
+              style={{ color: isLightTheme ? '#0A0A0A' : '#FFFFFF' }}
+              className="font-mono text-[10px] font-semibold tracking-wider tabular-nums"
+            >
+              {activeChapterNum} / 13
+            </span>
+            <span
               style={{
-                height: `${Math.max(8, scrollP * 100).toFixed(1)}%`,
-                backgroundColor: '#F05A1A',
+                color: isLightTheme ? 'rgba(10, 10, 10, 0.58)' : 'rgba(255, 255, 255, 0.62)',
               }}
-              className="w-full rounded-full"
-            />
+              className="max-w-[112px] truncate text-[10px] font-medium tracking-tight"
+            >
+              {activeChapter.shortLabel}
+            </span>
           </div>
-          <span
-            style={{ color: isLightTheme ? 'rgba(10, 10, 10, 0.32)' : 'rgba(255, 255, 255, 0.32)' }}
-            className="font-mono text-[10px] font-medium tracking-wider tabular-nums transition-colors duration-300"
+
+          <div className="relative flex items-center gap-2">
+            <div className="flex flex-col items-end">
+              {STORY_CHAPTERS.map((ch) => {
+                const isActive = ch.num === activeChapterNum;
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => jumpToProgress(ch.focusP)}
+                    aria-label={`Jump to Chapter ${ch.num}: ${ch.title}`}
+                    aria-current={isActive ? 'step' : undefined}
+                    className="group relative flex h-6 w-6 cursor-pointer items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F05A1A]"
+                  >
+                    <span
+                      style={{
+                        backgroundColor: isLightTheme
+                          ? 'rgba(10, 10, 10, 0.88)'
+                          : 'rgba(255, 255, 255, 0.94)',
+                        color: isLightTheme ? '#FFFFFF' : '#0A0A0A',
+                      }}
+                      className="pointer-events-none absolute right-7 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium opacity-0 shadow-sm transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+                    >
+                      {ch.num} · {ch.title}
+                    </span>
+                    <span
+                      style={{
+                        backgroundColor: isActive
+                          ? colorGrade.accentHex
+                          : isLightTheme
+                            ? 'rgba(10, 10, 10, 0.24)'
+                            : 'rgba(255, 255, 255, 0.28)',
+                        transform: isActive ? 'scale(1.35)' : 'scale(1)',
+                      }}
+                      className="block h-1.5 w-1.5 rounded-full transition-transform duration-150 group-hover:scale-125"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              aria-hidden="true"
+              style={{
+                backgroundColor: isLightTheme
+                  ? 'rgba(10, 10, 10, 0.12)'
+                  : 'rgba(255, 255, 255, 0.16)',
+              }}
+              className="relative h-[300px] w-[2px] overflow-hidden rounded-full"
+            >
+              <div
+                style={{
+                  transform: `scaleY(${Math.max(0.04, scrollP).toFixed(4)})`,
+                  transformOrigin: 'top',
+                  backgroundColor: colorGrade.accentHex,
+                }}
+                className="h-full w-full rounded-full"
+              />
+            </div>
+          </div>
+        </nav>
+
+        {/* Compact Mobile Cinema Chapter Bar (hidden on Ch 13 Showcase Bento) */}
+        {scrollP <= 0.955 && (
+          <nav
+            aria-label="Mobile chapter navigation"
+            style={{
+              backgroundColor: isLightTheme
+                ? 'rgba(255, 255, 255, 0.86)'
+                : 'rgba(8, 12, 22, 0.82)',
+              borderColor: isLightTheme
+                ? 'rgba(10, 10, 10, 0.12)'
+                : 'rgba(255, 255, 255, 0.16)',
+              color: isLightTheme ? '#0A0A0A' : '#FFFFFF',
+            }}
+            className="pointer-events-auto fixed bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-1.5 py-1 shadow-lg backdrop-blur-md sm:hidden"
           >
-            13
-          </span>
-        </div>
+            <button
+              type="button"
+              disabled={activeChapter.index === 0}
+              onClick={() =>
+                jumpToProgress(STORY_CHAPTERS[Math.max(0, activeChapter.index - 1)].focusP)
+              }
+              aria-label="Previous chapter"
+              className="inline-flex min-h-[36px] min-w-[36px] cursor-pointer items-center justify-center rounded-full transition-opacity hover:opacity-80 disabled:cursor-default disabled:opacity-30"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+
+            <div className="flex items-center gap-1.5 px-1.5 text-[11px] font-medium whitespace-nowrap">
+              <span
+                aria-hidden="true"
+                style={{ backgroundColor: colorGrade.accentHex }}
+                className="h-1.5 w-1.5 rounded-full"
+              />
+              <span className="font-mono tabular-nums">{activeChapter.num}/13</span>
+              <span className="opacity-45">·</span>
+              <span className="max-w-[128px] truncate">{activeChapter.shortLabel}</span>
+            </div>
+
+            <button
+              type="button"
+              disabled={activeChapter.index >= STORY_CHAPTERS.length - 1}
+              onClick={() =>
+                jumpToProgress(
+                  STORY_CHAPTERS[
+                    Math.min(STORY_CHAPTERS.length - 1, activeChapter.index + 1)
+                  ].focusP,
+                )
+              }
+              aria-label="Next chapter"
+              className="inline-flex min-h-[36px] min-w-[36px] cursor-pointer items-center justify-center rounded-full transition-opacity hover:opacity-80 disabled:cursor-default disabled:opacity-30"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </nav>
+        )}
 
         {/* CHAPTER 1: Pure Black Head Zoom Hero */}
         {heroOverlayOpacity > 0.01 && (
@@ -3980,15 +4099,15 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             {/* Bottom gradient scrim so white hero typography & scroll cue stay crisp over bright white armor */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-48 bg-gradient-to-t from-black/85 via-black/40 to-transparent"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/90 via-black/45 to-transparent"
             />
-            <div className="relative mx-auto flex h-full max-w-[1360px] flex-col justify-between px-5 pb-8 pt-20 sm:px-8 sm:pb-10 sm:pt-28 lg:px-10">
-              <div className="mt-1 max-w-[320px] sm:my-auto sm:max-w-[360px]">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/10 px-3 py-1.5 text-xs font-medium text-white/90 backdrop-blur-md">
+            <div className="relative mx-auto flex h-full max-w-[1360px] flex-col justify-between px-5 pb-16 pt-20 sm:px-8 sm:pb-10 sm:pt-28 lg:px-10">
+              <div className="mt-0.5 max-w-[290px] sm:my-auto sm:max-w-[360px]">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-3 py-1.5 text-xs font-medium text-white/95 backdrop-blur-md">
                   <MapPin className="h-3.5 w-3.5 text-[#F05A1A]" strokeWidth={2} />
                   <span>Makati, Philippines</span>
                 </span>
-                <p className="mt-3 text-sm leading-[1.55] text-white/85 sm:mt-4 sm:text-[15px]">
+                <p className="mt-2.5 text-[13px] leading-[1.5] text-white/85 drop-shadow-sm sm:mt-4 sm:text-[15px] sm:leading-[1.55]">
                   17-DOF humanoids &amp; competition kits engineered in Makati — 61 Philippine
                   schools, 56,000+ learners.
                 </p>
@@ -4011,7 +4130,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                   <span className="hidden font-display text-[clamp(1.6rem,3.6vw,3.4rem)] font-medium leading-[0.95] tracking-[-0.035em] text-white/55 sm:inline">
                     Humanoid
                   </span>
-                  <h1 className="font-display text-[clamp(2.1rem,5.2vw,4.6rem)] font-medium leading-[0.94] tracking-[-0.04em] text-white">
+                  <h1 className="font-display text-[clamp(2rem,5.2vw,4.6rem)] font-medium leading-[0.94] tracking-[-0.04em] text-white">
                     Robotics
                     <br />
                     Academy
@@ -4026,7 +4145,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         {ch2Opacity > 0.01 && (
           <div
             style={{ opacity: ch2Opacity }}
-            className="pointer-events-none absolute inset-0 z-20 mx-auto flex max-w-[1360px] items-end px-5 pb-12 sm:items-center sm:px-8 sm:pb-0 lg:px-10"
+            className="pointer-events-none absolute inset-0 z-20 mx-auto flex max-w-[1360px] items-end px-5 pb-16 sm:items-center sm:px-8 sm:pb-0 lg:px-10"
           >
             <div className="max-w-md rounded-2xl bg-black/60 p-5 backdrop-blur-md sm:max-w-[360px] sm:bg-transparent sm:p-0 sm:backdrop-blur-none lg:max-w-[390px]">
               <div className="flex items-center gap-2.5 text-xs font-medium">
