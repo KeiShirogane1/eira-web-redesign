@@ -23,6 +23,9 @@ const ERobotSoccerPage = lazy(() =>
 const MazeBotGame = lazy(() =>
   import('./maze-arena/MazeBotGame').then((m) => ({ default: m.MazeBotGame })),
 );
+const SumoBotGame = lazy(() =>
+  import('./sumo-arena/SumoBotGame').then((m) => ({ default: m.SumoBotGame })),
+);
 const SpectatorPage = lazy(() =>
   import('./soccer-arena/tournament/SpectatorPage').then((m) => ({ default: m.SpectatorPage })),
 );
@@ -55,7 +58,7 @@ const LANDING_SECTIONS = [
   { id: 'contact', label: 'Contact' },
 ] as const;
 
-type AppStage = 'story' | 'landing' | 'controller' | 'soccer' | 'management' | 'spectator' | 'maze';
+type AppStage = 'story' | 'landing' | 'controller' | 'soccer' | 'management' | 'spectator' | 'maze' | 'sumo';
 
 function getInitialStage(): AppStage {
   if (typeof window === 'undefined') return 'story';
@@ -72,6 +75,9 @@ function getInitialStage(): AppStage {
   }
   if (view === 'maze' || /\/maze(?:\.html)?\/?$/i.test(window.location.pathname)) {
     return 'maze';
+  }
+  if (view === 'sumo' || /\/sumo(?:\.html)?\/?$/i.test(window.location.pathname)) {
+    return 'sumo';
   }
   if (view === 'soccer' || /\/soccer(?:\.html)?\/?$/i.test(window.location.pathname)) {
     return 'soccer';
@@ -422,6 +428,10 @@ export default function App() {
         ) : stage === 'maze' ? (
           <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
             <MazeBotGame />
+          </Suspense>
+        ) : stage === 'sumo' ? (
+          <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
+            <SumoBotGame />
           </Suspense>
         ) : stage === 'soccer' ? (
           <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>

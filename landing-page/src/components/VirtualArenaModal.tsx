@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowUpRight, Gamepad2, X } from 'lucide-react';
+import { ArrowUpRight, X } from 'lucide-react';
 
 interface VirtualArenaModalProps {
   open: boolean;
@@ -170,13 +170,16 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
                 </div>
               </motion.a>
 
-              {/* Card 3: E-Sumo (Editorial Coming Soon Card — Poster Pending) */}
-              <motion.div
-                aria-disabled="true"
+              {/* Card 3: E-Sumo (Live Arena) */}
+              <motion.a
+                href={`${base}sumo.html`}
+                onClick={onClose}
                 initial={{ opacity: 0, y: 14 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: 0.14, duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
-                className="relative flex aspect-[3/4] max-h-[440px] w-full flex-col justify-between overflow-hidden rounded-2xl border border-[#F59E0B]/25 bg-[#060D19] p-4 shadow-[0_12px_36px_rgba(0,0,0,0.45)]"
+                whileHover={{ y: -6, transition: CARD_SPRING }}
+                whileTap={{ scale: 0.985 }}
+                className="group relative flex aspect-[3/4] max-h-[440px] w-full flex-col justify-between overflow-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#060D19] p-4 shadow-[0_12px_36px_rgba(0,0,0,0.5)] transition-[border-color,box-shadow] duration-300 hover:border-[#F59E0B] hover:shadow-[0_20px_50px_rgba(245,158,11,0.28)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B]"
               >
                 {/* Atmospheric Amber Dohyo Ring Geometry */}
                 <div
@@ -184,13 +187,13 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
                   className="pointer-events-none absolute inset-0"
                   style={{
                     backgroundImage:
-                      'radial-gradient(circle at 50% 44%, rgba(245, 158, 11, 0.13) 0%, rgba(245, 158, 11, 0.03) 48%, transparent 78%)',
+                      'radial-gradient(circle at 50% 44%, rgba(245, 158, 11, 0.18) 0%, rgba(245, 158, 11, 0.04) 48%, transparent 78%)',
                   }}
                 />
                 <svg
                   aria-hidden="true"
                   viewBox="0 0 300 400"
-                  className="pointer-events-none absolute inset-0 h-full w-full opacity-[0.16]"
+                  className="pointer-events-none absolute inset-0 h-full w-full opacity-[0.22] transition-transform duration-500 ease-out group-hover:scale-[1.04]"
                   fill="none"
                 >
                   <circle cx="150" cy="180" r="102" stroke="#F59E0B" strokeWidth="2.5" />
@@ -200,10 +203,11 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
 
                 {/* Top Badge Row */}
                 <div className="relative z-10 flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F59E0B]/40 bg-[#020408]/80 px-2.5 py-1 font-mono text-[9.5px] font-bold uppercase tracking-widest text-amber-300">
-                    Coming Soon
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/45 bg-[#020408]/85 px-2.5 py-1 font-mono text-[9.5px] font-bold uppercase tracking-widest text-emerald-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    Live
                   </span>
-                  <span className="rounded-full border border-white/15 bg-[#020408]/75 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-400">
+                  <span className="rounded-full border border-white/15 bg-[#020408]/75 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-300">
                     03
                   </span>
                 </div>
@@ -213,31 +217,33 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
                   <span className="font-mono text-[10px] font-bold uppercase tracking-[0.24em] text-[#F59E0B]">
                     Autonomous Dohyo
                   </span>
-                  <h3 className="mt-2 font-display text-3xl font-extrabold leading-[1.02] tracking-tight text-white/90">
+                  <h3 className="mt-2 font-display text-3xl font-extrabold leading-[1.02] tracking-tight text-white">
                     E-SUMO
                   </h3>
-                  <p className="mx-auto mt-3 max-w-[210px] text-xs leading-relaxed text-slate-400">
-                    120 cm ring push-out physics &amp; autonomous sensor duels.
+                  <p className="mx-auto mt-3 max-w-[210px] text-xs leading-relaxed text-slate-300">
+                    154 cm ring push-out physics &amp; steel-plow duels.
                   </p>
-                  <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 font-mono text-[9.5px] font-semibold text-amber-200/80">
-                    <span className="rounded-md border border-[#F59E0B]/25 bg-[#F59E0B]/10 px-2 py-0.5">
-                      1v1 Duel
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 font-mono text-[9.5px] font-semibold text-amber-200/90">
+                    <span className="rounded-md border border-[#F59E0B]/30 bg-[#F59E0B]/15 px-2 py-0.5">
+                      1vCPU / 1v1
                     </span>
-                    <span className="rounded-md border border-[#F59E0B]/25 bg-[#F59E0B]/10 px-2 py-0.5">
-                      120 cm Ring
-                    </span>
-                    <span className="rounded-md border border-[#F59E0B]/25 bg-[#F59E0B]/10 px-2 py-0.5">
-                      In Development
+                    <span className="rounded-md border border-[#F59E0B]/30 bg-[#F59E0B]/15 px-2 py-0.5">
+                      Pure Ring-Out
                     </span>
                   </div>
                 </div>
 
-                {/* Bottom Footer Bar */}
-                <div className="relative z-10 flex items-center justify-center gap-2 rounded-xl border border-white/[0.1] bg-white/[0.03] px-3.5 py-2.5 font-mono text-[11px] font-semibold text-slate-400">
-                  <Gamepad2 className="h-3.5 w-3.5 text-amber-400/70" strokeWidth={1.75} />
-                  <span>Poster &amp; Arena In Production</span>
+                {/* Bottom Action Bar */}
+                <div className="relative z-10">
+                  <div className="flex items-center justify-between rounded-xl border border-[#F59E0B]/60 bg-[#F59E0B] px-3.5 py-2.5 text-sm font-bold text-[#020408] shadow-[0_8px_24px_rgba(245,158,11,0.35)] transition-all duration-200 group-hover:bg-[#FBBF24] sm:translate-y-1 sm:opacity-95 sm:group-hover:translate-y-0 sm:group-hover:opacity-100">
+                    <span>Play E-Sumo</span>
+                    <ArrowUpRight
+                      className="h-4 w-4 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                      strokeWidth={2}
+                    />
+                  </div>
                 </div>
-              </motion.div>
+              </motion.a>
             </div>
           </motion.div>
         </motion.div>

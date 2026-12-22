@@ -1,0 +1,1088 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Camera,
+  Cpu,
+  Maximize2,
+  Minimize2,
+  Palette,
+  Pause,
+  Play,
+  RotateCcw,
+  Swords,
+  Trophy,
+  Users,
+  Volume2,
+  VolumeX,
+  Zap,
+} from 'lucide-react';
+import { MobileJoystick, type JoystickOutput } from '../soccer-arena/MobileJoystick';
+import {
+  computeSumoCpuInput,
+  createInitialSumoMatch,
+  resetSumoRound,
+  stepSumoPhysics,
+} from './sumoPhysics';
+import { createSumoArenaScene, type SumoSceneController } from './sumoScene';
+import {
+  playBoostSurge,
+  playCountdownBeep,
+  playPlowClash,
+  playRingOutSound,
+  setSumoMuted,
+} from './sumoSound';
+import type {
+  SumoBackdropId,
+  SumoCameraMode,
+  SumoDifficulty,
+  SumoInput,
+  SumoMatchPhase,
+  SumoMatchState,
+  SumoPlayMode,
+} from './types';
+
+const CAMERA_ORDER: SumoCameraMode[] = ['broadcast', 'overhead', 'chase'];
+const CAMERA_LABELS: Record<SumoCameraMode, string> = {
+  broadcast: 'Broadcast',
+  overhead: 'Overhead',
+  chase: 'Chase',
+};
+
+const BACKDROP_ORDER: SumoBackdropId[] = ['summer', 'volcano', 'winter', 'forest', 'galaxy'];
+const BACKDROP_LABELS: Record<SumoBackdropId, string> = {
+  summer: 'Summer',
+  volcano: 'Volcano',
+  winter: 'Winter',
+  forest: 'Forest',
+  galaxy: 'Galaxy',
+};
+
+const DIFFICULTY_ORDER: SumoDifficulty[] = ['easy', 'medium', 'hard'];
+const DIFFICULTY_LABELS: Record<SumoDifficulty, string> = {
+  easy: 'Easy',
+  medium: 'Med',
+  hard: 'Hard',
+};
+
+const SPEED_TIERS = [
+  { label: 'LO 3', level: 3 },
+  { label: 'MD 6', level: 6 },
+  { label: 'HI 9', level: 9 },
+] as const;
+
+interface HudSnapshot {
+  phase: SumoMatchPhase;
+  roundNumber: number;
+  targetWins: number;
+  scoreP1: number;
+  scoreP2: number;
+  roundTimeLeft: number;
+  countdownCeil: number;
+  p1Name: string;
+  p2Name: string;
+  p1Boost: number;
+  p2Boost: number;
+  p1BoostActive: boolean;
+  p2BoostActive: boolean;
+  lastRoundWinner: 'p1' | 'p2' | 'draw' | null;
+  lastRoundReason: string;
+  matchWinner: 'p1' | 'p2' | null;
+}
+
+function makeHudSnapshot(s: SumoMatchState): HudSnapshot {
+  return {
+    phase: s.phase,
+    roundNumber: s.roundNumber,
+    targetWins: s.targetWins,
+    scoreP1: s.scoreP1,
+    scoreP2: s.scoreP2,
+    roundTimeLeft: s.roundTimeLeft,
+    countdownCeil: Math.ceil(s.countdownTimer),
+    p1Name: s.bots[0].name,
+    p2Name: s.bots[1].name,
+    p1Boost: s.bots[0].boostEnergy,
+    p2Boost: s.bots[1].boostEnergy,
+    p1BoostActive: s.bots[0].boostActive,
+    p2BoostActive: s.bots[1].boostActive,
+    lastRoundWinner: s.lastRoundWinner,
+    lastRoundReason: s.lastRoundReason,
+    matchWinner: s.matchWinner,
+  };
+}
+
+function formatClock(sec: number): string {
+  const clamped = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(clamped / 60);
+  const s = clamped % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function SumoBotGame() {
+  const base = import.meta.env.BASE_URL;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const canvasHostRef = useRef<HTMLDivElement>(null);
+  const sceneRef = useRef<SumoSceneController | null>(null);
+
+  const [playMode, setPlayMode] = useState<SumoPlayMode>('1vcpu');
+  const [difficulty, setDifficulty] = useState<SumoDifficulty>('medium');
+  const [targetWins, setTargetWins] = useState<number>(2);
+  const [cameraMode, setCameraMode] = useState<SumoCameraMode>('broadcast');
+  const [backdrop, setBackdrop] = useState<SumoBackdropId>('summer');
+  const [speedLevel, setSpeedLevel] = useState<number>(6);
+  const [muted, setMuted] = useState<boolean>(false);
+  const [paused, setPaused] = useState<boolean>(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [fightFlash, setFightFlash] = useState<boolean>(false);
+  const [mobileBoostP1, setMobileBoostP1] = useState<boolean>(false);
+
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+  });
+
+  const matchRef = useRef<SumoMatchState>(
+    createInitialSumoMatch({ playMode: '1vcpu', difficulty: 'medium', targetWins: 2 }),
+  );
+  const [hud, setHud] = useState<HudSnapshot>(() => makeHudSnapshot(matchRef.current));
+
+  const keysRef = useRef<Set<string>>(new Set());
+  const touchP1Ref = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
+  const touchP2Ref = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
+  const mobileBoostP1Ref = useRef<boolean>(false);
+  const speedLevelRef = useRef<number>(speedLevel);
+  speedLevelRef.current = speedLevel;
+  const pausedRef = useRef<boolean>(paused);
+  pausedRef.current = paused;
+  const fightTimerRef = useRef<number | null>(null);
+
+  const syncHudNow = useCallback(() => {
+    setHud(makeHudSnapshot(matchRef.current));
+  }, []);
+
+  const triggerFightFlash = useCallback(() => {
+    setFightFlash(true);
+    if (fightTimerRef.current !== null) window.clearTimeout(fightTimerRef.current);
+    fightTimerRef.current = window.setTimeout(() => {
+      setFightFlash(false);
+      fightTimerRef.current = null;
+    }, 650);
+  }, []);
+
+  // Re-evaluate touch capability if device changes pointer type
+  useEffect(() => {
+    const mq = window.matchMedia('(pointer: coarse)');
+    const onChange = () => setIsTouchDevice(mq.matches || 'ontouchstart' in window);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  // Track browser fullscreen state
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  // Mount Three.js Sumo Arena Scene once
+  useEffect(() => {
+    const host = canvasHostRef.current;
+    if (!host) return;
+    const ctrl = createSumoArenaScene(host, cameraMode, backdrop);
+    sceneRef.current = ctrl;
+
+    const onResize = () => ctrl.resize();
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      ctrl.dispose();
+      sceneRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Sync camera & backdrop into scene controller
+  useEffect(() => {
+    sceneRef.current?.setCameraMode(cameraMode);
+  }, [cameraMode]);
+
+  useEffect(() => {
+    sceneRef.current?.setBackdrop(backdrop);
+  }, [backdrop]);
+
+  // Sync mute state
+  useEffect(() => {
+    setSumoMuted(muted);
+  }, [muted]);
+
+  // Rebuild match when pre-match setup options change while in READY
+  const configureMatch = useCallback(
+    (
+      nextMode: SumoPlayMode,
+      nextDiff: SumoDifficulty,
+      nextTarget: number,
+      startImmediately = false,
+    ) => {
+      setPlayMode(nextMode);
+      setDifficulty(nextDiff);
+      setTargetWins(nextTarget);
+      setPaused(false);
+      setMobileBoostP1(false);
+      mobileBoostP1Ref.current = false;
+      const fresh = createInitialSumoMatch({
+        playMode: nextMode,
+        difficulty: nextDiff,
+        targetWins: nextTarget,
+      });
+      if (startImmediately) {
+        fresh.phase = 'COUNTDOWN';
+        fresh.countdownTimer = 3.0;
+        playCountdownBeep(false);
+      }
+      matchRef.current = fresh;
+      syncHudNow();
+    },
+    [syncHudNow],
+  );
+
+  const handleStartFight = useCallback(() => {
+    configureMatch(playMode, difficulty, targetWins, true);
+  }, [configureMatch, difficulty, playMode, targetWins]);
+
+  const handleRestartRound = useCallback(() => {
+    setPaused(false);
+    setMobileBoostP1(false);
+    mobileBoostP1Ref.current = false;
+    const st = matchRef.current;
+    if (st.phase === 'READY' || st.phase === 'MATCH_OVER') {
+      configureMatch(playMode, difficulty, targetWins, true);
+      return;
+    }
+    resetSumoRound(st, 'COUNTDOWN');
+    playCountdownBeep(false);
+    syncHudNow();
+  }, [configureMatch, difficulty, playMode, syncHudNow, targetWins]);
+
+  const handleReturnToSetup = useCallback(() => {
+    configureMatch(playMode, difficulty, targetWins, false);
+  }, [configureMatch, difficulty, playMode, targetWins]);
+
+  const handleCycleCamera = useCallback(() => {
+    setCameraMode((prev) => CAMERA_ORDER[(CAMERA_ORDER.indexOf(prev) + 1) % CAMERA_ORDER.length]);
+  }, []);
+
+  const handleCycleBackdrop = useCallback(() => {
+    setBackdrop((prev) => BACKDROP_ORDER[(BACKDROP_ORDER.indexOf(prev) + 1) % BACKDROP_ORDER.length]);
+  }, []);
+
+  const handleCycleDifficulty = useCallback(() => {
+    const next = DIFFICULTY_ORDER[(DIFFICULTY_ORDER.indexOf(difficulty) + 1) % DIFFICULTY_ORDER.length];
+    const inReady = matchRef.current.phase === 'READY';
+    configureMatch(playMode, next, targetWins, !inReady);
+  }, [configureMatch, difficulty, playMode, targetWins]);
+
+  const handleToggleMode = useCallback(() => {
+    const next: SumoPlayMode = playMode === '1vcpu' ? '1v1-local' : '1vcpu';
+    const inReady = matchRef.current.phase === 'READY';
+    configureMatch(next, difficulty, targetWins, !inReady);
+  }, [configureMatch, difficulty, playMode, targetWins]);
+
+  const handleToggleFullscreen = useCallback(() => {
+    if (!document.fullscreenElement) {
+      rootRef.current?.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  // Keyboard listeners
+  useEffect(() => {
+    const GAME_CODES = new Set([
+      'KeyW',
+      'KeyA',
+      'KeyS',
+      'KeyD',
+      'ArrowUp',
+      'ArrowDown',
+      'ArrowLeft',
+      'ArrowRight',
+      'ShiftLeft',
+      'ShiftRight',
+      'Space',
+      'Enter',
+    ]);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+
+      if (GAME_CODES.has(e.code)) {
+        e.preventDefault();
+        keysRef.current.add(e.code);
+      }
+
+      if (e.repeat) return;
+
+      if (e.code >= 'Digit1' && e.code <= 'Digit9') {
+        setSpeedLevel(Number(e.code.slice(5)));
+        return;
+      }
+      if (e.code === 'KeyP') {
+        if (matchRef.current.phase === 'PLAYING') {
+          setPaused((p) => !p);
+        }
+        return;
+      }
+      if (e.code === 'KeyR') {
+        handleRestartRound();
+        return;
+      }
+      if (e.code === 'KeyC') {
+        handleCycleCamera();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      keysRef.current.delete(e.code);
+    };
+
+    const clearKeys = () => {
+      keysRef.current.clear();
+    };
+
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') clearKeys();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', clearKeys);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', clearKeys);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [handleCycleCamera, handleRestartRound]);
+
+  // Cleanup fight flash timer
+  useEffect(() => {
+    return () => {
+      if (fightTimerRef.current !== null) window.clearTimeout(fightTimerRef.current);
+    };
+  }, []);
+
+  // 60fps Animation & Physics Loop
+  useEffect(() => {
+    let rafId = 0;
+    let lastTs = performance.now();
+    let lastHudSync = 0;
+
+    const readInputs = (state: SumoMatchState, nowSec: number): [SumoInput, SumoInput] => {
+      const keys = keysRef.current;
+      const lvl = speedLevelRef.current;
+      const is1v1 = state.playMode === '1v1-local';
+
+      // P1 keyboard (WASD + Arrows in 1vCPU)
+      let p1Throttle =
+        (keys.has('KeyW') || (!is1v1 && keys.has('ArrowUp')) ? 1 : 0) -
+        (keys.has('KeyS') || (!is1v1 && keys.has('ArrowDown')) ? 1 : 0);
+      let p1Steer =
+        (keys.has('KeyD') || (!is1v1 && keys.has('ArrowRight')) ? 1 : 0) -
+        (keys.has('KeyA') || (!is1v1 && keys.has('ArrowLeft')) ? 1 : 0);
+      let p1Boost =
+        keys.has('ShiftLeft') ||
+        keys.has('Space') ||
+        (!is1v1 && keys.has('ShiftRight')) ||
+        mobileBoostP1Ref.current;
+
+      // Blend touch joystick P1 when active
+      if (touchP1Ref.current.active) {
+        p1Throttle = touchP1Ref.current.throttle;
+        p1Steer = -touchP1Ref.current.turn;
+      }
+
+      const inputP1: SumoInput = {
+        throttle: p1Throttle,
+        steer: p1Steer,
+        boost: p1Boost,
+        speedLevel: lvl,
+      };
+
+      let inputP2: SumoInput;
+      if (is1v1) {
+        let p2Throttle = (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0);
+        let p2Steer = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
+        const p2Boost = keys.has('ShiftRight') || keys.has('Enter');
+        if (touchP2Ref.current.active) {
+          p2Throttle = touchP2Ref.current.throttle;
+          p2Steer = -touchP2Ref.current.turn;
+        }
+        inputP2 = {
+          throttle: p2Throttle,
+          steer: p2Steer,
+          boost: p2Boost,
+          speedLevel: lvl,
+        };
+      } else {
+        inputP2 = computeSumoCpuInput(state.bots[1], state.bots[0], state.difficulty, nowSec);
+      }
+
+      return [inputP1, inputP2];
+    };
+
+    const tick = (nowMs: number) => {
+      rafId = window.requestAnimationFrame(tick);
+      const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastTs) / 1000));
+      lastTs = nowMs;
+      const nowSec = nowMs / 1000;
+      const state = matchRef.current;
+
+      let stateChanged = false;
+      if (!pausedRef.current) {
+        const prevPhase = state.phase;
+        const prevScoreP1 = state.scoreP1;
+        const prevScoreP2 = state.scoreP2;
+        const prevRound = state.roundNumber;
+        const prevCeil = Math.ceil(state.countdownTimer);
+
+        const [inP1, inP2] = readInputs(state, nowSec);
+        const events = stepSumoPhysics(state, inP1, inP2, dt, nowSec);
+
+        if (events.countdownTick !== undefined) {
+          if (events.countdownTick === 0) {
+            playCountdownBeep(true);
+            triggerFightFlash();
+          } else {
+            playCountdownBeep(false);
+          }
+          stateChanged = true;
+        }
+        if (events.clashIntensity !== undefined) {
+          playPlowClash(events.clashIntensity);
+        }
+        if (events.boostStarted) {
+          playBoostSurge();
+        }
+        if (events.ringOutWinner !== undefined) {
+          playRingOutSound(events.ringOutWinner === 'p1');
+          stateChanged = true;
+        }
+
+        if (
+          state.phase !== prevPhase ||
+          state.scoreP1 !== prevScoreP1 ||
+          state.scoreP2 !== prevScoreP2 ||
+          state.roundNumber !== prevRound ||
+          Math.ceil(state.countdownTimer) !== prevCeil
+        ) {
+          stateChanged = true;
+        }
+      }
+
+      sceneRef.current?.updateFrame(state, pausedRef.current ? 0 : dt);
+
+      if (stateChanged || nowMs - lastHudSync > 55) {
+        lastHudSync = nowMs;
+        setHud(makeHudSnapshot(state));
+      }
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [triggerFightFlash]);
+
+  const handleTouchP1 = useCallback((out: JoystickOutput) => {
+    touchP1Ref.current = out;
+  }, []);
+
+  const handleTouchP2 = useCallback((out: JoystickOutput) => {
+    touchP2Ref.current = out;
+  }, []);
+
+  const handleTouchStop = useCallback(() => {
+    touchP1Ref.current = { throttle: 0, turn: 0, active: false };
+    touchP2Ref.current = { throttle: 0, turn: 0, active: false };
+    mobileBoostP1Ref.current = false;
+    setMobileBoostP1(false);
+  }, []);
+
+  const handleMobileBoost = useCallback((boosting: boolean) => {
+    mobileBoostP1Ref.current = boosting;
+    setMobileBoostP1(boosting);
+  }, []);
+
+  const isPlayingOrCountdown = hud.phase === 'PLAYING' || hud.phase === 'COUNTDOWN';
+  const showTouchControls = isTouchDevice && isPlayingOrCountdown && !paused;
+
+  return (
+    <div
+      ref={rootRef}
+      className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#060D19] text-slate-100 select-none"
+    >
+      {/* Top Utility Bar — h-11 single row, zero backdrop-blur over WebGL */}
+      <header className="relative z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#060D19] px-2.5 sm:px-4">
+        {/* Left Controls */}
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+          <a
+            href={`${base}?entered=1`}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B1526] px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-[#11203A] hover:text-white active:scale-[0.98]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden sm:inline">Back</span>
+          </a>
+
+          <button
+            type="button"
+            onClick={handleToggleMode}
+            title="Switch between 1vCPU and 1v1 Local"
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#F05A1A]/40 bg-[#F05A1A]/15 px-2.5 font-mono text-[11px] font-bold text-[#FDBA74] transition-colors hover:border-[#F05A1A] hover:bg-[#F05A1A]/25 active:scale-[0.98]"
+          >
+            {playMode === '1vcpu' ? (
+              <>
+                <Cpu className="h-3.5 w-3.5 shrink-0 text-[#F05A1A]" />
+                <span>1vCPU</span>
+              </>
+            ) : (
+              <>
+                <Users className="h-3.5 w-3.5 shrink-0 text-[#0EA5E9]" />
+                <span>1v1 Local</span>
+              </>
+            )}
+          </button>
+
+          {playMode === '1vcpu' && (
+            <button
+              type="button"
+              onClick={handleCycleDifficulty}
+              title="Cycle CPU Difficulty"
+              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-[#0B1526] px-2.5 font-mono text-[11px] font-semibold text-slate-200 transition-colors hover:border-amber-400/50 hover:text-amber-300 active:scale-[0.98]"
+            >
+              <span className="hidden text-slate-400 md:inline">CPU:</span>
+              <span>{DIFFICULTY_LABELS[difficulty]}</span>
+            </button>
+          )}
+        </div>
+
+        {/* Right Utility Controls */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleCycleCamera}
+            title="Cycle Camera (C)"
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B1526] px-2.5 font-mono text-[11px] font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white active:scale-[0.98]"
+          >
+            <Camera className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span className="hidden md:inline">Cam:</span>
+            <span>{CAMERA_LABELS[cameraMode]}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCycleBackdrop}
+            title="Cycle Arena Theme"
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B1526] px-2.5 font-mono text-[11px] font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white active:scale-[0.98]"
+          >
+            <Palette className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+            <span className="hidden sm:inline">{BACKDROP_LABELS[backdrop]}</span>
+          </button>
+
+          {hud.phase === 'PLAYING' && (
+            <button
+              type="button"
+              onClick={() => setPaused((p) => !p)}
+              aria-label={paused ? 'Resume match' : 'Pause match'}
+              title="Pause / Resume (P)"
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0B1526] text-slate-200 transition-colors hover:border-white/30 hover:text-white active:scale-[0.98]"
+            >
+              {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setMuted((m) => !m)}
+            aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+            title={muted ? 'Unmute' : 'Mute'}
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0B1526] text-slate-200 transition-colors hover:border-white/30 hover:text-white active:scale-[0.98]"
+          >
+            {muted ? <VolumeX className="h-3.5 w-3.5 text-slate-400" /> : <Volume2 className="h-3.5 w-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleFullscreen}
+            aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+            title="Fullscreen"
+            className="hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0B1526] text-slate-200 transition-colors hover:border-white/30 hover:text-white active:scale-[0.98] sm:inline-flex"
+          >
+            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRestartRound}
+            aria-label="Restart round"
+            title="Restart Round (R)"
+            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-[#0B1526] px-2.5 font-mono text-[11px] font-semibold text-slate-200 transition-colors hover:border-[#F05A1A]/60 hover:text-[#FDBA74] active:scale-[0.98]"
+          >
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden lg:inline">Restart</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main 3D WebGL Arena Viewport */}
+      <main className="relative flex-1 overflow-hidden">
+        {/* Three.js Canvas Host */}
+        <div ref={canvasHostRef} className="absolute inset-0 h-full w-full" />
+
+        {/* Top Broadcast Scoreboard — NO LIFE BAR, Pure Round-Win Dots */}
+        <div className="pointer-events-none absolute inset-x-0 top-2.5 z-20 flex justify-center px-2 sm:top-3 sm:px-4">
+          <div className="grid w-full max-w-[660px] grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-xl border border-white/15 bg-[#060D19]/92 px-3 py-2 shadow-[0_12px_32px_rgba(0,0,0,0.65)] sm:gap-4 sm:px-4">
+            {/* P1 Side (Orange) */}
+            <div className="flex flex-col items-start gap-1">
+              <div className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#F05A1A]" />
+                <span className="truncate font-mono text-[11px] font-bold tracking-wider text-white sm:text-xs">
+                  {hud.p1Name}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5" aria-label={`Player 1 score ${hud.scoreP1} of ${hud.targetWins}`}>
+                {Array.from({ length: hud.targetWins }).map((_, idx) => {
+                  const won = idx < hud.scoreP1;
+                  return (
+                    <span
+                      key={idx}
+                      className={`h-3 w-3 rounded-full border-2 transition-colors ${
+                        won
+                          ? 'border-[#F05A1A] bg-[#F05A1A] shadow-[0_0_10px_rgba(240,90,26,0.75)]'
+                          : 'border-white/25 bg-transparent'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Center Broadcast Clock + Brand */}
+            <div className="flex flex-col items-center border-x border-white/10 px-3 text-center sm:px-5">
+              <div className="flex items-center gap-1.5">
+                <img
+                  src={`${base}erovoutika-header-logo.png`}
+                  alt="Erovoutika"
+                  className="h-3.5 w-auto object-contain sm:h-4"
+                />
+                <span className="hidden font-mono text-[9px] font-bold uppercase tracking-[0.2em] text-amber-300 sm:inline">
+                  ROBOT SUMO ARENA
+                </span>
+              </div>
+              <div className="mt-0.5 font-mono text-lg font-extrabold leading-none tracking-tight text-white tabular-nums sm:text-2xl">
+                {formatClock(hud.roundTimeLeft)}
+              </div>
+              <div className="mt-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.16em] text-slate-400">
+                ROUND {hud.roundNumber} · FIRST TO {hud.targetWins}
+              </div>
+            </div>
+
+            {/* P2 / CPU Side (Sky) */}
+            <div className="flex flex-col items-end gap-1">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate font-mono text-[11px] font-bold tracking-wider text-white sm:text-xs">
+                  {hud.p2Name}
+                </span>
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#0EA5E9]" />
+              </div>
+              <div className="flex items-center gap-1.5" aria-label={`Opponent score ${hud.scoreP2} of ${hud.targetWins}`}>
+                {Array.from({ length: hud.targetWins }).map((_, idx) => {
+                  const won = idx < hud.scoreP2;
+                  return (
+                    <span
+                      key={idx}
+                      className={`h-3 w-3 rounded-full border-2 transition-colors ${
+                        won
+                          ? 'border-[#0EA5E9] bg-[#0EA5E9] shadow-[0_0_10px_rgba(14,165,233,0.75)]'
+                          : 'border-white/25 bg-transparent'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Mobile Touch Controls (reuses MobileJoystick) */}
+        {showTouchControls && (
+          <MobileJoystick
+            darkMode
+            speedLevel={speedLevel}
+            dualMode={playMode === '1v1-local'}
+            boosting={mobileBoostP1}
+            boostEnergy={Math.round(hud.p1Boost * 100)}
+            onChange={handleTouchP1}
+            onChangeP2={playMode === '1v1-local' ? handleTouchP2 : undefined}
+            onSpeedChange={setSpeedLevel}
+            onStop={handleTouchStop}
+            onBoostChange={handleMobileBoost}
+          />
+        )}
+
+        {/* READY Setup Overlay */}
+        {hud.phase === 'READY' && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#02050B]/70 p-4">
+            <div className="w-full max-w-[440px] rounded-2xl border border-white/15 bg-[#060D19] p-5 shadow-[0_24px_72px_rgba(0,0,0,0.85)] sm:p-6">
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <div>
+                  <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-[#F05A1A]">
+                    Erovoutika Autonomous Dohyo
+                  </p>
+                  <h1 className="mt-0.5 font-display text-2xl font-bold tracking-tight text-white">
+                    E-SUMO ARENA
+                  </h1>
+                </div>
+                <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#F05A1A]/40 bg-[#F05A1A]/15 text-[#F05A1A]">
+                  <Swords className="h-5 w-5" />
+                </span>
+              </div>
+
+              <div className="mt-4 space-y-3.5">
+                {/* Mode Selector */}
+                <div>
+                  <div className="mb-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
+                    Match Mode
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => configureMatch('1vcpu', difficulty, targetWins, false)}
+                      className={`flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl border font-mono text-xs font-bold transition-colors ${
+                        playMode === '1vcpu'
+                          ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-white'
+                          : 'border-white/12 bg-[#0B1526] text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <Cpu className="h-4 w-4 text-[#F05A1A]" />
+                      <span>1vCPU</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => configureMatch('1v1-local', difficulty, targetWins, false)}
+                      className={`flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl border font-mono text-xs font-bold transition-colors ${
+                        playMode === '1v1-local'
+                          ? 'border-[#0EA5E9] bg-[#0EA5E9]/20 text-white'
+                          : 'border-white/12 bg-[#0B1526] text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <Users className="h-4 w-4 text-[#0EA5E9]" />
+                      <span>1v1 Local</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* CPU Difficulty (only in 1vCPU) */}
+                {playMode === '1vcpu' && (
+                  <div>
+                    <div className="mb-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
+                      CPU Difficulty
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {DIFFICULTY_ORDER.map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => configureMatch(playMode, d, targetWins, false)}
+                          className={`h-9 cursor-pointer rounded-xl border font-mono text-xs font-bold capitalize transition-colors ${
+                            difficulty === d
+                              ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                              : 'border-white/12 bg-[#0B1526] text-slate-300 hover:border-white/25'
+                          }`}
+                        >
+                          {d}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Match Length */}
+                <div>
+                  <div className="mb-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
+                    Series Format
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      { label: 'Best of 3', wins: 2 },
+                      { label: 'Best of 5', wins: 3 },
+                    ].map((opt) => (
+                      <button
+                        key={opt.wins}
+                        type="button"
+                        onClick={() => configureMatch(playMode, difficulty, opt.wins, false)}
+                        className={`h-9 cursor-pointer rounded-xl border font-mono text-xs font-bold transition-colors ${
+                          targetWins === opt.wins
+                            ? 'border-white/60 bg-white/12 text-white'
+                            : 'border-white/12 bg-[#0B1526] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Arena Backdrop */}
+                <div>
+                  <div className="mb-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
+                    Arena Backdrop
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {BACKDROP_ORDER.map((id) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setBackdrop(id)}
+                        className={`h-8 cursor-pointer rounded-lg border font-mono text-[10px] font-bold transition-colors ${
+                          backdrop === id
+                            ? 'border-sky-400 bg-sky-400/20 text-sky-200'
+                            : 'border-white/12 bg-[#0B1526] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        {BACKDROP_LABELS[id]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleStartFight}
+                className="mt-5 flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#F05A1A] font-display text-base font-extrabold tracking-wide text-white shadow-[0_10px_28px_rgba(240,90,26,0.45)] transition-colors hover:bg-[#ff6a2b] active:scale-[0.99]"
+              >
+                <span>READY · FIGHT!</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* COUNTDOWN Callout (3, 2, 1) */}
+        {hud.phase === 'COUNTDOWN' && (
+          <div className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center">
+            <div className="flex flex-col items-center">
+              <span className="font-mono text-xs font-bold uppercase tracking-[0.28em] text-amber-300">
+                ROUND {hud.roundNumber}
+              </span>
+              <span className="font-display text-8xl font-black leading-none text-white drop-shadow-[0_10px_30px_rgba(240,90,26,0.75)] sm:text-9xl">
+                {Math.max(1, hud.countdownCeil)}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Brief FIGHT! Callout */}
+        {fightFlash && hud.phase === 'PLAYING' && (
+          <div className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center">
+            <span className="rounded-2xl border-2 border-[#F05A1A] bg-[#060D19]/92 px-8 py-3 font-display text-5xl font-black tracking-wider text-[#F05A1A] shadow-[0_12px_40px_rgba(240,90,26,0.5)] sm:text-6xl">
+              FIGHT!
+            </span>
+          </div>
+        )}
+
+        {/* PAUSED Overlay */}
+        {paused && hud.phase === 'PLAYING' && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#02050B]/70 p-4">
+            <div className="w-full max-w-[320px] rounded-2xl border border-white/15 bg-[#060D19] p-5 text-center shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
+              <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-amber-300">
+                Match Paused
+              </p>
+              <h2 className="mt-1 font-display text-2xl font-bold text-white">PAUSED</h2>
+              <div className="mt-4 flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPaused(false)}
+                  className="h-11 w-full cursor-pointer rounded-xl bg-[#F05A1A] font-mono text-xs font-bold uppercase tracking-wider text-white transition-colors hover:bg-[#ff6a2b]"
+                >
+                  Resume Fight (P)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRestartRound}
+                  className="h-10 w-full cursor-pointer rounded-xl border border-white/15 bg-[#0B1526] font-mono text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white"
+                >
+                  Restart Round
+                </button>
+                <button
+                  type="button"
+                  onClick={handleReturnToSetup}
+                  className="h-10 w-full cursor-pointer rounded-xl border border-white/10 bg-transparent font-mono text-xs font-semibold text-slate-400 transition-colors hover:text-white"
+                >
+                  Change Mode
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ROUND_OVER Banner */}
+        {hud.phase === 'ROUND_OVER' && (
+          <div className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center p-4">
+            <div className="rounded-2xl border border-white/20 bg-[#060D19]/95 px-6 py-4 text-center shadow-[0_20px_60px_rgba(0,0,0,0.8)] sm:px-8 sm:py-5">
+              <div
+                className={`font-display text-3xl font-black tracking-tight sm:text-4xl ${
+                  hud.lastRoundWinner === 'p1'
+                    ? 'text-[#F05A1A]'
+                    : hud.lastRoundWinner === 'p2'
+                      ? 'text-[#0EA5E9]'
+                      : 'text-amber-300'
+                }`}
+              >
+                {hud.lastRoundWinner === 'draw' ? 'DRAW ROUND' : 'RING OUT! +1'}
+              </div>
+              <p className="mt-1.5 font-mono text-xs font-semibold text-slate-200 sm:text-sm">
+                {hud.lastRoundReason}
+              </p>
+              <div className="mt-2 font-mono text-xs font-bold tracking-widest text-slate-400 tabular-nums">
+                SCORE {hud.scoreP1} – {hud.scoreP2}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* MATCH_OVER Victory / Defeat Card */}
+        {hud.phase === 'MATCH_OVER' && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#02050B]/75 p-4">
+            <div className="w-full max-w-[380px] rounded-2xl border border-white/15 bg-[#060D19] p-6 text-center shadow-[0_28px_80px_rgba(0,0,0,0.9)]">
+              <div
+                className={`mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border ${
+                  hud.matchWinner === 'p1'
+                    ? 'border-[#F05A1A]/50 bg-[#F05A1A]/15 text-[#F05A1A]'
+                    : 'border-[#0EA5E9]/50 bg-[#0EA5E9]/15 text-[#0EA5E9]'
+                }`}
+              >
+                <Trophy className="h-6 w-6" />
+              </div>
+
+              <p className="mt-3 font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-slate-400">
+                Match Complete
+              </p>
+              <h2 className="mt-1 font-display text-3xl font-extrabold tracking-tight text-white">
+                {hud.matchWinner === 'p1'
+                  ? playMode === '1vcpu'
+                    ? 'VICTORY!'
+                    : 'P1 WINS!'
+                  : playMode === '1vcpu'
+                    ? 'DEFEAT'
+                    : 'P2 WINS!'}
+              </h2>
+              <p className="mt-1 font-mono text-sm font-bold text-slate-300 tabular-nums">
+                Final Score: <span className="text-[#F05A1A]">{hud.scoreP1}</span> –{' '}
+                <span className="text-[#0EA5E9]">{hud.scoreP2}</span>
+              </p>
+
+              <div className="mt-5 flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={handleStartFight}
+                  className="h-11 w-full cursor-pointer rounded-xl bg-[#F05A1A] font-display text-sm font-bold text-white shadow-[0_10px_24px_rgba(240,90,26,0.4)] transition-colors hover:bg-[#ff6a2b] active:scale-[0.99]"
+                >
+                  Rematch
+                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleReturnToSetup}
+                    className="h-10 cursor-pointer rounded-xl border border-white/15 bg-[#0B1526] font-mono text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white"
+                  >
+                    Change Mode
+                  </button>
+                  <a
+                    href={`${base}?entered=1`}
+                    className="flex h-10 items-center justify-center rounded-xl border border-white/15 bg-[#0B1526] font-mono text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white"
+                  >
+                    Back to EIRA
+                  </a>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Bottom Compact HUD Bar (hidden while touch controls occupy bottom corners on mobile) */}
+        {!showTouchControls && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-3">
+            <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-3 rounded-xl border border-white/15 bg-[#060D19]/92 px-3.5 py-2 shadow-[0_12px_32px_rgba(0,0,0,0.65)]">
+              {/* P1 Boost Gauge */}
+              <div className="flex items-center gap-2">
+                <Zap
+                  className={`h-4 w-4 shrink-0 ${
+                    hud.p1BoostActive ? 'text-amber-300' : 'text-[#F05A1A]'
+                  }`}
+                />
+                <div className="h-2 w-24 overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full rounded-full bg-[#F05A1A] transition-[width] duration-75"
+                    style={{ width: `${Math.round(hud.p1Boost * 100)}%` }}
+                  />
+                </div>
+                <span className="w-9 font-mono text-[11px] font-bold text-white tabular-nums">
+                  {Math.round(hud.p1Boost * 100)}%
+                </span>
+              </div>
+
+              {/* P2 Boost Gauge in 1v1 Local */}
+              {playMode === '1v1-local' && (
+                <div className="flex items-center gap-2 border-l border-white/10 pl-3">
+                  <Zap
+                    className={`h-4 w-4 shrink-0 ${
+                      hud.p2BoostActive ? 'text-sky-200' : 'text-[#0EA5E9]'
+                    }`}
+                  />
+                  <div className="h-2 w-20 overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className="h-full rounded-full bg-[#0EA5E9] transition-[width] duration-75"
+                      style={{ width: `${Math.round(hud.p2Boost * 100)}%` }}
+                    />
+                  </div>
+                  <span className="w-9 font-mono text-[11px] font-bold text-sky-200 tabular-nums">
+                    {Math.round(hud.p2Boost * 100)}%
+                  </span>
+                </div>
+              )}
+
+              {/* Speed Tier Selector */}
+              <div className="flex items-center gap-1 border-l border-white/10 pl-3">
+                {SPEED_TIERS.map((tier) => {
+                  const active =
+                    (tier.level === 3 && speedLevel <= 4) ||
+                    (tier.level === 6 && speedLevel >= 5 && speedLevel <= 7) ||
+                    (tier.level === 9 && speedLevel >= 8);
+                  return (
+                    <button
+                      key={tier.label}
+                      type="button"
+                      onClick={() => setSpeedLevel(tier.level)}
+                      className={`h-7 cursor-pointer rounded-md border px-2 font-mono text-[10px] font-bold transition-colors ${
+                        active
+                          ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-[#FDBA74]'
+                          : 'border-white/12 bg-[#0B1526] text-slate-400 hover:border-white/25 hover:text-white'
+                      }`}
+                    >
+                      {tier.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Crisp Keyboard Hint */}
+              <div className="hidden border-l border-white/10 pl-3 font-mono text-[11px] text-slate-300 md:block">
+                {playMode === '1vcpu'
+                  ? 'WASD / Arrows Drive · Shift Push Boost · Push opponent off the white ring!'
+                  : 'P1 WASD+LShift · P2 Arrows+RShift · Push opponent off the white ring!'}
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
