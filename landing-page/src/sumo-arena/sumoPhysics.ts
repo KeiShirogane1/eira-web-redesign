@@ -172,18 +172,35 @@ export function computeSumoCpuInput(
   const steer = clamp(-err * turnGain, -1, 1);
   const align = Math.cos(err);
 
-  const speedLevel = difficulty === 'easy' ? 5 : difficulty === 'medium' ? 7 : 9;
   const throttle = align > -0.15 ? clamp(0.45 + align * 0.55, 0.25, 1) : -0.35;
 
   const oppEdge = Math.hypot(opp.x, opp.z);
-  const alignedCharge = Math.abs(err) < 0.35 && distOpp < 0.85;
-  const edgeFinish = Math.abs(err) < 0.48 && distOpp < 0.62 && oppEdge > 0.88;
-  const boost =
-    cpu.boostEnergy > (difficulty === 'easy' ? 0.58 : 0.2) &&
-    (alignedCharge || edgeFinish) &&
-    (difficulty !== 'easy' || Math.sin(nowSec * 2.0) > 0.3);
+  const alignedCharge = Math.abs(err) < 0.26 && distOpp < 0.72;
+  const edgeFinish = Math.abs(err) < 0.38 && distOpp < 0.56 && oppEdge > 1.04;
 
-  return { throttle, steer, boost, speedLevel };
+  // Hysteresis + tactical burst windows so CPU never flickers or spams boost:
+  // Only starts a burst with high charge during a decisive window, then recharges cleanly before boosting again.
+  const startThreshold = difficulty === 'easy' ? 0.85 : difficulty === 'medium' ? 0.72 : 0.62;
+  const stopThreshold = 0.26;
+  const tacticalWindow =
+    difficulty === 'easy'
+      ? Math.sin(nowSec * 0.55) > 0.68
+      : difficulty === 'medium'
+        ? Math.sin(nowSec * 0.72) > 0.48
+        : Math.sin(nowSec * 0.88) > 0.28;
+
+  let boost = false;
+  if (cpu.boostActive) {
+    // Continue current smooth burst until energy hits stopThreshold or alignment breaks
+    boost = cpu.boostEnergy > stopThreshold && (alignedCharge || edgeFinish);
+  } else {
+    // Only initiate a fresh burst when well-charged AND in a tactical window (or decisive ring-out finish)
+    boost =
+      cpu.boostEnergy >= startThreshold &&
+      (edgeFinish || (alignedCharge && tacticalWindow));
+  }
+
+  return { throttle, steer, boost, speedLevel: 9 };
 }
 
 const BLADE_FWD = 0.24;
