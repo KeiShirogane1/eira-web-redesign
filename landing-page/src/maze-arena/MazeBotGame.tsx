@@ -5729,7 +5729,9 @@ export function MazeBotGame() {
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="relative flex max-h-[92dvh] w-full max-w-[540px] flex-col gap-4 overflow-y-auto overflow-x-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-4 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)] sm:p-6"
+              className={`relative flex max-h-[92dvh] w-full flex-col gap-4 overflow-y-auto overflow-x-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-4 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)] sm:p-6 md:max-h-[86dvh] md:overflow-hidden ${
+                discoveredTournaments.length > 0 ? 'max-w-[540px] md:max-w-[900px]' : 'max-w-[540px]'
+              }`}
             >
               <span
                 className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
@@ -5746,7 +5748,7 @@ export function MazeBotGame() {
               </button>
 
               {/* Top Pills: Status · Difficulty/Vision · Tournament Count */}
-              <div className="flex flex-wrap items-center gap-2 pr-10">
+              <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-white/[0.08] pb-3.5 pr-10">
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold uppercase tracking-wider ${statusBadge.cls}`}
                 >
@@ -5780,179 +5782,190 @@ export function MazeBotGame() {
                 )}
               </div>
 
-              {/* CHOOSE TOURNAMENT Selectable List */}
-              {discoveredTournaments.length > 0 && (
-                <div className="flex flex-col gap-2">
-                  <div className="font-mono text-[10.5px] font-bold uppercase tracking-wider text-[#8da2bf]">
-                    Choose Tournament
-                  </div>
-                  <div className="grid max-h-[168px] grid-cols-1 gap-2 overflow-y-auto pr-0.5">
-                    {discoveredTournaments.map((choice) => {
-                      const isSelected = selected?.tournamentId === choice.tournamentId;
-                      const cDiff = DIFFICULTIES.find((d) => d.id === choice.difficulty);
-                      const cStatus =
-                        choice.phase === 'LIVE'
-                          ? {
-                              label: 'LIVE',
-                              cls: 'border-amber-400/45 bg-amber-500/15 text-amber-300',
-                            }
-                          : choice.phase === 'FINISHED'
+              {/* Desktop 2-Column Split (Left: scrollable Choose Tournament | Right: non-scrolling Details & Actions) */}
+              <div
+                className={`grid min-h-0 flex-1 grid-cols-1 gap-4 md:overflow-hidden ${
+                  discoveredTournaments.length > 0 ? 'md:grid-cols-12 md:gap-5' : ''
+                }`}
+              >
+                {/* Left Column: CHOOSE TOURNAMENT Selectable List (only scrollable area on PC) */}
+                {discoveredTournaments.length > 0 && (
+                  <div className="flex min-h-0 flex-col gap-2 md:col-span-5 md:border-r md:border-white/[0.08] md:pr-5">
+                    <div className="shrink-0 font-mono text-[10.5px] font-bold uppercase tracking-wider text-[#8da2bf]">
+                      Choose Tournament
+                    </div>
+                    <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 max-h-[200px] md:max-h-[420px]">
+                      {discoveredTournaments.map((choice) => {
+                        const isSelected = selected?.tournamentId === choice.tournamentId;
+                        const cDiff = DIFFICULTIES.find((d) => d.id === choice.difficulty);
+                        const cStatus =
+                          choice.phase === 'LIVE'
                             ? {
-                                label: 'FINISHED',
-                                cls: 'border-cyan-400/40 bg-cyan-500/12 text-cyan-200',
+                                label: 'LIVE',
+                                cls: 'border-amber-400/45 bg-amber-500/15 text-amber-300',
                               }
-                            : {
-                                label: 'OPEN',
-                                cls: 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6ee7b7]',
-                              };
-                      return (
-                        <button
-                          key={choice.tournamentId}
-                          type="button"
-                          onClick={() => setSelectedModalTournId(choice.tournamentId)}
-                          className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
-                            isSelected
-                              ? 'border-[#F59E0B] bg-[#F59E0B]/12'
-                              : 'border-white/[0.09] bg-[#070d19] hover:border-white/[0.22] hover:bg-[#0e182d]'
-                          }`}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate font-display text-[14px] font-semibold text-[#f1f5fb]">
-                                {choice.eventName}
-                              </span>
-                              <span className="rounded border border-[#F59E0B]/35 bg-[#F59E0B]/15 px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-widest text-[#fde68a]">
-                                {choice.shortCode}
-                              </span>
-                              <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold uppercase text-cyan-300">
-                                {cDiff?.label ?? choice.difficulty}
-                              </span>
-                            </div>
-                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-[#8da2bf]">
-                              <span>
-                                {visionModeLabel(choice.visionMode)}
-                              </span>
-                              <span>·</span>
-                              <span>
-                                {choice.readyCount}/{choice.totalCount} ready
-                              </span>
-                            </div>
-                          </div>
-                          <span
-                            className={`inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${cStatus.cls}`}
+                            : choice.phase === 'FINISHED'
+                              ? {
+                                  label: 'FINISHED',
+                                  cls: 'border-cyan-400/40 bg-cyan-500/12 text-cyan-200',
+                                }
+                              : {
+                                  label: 'OPEN',
+                                  cls: 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6ee7b7]',
+                                };
+                        return (
+                          <button
+                            key={choice.tournamentId}
+                            type="button"
+                            onClick={() => setSelectedModalTournId(choice.tournamentId)}
+                            className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                              isSelected
+                                ? 'border-[#F59E0B] bg-[#F59E0B]/12'
+                                : 'border-white/[0.09] bg-[#070d19] hover:border-white/[0.22] hover:bg-[#0e182d]'
+                            }`}
                           >
-                            {cStatus.label}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate font-display text-[14px] font-semibold text-[#f1f5fb]">
+                                  {choice.eventName}
+                                </span>
+                                <span className="rounded border border-[#F59E0B]/35 bg-[#F59E0B]/15 px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-widest text-[#fde68a]">
+                                  {choice.shortCode}
+                                </span>
+                                <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold uppercase text-cyan-300">
+                                  {cDiff?.label ?? choice.difficulty}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-[#8da2bf]">
+                                <span>
+                                  {visionModeLabel(choice.visionMode)}
+                                </span>
+                                <span>·</span>
+                                <span>
+                                  {choice.readyCount}/{choice.totalCount} ready
+                                </span>
+                              </div>
+                            </div>
+                            <span
+                              className={`inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${cStatus.cls}`}
+                            >
+                              {cStatus.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Right Column: Selected Tournament Details, Code Input & Actions */}
+                <div
+                  className={`flex min-h-0 flex-col justify-between gap-4 ${
+                    discoveredTournaments.length > 0 ? 'md:col-span-7' : ''
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wider text-[#F59E0B]">
+                      <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Erovoutika Official Tournament</span>
+                    </div>
+                    <h2
+                      id="maze-tournament-entry-title"
+                      className="mt-1 font-display text-[24px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]"
+                    >
+                      {selected ? selected.eventName : 'MazeBot Time-Trial'}
+                    </h2>
+
+                    {selected ? (
+                      <div className="mt-3 flex flex-col gap-2 rounded-xl border border-white/[0.09] bg-[#070d19] px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] font-medium text-[#dce7f7]">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Compass className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
+                            <span>
+                              {selectedDiffMeta?.label ?? selected.difficulty}{' '}
+                              {difficultySizeLabel(selected.difficulty, selected.visionMode)} · {selectedVisionLabel}
+                            </span>
                           </span>
-                        </button>
-                      );
-                    })}
+                          {selectedTimeLimitStr && (
+                            <span className="inline-flex items-center gap-1.5 font-mono text-[12px] text-cyan-200">
+                              <Clock className="h-3.5 w-3.5 text-[#0EA5E9]" aria-hidden="true" />
+                              <span>{selectedTimeLimitStr} limit</span>
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-2 font-mono text-[11.5px] text-[#8da2bf]">
+                          <span>{statusText}</span>
+                          <span>
+                            Code <strong className="text-[#fde68a]">{selected.shortCode}</strong> ·{' '}
+                            {selected.readyCount}/{selected.totalCount} slots ready
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-3 rounded-xl border border-dashed border-white/[0.12] bg-[#070d19] px-4 py-3 text-[13px] leading-relaxed text-[#9eb0c9]">
+                        No active MazeBot tournaments detected yet. Create one in Management or enter a 4-char tournament code below.
+                      </div>
+                    )}
                   </div>
-                </div>
-              )}
 
-              {/* Selected Tournament Details Card */}
-              <div>
-                <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wider text-[#F59E0B]">
-                  <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Erovoutika Official Tournament</span>
-                </div>
-                <h2
-                  id="maze-tournament-entry-title"
-                  className="mt-1 font-display text-[24px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]"
-                >
-                  {selected ? selected.eventName : 'MazeBot Time-Trial'}
-                </h2>
-
-                {selected ? (
-                  <div className="mt-3 flex flex-col gap-2 rounded-xl border border-white/[0.09] bg-[#070d19] px-4 py-3">
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] font-medium text-[#dce7f7]">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Compass className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
-                        <span>
-                          {selectedDiffMeta?.label ?? selected.difficulty}{' '}
-                          {difficultySizeLabel(selected.difficulty, selected.visionMode)} · {selectedVisionLabel}
-                        </span>
-                      </span>
-                      {selectedTimeLimitStr && (
-                        <span className="inline-flex items-center gap-1.5 font-mono text-[12px] text-cyan-200">
-                          <Clock className="h-3.5 w-3.5 text-[#0EA5E9]" aria-hidden="true" />
-                          <span>{selectedTimeLimitStr} limit</span>
-                        </span>
-                      )}
+                  {/* Compact 4-char Code Input Fallback */}
+                  <div className="rounded-xl border border-white/[0.09] bg-[#070d19] p-3">
+                    <label
+                      htmlFor="maze-modal-tourn-code"
+                      className="mb-1.5 block font-mono text-[10.5px] font-bold uppercase tracking-wider text-[#8da2bf]"
+                    >
+                      Have a 4-char code?
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        id="maze-modal-tourn-code"
+                        className={`${field} font-mono uppercase tracking-widest`}
+                        value={tournCodeInput}
+                        maxLength={64}
+                        placeholder="e.g. M4K9"
+                        onChange={(e) => {
+                          setTournCodeInput(e.target.value.toUpperCase());
+                          if (tournCodeError) setTournCodeError('');
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && tournCodeInput.trim()) {
+                            connectToTournament(tournCodeInput);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => connectToTournament(tournCodeInput)}
+                        disabled={!tournCodeInput.trim()}
+                        className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.15] bg-white/[0.05] px-4 text-xs font-semibold text-white transition-colors hover:border-white/[0.28] hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        Enter
+                      </button>
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-2 font-mono text-[11.5px] text-[#8da2bf]">
-                      <span>{statusText}</span>
-                      <span>
-                        Code <strong className="text-[#fde68a]">{selected.shortCode}</strong> ·{' '}
-                        {selected.readyCount}/{selected.totalCount} slots ready
-                      </span>
-                    </div>
+                    {tournCodeError && (
+                      <p className="mt-1.5 font-mono text-[11px] text-amber-400">{tournCodeError}</p>
+                    )}
                   </div>
-                ) : (
-                  <div className="mt-3 rounded-xl border border-dashed border-white/[0.12] bg-[#070d19] px-4 py-3 text-[13px] leading-relaxed text-[#9eb0c9]">
-                    No active MazeBot tournaments detected yet. Create one in Management or enter a 4-char tournament code below.
-                  </div>
-                )}
-              </div>
 
-              {/* Compact 4-char Code Input Fallback */}
-              <div className="rounded-xl border border-white/[0.09] bg-[#070d19] p-3">
-                <label
-                  htmlFor="maze-modal-tourn-code"
-                  className="mb-1.5 block font-mono text-[10.5px] font-bold uppercase tracking-wider text-[#8da2bf]"
-                >
-                  Have a 4-char code?
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    id="maze-modal-tourn-code"
-                    className={`${field} font-mono uppercase tracking-widest`}
-                    value={tournCodeInput}
-                    maxLength={64}
-                    placeholder="e.g. M4K9"
-                    onChange={(e) => {
-                      setTournCodeInput(e.target.value.toUpperCase());
-                      if (tournCodeError) setTournCodeError('');
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && tournCodeInput.trim()) {
-                        connectToTournament(tournCodeInput);
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => connectToTournament(tournCodeInput)}
-                    disabled={!tournCodeInput.trim()}
-                    className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.15] bg-white/[0.05] px-4 text-xs font-semibold text-white transition-colors hover:border-white/[0.28] hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    Enter
-                  </button>
-                </div>
-                {tournCodeError && (
-                  <p className="mt-1.5 font-mono text-[11px] text-amber-400">{tournCodeError}</p>
-                )}
-              </div>
-
-              {/* Bottom Action Buttons */}
-              <div className="flex flex-col gap-2.5 sm:flex-row">
-                <button
-                  type="button"
-                  disabled={!selected && !tournCodeInput.trim()}
-                  onClick={() => {
-                    if (selected) {
-                      connectToTournament(selected.tournamentId);
-                    } else if (tournCodeInput.trim()) {
-                      connectToTournament(tournCodeInput);
-                    }
-                  }}
-                  className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#F05A1A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <span>Join Tournament</span>
-                  <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
+                  {/* Bottom Action Buttons */}
+                  <div className="flex flex-col gap-2.5 sm:flex-row">
+                    <button
+                      type="button"
+                      disabled={!selected && !tournCodeInput.trim()}
+                      onClick={() => {
+                        if (selected) {
+                          connectToTournament(selected.tournamentId);
+                        } else if (tournCodeInput.trim()) {
+                          connectToTournament(tournCodeInput);
+                        }
+                      }}
+                      className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#F05A1A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <span>Join Tournament</span>
+                      <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
                   onClick={() => {
                     setTournModalOpen(false);
                     setSpecCodeError('');
@@ -5964,6 +5977,8 @@ export function MazeBotGame() {
                   <Eye className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
                   <span>View Cameras / Spectate</span>
                 </button>
+              </div>
+                </div>
               </div>
             </div>
           </div>
