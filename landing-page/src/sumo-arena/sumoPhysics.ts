@@ -167,6 +167,22 @@ export function computeSumoCpuInput(
   return { throttle, steer, boost, speedLevel };
 }
 
+const BLADE_FWD = 0.24;
+const BLADE_HALF_W = 0.185;
+
+function getFrontBladeEdges(bot: SumoBotState) {
+  const fx = Math.sin(bot.yaw);
+  const fz = Math.cos(bot.yaw);
+  const rx = fz;
+  const rz = -fx;
+  const cx = bot.x + fx * BLADE_FWD;
+  const cz = bot.z + fz * BLADE_FWD;
+  return {
+    left: { x: cx - rx * BLADE_HALF_W, z: cz - rz * BLADE_HALF_W },
+    right: { x: cx + rx * BLADE_HALF_W, z: cz + rz * BLADE_HALF_W },
+  };
+}
+
 function stepBot(bot: SumoBotState, input: SumoInput, dt: number): boolean {
   if (bot.ringOut) {
     // Gravity tumble off the raised circular Dohyo
@@ -212,10 +228,10 @@ function stepBot(bot: SumoBotState, input: SumoInput, dt: number): boolean {
     bot.boostEnergy = Math.min(1, bot.boostEnergy + 0.24 * dt);
   }
 
-  const speedScale = 0.56 + (clamp(input.speedLevel, 1, 9) / 9) * 0.44;
-  const maxAccel = (wantsBoost ? 6.2 : 4.1) * speedScale;
-  const maxSpeed = (wantsBoost ? 2.35 : 1.65) * speedScale;
-  const turnRate = wantsBoost ? 4.2 : 5.3;
+  // Single fixed high competition speed (no low/mid/high speed gears)
+  const maxAccel = wantsBoost ? 6.8 : 4.8;
+  const maxSpeed = wantsBoost ? 2.45 : 1.85;
+  const turnRate = wantsBoost ? 4.4 : 5.6;
 
   // Steering (steer > 0 turns right -> decreases yaw)
   const targetOmega = -steer * turnRate;
@@ -364,40 +380,76 @@ export function stepSumoPhysics(
       const rvz = p1.vz - p2.vz;
       const relNormal = rvx * nx + rvz * nz;
 
+      // Scientific Front Blade Geometry: Left & Right Front Leading Edges
+      const e1 = getFrontBladeEdges(p1);
+      const e2 = getFrontBladeEdges(p2);
+      const edgePairs = [
+        [e1.left, e2.left],
+        [e1.left, e2.right],
+        [e1.right, e2.left],
+        [e1.right, e2.right],
+      ] as const;
+      let bestEdgeDist = Infinity;
+      let edgeContactX = (p1.x + p2.x) * 0.5;
+      let edgeContactZ = (p1.z + p2.z) * 0.5;
+      for (const [a, b] of edgePairs) {
+        const d = Math.hypot(a.x - b.x, a.z - b.z);
+        if (d < bestEdgeDist) {
+          bestEdgeDist = d;
+          edgeContactX = (a.x + b.x) * 0.5;
+          edgeContactZ = (a.z + b.z) * 0.5;
+        }
+      }
+
+      // Check if BOTH robots are clashing on their front left/right blade edges while BOTH have >=10% turbo active
+      const bothFrontEdges = p1FwdDot > 0.52 && p2FwdDot > 0.52 && bestEdgeDist < 0.24;
+      const bothTurbo10 =
+        p1.boostActive && p2.boostActive && p1.boostEnergy >= 0.10 && p2.boostEnergy >= 0.10;
+      const clashCooldownReady =
+        !state.lastCollision || nowSec - state.lastCollision.time >= 0.18;
+
       if (relNormal > 0) {
         const impulse = 1.25 * relNormal;
-        const wedge1 = p1FwdDot > 0.55 && p2FwdDot < 0.35 ? 1.42 : 1.0;
-        const wedge2 = p2FwdDot > 0.55 && p1FwdDot < 0.35 ? 1.42 : 1.0;
+        // Wedge lift & traction break when one robot's front blade catches the opponent's side/rear
+        const wedge1 = p1FwdDot > 0.55 && p2FwdDot < 0.42 ? 1.48 : 1.0;
+        const wedge2 = p2FwdDot > 0.55 && p1FwdDot < 0.42 ? 1.48 : 1.0;
 
         p1.vx -= nx * impulse * p1Share * wedge2;
         p1.vz -= nz * impulse * p1Share * wedge2;
         p2.vx += nx * impulse * p2Share * wedge1;
         p2.vz += nz * impulse * p2Share * wedge1;
 
-        // Spin torque on off-center / flank strikes
+        // Corner/edge hook rotational torque (r x F from off-center blade edge contact)
         const c1 = Math.sin(p1.yaw) * nz - Math.cos(p1.yaw) * nx;
         const c2 = Math.sin(p2.yaw) * -nz - Math.cos(p2.yaw) * -nx;
-        p1.omega += c1 * impulse * 1.45;
-        p2.omega += c2 * impulse * 1.45;
+        p1.omega += c1 * impulse * (wedge2 > 1 ? 1.85 : 1.35);
+        p2.omega += c2 * impulse * (wedge1 > 1 ? 1.85 : 1.35);
 
         // Sustained steel-to-steel pushing torque while locked together
-        const pushForce = 1.75 * dt;
+        const pushForce = 1.85 * dt;
         p2.vx += nx * (p1Power - p2Power * 0.42) * pushForce;
         p2.vz += nz * (p1Power - p2Power * 0.42) * pushForce;
         p1.vx -= nx * (p2Power - p1Power * 0.42) * pushForce;
         p1.vz -= nz * (p2Power - p1Power * 0.42) * pushForce;
+      }
 
-        if (relNormal > 0.38) {
-          const intensity = clamp(relNormal / 2.4, 0.25, 1.0);
-          events.clashIntensity = intensity;
-          state.lastCollision = {
-            time: nowSec,
-            x: (p1.x + p2.x) * 0.5,
-            z: (p1.z + p2.z) * 0.5,
-            intensity,
-          };
-          state.shakeIntensity = Math.max(state.shakeIntensity, intensity * 0.09);
-        }
+      // ONLY spark & mutual knockback when BOTH SumoBots are >=10% turbo clashing on front left/right blade edges!
+      if (bothFrontEdges && bothTurbo10 && clashCooldownReady) {
+        const intensity = clamp(0.55 + Math.max(0, relNormal) * 0.35, 0.55, 1.0);
+        const mutualKnockback = 0.82;
+        p1.vx = p1.vx * 0.35 - nx * mutualKnockback;
+        p1.vz = p1.vz * 0.35 - nz * mutualKnockback;
+        p2.vx = p2.vx * 0.35 + nx * mutualKnockback;
+        p2.vz = p2.vz * 0.35 + nz * mutualKnockback;
+
+        events.clashIntensity = intensity;
+        state.lastCollision = {
+          time: nowSec,
+          x: edgeContactX,
+          z: edgeContactZ,
+          intensity,
+        };
+        state.shakeIntensity = Math.max(state.shakeIntensity, intensity * 0.075);
       }
     }
   }

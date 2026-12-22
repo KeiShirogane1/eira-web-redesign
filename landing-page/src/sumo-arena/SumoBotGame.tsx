@@ -71,11 +71,7 @@ const DIFFICULTY_LABELS: Record<SumoDifficulty, string> = {
   hard: 'Hard',
 };
 
-const SPEED_TIERS = [
-  { label: 'LO 3', level: 3 },
-  { label: 'MD 6', level: 6 },
-  { label: 'HI 9', level: 9 },
-] as const;
+const FIXED_HIGH_SPEED = 9;
 
 interface HudSnapshot {
   phase: SumoMatchPhase;
@@ -144,7 +140,6 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
   const [targetWins, setTargetWins] = useState<number>(2);
   const [cameraMode, setCameraMode] = useState<SumoCameraMode>('broadcast');
   const [touchControlStyle, setTouchControlStyle] = useState<SumoControlStyle>('joystick');
-  const [speedLevel, setSpeedLevel] = useState<number>(6);
   const [muted, setMuted] = useState<boolean>(false);
   const [paused, setPaused] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
@@ -184,8 +179,6 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
   const eroThrottleRef = useRef<number>(0);
   const eroTurnRef = useRef<number>(0);
   const mobileBoostP1Ref = useRef<boolean>(false);
-  const speedLevelRef = useRef<number>(speedLevel);
-  speedLevelRef.current = speedLevel;
   const cameraModeRef = useRef<SumoCameraMode>(cameraMode);
   cameraModeRef.current = cameraMode;
   const touchControlStyleRef = useRef<SumoControlStyle>(touchControlStyle);
@@ -279,12 +272,11 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
       },
       onDrive: (pkt: ControllerDrivePacket) => {
         const rawBoost = Boolean((pkt as { boost?: unknown }).boost) || pkt.speedLevel >= 10;
-        const clampedBase = Math.min(9, Math.max(1, Math.round(pkt.speedLevel || speedLevelRef.current)));
         const slotKey: 'p1' | 'p2' = pkt.slot === 'p2' ? 'p2' : 'p1';
         phoneDriveRef.current[slotKey] = {
           throttle: pkt.throttle,
           turn: pkt.turn,
-          speedLevel: clampedBase,
+          speedLevel: FIXED_HIGH_SPEED,
           boost: rawBoost,
           controlMode: pkt.controlMode === 'car' ? 'car' : 'arcade',
           at: performance.now(),
@@ -439,10 +431,6 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
 
       if (e.repeat) return;
 
-      if (e.code >= 'Digit1' && e.code <= 'Digit9') {
-        setSpeedLevel(Number(e.code.slice(5)));
-        return;
-      }
       if (e.code === 'KeyP') {
         if (matchRef.current.phase === 'PLAYING') {
           setPaused((p) => !p);
@@ -497,7 +485,7 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
 
     const readInputs = (state: SumoMatchState, nowSec: number): [SumoInput, SumoInput] => {
       const keys = keysRef.current;
-      const lvl = speedLevelRef.current;
+      const lvl = FIXED_HIGH_SPEED;
       const is1v1 = state.playMode === '1v1-local';
       const nowMs = performance.now();
       const camIsChase = cameraModeRef.current === 'chase';
@@ -971,13 +959,13 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
         {showTouchControls && touchControlStyle === 'joystick' && (
           <MobileJoystick
             darkMode
-            speedLevel={speedLevel}
+            speedLevel={FIXED_HIGH_SPEED}
             dualMode={playMode === '1v1-local'}
             boosting={mobileBoostP1}
             boostEnergy={Math.round(hud.p1Boost * 100)}
             onChange={handleTouchP1}
             onChangeP2={playMode === '1v1-local' ? handleTouchP2 : undefined}
-            onSpeedChange={setSpeedLevel}
+            onSpeedChange={() => {}}
             onStop={handleTouchStop}
             onBoostChange={handleMobileBoost}
           />
@@ -986,9 +974,9 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
           <div className="pointer-events-none absolute inset-0 z-25 flex items-end justify-between p-2 sm:p-3">
             <div className="pointer-events-auto">
               <ErovoutikaThrottleWing
-                speedLevel={speedLevel}
+                speedLevel={FIXED_HIGH_SPEED}
                 onThrottleChange={handleEroThrottle}
-                onSpeedChange={setSpeedLevel}
+                onSpeedChange={() => {}}
                 onStop={handleTouchStop}
               />
             </div>
@@ -1363,35 +1351,11 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
                 </div>
               )}
 
-              {/* Speed Tier Selector */}
-              <div className="flex items-center gap-1 border-l border-white/10 pl-3">
-                {SPEED_TIERS.map((tier) => {
-                  const active =
-                    (tier.level === 3 && speedLevel <= 4) ||
-                    (tier.level === 6 && speedLevel >= 5 && speedLevel <= 7) ||
-                    (tier.level === 9 && speedLevel >= 8);
-                  return (
-                    <button
-                      key={tier.label}
-                      type="button"
-                      onClick={() => setSpeedLevel(tier.level)}
-                      className={`h-7 cursor-pointer rounded-md border px-2 font-mono text-[10px] font-bold transition-colors ${
-                        active
-                          ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-[#FDBA74]'
-                          : 'border-white/12 bg-[#0B1526] text-slate-400 hover:border-white/25 hover:text-white'
-                      }`}
-                    >
-                      {tier.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Crisp Keyboard Hint */}
+              {/* Crisp Keyboard & Blade Physics Hint (Fixed High Competition Speed) */}
               <div className="hidden border-l border-white/10 pl-3 font-mono text-[11px] text-slate-300 md:block">
                 {playMode === '1vcpu'
-                  ? 'WASD / Arrows Drive · Shift Push Boost · Push opponent off the white ring!'
-                  : 'P1 WASD+LShift · P2 Arrows+RShift · Push opponent off the white ring!'}
+                  ? 'Fixed High Speed · WASD / Arrows Drive · Shift/Space Turbo · Front-edge Turbo clash sparks & rebounds!'
+                  : 'Fixed High Speed · P1 WASD+LShift · P2 Arrows+RShift · Front-edge Turbo clash sparks & rebounds!'}
               </div>
             </div>
           </div>
