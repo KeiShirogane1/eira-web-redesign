@@ -273,8 +273,41 @@ export function createSumoArenaScene(
   opponentVeil.visible = false;
   scene.add(opponentVeil);
 
+  // Crisp floating robot nameplate sprite (matches Soccer's ● P1 · YOU / ● CPU pill)
+  const makeNameplate = (label: string, accent: string) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, 256, 64);
+    ctx.fillStyle = 'rgba(6, 13, 25, 0.9)';
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(14, 12, 228, 40, 20);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.arc(40, 32, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 21px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, 140, 33);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(0.56, 0.14, 1);
+    sprite.position.set(0, 0.04, 0.31);
+    sprite.renderOrder = 20;
+    return { sprite, tex, mat };
+  };
+
   // Robot Rigs (P1 Orange, P2 Sky Blue)
-  const makeBotRig = (accent: string) => {
+  const makeBotRig = (accent: string, label: string) => {
     const root = new THREE.Group();
     const modelWrap = new THREE.Group();
     modelWrap.add(buildFallbackSumoBot(accent));
@@ -295,12 +328,15 @@ export function createSumoArenaScene(
     boostLight.position.set(0, 0.12, -0.22);
     root.add(boostLight);
 
+    const plate = makeNameplate(label, accent);
+    scene.add(plate.sprite);
+
     scene.add(root);
-    return { root, modelWrap, idRing, ringMat, boostLight, wheels: [] as WheelHandle[] };
+    return { root, modelWrap, idRing, ringMat, boostLight, plate, wheels: [] as WheelHandle[] };
   };
 
-  const p1Rig = makeBotRig('#F05A1A');
-  const p2Rig = makeBotRig('#0EA5E9');
+  const p1Rig = makeBotRig('#F05A1A', 'P1 · YOU');
+  const p2Rig = makeBotRig('#0EA5E9', 'CPU');
 
   // Pooled steel-clash shockwave & sparks
   const clashRingMat = new THREE.MeshBasicMaterial({
@@ -456,6 +492,8 @@ export function createSumoArenaScene(
     rig.root.rotation.order = 'YXZ';
     rig.root.rotation.set(bot.fallPitch, bot.yaw, bot.fallRoll);
     rig.idRing.visible = !bot.ringOut;
+    rig.plate.sprite.position.set(bot.x, Math.max(0.03, bot.fallY + 0.03), bot.z + (flippedOverhead ? -0.34 : 0.34));
+    rig.plate.sprite.visible = !bot.ringOut && rig.root.visible;
     rig.boostLight.intensity = bot.boostActive ? 2.4 : 0;
     for (let i = 0; i < rig.wheels.length; i++) {
       rig.wheels[i].obj.rotation[rig.wheels[i].axis] = -bot.wheelDist * 8.5;
@@ -515,6 +553,7 @@ export function createSumoArenaScene(
       centerDividerLine.visible = isPositioning;
       opponentVeil.visible = hideOpponent;
       p2Rig.root.visible = !hideOpponent;
+      p2Rig.plate.sprite.visible = !hideOpponent && !p2.ringOut;
 
       // Edge-danger perimeter ring glow
       const maxDanger = Math.max(p1.edgeDanger, p2.edgeDanger);
@@ -604,7 +643,7 @@ export function createSumoArenaScene(
       const flipSign = flippedOverhead ? -1 : 1;
 
       if (cameraMode === 'top') {
-        targetCamPos.set(0, 4.55 * portraitZoom, 0.35 * flipSign);
+        targetCamPos.set(0, 4.65 * portraitZoom, 0.01 * flipSign);
         targetLookAt.set(0, 0, 0);
       } else if (cameraMode === 'chase') {
         const bx = p1.x - Math.sin(p1.yaw) * 1.35;
@@ -616,9 +655,9 @@ export function createSumoArenaScene(
           p1.z + Math.cos(p1.yaw) * 0.65,
         );
       } else {
-        // Default Overhead (angled 3/4 view matching Soccer's Overhead POV)
-        targetCamPos.set(midX * 0.16, 2.72 * portraitZoom, 3.25 * portraitZoom * flipSign);
-        targetLookAt.set(midX * 0.12, -0.04, midZ * 0.12);
+        // Default Overhead — EXACT Soccer high-angled 3/4 overhead POV
+        targetCamPos.set(midX * 0.12, 3.55 * portraitZoom, 2.15 * portraitZoom * flipSign);
+        targetLookAt.set(midX * 0.08, -0.02, midZ * 0.08);
       }
 
       const damp = dt > 0 ? 1 - Math.exp(-dt * 7.5) : 1;

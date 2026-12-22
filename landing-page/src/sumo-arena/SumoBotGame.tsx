@@ -123,7 +123,7 @@ function formatClock(sec: number): string {
   const clamped = Math.max(0, Math.ceil(sec));
   const m = Math.floor(clamped / 60);
   const s = clamped % 60;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
 export interface SumoBotGameProps {
@@ -158,7 +158,7 @@ export function SumoBotGame({
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [fightFlash, setFightFlash] = useState<boolean>(false);
   const [mobileBoostP1, setMobileBoostP1] = useState<boolean>(false);
-  const [showControlsHint, setShowControlsHint] = useState<boolean>(true);
+  const [kbControlsOpen, setKbControlsOpen] = useState<boolean>(false);
 
   // Car Color Customizer (matches SoccerBotArena ColorWheelPicker)
   const [p1ColorHex, setP1ColorHex] = useState<string>('#F05A1A');
@@ -912,9 +912,13 @@ export function SumoBotGame({
           {!isTouchDevice && (
             <button
               type="button"
-              onClick={() => setShowControlsHint((v) => !v)}
-              title="Toggle PC Controls footer bar"
-              className="hidden cursor-pointer items-center gap-1 rounded-lg border border-white/15 px-2 py-1 font-mono text-[10px] transition-colors hover:bg-white/10 sm:inline-flex sm:text-[11px]"
+              onClick={() => setKbControlsOpen(true)}
+              title="PC / Laptop Keyboard Controls & Settings"
+              className={`hidden cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] transition-colors sm:inline-flex sm:text-[11px] ${
+                kbControlsOpen
+                  ? 'border-sky-400/60 bg-sky-500/20 text-sky-300'
+                  : 'border-white/15 opacity-90 hover:bg-white/10 hover:opacity-100'
+              }`}
             >
               <Keyboard className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden xl:inline">PC Controls</span>
@@ -1424,7 +1428,7 @@ export function SumoBotGame({
       </main>
 
       {/* Docked Bottom Controls & Boost Bar — Exact 1:1 E-Robot Soccer Footer inside Framed Border */}
-      {!showTouchControls && showControlsHint && (
+      {!showTouchControls && (
         <footer className="relative z-20 shrink-0 border-t border-white/10 bg-slate-950/95 px-3 py-1.5 font-mono text-[10px] text-slate-300 sm:text-[11px]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -1495,6 +1499,80 @@ export function SumoBotGame({
             </span>
           </div>
         </footer>
+      )}
+
+      {/* PC Controls & Keybindings Modal (Exact SoccerBotArena PC Controls modal) */}
+      {kbControlsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#02050B]/80 p-4"
+          onClick={() => setKbControlsOpen(false)}
+        >
+          <div
+            className="w-full max-w-[400px] rounded-2xl border border-white/15 bg-[#060D19] p-5 text-slate-100 shadow-[0_28px_80px_rgba(0,0,0,0.9)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2">
+                <Keyboard className="h-4 w-4 text-sky-400" />
+                <h2 className="font-display text-sm font-extrabold text-white">
+                  PC / Laptop Controls
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKbControlsOpen(false)}
+                aria-label="Close PC Controls"
+                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0B1526] text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-2 font-mono text-xs">
+              <div className="flex items-center justify-between rounded-lg border border-white/10 bg-[#0B1526] px-3 py-2">
+                <span className="text-slate-300">P1 Drive</span>
+                <span className="font-bold text-[#F05A1A]">W A S D (or Arrows in 1vCPU)</span>
+              </div>
+              <div className="flex items-center justify-between rounded-lg border border-white/10 bg-[#0B1526] px-3 py-2">
+                <span className="text-slate-300">P1 Turbo Boost</span>
+                <span className="font-bold text-amber-300">Left Shift / Space</span>
+              </div>
+              <div className="flex items-center justify-between rounded-lg border border-white/10 bg-[#0B1526] px-3 py-2">
+                <span className="text-slate-300">P2 Drive & Boost (1v1)</span>
+                <span className="font-bold text-sky-300">Arrows + Right Shift / Enter</span>
+              </div>
+              <div className="flex items-center justify-between rounded-lg border border-white/10 bg-[#0B1526] px-3 py-2">
+                <span className="text-slate-300">Camera / Pause / Reset</span>
+                <span className="font-bold text-slate-100">C · P · R</span>
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setKbControlsOpen(false);
+                  setColorModalOpen(true);
+                }}
+                className="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/15 font-mono text-xs font-bold text-amber-200 hover:bg-amber-500/25"
+              >
+                <Palette className="h-3.5 w-3.5" />
+                <span>Car Color</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setKbControlsOpen(false);
+                  handleOpenPhoneQr();
+                }}
+                className="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#F05A1A]/50 bg-[#F05A1A]/15 font-mono text-xs font-bold text-[#F05A1A] hover:bg-[#F05A1A]/25"
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                <span>Phone QR</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Phone QR Controller Pairing Modal (Same Global Controller as E-Robot Soccer) */}
