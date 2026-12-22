@@ -5413,7 +5413,13 @@ function SumoScheduledEventPanel({
   );
 }
 
-export function TournamentHubPage() {
+export function TournamentHubPage({
+  onActiveTournamentChange,
+}: {
+  onActiveTournamentChange?: (
+    info: { name: string; gameType: TournamentGameType } | null,
+  ) => void;
+} = {}) {
   // Single canonical Management Hub (?view=management) that connects directly to all Tournament PCs!
   // If an explicit ?tid= is provided in the URL, use it; otherwise default to null (single global hub).
   const [tournamentId] = useState<string | null>(() => {
@@ -11778,6 +11784,16 @@ export function TournamentHubPage() {
     tournamentSlots.find((s) => s.id === activeSlotId)?.gameType ??
     'soccer';
   const activeGameBadge = getGameTypeBadgeMeta(activeGameType);
+
+  useEffect(() => {
+    if (!onActiveTournamentChange) return;
+    if (!tournamentCreated) {
+      onActiveTournamentChange(null);
+      return;
+    }
+    const cleanName = (eventMeta.eventName || '').trim() || 'Tournament';
+    onActiveTournamentChange({ name: cleanName, gameType: activeGameType });
+  }, [onActiveTournamentChange, tournamentCreated, eventMeta.eventName, activeGameType]);
 
   return (
     <div

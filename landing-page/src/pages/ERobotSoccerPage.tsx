@@ -148,6 +148,10 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
       return buildPublicTournamentSummaries(b.slots, b.activeTournamentId);
     },
   );
+  const [activeMgmtTournament, setActiveMgmtTournament] = useState<{
+    name: string;
+    gameType: 'soccer' | 'mazebot' | 'sumo';
+  } | null>(null);
 
   // Sync live tournament schedule, multi-tournament choices & lock status while on Public Role Chooser
   useEffect(() => {
@@ -1229,6 +1233,29 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
           </div>
         </div>
 
+        {managerTab === 'tournament' && activeMgmtTournament && (
+          <div className="pointer-events-none hidden max-w-[36vw] items-center gap-2 rounded-xl border border-white/[0.11] bg-[#0b1324]/95 px-3 py-1 md:flex xl:absolute xl:left-1/2 xl:-translate-x-1/2">
+            <span className="truncate font-display text-sm font-extrabold tracking-tight text-white">
+              {activeMgmtTournament.name}
+            </span>
+            <span
+              className={`shrink-0 rounded-md border px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.12em] ${
+                activeMgmtTournament.gameType === 'mazebot'
+                  ? 'border-[#06B6D4]/45 bg-[#06B6D4]/15 text-[#22D3EE]'
+                  : activeMgmtTournament.gameType === 'sumo'
+                    ? 'border-[#F59E0B]/45 bg-[#F59E0B]/15 text-[#FBBF24]'
+                    : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#FB923C]'
+              }`}
+            >
+              {activeMgmtTournament.gameType === 'mazebot'
+                ? 'MazeBot'
+                : activeMgmtTournament.gameType === 'sumo'
+                  ? 'E-Sumo'
+                  : 'E-Soccer'}
+            </span>
+          </div>
+        )}
+
         <div className="flex items-center gap-1.5 sm:gap-2">
           <div className="flex rounded-lg border border-white/[0.12] bg-[#0b1324] p-0.5 font-mono text-[11px] sm:text-xs">
             <button
@@ -1274,7 +1301,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
 
       {/* Keep TournamentHubPage always mounted so switching to Quick Match never destroys live rooms */}
       <div className={managerTab === 'tournament' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-        <TournamentHubPage />
+        <TournamentHubPage onActiveTournamentChange={setActiveMgmtTournament} />
       </div>
       {managerTab === 'quick' && (
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
