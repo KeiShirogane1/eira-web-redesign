@@ -286,13 +286,17 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
         if (pkt.action === 'pause') {
           if (matchRef.current.phase === 'PLAYING') setPaused((p) => !p);
         } else if (pkt.action === 'start') {
-          if (matchRef.current.phase === 'READY' || matchRef.current.phase === 'MATCH_OVER') {
+          if (matchRef.current.phase === 'READY') {
+            resetSumoRound(matchRef.current, 'COUNTDOWN');
+            playCountdownBeep(false);
+            syncHudNow();
+          } else if (matchRef.current.phase === 'MATCH_OVER') {
             const st = matchRef.current;
-            resetSumoRound(st, 'COUNTDOWN');
             st.scoreP1 = 0;
             st.scoreP2 = 0;
             st.roundNumber = 1;
             st.matchWinner = null;
+            resetSumoRound(st, 'COUNTDOWN');
             playCountdownBeep(false);
             syncHudNow();
           }
@@ -359,8 +363,15 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
   );
 
   const handleStartFight = useCallback(() => {
+    const st = matchRef.current;
+    if (st.phase === 'READY' && (st.roundNumber > 1 || st.scoreP1 > 0 || st.scoreP2 > 0)) {
+      resetSumoRound(st, 'COUNTDOWN');
+      playCountdownBeep(false);
+      syncHudNow();
+      return;
+    }
     configureMatch(playMode, difficulty, targetWins, true);
-  }, [configureMatch, difficulty, playMode, targetWins]);
+  }, [configureMatch, difficulty, playMode, syncHudNow, targetWins]);
 
   const handleRestartRound = useCallback(() => {
     setPaused(false);
@@ -991,8 +1002,36 @@ export function SumoBotGame({ onBackToRoles, initialPlayMode = '1vcpu' }: SumoBo
           </div>
         )}
 
-        {/* READY Setup Overlay */}
-        {hud.phase === 'READY' && (
+        {/* READY Overlay — Full Setup before Round 1, Compact Ready Gate before every subsequent round */}
+        {hud.phase === 'READY' && (hud.roundNumber > 1 || hud.scoreP1 > 0 || hud.scoreP2 > 0) && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#02050B]/65 p-4">
+            <div className="w-full max-w-[360px] rounded-2xl border border-white/15 bg-[#060D19] p-5 text-center shadow-[0_24px_72px_rgba(0,0,0,0.85)]">
+              <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-amber-300">
+                Round {hud.roundNumber} · First to {hud.targetWins}
+              </p>
+              <h2 className="mt-1 font-display text-3xl font-extrabold tracking-tight text-white">
+                GET READY
+              </h2>
+              <div className="mt-2 font-mono text-sm font-bold text-slate-300 tabular-nums">
+                <span className="text-[#F05A1A]">{hud.p1Name} {hud.scoreP1}</span>
+                <span className="mx-2 text-slate-500">–</span>
+                <span className="text-[#0EA5E9]">{hud.scoreP2} {hud.p2Name}</span>
+              </div>
+              <p className="mt-2 text-xs text-slate-400">
+                Both SumoBots are aligned at the Shikiri lines. Press Ready when set to start Round {hud.roundNumber}.
+              </p>
+              <button
+                type="button"
+                onClick={handleStartFight}
+                className="mt-4 flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#F05A1A] font-display text-base font-extrabold tracking-wide text-white shadow-[0_10px_28px_rgba(240,90,26,0.45)] transition-colors hover:bg-[#ff6a2b] active:scale-[0.99]"
+              >
+                <span>READY · FIGHT!</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {hud.phase === 'READY' && hud.roundNumber === 1 && hud.scoreP1 === 0 && hud.scoreP2 === 0 && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#02050B]/70 p-4">
             <div className="w-full max-w-[440px] rounded-2xl border border-white/15 bg-[#060D19] p-5 shadow-[0_24px_72px_rgba(0,0,0,0.85)] sm:p-6">
               <div className="flex items-center justify-between border-b border-white/10 pb-3">

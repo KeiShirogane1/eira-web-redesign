@@ -325,7 +325,7 @@ export function stepSumoPhysics(
         state.matchWinner = state.scoreP1 >= state.targetWins ? 'p1' : 'p2';
       } else {
         state.roundNumber += 1;
-        resetSumoRound(state, 'COUNTDOWN');
+        resetSumoRound(state, 'READY');
       }
     }
     return events;
