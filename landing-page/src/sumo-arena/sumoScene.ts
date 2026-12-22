@@ -425,7 +425,45 @@ export function createSumoArenaScene(
   draco.setDecoderPath(`${base}draco/`);
   loader.setDRACOLoader(draco);
 
-  const mountGlbIntoRig = (source: THREE.Group, rig: ReturnType<typeof makeBotRig>) => {
+  let curP1Hex = '#F05A1A';
+  let curP2Hex = '#0EA5E9';
+
+  const applyRigColor = (rig: ReturnType<typeof makeBotRig>, hex: string) => {
+    const c = new THREE.Color(hex);
+    rig.ringMat.color.copy(c);
+    rig.boostLight.color.copy(c);
+    rig.modelWrap.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        for (const mat of mats) {
+          if (mat instanceof THREE.MeshStandardMaterial) {
+            const name = (child.name + ' ' + (mat.name || '')).toLowerCase();
+            const isChassis =
+              name.includes('body') ||
+              name.includes('chassis') ||
+              name.includes('frame') ||
+              name.includes('shell') ||
+              name.includes('cover') ||
+              name.includes('scoop') ||
+              name.includes('plow') ||
+              name.includes('blade') ||
+              name.includes('wedge') ||
+              name.includes('accent');
+            if (isChassis) {
+              mat.color.copy(c);
+              mat.needsUpdate = true;
+            }
+          }
+        }
+      }
+    });
+  };
+
+  const mountGlbIntoRig = (
+    source: THREE.Group,
+    rig: ReturnType<typeof makeBotRig>,
+    hex: string,
+  ) => {
     const clone = source.clone(true);
     const toRemove: THREE.Object3D[] = [];
     clone.traverse((obj) => {
@@ -453,6 +491,12 @@ export function createSumoArenaScene(
         const m = obj as THREE.Mesh;
         m.castShadow = true;
         m.receiveShadow = true;
+        // Deep-clone materials per rig so P1 and P2 NEVER share materials!
+        if (Array.isArray(m.material)) {
+          m.material = m.material.map((mt) => mt.clone());
+        } else if (m.material) {
+          m.material = m.material.clone();
+        }
       }
       if (/wheel|tire|rim/i.test(obj.name) && obj.children.length === 0) {
         wheels.push({ obj, axis: 'x' });
@@ -462,14 +506,15 @@ export function createSumoArenaScene(
     rig.modelWrap.clear();
     rig.modelWrap.add(clone);
     rig.wheels = wheels;
+    applyRigColor(rig, hex);
   };
 
   loader.load(
     `${base}robots/e-mega-sumo-v1.glb`,
     (gltf) => {
       if (disposed) return;
-      mountGlbIntoRig(gltf.scene, p1Rig);
-      mountGlbIntoRig(gltf.scene, p2Rig);
+      mountGlbIntoRig(gltf.scene, p1Rig, curP1Hex);
+      mountGlbIntoRig(gltf.scene, p2Rig, curP2Hex);
     },
     undefined,
     () => {
@@ -510,34 +555,10 @@ export function createSumoArenaScene(
     },
 
     setBotColors(p1Hex: string, p2Hex: string) {
-      const applyColor = (rig: typeof p1Rig, hex: string) => {
-        const c = new THREE.Color(hex);
-        rig.ringMat.color.copy(c);
-        rig.boostLight.color.copy(c);
-        rig.modelWrap.traverse((child) => {
-          if (child instanceof THREE.Mesh) {
-            const mat = child.material;
-            if (mat instanceof THREE.MeshStandardMaterial) {
-              const name = (child.name + ' ' + (mat.name || '')).toLowerCase();
-              const isChassis =
-                name.includes('body') ||
-                name.includes('chassis') ||
-                name.includes('frame') ||
-                name.includes('shell') ||
-                name.includes('cover') ||
-                name.includes('scoop') ||
-                name.includes('plow') ||
-                name.includes('accent');
-              if (isChassis) {
-                mat.color.copy(c);
-                mat.needsUpdate = true;
-              }
-            }
-          }
-        });
-      };
-      applyColor(p1Rig, p1Hex);
-      applyColor(p2Rig, p2Hex);
+      curP1Hex = p1Hex;
+      curP2Hex = p2Hex;
+      applyRigColor(p1Rig, p1Hex);
+      applyRigColor(p2Rig, p2Hex);
     },
 
     updateFrame(state: SumoMatchState, dt: number) {
