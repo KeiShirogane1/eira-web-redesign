@@ -127,8 +127,8 @@ export const STORY_CHAPTERS: readonly StoryChapterMeta[] = [
     title: 'E-Mega Sumo V1',
     shortLabel: 'Sumo Clash',
     startP: 0.62,
-    focusP: 0.682,
-    endP: 0.745,
+    focusP: 0.705,
+    endP: 0.785,
     accentHex: '#EA580C',
     theme: 'light',
   },
@@ -138,8 +138,8 @@ export const STORY_CHAPTERS: readonly StoryChapterMeta[] = [
     id: 'soccerbot',
     title: 'E-SoccerBot V1',
     shortLabel: 'Arena Goal',
-    startP: 0.745,
-    focusP: 0.83,
+    startP: 0.785,
+    focusP: 0.85,
     endP: 0.915,
     accentHex: '#10B981',
     theme: 'dark',
@@ -203,9 +203,9 @@ const PALETTE_STOPS: readonly PaletteStop[] = [
   // Ch 08-09: E-Archery — Crisp Precision Mint-Slate + Teal/Emerald
   { p: 0.56, bg: [239, 248, 245], glowA: [20, 184, 166], glowAAlpha: 0.13, glowB: [16, 185, 129], glowBAlpha: 0.09, accent: [16, 185, 129], rim: [110, 231, 183], vignetteAlpha: 0.06 },
   // Ch 10: E-Mega Sumo — Warm Ember Sand + High-Energy Clash Orange
-  { p: 0.685, bg: [252, 244, 238], glowA: [234, 88, 12], glowAAlpha: 0.15, glowB: [245, 158, 11], glowBAlpha: 0.1, accent: [234, 88, 12], rim: [251, 146, 60], vignetteAlpha: 0.08 },
+  { p: 0.72, bg: [252, 244, 238], glowA: [234, 88, 12], glowAAlpha: 0.15, glowB: [245, 158, 11], glowBAlpha: 0.1, accent: [234, 88, 12], rim: [251, 146, 60], vignetteAlpha: 0.08 },
   // Ch 11: E-SoccerBot Arena — Stadium Midnight Navy + Pitch Emerald & Electric Sky
-  { p: 0.752, bg: [4, 11, 24], glowA: [16, 185, 129], glowAAlpha: 0.16, glowB: [14, 165, 233], glowBAlpha: 0.14, accent: [16, 185, 129], rim: [52, 211, 153], vignetteAlpha: 0.42 },
+  { p: 0.790, bg: [4, 11, 24], glowA: [16, 185, 129], glowAAlpha: 0.16, glowB: [14, 165, 233], glowBAlpha: 0.14, accent: [16, 185, 129], rim: [52, 211, 153], vignetteAlpha: 0.42 },
   { p: 0.86, bg: [5, 13, 28], glowA: [14, 165, 233], glowAAlpha: 0.17, glowB: [240, 90, 26], glowBAlpha: 0.11, accent: [14, 165, 233], rim: [56, 189, 248], vignetteAlpha: 0.4 },
   // Ch 12: Monumental Obsidian Impact — Deep Obsidian + Volumetric Gold/Amber
   { p: 0.935, bg: [4, 7, 13], glowA: [245, 158, 11], glowAAlpha: 0.17, glowB: [240, 90, 26], glowBAlpha: 0.11, accent: [245, 158, 11], rim: [251, 191, 36], vignetteAlpha: 0.46 },
