@@ -3479,12 +3479,6 @@ function MazeBotTournamentOpsPanel({
                   Round {roundNumber}
                 </span>
               )}
-              {snapshot.phase === 'FINISHED' && winnerRow && (
-                <span className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/15 px-2.5 font-mono text-[10.5px] font-bold text-[#fcd34d]">
-                  <Crown className="h-3.5 w-3.5" />
-                  {winnerName}
-                </span>
-              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
@@ -3800,6 +3794,15 @@ function MazeBotTournamentOpsPanel({
                 Clear time, then shortest path
               </p>
             </div>
+            {snapshot.phase === 'FINISHED' && winnerRow && (
+              <span
+                title={`Champion: ${winnerName}`}
+                className="inline-flex max-w-[140px] shrink-0 items-center gap-1 rounded-md border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#fcd34d]"
+              >
+                <Crown className="h-3 w-3 shrink-0" />
+                <span className="truncate">{winnerName}</span>
+              </span>
+            )}
           </div>
 
           <div className="flex flex-1 flex-col gap-1.5 overflow-y-auto p-2">
@@ -11888,13 +11891,6 @@ export function TournamentHubPage({
                 {hubOnline ? 'Hub Online' : 'Connecting…'}
               </span>
             )}
-
-            {championName && (
-              <span className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/15 px-2.5 font-mono text-[10.5px] font-bold text-[#fcd34d]">
-                <Crown className="h-3.5 w-3.5" />
-                {championName}
-              </span>
-            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -12249,6 +12245,15 @@ export function TournamentHubPage({
               >
                 {modeShortLabel(lockedTournamentFormat)} Locked
               </span>
+              {championName && (
+                <span
+                  title={`Champion: ${championName}`}
+                  className="inline-flex max-w-[180px] items-center gap-1 rounded-md border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#fcd34d]"
+                >
+                  <Crown className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{championName}</span>
+                </span>
+              )}
             </div>
 
             <span className="font-mono text-[10px] text-slate-400">
