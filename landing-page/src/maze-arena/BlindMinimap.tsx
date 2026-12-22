@@ -283,20 +283,33 @@ function useMapCanvas(
   circular: boolean,
   active: boolean,
   visionMode?: MazeVisionMode,
+  layoutKey?: number | string,
 ) {
   const ref = useRef<HTMLCanvasElement>(null);
   const wallIndex = useMemo(() => new Map(data.maze.walls.map((w) => [w.id, w])), [data.maze]);
   useEffect(() => {
     if (!active || !ref.current) return;
     drawMap(ref.current, data, wallIndex, revealAll, circular, visionMode);
-  }, [data, wallIndex, revealAll, circular, active, visionMode]);
+  }, [data, wallIndex, revealAll, circular, active, visionMode, layoutKey]);
   useEffect(() => {
     if (!active) return;
-    const onResize = () =>
-      ref.current && drawMap(ref.current, data, wallIndex, revealAll, circular, visionMode);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, [data, wallIndex, revealAll, circular, active, visionMode]);
+    const canvas = ref.current;
+    const redraw = () => {
+      if (ref.current) {
+        drawMap(ref.current, data, wallIndex, revealAll, circular, visionMode);
+      }
+    };
+    window.addEventListener('resize', redraw);
+    let ro: ResizeObserver | null = null;
+    if (canvas && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(redraw);
+      ro.observe(canvas);
+    }
+    return () => {
+      window.removeEventListener('resize', redraw);
+      ro?.disconnect();
+    };
+  }, [data, wallIndex, revealAll, circular, active, visionMode, layoutKey]);
   return { ref };
 }
 
@@ -944,13 +957,13 @@ export function BlindMinimap({
       }
       className={`group relative shrink-0 cursor-pointer overflow-hidden rounded-full border bg-[#020408] shadow-[0_0_24px_rgba(2,4,8,0.85)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#F05A1A] ${
         isTotalBlackout
-          ? 'h-[136px] w-[136px] border-emerald-400/40 hover:border-emerald-400/75 sm:h-[164px] sm:w-[164px] [@media(max-height:500px)]:h-[116px] [@media(max-height:500px)]:w-[116px]'
-          : 'h-[124px] w-[124px] border-slate-500/40 hover:border-cyan-400/70 sm:h-[196px] sm:w-[196px] [@media(max-height:500px)]:h-[112px] [@media(max-height:500px)]:w-[112px]'
+          ? 'h-[128px] w-[128px] border-emerald-400/40 hover:border-emerald-400/75 sm:h-[164px] sm:w-[164px] [@media(max-height:500px)]:!h-[108px] [@media(max-height:500px)]:!w-[108px]'
+          : 'h-[118px] w-[118px] border-slate-500/40 hover:border-cyan-400/70 sm:h-[156px] sm:w-[156px] [@media(max-height:500px)]:!h-[92px] [@media(max-height:500px)]:!w-[92px]'
       }`}
     >
       <canvas ref={ref} className="absolute inset-0 h-full w-full" />
       <span
-        className={`absolute bottom-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#020408]/90 px-2 py-0.5 font-mono text-[9px] font-semibold tracking-wider sm:text-[10px] ${
+        className={`absolute bottom-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#020408]/90 px-2 py-0.5 font-mono text-[9px] font-semibold tracking-wider sm:text-[10px] [@media(max-height:500px)]:bottom-1 [@media(max-height:500px)]:px-1.5 [@media(max-height:500px)]:text-[8px] ${
           isTotalBlackout ? 'text-emerald-300' : 'text-cyan-300'
         }`}
       >
@@ -974,7 +987,38 @@ export function FullMapModal({
   visionMode?: MazeVisionMode;
 }) {
   const isTotalBlackout = visionMode === 'total-blackout' && !revealAll;
-  const { ref } = useMapCanvas(data, revealAll, false, open, visionMode);
+  const [viewport, setViewport] = useState(() => ({
+    vw: typeof window !== 'undefined' ? window.innerWidth : 1024,
+    vh: typeof window !== 'undefined' ? window.innerHeight : 768,
+  }));
+
+  useEffect(() => {
+    if (!open) return;
+    const syncViewport = () => {
+      setViewport({ vw: window.innerWidth, vh: window.innerHeight });
+    };
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', syncViewport);
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', syncViewport);
+    };
+  }, [open]);
+
+  const isShortLandscape = viewport.vh <= 520 && viewport.vw > viewport.vh;
+  const canvasSize = isShortLandscape
+    ? Math.round(Math.max(200, Math.min(viewport.vw * 0.56, viewport.vh - 48)))
+    : Math.round(Math.max(180, Math.min(500, viewport.vw - 64, viewport.vh - 190)));
+
+  const { ref } = useMapCanvas(
+    data,
+    revealAll,
+    false,
+    open,
+    visionMode,
+    `${isShortLandscape ? 'L' : 'P'}-${canvasSize}`,
+  );
   const finishDistM = Math.hypot(
     data.maze.finish.x - data.state.x,
     data.maze.finish.z - data.state.z,
@@ -991,65 +1035,138 @@ export function FullMapModal({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [open, onClose]);
   if (!open) return null;
+
+  const title = isTotalBlackout ? 'Trail Radar' : 'Explored Map';
+  const bumpLabel = `${data.wallBumps} wall ${data.wallBumps === 1 ? 'bump' : 'bumps'}`;
+  const subtitle = isTotalBlackout
+    ? `Finish · ${finishDistM.toFixed(1)}m · ${bumpLabel}`
+    : `${data.mappedPct}% mapped · ${bumpLabel}`;
+
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4"
+      className={`fixed inset-0 z-[70] flex items-center justify-center bg-black/80 ${
+        isShortLandscape ? 'p-2' : 'p-4'
+      }`}
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Full map"
     >
-      <div
-        className="w-full max-w-[640px] rounded-xl border border-white/10 bg-[#060D19] p-5 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mb-3 flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
-          <div>
-            <h2 className="font-['Space_Grotesk'] text-lg font-semibold text-white">
-              {isTotalBlackout ? 'Trail radar' : 'Explored map'}
-            </h2>
-            <p className="font-mono text-xs text-slate-400">
-              {isTotalBlackout
-                ? `Finish · ${finishDistM.toFixed(1)}m · ${data.wallBumps} wall ${data.wallBumps === 1 ? 'bump' : 'bumps'}`
-                : `${data.mappedPct}% mapped · ${data.wallBumps} wall ${data.wallBumps === 1 ? 'bump' : 'bumps'}`}
-            </p>
+      {isShortLandscape ? (
+        <div
+          className="flex max-h-[94dvh] max-w-[96vw] flex-row items-stretch gap-3 rounded-xl border border-white/10 bg-[#060D19] p-3 shadow-2xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <canvas
+            ref={ref}
+            style={{ width: canvasSize, height: canvasSize }}
+            className="block shrink-0 rounded-lg border border-white/10 bg-[#020408]"
+          />
+          <div className="flex w-[190px] shrink-0 flex-col justify-between gap-2 sm:w-[220px]">
+            <div className="space-y-2.5">
+              <div className="border-b border-white/[0.08] pb-2">
+                <h2 className="font-['Space_Grotesk'] text-base font-semibold leading-tight text-white">
+                  {title}
+                </h2>
+                <p className="mt-0.5 font-mono text-[11px] leading-snug text-slate-400">
+                  {subtitle}
+                </p>
+              </div>
+              <div className="flex flex-col gap-1.5 font-mono text-[10.5px] text-slate-300">
+                {!isTotalBlackout && (
+                  <>
+                    <span className="inline-flex items-center gap-2">
+                      <i className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#06B6D4]" />
+                      Sensed wall
+                    </span>
+                    <span className="inline-flex items-center gap-2">
+                      <i className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#475569]" />
+                      Older wall
+                    </span>
+                  </>
+                )}
+                {isTotalBlackout && (
+                  <span className="inline-flex items-center gap-2">
+                    <i className="inline-block h-1.5 w-3 shrink-0 rounded-full bg-gradient-to-r from-[#F05A1A] to-[#06B6D4]" />
+                    Trail
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-2">
+                  <i className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#F05A1A]" />
+                  Robot
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <i className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#10B981]" />
+                  {isTotalBlackout ? 'Finish' : 'Finish (once found)'}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close map"
+              className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-white/[0.14] bg-white/[0.06] px-3 font-mono text-xs font-semibold text-white transition-colors hover:border-white/30 hover:bg-white/[0.12] active:bg-white/[0.16] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+              <span>Close</span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close map"
-            className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.04] text-slate-300 transition-colors hover:border-white/25 hover:bg-white/[0.09] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
         </div>
-        <canvas ref={ref} className="aspect-square w-full rounded-lg border border-white/10 bg-[#020408]" />
-        <div className="mt-3 flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
-          {!isTotalBlackout && (
-            <>
+      ) : (
+        <div
+          className="flex max-h-[92dvh] w-full max-w-[560px] flex-col rounded-xl border border-white/10 bg-[#060D19] p-4 shadow-2xl sm:p-5"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="mb-3 flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
+            <div>
+              <h2 className="font-['Space_Grotesk'] text-lg font-semibold text-white">
+                {title}
+              </h2>
+              <p className="font-mono text-xs text-slate-400">{subtitle}</p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close map"
+              className="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.04] text-slate-300 transition-colors hover:border-white/25 hover:bg-white/[0.09] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+          <div className="flex items-center justify-center">
+            <canvas
+              ref={ref}
+              style={{ width: canvasSize, height: canvasSize }}
+              className="block shrink-0 rounded-lg border border-white/10 bg-[#020408]"
+            />
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
+            {!isTotalBlackout && (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
+                  <i className="inline-block h-2 w-2 rounded-full bg-[#06B6D4]" />Sensed wall
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
+                  <i className="inline-block h-2 w-2 rounded-full bg-[#475569]" />Older wall
+                </span>
+              </>
+            )}
+            {isTotalBlackout && (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
-                <i className="inline-block h-2 w-2 rounded-full bg-[#06B6D4]" />Sensed wall
+                <i className="inline-block h-1.5 w-3 rounded-full bg-gradient-to-r from-[#F05A1A] to-[#06B6D4]" />Trail
               </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
-                <i className="inline-block h-2 w-2 rounded-full bg-[#475569]" />Older wall
-              </span>
-            </>
-          )}
-          {isTotalBlackout && (
+            )}
             <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
-              <i className="inline-block h-1.5 w-3 rounded-full bg-gradient-to-r from-[#F05A1A] to-[#06B6D4]" />Trail
+              <i className="inline-block h-2 w-2 rounded-full bg-[#F05A1A]" />Robot
             </span>
-          )}
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
-            <i className="inline-block h-2 w-2 rounded-full bg-[#F05A1A]" />Robot
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
-            <i className="inline-block h-2 w-2 rounded-full bg-[#10B981]" />
-            {isTotalBlackout ? 'Finish' : 'Finish (once found)'}
-          </span>
-          <span className="ml-auto text-slate-400">Esc to close</span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1">
+              <i className="inline-block h-2 w-2 rounded-full bg-[#10B981]" />
+              {isTotalBlackout ? 'Finish' : 'Finish (once found)'}
+            </span>
+            <span className="ml-auto text-slate-400">Esc to close</span>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

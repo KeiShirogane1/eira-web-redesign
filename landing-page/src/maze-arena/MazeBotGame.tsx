@@ -12,6 +12,7 @@ import {
   Copy,
   Crown,
   Eye,
+  Gamepad2,
   History,
   Keyboard,
   Lock,
@@ -1367,6 +1368,10 @@ export function MazeBotGame() {
     if (typeof window === 'undefined') return false;
     return window.matchMedia('(pointer: coarse)').matches;
   });
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.innerWidth < 768 || window.innerHeight <= 520;
+  });
   const [isPortrait, setIsPortrait] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.innerHeight > window.innerWidth;
@@ -1454,22 +1459,27 @@ export function MazeBotGame() {
     urlInit.tourn ? loadMazeTournamentSnapshot(urlInit.tourn) : null,
   );
   const [tournJoined, setTournJoined] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
+  const [showControlsModal, setShowControlsModal] = useState(false);
+  const [showGameMenuModal, setShowGameMenuModal] = useState(false);
+  const [hasTouchedJoystick, setHasTouchedJoystick] = useState(false);
+  const hasTouchedJoystickRef = useRef(false);
   const [confirmAction, setConfirmAction] = useState<'restart' | 'leave' | 'end' | null>(null);
   const [mgmtNotice, setMgmtNotice] = useState<Pick<MazeTournamentNotice, 'title' | 'message' | 'tone'> | null>(null);
   const [removedFromTourn, setRemovedFromTourn] = useState<{ title: string; message: string } | null>(null);
   const modalsRef = useRef<{
-    showSettings: boolean;
+    showControlsModal: boolean;
+    showGameMenuModal: boolean;
     confirmAction: 'restart' | 'leave' | 'end' | null;
     showHistory: boolean;
     tournModalOpen: boolean;
   }>({
-    showSettings: false,
+    showControlsModal: false,
+    showGameMenuModal: false,
     confirmAction: null,
     showHistory: false,
     tournModalOpen: false,
   });
-  modalsRef.current = { showSettings, confirmAction, showHistory, tournModalOpen };
+  modalsRef.current = { showControlsModal, showGameMenuModal, confirmAction, showHistory, tournModalOpen };
   const seenNoticeKeysRef = useRef<Map<string, number>>(new Map());
   const hostSeenMeRef = useRef<{ tid: string; at: number } | null>(null);
   const [usingThisPhone, setUsingThisPhone] = useState(false);
@@ -1533,6 +1543,19 @@ export function MazeBotGame() {
     run?.kind === 'tournament' && run.sensorRangeCm ? run.sensorRangeCm : opts.sensorRangeCm;
   const effectivePlayerName = sanitizePlayerName(name, 'Player 1');
   const mgmtPaused = run?.kind === 'tournament' && tournSnapshot?.paused === true;
+  const isCompactMobileHud =
+    screen === 'play' && run?.kind !== 'spectator' && (isMobileTouch || isCompactViewport);
+  const isPracticeModalPaused =
+    screen === 'play' &&
+    run?.kind === 'practice' &&
+    (showControlsModal ||
+      showGameMenuModal ||
+      showOptions ||
+      showMap ||
+      showQr ||
+      Boolean(confirmAction));
+  const practiceModalPauseRef = useRef(false);
+  practiceModalPauseRef.current = isPracticeModalPaused;
 
   /* persistence */
   useEffect(() => saveStr(NAME_KEY, name), [name]);
@@ -1673,6 +1696,7 @@ export function MazeBotGame() {
   useEffect(() => {
     const updateViewport = () => {
       setIsMobileTouch(window.matchMedia('(pointer: coarse)').matches);
+      setIsCompactViewport(window.innerWidth < 768 || window.innerHeight <= 520);
       setIsPortrait(window.innerHeight > window.innerWidth);
     };
     const onFsChange = () => {
@@ -1961,7 +1985,10 @@ export function MazeBotGame() {
     setBoostingUi(false);
     setBoostEnergyUi(100);
     sfx.current?.setBoost(false);
-    setShowSettings(false);
+    setShowControlsModal(false);
+    setShowGameMenuModal(false);
+    hasTouchedJoystickRef.current = false;
+    setHasTouchedJoystick(false);
     setConfirmAction(null);
     setSpecRoomMenuOpen(false);
     setSpecResultsDismissedId(null);
@@ -2227,8 +2254,14 @@ export function MazeBotGame() {
       if (!sim) return;
       const auto = !playing || (L.run?.kind === 'spectator' && !L.run.tournamentId && !L.run.roomCode);
       const mgmtFrozen = L.run?.kind === 'tournament' && L.tournSnapshot?.paused === true;
+      const effectivePaused =
+        L.run?.kind === 'practice' ? L.paused || practiceModalPauseRef.current : false;
       const running =
-        !L.paused && !mgmtFrozen && !L.runOutcome && L.readyStage === 'live' && (!playing || !sim.finished || auto);
+        !effectivePaused &&
+        !mgmtFrozen &&
+        !L.runOutcome &&
+        L.readyStage === 'live' &&
+        (!playing || !sim.finished || auto);
 
       if (auto && sim.finished && running) {
         if (!playing) loadPreview();
@@ -3064,12 +3097,16 @@ export function MazeBotGame() {
         if (L.showMap) return;
         if (specResultsKeyRef.current) setSpecResultsDismissedId(specResultsKeyRef.current);
         else if (modalsRef.current.confirmAction) setConfirmAction(null);
-        else if (modalsRef.current.showSettings) setShowSettings(false);
+        else if (modalsRef.current.showControlsModal) setShowControlsModal(false);
+        else if (modalsRef.current.showGameMenuModal) setShowGameMenuModal(false);
         else if (modalsRef.current.showHistory) setShowHistory(false);
         else if (modalsRef.current.tournModalOpen) setTournModalOpen(false);
         else if (L.showOptions) setShowOptions(false);
         else if (L.showQr) setShowQr(false);
-        else if (L.screen === 'play' && !L.runOutcome && L.run?.kind !== 'spectator') setPaused((p) => !p);
+        else if (L.screen === 'play' && !L.runOutcome && L.run?.kind !== 'spectator') {
+          if (L.run?.kind === 'practice') setPaused((p) => !p);
+          else setShowGameMenuModal((v) => !v);
+        }
         return;
       }
       if (L.screen !== 'play') return;
@@ -3111,9 +3148,10 @@ export function MazeBotGame() {
       if (k === 'm') setShowMap((v) => !v);
       else if (k === 'c') setOpts((o) => ({ ...o, cameraMode: nextCamera(o.cameraMode) }));
       else if (k === 'p') {
-        if (!L.runOutcome) setPaused((p) => !p);
-      } else if (k === 'r') setConfirmAction('restart');
-      else keys.current.add(k);
+        if (!L.runOutcome && L.run?.kind === 'practice') setPaused((p) => !p);
+      } else if (k === 'r') {
+        if (L.run?.kind === 'practice') setConfirmAction('restart');
+      } else keys.current.add(k);
     };
     const up = (e: KeyboardEvent) => {
       keys.current.delete(e.key.toLowerCase());
@@ -3643,7 +3681,10 @@ export function MazeBotGame() {
     setBoostingUi(false);
     setBoostEnergyUi(100);
     sfx.current?.setBoost(false);
-    setShowSettings(false);
+    setShowControlsModal(false);
+    setShowGameMenuModal(false);
+    hasTouchedJoystickRef.current = false;
+    setHasTouchedJoystick(false);
     setConfirmAction(null);
     setScreen('menu');
     setMenuView('tournament');
@@ -3700,6 +3741,10 @@ export function MazeBotGame() {
 
   /* ── Mobile / Erovoutika Wing callbacks (zero extra re-renders while dragging) ── */
   const handleJoystickChange = useCallback((out: JoystickOutput) => {
+    if (out.active && !hasTouchedJoystickRef.current) {
+      hasTouchedJoystickRef.current = true;
+      setHasTouchedJoystick(true);
+    }
     touchDriveRef.current = {
       throttle: out.throttle,
       turn: out.turn,
@@ -4391,391 +4436,501 @@ export function MazeBotGame() {
               </div>
             )}
 
-          {/* SoccerBot-parity Top Header Bar + Arena Action Toolbar (zero backdrop-blur over WebGL) */}
+          {/* Top Header Bar: single compact bar on mobile, full 2-row toolbar on desktop/spectator (zero backdrop-blur over WebGL) */}
           <div className="pointer-events-auto fixed inset-x-0 top-0 z-30 flex flex-col border-b border-white/10 bg-[#040914]/96">
-            {/* Row 1: ← Back (with confirm) | Erovoutika Logo | Mode Badge + Timer */}
-            <div className="flex h-11 items-center justify-between gap-2 px-2.5 sm:px-4">
-              <div className="flex min-w-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (run.kind === 'spectator') {
-                      toMenu(run.tournamentId || specTournId ? 'spectator' : 'roles');
-                    } else if (runOutcome) {
-                      toMenu('roles');
-                    } else {
-                      setConfirmAction('leave');
-                    }
-                  }}
-                  className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 bg-[#0a1324] px-2.5 font-mono text-[11px] font-bold text-slate-200 transition-colors hover:border-white/30 hover:bg-[#111d36] hover:text-white"
-                  title={
-                    run.kind === 'spectator'
-                      ? 'Back to tournament cameras'
-                      : 'Leave run (asks confirmation)'
-                  }
-                >
-                  <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Back</span>
-                </button>
-                <span className="hidden max-w-[8rem] truncate font-['Space_Grotesk'] text-xs font-semibold text-slate-300 md:inline">
-                  {run.kind === 'spectator'
-                    ? watchedSpecPlayer?.name ??
-                      specRemotePlayer ??
-                      (run.tournamentId || run.roomCode ? 'Waiting for stream…' : 'Auto Preview')
-                    : effectivePlayerName}
-                </span>
-              </div>
-
-              <img
-                src={`${import.meta.env.BASE_URL}erovoutika-header-logo.png`}
-                alt="Erovoutika"
-                className="h-7 w-auto shrink-0 object-contain sm:h-8"
-              />
-
-              <div className="flex shrink-0 items-center gap-2">
-                <span
-                  className={`hidden rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wide sm:inline ${
-                    !revealAllNow && activeVisionMode === 'total-blackout'
-                      ? 'border border-rose-400/40 bg-rose-500/15 text-amber-200'
-                      : activeVisionMode === 'blind' && !revealAllNow
-                        ? 'bg-cyan-500/15 text-cyan-300'
-                        : 'bg-amber-500/15 text-amber-300'
-                  }`}
-                >
-                  {revealAllNow
-                    ? 'GOD'
-                    : activeVisionMode === 'total-blackout'
-                      ? 'TOTAL BLACKOUT'
-                      : activeVisionMode === 'blind'
-                        ? 'BLACKOUT'
-                        : 'SPOTLIGHT'}{' '}
-                  · {mazeMeta.cols}×{mazeMeta.rows}
-                </span>
-                {(() => {
-                  const isTournRun = run.kind === 'tournament';
-                  const limitMs = isTournRun
-                    ? getMazeDifficultyTimeLimitMs(mazeMeta.difficulty)
-                    : null;
-                  const remainingMs =
-                    limitMs !== null ? Math.max(0, limitMs - (stats?.elapsedMs ?? 0)) : null;
-                  const lowTime = remainingMs !== null && remainingMs < 30_000;
-                  return (
-                    <span
-                      className={`inline-flex items-center gap-1 font-mono text-sm font-bold leading-none tabular-nums sm:text-base ${
-                        lowTime
-                          ? 'animate-pulse text-rose-400'
-                          : remainingMs !== null
-                            ? 'text-[#F59E0B]'
-                            : 'text-[#F05A1A]'
-                      }`}
-                      title={remainingMs !== null ? 'Tournament time remaining' : 'Elapsed time'}
-                    >
-                      {remainingMs !== null && (
-                        <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      )}
-                      <span>{fmtTime(remainingMs !== null ? remainingMs : (stats?.elapsedMs ?? 0))}</span>
-                    </span>
-                  );
-                })()}
-              </div>
-            </div>
-
-            {/* Row 2: Compact SoccerBot-style Arena Action Toolbar */}
-            <div className="flex items-center justify-between gap-2 overflow-x-auto border-t border-white/[0.07] bg-[#060D19] px-2.5 py-1.5 sm:px-4">
-              {/* Left: Controller Status Pill */}
-              <div className="flex shrink-0 items-center gap-1.5">
-                {run.kind !== 'spectator' ? (
+            {isCompactMobileHud ? (
+              /* Compact Mobile Single Top Bar (h-10 px-2): Back + Name | Erovoutika Logo | Timer + Controllers + Settings */
+              <div className="flex h-10 items-center justify-between gap-1.5 px-2">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setShowQr(true)}
-                    title={
-                      phone.connected
-                        ? 'Phone Controller Connected — Click to manage Phone QR'
-                        : usingThisPhone
-                          ? 'Playing on this phone with touch controls — Click to pair external phone'
-                          : 'Keyboard Active — Click to connect Phone Controller via QR'
-                    }
-                    className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 font-mono text-[10px] font-bold whitespace-nowrap transition-colors ${
-                      phone.connected || usingThisPhone
-                        ? 'border-emerald-400/55 bg-emerald-500/18 text-emerald-300 hover:bg-emerald-500/28'
-                        : 'border-amber-400/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                    }`}
+                    onClick={() => {
+                      if (runOutcome) toMenu('roles');
+                      else setConfirmAction('leave');
+                    }}
+                    aria-label="Leave run"
+                    title="Leave run"
+                    className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0a1324] text-slate-200 transition-colors hover:border-white/30 hover:bg-[#111d36] hover:text-white active:scale-95"
                   >
-                    <span
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                        phone.connected || usingThisPhone ? 'bg-emerald-400' : 'bg-amber-400'
-                      }`}
-                    />
-                    <span className="hidden lg:inline">
-                      {phone.connected
-                        ? 'Controller Connected · Phone'
-                        : usingThisPhone
-                          ? 'Controller Connected · Touch'
-                          : 'Controller Connected · Keyboard'}
-                    </span>
-                    <span className="lg:hidden">
-                      {phone.connected ? 'Phone OK' : usingThisPhone ? 'Touch OK' : 'Keyboard'}
-                    </span>
+                    <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
                   </button>
-                ) : (() => {
-                  const isRealRoom = Boolean(run.tournamentId || run.roomCode);
-                  const watchedName = watchedSpecPlayer?.name ?? specRemotePlayer;
-                  const isFinished =
-                    watchedSpecPlayer?.runStatus === 'FINISHED' ||
-                    activePlaySpecSnap?.phase === 'FINISHED';
-                  const isDq = watchedSpecPlayer?.runStatus === 'DQ';
-                  const pillTone = isDq
-                    ? 'border-rose-400/45 bg-rose-500/15 text-rose-200'
-                    : isFinished && isRealRoom
-                      ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
-                      : 'border-cyan-400/40 bg-cyan-500/12 text-cyan-200';
-                  const badgeText = isRealRoom
-                    ? isDq && watchedName
-                      ? `DQ · ${watchedName}`
-                      : isFinished && watchedName
-                        ? `Finished · ${watchedName}`
-                        : watchedName
-                          ? `Live · ${watchedName}${viewerCount > 0 ? ` (${viewerCount})` : ''}`
-                          : relayStatus === 'connecting'
-                            ? `Connecting ${run.roomCode ?? ''}…`
-                            : 'Waiting for stream…'
-                    : 'Spectator Autopilot';
-                  return (
-                    <span
-                      className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 font-mono text-[10px] font-bold whitespace-nowrap ${pillTone}`}
-                    >
-                      <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>{badgeText}</span>
-                    </span>
-                  );
-                })()}
-
-                {run.kind === 'pvp' && (
-                  <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-cyan-500/30 bg-[#020408] px-2 font-mono text-[10px] whitespace-nowrap text-cyan-300">
-                    <span>vs {opponentFresh ? opponentLive.name : run.opponent}</span>
-                    {opponentFresh && (
-                      <span className={opponentLive.finished ? 'font-bold text-emerald-400' : 'text-slate-300'}>
-                        {opponentLive.finished ? 'FINISHED' : `${opponentLive.mappedPct}%`}
-                      </span>
-                    )}
+                  <span className="max-w-[90px] truncate font-['Space_Grotesk'] text-xs font-semibold text-slate-200">
+                    {effectivePlayerName}
                   </span>
-                )}
-              </div>
+                </div>
 
-              {/* Right: Read-only controls for spectator; full controls for players */}
-              <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
-                {run.kind !== 'spectator' && (
-                  <button
-                    type="button"
-                    disabled={mgmtPaused}
-                    onClick={() => setPaused((v) => !v)}
-                    title={mgmtPaused ? 'Paused by Management' : paused ? 'Resume (P)' : 'Pause (P)'}
-                    className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[#F05A1A] px-2.5 font-mono text-[10px] font-bold text-white transition-colors hover:bg-[#d94e12] disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {paused || mgmtPaused ? (
-                      <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <Pause className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    )}
-                    <span>{mgmtPaused ? 'Mgmt Paused' : paused ? 'Play' : 'Pause'}</span>
-                  </button>
-                )}
+                <img
+                  src={`${import.meta.env.BASE_URL}erovoutika-header-logo.png`}
+                  alt="Erovoutika"
+                  className="h-6 w-auto shrink-0 object-contain"
+                />
 
-                {run.kind === 'spectator' && specFinishKey && !showSpecResultsModal && (
-                  <button
-                    type="button"
-                    onClick={() => setSpecResultsDismissedId(null)}
-                    title="Show Official Tournament Results"
-                    className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-amber-400/55 bg-amber-500/15 px-2.5 font-mono text-[10px] font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
-                  >
-                    <Trophy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>Results</span>
-                  </button>
-                )}
-
-                {run.kind !== 'spectator' && (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmAction('restart')}
-                    title="Reset maze (R)"
-                    className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-white/[0.04] px-2 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:bg-white/10"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span className="hidden sm:inline">Reset</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={cycleCamera}
-                  title="Cycle camera (C)"
-                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/12 px-2 font-mono text-[10px] font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/22"
-                >
-                  <Camera className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Cam: {activeCam.short}</span>
-                </button>
-
-                {run.kind === 'spectator' && activePlaySpecSnap && activePlaySpecPlayers.length > 0 && (
-                  <div className="relative flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => stepPlaySpecRoom(-1)}
-                      aria-label="Previous player room"
-                      title="Previous player room"
-                      className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0a1324] text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white"
-                    >
-                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSpecRoomMenuOpen((v) => !v)}
-                      title="Switch player room"
-                      className="inline-flex h-7 max-w-[13rem] cursor-pointer items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/12 px-2.5 font-mono text-[10px] font-bold text-cyan-200 transition-colors hover:bg-cyan-500/20"
-                    >
-                      <span className="truncate">
-                        {(() => {
-                          const idx = activePlaySpecPlayers.findIndex(
-                            (pl) => pl.playerId === run.spectatorPlayerId,
-                          );
-                          const pl = idx >= 0 ? activePlaySpecPlayers[idx] : activePlaySpecPlayers[0];
-                          const rCode =
-                            pl.roomCode || getMazeSlotRoomCode(activePlaySpecSnap.tournamentId, pl.playerId);
-                          return `${idx >= 0 ? idx + 1 : 1}/${activePlaySpecPlayers.length} · ${pl.name} · ${rCode}`;
-                        })()}
+                <div className="flex flex-1 items-center justify-end gap-1.5">
+                  {(() => {
+                    const isTournRun = run.kind === 'tournament';
+                    const limitMs = isTournRun
+                      ? getMazeDifficultyTimeLimitMs(mazeMeta.difficulty)
+                      : null;
+                    const remainingMs =
+                      limitMs !== null ? Math.max(0, limitMs - (stats?.elapsedMs ?? 0)) : null;
+                    const lowTime = remainingMs !== null && remainingMs < 30_000;
+                    return (
+                      <span
+                        className={`inline-flex items-center gap-1 font-mono text-xs font-bold leading-none tabular-nums ${
+                          lowTime
+                            ? 'animate-pulse text-rose-400'
+                            : remainingMs !== null
+                              ? 'text-[#F59E0B]'
+                              : 'text-[#F05A1A]'
+                        }`}
+                        title={remainingMs !== null ? 'Tournament time remaining' : 'Elapsed time'}
+                      >
+                        {remainingMs !== null && (
+                          <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{fmtTime(remainingMs !== null ? remainingMs : (stats?.elapsedMs ?? 0))}</span>
                       </span>
-                    </button>
+                    );
+                  })()}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGameMenuModal(false);
+                      setShowControlsModal(true);
+                    }}
+                    aria-label="Controllers"
+                    title="Controllers"
+                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/12 px-2 font-mono text-[10px] font-bold text-cyan-200 transition-colors hover:bg-cyan-500/22 active:scale-95"
+                  >
+                    <Gamepad2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowControlsModal(false);
+                      setShowGameMenuModal(true);
+                    }}
+                    aria-label="Game Menu"
+                    title="Game Menu"
+                    className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0a1324] text-slate-200 transition-colors hover:border-white/30 hover:bg-[#111d36] hover:text-white active:scale-95"
+                  >
+                    <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* Desktop / Spectator Row 1: ← Back (with confirm) | Erovoutika Logo | Mode Badge + Timer */}
+                <div className="flex h-11 items-center justify-between gap-2 px-2.5 sm:px-4">
+                  <div className="flex min-w-0 items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => stepPlaySpecRoom(1)}
-                      aria-label="Next player room"
-                      title="Next player room"
-                      className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0a1324] text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white"
+                      onClick={() => {
+                        if (run.kind === 'spectator') {
+                          toMenu(run.tournamentId || specTournId ? 'spectator' : 'roles');
+                        } else if (runOutcome) {
+                          toMenu('roles');
+                        } else {
+                          setConfirmAction('leave');
+                        }
+                      }}
+                      className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 bg-[#0a1324] px-2.5 font-mono text-[11px] font-bold text-slate-200 transition-colors hover:border-white/30 hover:bg-[#111d36] hover:text-white"
+                      title={
+                        run.kind === 'spectator'
+                          ? 'Back to tournament cameras'
+                          : 'Leave run (asks confirmation)'
+                      }
                     >
-                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Back</span>
                     </button>
-                    {specRoomMenuOpen && (
-                      <div className="fixed left-3 top-[92px] z-[70] w-72 max-h-[60dvh] overflow-y-auto rounded-xl border border-white/15 bg-[#060D19] p-2 shadow-2xl">
-                        <div className="mb-1.5 flex items-center justify-between px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-slate-400">
-                          <span>Rooms ({activePlaySpecPlayers.length})</span>
-                          <button
-                            type="button"
-                            onClick={() => setSpecRoomMenuOpen(false)}
-                            className="cursor-pointer text-slate-400 hover:text-white"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                        <div className="space-y-1">
-                          {activePlaySpecPlayers.map((pl, idx) => {
-                            const rCode =
-                              pl.roomCode || getMazeSlotRoomCode(activePlaySpecSnap.tournamentId, pl.playerId);
-                            const isCur = pl.playerId === run.spectatorPlayerId;
-                            return (
-                              <button
-                                key={pl.playerId}
-                                type="button"
-                                onClick={() => watchTournamentPlayer(activePlaySpecSnap, pl, godView)}
-                                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left font-mono text-[11px] transition-colors ${
-                                  isCur
-                                    ? 'border-cyan-400/70 bg-cyan-500/15 text-white'
-                                    : 'border-white/10 bg-[#040914] text-slate-300 hover:border-cyan-400/40 hover:text-white'
-                                }`}
-                              >
-                                <span className="flex min-w-0 items-center gap-1.5">
-                                  <span className="text-slate-500">#{idx + 1}</span>
-                                  <span
-                                    className="h-2 w-2 shrink-0 rounded-full"
-                                    style={{ backgroundColor: pl.bodyColor || '#F05A1A' }}
-                                  />
-                                  <span className="truncate font-bold">{pl.name}</span>
-                                </span>
-                                <span className="shrink-0 rounded border border-white/10 bg-[#071122] px-1.5 py-0.5 text-[9px] font-bold text-cyan-200">
-                                  {rCode}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
+                    <span className="hidden max-w-[8rem] truncate font-['Space_Grotesk'] text-xs font-semibold text-slate-300 md:inline">
+                      {run.kind === 'spectator'
+                        ? watchedSpecPlayer?.name ??
+                          specRemotePlayer ??
+                          (run.tournamentId || run.roomCode ? 'Waiting for stream…' : 'Auto Preview')
+                        : effectivePlayerName}
+                    </span>
+                  </div>
+
+                  <img
+                    src={`${import.meta.env.BASE_URL}erovoutika-header-logo.png`}
+                    alt="Erovoutika"
+                    className="h-7 w-auto shrink-0 object-contain sm:h-8"
+                  />
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span
+                      className={`hidden rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wide sm:inline ${
+                        !revealAllNow && activeVisionMode === 'total-blackout'
+                          ? 'border border-rose-400/40 bg-rose-500/15 text-amber-200'
+                          : activeVisionMode === 'blind' && !revealAllNow
+                            ? 'bg-cyan-500/15 text-cyan-300'
+                            : 'bg-amber-500/15 text-amber-300'
+                      }`}
+                    >
+                      {revealAllNow
+                        ? 'GOD'
+                        : activeVisionMode === 'total-blackout'
+                          ? 'TOTAL BLACKOUT'
+                          : activeVisionMode === 'blind'
+                            ? 'BLACKOUT'
+                            : 'SPOTLIGHT'}{' '}
+                      · {mazeMeta.cols}×{mazeMeta.rows}
+                    </span>
+                    {(() => {
+                      const isTournRun = run.kind === 'tournament';
+                      const limitMs = isTournRun
+                        ? getMazeDifficultyTimeLimitMs(mazeMeta.difficulty)
+                        : null;
+                      const remainingMs =
+                        limitMs !== null ? Math.max(0, limitMs - (stats?.elapsedMs ?? 0)) : null;
+                      const lowTime = remainingMs !== null && remainingMs < 30_000;
+                      return (
+                        <span
+                          className={`inline-flex items-center gap-1 font-mono text-sm font-bold leading-none tabular-nums sm:text-base ${
+                            lowTime
+                              ? 'animate-pulse text-rose-400'
+                              : remainingMs !== null
+                                ? 'text-[#F59E0B]'
+                                : 'text-[#F05A1A]'
+                          }`}
+                          title={remainingMs !== null ? 'Tournament time remaining' : 'Elapsed time'}
+                        >
+                          {remainingMs !== null && (
+                            <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>{fmtTime(remainingMs !== null ? remainingMs : (stats?.elapsedMs ?? 0))}</span>
+                        </span>
+                      );
+                    })()}
+                  </div>
+                </div>
+
+                {/* Desktop / Spectator Row 2: Compact SoccerBot-style Arena Action Toolbar */}
+                <div className="flex items-center justify-between gap-2 overflow-x-auto border-t border-white/[0.07] bg-[#060D19] px-2.5 py-1.5 sm:px-4">
+                  {/* Left: Controller Status Pill */}
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {run.kind !== 'spectator' ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowQr(true)}
+                        title={
+                          phone.connected
+                            ? 'Phone Controller Connected — Click to manage Phone QR'
+                            : usingThisPhone
+                              ? 'Playing on this phone with touch controls — Click to pair external phone'
+                              : 'Keyboard Active — Click to connect Phone Controller via QR'
+                        }
+                        className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 font-mono text-[10px] font-bold whitespace-nowrap transition-colors ${
+                          phone.connected || usingThisPhone
+                            ? 'border-emerald-400/55 bg-emerald-500/18 text-emerald-300 hover:bg-emerald-500/28'
+                            : 'border-amber-400/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            phone.connected || usingThisPhone ? 'bg-emerald-400' : 'bg-amber-400'
+                          }`}
+                        />
+                        <span className="hidden lg:inline">
+                          {phone.connected
+                            ? 'Controller Connected · Phone'
+                            : usingThisPhone
+                              ? 'Controller Connected · Touch'
+                              : 'Controller Connected · Keyboard'}
+                        </span>
+                        <span className="lg:hidden">
+                          {phone.connected ? 'Phone OK' : usingThisPhone ? 'Touch OK' : 'Keyboard'}
+                        </span>
+                      </button>
+                    ) : (() => {
+                      const isRealRoom = Boolean(run.tournamentId || run.roomCode);
+                      const watchedName = watchedSpecPlayer?.name ?? specRemotePlayer;
+                      const isFinished =
+                        watchedSpecPlayer?.runStatus === 'FINISHED' ||
+                        activePlaySpecSnap?.phase === 'FINISHED';
+                      const isDq = watchedSpecPlayer?.runStatus === 'DQ';
+                      const pillTone = isDq
+                        ? 'border-rose-400/45 bg-rose-500/15 text-rose-200'
+                        : isFinished && isRealRoom
+                          ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                          : 'border-cyan-400/40 bg-cyan-500/12 text-cyan-200';
+                      const badgeText = isRealRoom
+                        ? isDq && watchedName
+                          ? `DQ · ${watchedName}`
+                          : isFinished && watchedName
+                            ? `Finished · ${watchedName}`
+                            : watchedName
+                              ? `Live · ${watchedName}${viewerCount > 0 ? ` (${viewerCount})` : ''}`
+                              : relayStatus === 'connecting'
+                                ? `Connecting ${run.roomCode ?? ''}…`
+                                : 'Waiting for stream…'
+                        : 'Spectator Autopilot';
+                      return (
+                        <span
+                          className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 font-mono text-[10px] font-bold whitespace-nowrap ${pillTone}`}
+                        >
+                          <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>{badgeText}</span>
+                        </span>
+                      );
+                    })()}
+
+                    {run.kind === 'pvp' && (
+                      <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-cyan-500/30 bg-[#020408] px-2 font-mono text-[10px] whitespace-nowrap text-cyan-300">
+                        <span>vs {opponentFresh ? opponentLive.name : run.opponent}</span>
+                        {opponentFresh && (
+                          <span className={opponentLive.finished ? 'font-bold text-emerald-400' : 'text-slate-300'}>
+                            {opponentLive.finished ? 'FINISHED' : `${opponentLive.mappedPct}%`}
+                          </span>
+                        )}
+                      </span>
                     )}
                   </div>
-                )}
 
-                {run.kind === 'spectator' && (
-                  <button
-                    type="button"
-                    onClick={() => toggleGod(!godView)}
-                    className={`inline-flex h-7 shrink-0 cursor-pointer items-center rounded-lg border px-2 font-mono text-[10px] font-semibold transition-colors ${
-                      godView
-                        ? 'border-[#F05A1A] bg-[#F05A1A] text-white'
-                        : 'border-white/15 bg-white/[0.04] text-slate-200 hover:bg-white/10'
-                    }`}
-                  >
-                    {godView ? 'God View' : 'Player POV'}
-                  </button>
-                )}
+                  {/* Right: Read-only controls for spectator; full controls for players */}
+                  <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+                    {run.kind === 'practice' && (
+                      <button
+                        type="button"
+                        onClick={() => setPaused((v) => !v)}
+                        title={paused ? 'Resume (P)' : 'Pause (P)'}
+                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[#F05A1A] px-2.5 font-mono text-[10px] font-bold text-white transition-colors hover:bg-[#d94e12]"
+                      >
+                        {paused ? (
+                          <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Pause className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{paused ? 'Play' : 'Pause'}</span>
+                      </button>
+                    )}
 
-                {run.kind !== 'spectator' && (
-                  <button
-                    type="button"
-                    onClick={() => setShowQr(true)}
-                    title="Connect Phone Controller via QR"
-                    className={`relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 font-mono text-[10px] font-semibold transition-colors ${
-                      phone.connected
-                        ? 'border-emerald-400/55 bg-emerald-500/18 text-emerald-300'
-                        : 'border-[#F05A1A]/45 bg-[#F05A1A]/12 text-[#ffb490] hover:bg-[#F05A1A]/22'
-                    }`}
-                  >
-                    <QrCode className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span className="hidden md:inline">Phone QR</span>
-                  </button>
-                )}
+                    {run.kind === 'tournament' && mgmtPaused && (
+                      <span className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 font-mono text-[10px] font-bold text-amber-200">
+                        <Pause className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Mgmt Paused</span>
+                      </span>
+                    )}
 
-                {run.kind !== 'spectator' && (
-                  <button
-                    type="button"
-                    onClick={() => setShowSettings(true)}
-                    title="Settings & Run Menu"
-                    className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-white/[0.04] px-2 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:bg-white/10"
-                  >
-                    <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>Settings</span>
-                  </button>
-                )}
+                    {run.kind === 'spectator' && specFinishKey && !showSpecResultsModal && (
+                      <button
+                        type="button"
+                        onClick={() => setSpecResultsDismissedId(null)}
+                        title="Show Official Tournament Results"
+                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-amber-400/55 bg-amber-500/15 px-2.5 font-mono text-[10px] font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
+                      >
+                        <Trophy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Results</span>
+                      </button>
+                    )}
 
-                <button
-                  type="button"
-                  onClick={() => setOpts((o) => ({ ...o, soundFx: !o.soundFx }))}
-                  aria-label={opts.soundFx ? 'Mute sound' : 'Unmute sound'}
-                  title={opts.soundFx ? 'Mute Sound FX' : 'Unmute Sound FX'}
-                  className={`inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors ${
-                    opts.soundFx
-                      ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                      : 'border-white/15 bg-white/[0.04] text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {opts.soundFx ? (
-                    <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                </button>
+                    {run.kind === 'practice' && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmAction('restart')}
+                        title="Reset maze (R)"
+                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-white/[0.04] px-2 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:bg-white/10"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span className="hidden sm:inline">Reset</span>
+                      </button>
+                    )}
 
-                <button
-                  type="button"
-                  onClick={() => void toggleFullscreen()}
-                  aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-                  title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Arena'}
-                  className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-white/[0.04] text-slate-200 transition-colors hover:bg-white/10"
-                >
-                  {isFullscreen ? (
-                    <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                </button>
-              </div>
-            </div>
+                    <button
+                      type="button"
+                      onClick={cycleCamera}
+                      title="Cycle camera (C)"
+                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/12 px-2 font-mono text-[10px] font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/22"
+                    >
+                      <Camera className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Cam: {activeCam.short}</span>
+                    </button>
+
+                    {run.kind === 'spectator' && activePlaySpecSnap && activePlaySpecPlayers.length > 0 && (
+                      <div className="relative flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => stepPlaySpecRoom(-1)}
+                          aria-label="Previous player room"
+                          title="Previous player room"
+                          className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0a1324] text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white"
+                        >
+                          <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSpecRoomMenuOpen((v) => !v)}
+                          title="Switch player room"
+                          className="inline-flex h-7 max-w-[13rem] cursor-pointer items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/12 px-2.5 font-mono text-[10px] font-bold text-cyan-200 transition-colors hover:bg-cyan-500/20"
+                        >
+                          <span className="truncate">
+                            {(() => {
+                              const idx = activePlaySpecPlayers.findIndex(
+                                (pl) => pl.playerId === run.spectatorPlayerId,
+                              );
+                              const pl = idx >= 0 ? activePlaySpecPlayers[idx] : activePlaySpecPlayers[0];
+                              const rCode =
+                                pl.roomCode || getMazeSlotRoomCode(activePlaySpecSnap.tournamentId, pl.playerId);
+                              return `${idx >= 0 ? idx + 1 : 1}/${activePlaySpecPlayers.length} · ${pl.name} · ${rCode}`;
+                            })()}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => stepPlaySpecRoom(1)}
+                          aria-label="Next player room"
+                          title="Next player room"
+                          className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0a1324] text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white"
+                        >
+                          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                        {specRoomMenuOpen && (
+                          <div className="fixed left-3 top-[92px] z-[70] w-72 max-h-[60dvh] overflow-y-auto rounded-xl border border-white/15 bg-[#060D19] p-2 shadow-2xl">
+                            <div className="mb-1.5 flex items-center justify-between px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                              <span>Rooms ({activePlaySpecPlayers.length})</span>
+                              <button
+                                type="button"
+                                onClick={() => setSpecRoomMenuOpen(false)}
+                                className="cursor-pointer text-slate-400 hover:text-white"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                            <div className="space-y-1">
+                              {activePlaySpecPlayers.map((pl, idx) => {
+                                const rCode =
+                                  pl.roomCode || getMazeSlotRoomCode(activePlaySpecSnap.tournamentId, pl.playerId);
+                                const isCur = pl.playerId === run.spectatorPlayerId;
+                                return (
+                                  <button
+                                    key={pl.playerId}
+                                    type="button"
+                                    onClick={() => watchTournamentPlayer(activePlaySpecSnap, pl, godView)}
+                                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left font-mono text-[11px] transition-colors ${
+                                      isCur
+                                        ? 'border-cyan-400/70 bg-cyan-500/15 text-white'
+                                        : 'border-white/10 bg-[#040914] text-slate-300 hover:border-cyan-400/40 hover:text-white'
+                                    }`}
+                                  >
+                                    <span className="flex min-w-0 items-center gap-1.5">
+                                      <span className="text-slate-500">#{idx + 1}</span>
+                                      <span
+                                        className="h-2 w-2 shrink-0 rounded-full"
+                                        style={{ backgroundColor: pl.bodyColor || '#F05A1A' }}
+                                      />
+                                      <span className="truncate font-bold">{pl.name}</span>
+                                    </span>
+                                    <span className="shrink-0 rounded border border-white/10 bg-[#071122] px-1.5 py-0.5 text-[9px] font-bold text-cyan-200">
+                                      {rCode}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {run.kind === 'spectator' && (
+                      <button
+                        type="button"
+                        onClick={() => toggleGod(!godView)}
+                        className={`inline-flex h-7 shrink-0 cursor-pointer items-center rounded-lg border px-2 font-mono text-[10px] font-semibold transition-colors ${
+                          godView
+                            ? 'border-[#F05A1A] bg-[#F05A1A] text-white'
+                            : 'border-white/15 bg-white/[0.04] text-slate-200 hover:bg-white/10'
+                        }`}
+                      >
+                        {godView ? 'God View' : 'Player POV'}
+                      </button>
+                    )}
+
+                    {run.kind !== 'spectator' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowGameMenuModal(false);
+                          setShowControlsModal(true);
+                        }}
+                        title="Configure Controllers, Speed & Boost Mode"
+                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/12 px-2 font-mono text-[10px] font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/22"
+                      >
+                        <Gamepad2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Controls</span>
+                      </button>
+                    )}
+
+                    {run.kind !== 'spectator' && (
+                      <button
+                        type="button"
+                        onClick={() => setShowQr(true)}
+                        title="Connect Phone Controller via QR"
+                        className={`relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 font-mono text-[10px] font-semibold transition-colors ${
+                          phone.connected
+                            ? 'border-emerald-400/55 bg-emerald-500/18 text-emerald-300'
+                            : 'border-[#F05A1A]/45 bg-[#F05A1A]/12 text-[#ffb490] hover:bg-[#F05A1A]/22'
+                        }`}
+                      >
+                        <QrCode className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span className="hidden md:inline">Phone QR</span>
+                      </button>
+                    )}
+
+                    {run.kind !== 'spectator' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowControlsModal(false);
+                          setShowGameMenuModal(true);
+                        }}
+                        title="Game Menu & Settings"
+                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-white/[0.04] px-2 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:bg-white/10"
+                      >
+                        <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Settings</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setOpts((o) => ({ ...o, soundFx: !o.soundFx }))}
+                      aria-label={opts.soundFx ? 'Mute sound' : 'Unmute sound'}
+                      title={opts.soundFx ? 'Mute Sound FX' : 'Unmute Sound FX'}
+                      className={`inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors ${
+                        opts.soundFx
+                          ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                          : 'border-white/15 bg-white/[0.04] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {opts.soundFx ? (
+                        <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void toggleFullscreen()}
+                      aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                      title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Arena'}
+                      className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-white/[0.04] text-slate-200 transition-colors hover:bg-white/10"
+                    >
+                      {isFullscreen ? (
+                        <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Floating Left / Right Spectator Camera Switcher Arrows on 3D viewport edges */}
@@ -4802,9 +4957,11 @@ export function MazeBotGame() {
             </>
           )}
 
-          {/* top-right minimap + mobile control-style & boost-mode pills */}
+          {/* top-right minimap (floating control-style & boost-mode pills moved to Controllers Modal) */}
           <div
-            className={`absolute top-[94px] z-20 flex flex-col items-end gap-1.5 sm:top-[96px] ${
+            className={`absolute z-20 flex flex-col items-end gap-1.5 ${
+              isCompactMobileHud ? 'top-[48px]' : 'top-[94px] sm:top-[96px]'
+            } ${
               touchMode === 'erovoutika' && run.kind !== 'spectator' && !paused && !mgmtPaused && !runOutcome
                 ? 'right-[108px] sm:right-[142px] [@media(pointer:fine)]:right-4'
                 : 'right-[max(0.5rem,env(safe-area-inset-right))] sm:right-4'
@@ -4818,81 +4975,22 @@ export function MazeBotGame() {
                 onOpen={() => setShowMap(true)}
               />
             )}
-            {run.kind !== 'spectator' && (
-              <div className="flex flex-col items-end gap-1 [@media(pointer:fine)]:hidden">
-                {!(
-                  run.kind === 'tournament' &&
-                  (tournSnapshot?.controlPolicy === 'joystick' || tournSnapshot?.controlPolicy === 'erovoutika')
-                ) && (
-                  <div className="inline-flex rounded-lg border border-white/15 bg-[#070d19]/92 p-0.5 font-mono text-[10px]">
-                    <button
-                      type="button"
-                      onClick={() => setTouchMode('erovoutika')}
-                      aria-pressed={touchMode === 'erovoutika'}
-                      className={`rounded-md px-1.5 py-1 font-semibold transition-colors ${
-                        touchMode === 'erovoutika' ? 'bg-[#F05A1A] text-white' : 'text-slate-300'
-                      }`}
-                    >
-                      Ero
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTouchMode('joystick')}
-                      aria-pressed={touchMode === 'joystick'}
-                      className={`rounded-md px-1.5 py-1 font-semibold transition-colors ${
-                        touchMode === 'joystick' ? 'bg-[#F05A1A] text-white' : 'text-slate-300'
-                      }`}
-                    >
-                      Joy
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTouchMode('dpad')}
-                      aria-pressed={touchMode === 'dpad'}
-                      className={`rounded-md px-1.5 py-1 font-semibold transition-colors ${
-                        touchMode === 'dpad' ? 'bg-[#F05A1A] text-white' : 'text-slate-300'
-                      }`}
-                    >
-                      D-Pad
-                    </button>
-                  </div>
-                )}
-                <div className="inline-flex rounded-lg border border-white/15 bg-[#070d19]/90 p-0.5 font-mono text-[9px]">
-                  <button
-                    type="button"
-                    onClick={() => setBoostMode('hold')}
-                    aria-pressed={boostMode === 'hold'}
-                    className={`rounded-md px-2 py-0.5 font-semibold transition-colors ${
-                      boostMode === 'hold' ? 'bg-amber-400 text-slate-950' : 'text-slate-300'
-                    }`}
-                  >
-                    Hold
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBoostMode('toggle')}
-                    aria-pressed={boostMode === 'toggle'}
-                    className={`rounded-md px-2 py-0.5 font-semibold transition-colors ${
-                      boostMode === 'toggle' ? 'bg-amber-400 text-slate-950' : 'text-slate-300'
-                    }`}
-                  >
-                    Toggle
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
 
           {/* unified bottom telemetry & boost cockpit deck */}
           <div
             className={`pointer-events-none fixed z-20 flex justify-center [@media(pointer:fine)]:inset-x-4 [@media(pointer:fine)]:bottom-3 ${
               touchMode === 'erovoutika' && run.kind !== 'spectator' && !paused && !runOutcome
-                ? 'inset-x-[108px] bottom-[calc(env(safe-area-inset-bottom)+0.5rem)] sm:inset-x-[142px] sm:bottom-[calc(env(safe-area-inset-bottom)+0.75rem)]'
-                : 'inset-x-2 bottom-[calc(env(safe-area-inset-bottom)+10.5rem)] sm:inset-x-[172px] sm:bottom-[calc(env(safe-area-inset-bottom)+0.75rem)]'
+                ? 'inset-x-[108px] bottom-[calc(env(safe-area-inset-bottom)+0.35rem)] sm:inset-x-[142px] sm:bottom-[calc(env(safe-area-inset-bottom)+0.5rem)]'
+                : 'inset-x-2 bottom-[calc(env(safe-area-inset-bottom)+10rem)] sm:inset-x-[168px] sm:bottom-[calc(env(safe-area-inset-bottom)+0.5rem)]'
             }`}
           >
-            <div className={`${card} pointer-events-auto flex w-full max-w-[33rem] flex-col gap-1 px-2.5 py-1.5`}>
-              {/* Row 1: Ultra-compact Boost Bar + Speed Tier Pills */}
+            <div
+              className={`${card} pointer-events-auto flex w-full flex-col ${
+                isCompactMobileHud ? 'max-w-[26rem] gap-0.5 px-2.5 py-1' : 'max-w-[33rem] gap-1 px-2.5 py-1.5'
+              }`}
+            >
+              {/* Row 1: Ultra-compact Boost Bar (+ Desktop Speed Tier Pills; hidden on mobile since mobile thumb controls & Controllers Modal handle speed) */}
               <div className="flex items-center gap-2">
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
                   <Zap
@@ -4917,7 +5015,7 @@ export function MazeBotGame() {
                   </span>
                 </div>
 
-                {run.kind !== 'spectator' && (
+                {run.kind !== 'spectator' && !isCompactMobileHud && (
                   <div className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-white/10 bg-[#020408]/90 p-0.5 font-mono text-[9px] font-extrabold">
                     {QUICK_SPEED_TIERS.map((tier) => {
                       const active =
@@ -4978,61 +5076,77 @@ export function MazeBotGame() {
           </div>
 
           {/* mobile controls (coarse pointer / touch viewports only) */}
-          {run.kind !== 'spectator' && !paused && !mgmtPaused && !runOutcome && (
-            <div
-              className="pointer-events-none fixed inset-0 z-20 pt-[88px] [@media(pointer:fine)]:hidden"
-              style={{
-                paddingBottom: 'env(safe-area-inset-bottom)',
-                paddingLeft: 'env(safe-area-inset-left)',
-                paddingRight: 'env(safe-area-inset-right)',
-              }}
-            >
-              {touchMode === 'erovoutika' ? (
-                <div className="pointer-events-none flex h-full w-full items-stretch justify-between">
-                  <div className="pointer-events-auto h-full">
-                    <ErovoutikaThrottleWing
+          {run.kind !== 'spectator' &&
+            !paused &&
+            !mgmtPaused &&
+            !runOutcome &&
+            !showControlsModal &&
+            !showGameMenuModal && (
+              <div
+                className={`pointer-events-none fixed inset-0 z-20 [@media(pointer:fine)]:hidden ${
+                  isCompactMobileHud ? 'pt-[44px]' : 'pt-[88px]'
+                }`}
+                style={{
+                  paddingBottom: 'env(safe-area-inset-bottom)',
+                  paddingLeft: 'env(safe-area-inset-left)',
+                  paddingRight: 'env(safe-area-inset-right)',
+                }}
+              >
+                {touchMode === 'erovoutika' ? (
+                  <div className="pointer-events-none flex h-full w-full items-stretch justify-between">
+                    <div className="pointer-events-auto h-full">
+                      <ErovoutikaThrottleWing
+                        speedLevel={opts.speedLevel}
+                        onThrottleChange={handleEroThrottle}
+                        onSpeedChange={handleMobileSpeed}
+                        onStop={handleMobileStop}
+                      />
+                    </div>
+                    <div className="pointer-events-auto h-full">
+                      <ErovoutikaSteerWing
+                        boosting={boostingUi}
+                        boostMode={boostMode}
+                        boostEnergy={boostEnergyUi}
+                        onTurnChange={handleEroTurn}
+                        onBoostChange={handleMobileBoost}
+                      />
+                    </div>
+                  </div>
+                ) : touchMode === 'dpad' ? (
+                  <MobileDpadControls
+                    boosting={boostingUi}
+                    boostMode={boostMode}
+                    boostEnergy={boostEnergyUi}
+                    speedLevel={opts.speedLevel}
+                    onThrottleChange={handleEroThrottle}
+                    onTurnChange={handleEroTurn}
+                    onBoostChange={handleMobileBoost}
+                    onSpeedChange={handleMobileSpeed}
+                    onStop={handleMobileStop}
+                  />
+                ) : (
+                  <div
+                    className={`pointer-events-none h-full w-full ${
+                      hasTouchedJoystick
+                        ? '[&_[role="application"]>span]:hidden'
+                        : '[&_[role="application"]>span]:opacity-40'
+                    }`}
+                  >
+                    <MobileJoystick
+                      darkMode
                       speedLevel={opts.speedLevel}
-                      onThrottleChange={handleEroThrottle}
+                      boostMode={boostMode}
+                      boosting={boostingUi}
+                      boostEnergy={boostEnergyUi}
+                      onChange={handleJoystickChange}
                       onSpeedChange={handleMobileSpeed}
                       onStop={handleMobileStop}
-                    />
-                  </div>
-                  <div className="pointer-events-auto h-full">
-                    <ErovoutikaSteerWing
-                      boosting={boostingUi}
-                      boostMode={boostMode}
-                      boostEnergy={boostEnergyUi}
-                      onTurnChange={handleEroTurn}
                       onBoostChange={handleMobileBoost}
                     />
                   </div>
-                </div>
-              ) : touchMode === 'dpad' ? (
-                <MobileDpadControls
-                  boosting={boostingUi}
-                  boostMode={boostMode}
-                  boostEnergy={boostEnergyUi}
-                  speedLevel={opts.speedLevel}
-                  onThrottleChange={handleEroThrottle}
-                  onTurnChange={handleEroTurn}
-                  onBoostChange={handleMobileBoost}
-                  onSpeedChange={handleMobileSpeed}
-                />
-              ) : (
-                <MobileJoystick
-                  darkMode
-                  speedLevel={opts.speedLevel}
-                  boostMode={boostMode}
-                  boosting={boostingUi}
-                  boostEnergy={boostEnergyUi}
-                  onChange={handleJoystickChange}
-                  onSpeedChange={handleMobileSpeed}
-                  onStop={handleMobileStop}
-                  onBoostChange={handleMobileBoost}
-                />
-              )}
-            </div>
-          )}
+                )}
+              </div>
+            )}
 
           {/* Mobile Always-Landscape Prompt */}
           {isMobileTouch && isPortrait && !paused && !runOutcome && (
@@ -5087,17 +5201,12 @@ export function MazeBotGame() {
         />
       )}
 
-      {paused && !mgmtPaused && screen === 'play' && !runOutcome && run?.kind !== 'spectator' && (
+      {paused && !mgmtPaused && screen === 'play' && !runOutcome && run?.kind === 'practice' && (
         <Overlay title="Paused">
           <button type="button" className={btnPrimary} onClick={() => setPaused(false)}>Resume</button>
           <button type="button" className={btnGhost} onClick={() => setConfirmAction('restart')}>Restart Maze</button>
-          {run?.kind !== 'tournament' && (
-            <button type="button" className={btnGhost} onClick={newMaze}>New Random Maze</button>
-          )}
+          <button type="button" className={btnGhost} onClick={newMaze}>New Random Maze</button>
           <button type="button" className={btnGhost} onClick={() => setShowOptions(true)}>Options &amp; Car Color</button>
-          {run?.kind === 'tournament' && (
-            <button type="button" className={btnGhost} onClick={() => setConfirmAction('leave')}>Back to Tournament Lobby</button>
-          )}
           <button type="button" className={btnGhost} onClick={() => setConfirmAction('end')}>End Run &amp; View Path</button>
           <button type="button" className={btnGhost} onClick={() => setConfirmAction('leave')}>Exit to Menu</button>
         </Overlay>
@@ -5355,6 +5464,8 @@ export function MazeBotGame() {
               onClick={() => {
                 setRemovedFromTourn(null);
                 setMgmtNotice(null);
+                setShowControlsModal(false);
+                setShowGameMenuModal(false);
                 setActiveTournId('');
                 setTournSnapshot(null);
                 setTournJoined(false);
@@ -5374,91 +5485,346 @@ export function MazeBotGame() {
         </div>
       )}
 
-      {/* In-Game Settings / Run Menu Modal */}
-      {showSettings && screen === 'play' && run?.kind !== 'spectator' && (
-        <Modal title="Settings" onClose={() => setShowSettings(false)}>
-          <div className="flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setShowSettings(false);
-                setShowQr(true);
-              }}
-              className={`${btnGhost} min-h-[42px] w-full !justify-between px-3.5 text-xs`}
+      {/* Dedicated Controllers Modal (zero backdrop-blur, zero violet/lavender) */}
+      {showControlsModal && screen === 'play' && run && run.kind !== 'spectator' && (() => {
+        const isPractice = run.kind === 'practice';
+        const policy = run.kind === 'tournament' ? (tournSnapshot?.controlPolicy ?? 'any') : 'any';
+        const schemes: Array<{
+          id: TouchControlMode;
+          title: string;
+          desc: string;
+          locked: boolean;
+        }> = [
+          {
+            id: 'joystick',
+            title: 'Joystick',
+            desc: '360° analog thumbstick',
+            locked: policy === 'erovoutika',
+          },
+          {
+            id: 'erovoutika',
+            title: 'Erovoutika',
+            desc: 'Split throttle + steering wings',
+            locked: policy === 'joystick',
+          },
+          {
+            id: 'dpad',
+            title: 'D-Pad',
+            desc: '4-way directional pad',
+            locked: policy === 'joystick' || policy === 'erovoutika',
+          },
+        ];
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#020408]/85 p-3"
+            onClick={() => setShowControlsModal(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Controllers"
+          >
+            <div
+              className="flex max-h-[90dvh] w-full max-w-md flex-col gap-3 overflow-y-auto rounded-2xl border border-white/15 bg-[#060D19] p-4 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
             >
-              <span className="inline-flex items-center gap-2">
-                <QrCode className="h-4 w-4 text-[#F05A1A]" aria-hidden="true" />
-                <span>Connect to Phone (QR)</span>
-              </span>
-              <span className={`font-mono text-[10px] ${phone.connected ? 'text-emerald-400' : 'text-slate-400'}`}>
-                {phone.connected ? 'Connected' : 'Pair'}
-              </span>
-            </button>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Gamepad2 className="h-4 w-4 shrink-0 text-[#F05A1A]" aria-hidden="true" />
+                  <h2 className="font-['Space_Grotesk'] text-base font-bold text-white">Controllers</h2>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                      isPractice
+                        ? 'border-amber-400/45 bg-amber-500/15 text-amber-200'
+                        : 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        isPractice ? 'bg-amber-400' : 'animate-pulse bg-emerald-400'
+                      }`}
+                    />
+                    <span>{isPractice ? 'Paused' : 'Live match · timer running'}</span>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowControlsModal(false)}
+                  aria-label="Close Controllers"
+                  className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-white/[0.04] text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowSettings(false);
-                setConfirmAction('restart');
-              }}
-              className={`${btnGhost} min-h-[42px] w-full justify-start gap-2 px-3.5 text-xs`}
+              <div className="grid grid-cols-3 gap-2">
+                {schemes.map((s) => {
+                  const active = touchMode === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      disabled={s.locked}
+                      onClick={() => setTouchMode(s.id)}
+                      aria-pressed={active}
+                      className={`flex min-h-[78px] flex-col justify-between rounded-xl border p-2.5 text-left transition-colors ${
+                        s.locked
+                          ? 'cursor-not-allowed border-white/10 bg-[#040914]/70 opacity-55'
+                          : active
+                            ? 'cursor-pointer border-[#F05A1A] bg-[#F05A1A]/15 text-white'
+                            : 'cursor-pointer border-white/15 bg-[#040914] text-slate-200 hover:border-white/30 hover:bg-[#0a1324]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-['Space_Grotesk'] text-xs font-bold text-white">{s.title}</span>
+                        {s.locked ? (
+                          <Lock className="h-3 w-3 shrink-0 text-amber-300" aria-hidden="true" />
+                        ) : active ? (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-[#F05A1A]" aria-hidden="true" />
+                        ) : null}
+                      </div>
+                      <p className="mt-1 text-[10px] leading-snug text-slate-400">{s.desc}</p>
+                      {s.locked && (
+                        <span className="mt-1.5 inline-flex w-fit items-center rounded border border-amber-400/40 bg-amber-500/12 px-1.5 py-0.5 font-mono text-[8px] font-bold uppercase tracking-wide text-amber-200">
+                          Locked by Management
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 rounded-xl border border-white/10 bg-[#040914] p-2.5">
+                <div>
+                  <span className="mb-1.5 block font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Speed Level
+                  </span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {QUICK_SPEED_TIERS.map((tier) => {
+                      const active =
+                        tier.id === 'lo'
+                          ? opts.speedLevel <= 4
+                          : tier.id === 'md'
+                            ? opts.speedLevel >= 5 && opts.speedLevel <= 7
+                            : opts.speedLevel >= 8;
+                      return (
+                        <button
+                          key={tier.id}
+                          type="button"
+                          onClick={() => handleMobileSpeed(tier.level)}
+                          aria-pressed={active}
+                          className={`min-h-[36px] cursor-pointer rounded-lg border font-mono text-[10px] font-extrabold transition-colors ${
+                            active
+                              ? 'border-[#F05A1A] bg-[#F05A1A] text-white'
+                              : 'border-white/10 bg-[#071122] text-slate-300 hover:border-white/25 hover:text-white'
+                          }`}
+                        >
+                          {tier.label} {tier.level}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="mb-1.5 block font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Boost Mode
+                  </span>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(['hold', 'toggle'] as const).map((mode) => {
+                      const active = boostMode === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setBoostMode(mode)}
+                          aria-pressed={active}
+                          className={`min-h-[36px] cursor-pointer rounded-lg border font-mono text-[10px] font-extrabold uppercase transition-colors ${
+                            active
+                              ? 'border-amber-400 bg-amber-400 text-slate-950'
+                              : 'border-white/10 bg-[#071122] text-slate-300 hover:border-white/25 hover:text-white'
+                          }`}
+                        >
+                          {mode}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowControlsModal(false)}
+                className={`${btnPrimary} min-h-[42px] w-full text-xs font-bold`}
+              >
+                {isPractice ? 'Resume Driving' : 'Done'}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Clean In-Game Menu / Settings Modal (2-col touch-friendly grid, fits 390px landscape, zero backdrop-blur) */}
+      {showGameMenuModal && screen === 'play' && run && run.kind !== 'spectator' && (() => {
+        const isPractice = run.kind === 'practice';
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#020408]/85 p-3"
+            onClick={() => setShowGameMenuModal(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Game Menu"
+          >
+            <div
+              className="flex max-h-[90dvh] w-full max-w-md flex-col gap-3 overflow-y-auto rounded-2xl border border-white/15 bg-[#060D19] p-4 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
             >
-              <RotateCcw className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
-              <span>Restart Maze</span>
-            </button>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Settings className="h-4 w-4 shrink-0 text-slate-300" aria-hidden="true" />
+                  <h2 className="font-['Space_Grotesk'] text-base font-bold text-white">Game Menu</h2>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                      isPractice
+                        ? 'border-amber-400/45 bg-amber-500/15 text-amber-200'
+                        : 'border-rose-400/45 bg-rose-500/15 text-rose-200'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        isPractice ? 'bg-amber-400' : 'animate-pulse bg-rose-400'
+                      }`}
+                    />
+                    <span>{isPractice ? 'Game Paused' : 'Live Match — Timer Running'}</span>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowGameMenuModal(false)}
+                  aria-label="Close Game Menu"
+                  className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-white/[0.04] text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowSettings(false);
-                setShowOptions(true);
-              }}
-              className={`${btnGhost} min-h-[42px] w-full justify-start gap-2 px-3.5 text-xs`}
-            >
-              <Settings className="h-4 w-4 text-[#06B6D4]" aria-hidden="true" />
-              <span>Options &amp; Car Color</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowSettings(false);
-                setConfirmAction('end');
-              }}
-              className={`${btnGhost} min-h-[42px] w-full justify-start gap-2 px-3.5 text-xs`}
-            >
-              <Eye className="h-4 w-4 text-emerald-400" aria-hidden="true" />
-              <span>End Run &amp; View Path</span>
-            </button>
-
-            {run?.kind === 'tournament' && (
               <button
                 type="button"
                 onClick={() => {
-                  setShowSettings(false);
-                  setConfirmAction('leave');
+                  setShowGameMenuModal(false);
+                  if (paused) setPaused(false);
                 }}
-                className={`${btnGhost} min-h-[42px] w-full justify-start gap-2 px-3.5 text-xs`}
+                className={`${btnPrimary} min-h-[44px] w-full gap-2 text-sm font-bold`}
               >
-                <ArrowLeft className="h-4 w-4 text-slate-300" aria-hidden="true" />
-                <span>Back to Lobby</span>
+                <Play className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Resume</span>
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowSettings(false);
-                setConfirmAction('leave');
-              }}
-              className="inline-flex min-h-[42px] w-full cursor-pointer items-center justify-start gap-2 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3.5 text-xs font-semibold text-red-200 transition-colors hover:bg-[#EF4444]/20"
-            >
-              <LogOut className="h-4 w-4 text-[#EF4444]" aria-hidden="true" />
-              <span>Back to Menu</span>
-            </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowGameMenuModal(false);
+                    setShowControlsModal(true);
+                  }}
+                  className={`${btnGhost} min-h-[44px] justify-start gap-2 px-3 text-xs`}
+                >
+                  <Gamepad2 className="h-4 w-4 shrink-0 text-[#F05A1A]" aria-hidden="true" />
+                  <span className="truncate">Controllers</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={cycleCamera}
+                  className={`${btnGhost} min-h-[44px] justify-start gap-2 px-3 text-xs`}
+                >
+                  <Camera className="h-4 w-4 shrink-0 text-cyan-300" aria-hidden="true" />
+                  <span className="truncate">Camera: {activeCam.short}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setOpts((o) => ({ ...o, soundFx: !o.soundFx }))}
+                  className={`${btnGhost} min-h-[44px] justify-start gap-2 px-3 text-xs`}
+                >
+                  {opts.soundFx ? (
+                    <Volume2 className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
+                  ) : (
+                    <VolumeX className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+                  )}
+                  <span className="truncate">Sound: {opts.soundFx ? 'On' : 'Muted'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  className={`${btnGhost} min-h-[44px] justify-start gap-2 px-3 text-xs`}
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="h-4 w-4 shrink-0 text-slate-200" aria-hidden="true" />
+                  ) : (
+                    <Maximize2 className="h-4 w-4 shrink-0 text-slate-200" aria-hidden="true" />
+                  )}
+                  <span className="truncate">{isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowGameMenuModal(false);
+                    setShowQr(true);
+                  }}
+                  className={`${btnGhost} min-h-[44px] justify-start gap-2 px-3 text-xs`}
+                >
+                  <QrCode className="h-4 w-4 shrink-0 text-[#F05A1A]" aria-hidden="true" />
+                  <span className="truncate">
+                    Phone QR{phone.connected ? ' · OK' : ''}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowGameMenuModal(false);
+                    setShowOptions(true);
+                  }}
+                  className={`${btnGhost} min-h-[44px] justify-start gap-2 px-3 text-xs`}
+                >
+                  <Settings className="h-4 w-4 shrink-0 text-cyan-300" aria-hidden="true" />
+                  <span className="truncate">Full Options</span>
+                </button>
+
+                {isPractice && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGameMenuModal(false);
+                      setConfirmAction('restart');
+                    }}
+                    className={`${btnGhost} min-h-[44px] justify-start gap-2 px-3 text-xs`}
+                  >
+                    <RotateCcw className="h-4 w-4 shrink-0 text-[#F59E0B]" aria-hidden="true" />
+                    <span className="truncate">Restart Run</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowGameMenuModal(false);
+                    setConfirmAction('leave');
+                  }}
+                  className={`inline-flex min-h-[44px] cursor-pointer items-center justify-start gap-2 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 text-xs font-semibold text-red-200 transition-colors hover:bg-[#EF4444]/20 ${
+                    isPractice ? '' : 'col-span-2 justify-center'
+                  }`}
+                >
+                  <LogOut className="h-4 w-4 shrink-0 text-[#EF4444]" aria-hidden="true" />
+                  <span className="truncate">Exit to Menu</span>
+                </button>
+              </div>
+            </div>
           </div>
-        </Modal>
-      )}
+        );
+      })()}
 
       {/* Confirmation Dialog (Restart / End Run / Leave) */}
       {confirmAction && screen === 'play' && (
@@ -5492,7 +5858,8 @@ export function MazeBotGame() {
               onClick={() => {
                 const action = confirmAction;
                 setConfirmAction(null);
-                setShowSettings(false);
+                setShowControlsModal(false);
+                setShowGameMenuModal(false);
                 if (action === 'restart') {
                   resetSame();
                 } else if (action === 'end') {
@@ -6264,6 +6631,7 @@ function MobileDpadControls({
   onTurnChange,
   onBoostChange,
   onSpeedChange,
+  onStop,
 }: {
   boosting: boolean;
   boostMode: BoostMode;
@@ -6273,6 +6641,7 @@ function MobileDpadControls({
   onTurnChange: (turn: number, active: boolean) => void;
   onBoostChange: (boosting: boolean) => void;
   onSpeedChange: (level: number) => void;
+  onStop: () => void;
 }) {
   const heldRef = useRef({ up: false, down: false, left: false, right: false });
   const push = () => {
@@ -6297,6 +6666,12 @@ function MobileDpadControls({
       push();
     },
   });
+  const speedTier =
+    speedLevel <= 4
+      ? { label: 'LO', nextLevel: 6, tone: 'border-sky-400/65 text-sky-300' }
+      : speedLevel <= 7
+        ? { label: 'MD', nextLevel: 9, tone: 'border-amber-400/65 text-amber-300' }
+        : { label: 'HI', nextLevel: 3, tone: 'border-[#F05A1A]/80 text-[#F05A1A]' };
   const padBtn =
     'flex h-12 w-12 select-none touch-none items-center justify-center rounded-xl border border-white/20 bg-[#070d19]/85 text-lg font-extrabold text-white active:border-[#F05A1A] active:bg-[#F05A1A]';
   return (
@@ -6309,24 +6684,27 @@ function MobileDpadControls({
         <button type="button" aria-label="Drive backward" className={padBtn} {...bind('down')}>▼</button>
         <button type="button" aria-label="Turn right" className={padBtn} {...bind('right')}>▶</button>
       </div>
-      <div className="pointer-events-auto flex flex-col items-end gap-2">
-        <div className="inline-flex gap-1 rounded-lg border border-white/15 bg-[#070d19]/85 p-1 font-mono text-[10px]">
-          {QUICK_SPEED_TIERS.map((tier) => (
-            <button
-              key={tier.id}
-              type="button"
-              onClick={() => onSpeedChange(tier.level)}
-              className={`rounded px-2 py-1 font-bold ${
-                (tier.id === 'lo' && speedLevel <= 4) ||
-                (tier.id === 'md' && speedLevel >= 5 && speedLevel <= 7) ||
-                (tier.id === 'hi' && speedLevel >= 8)
-                  ? 'bg-[#F05A1A] text-white'
-                  : 'text-slate-300'
-              }`}
-            >
-              {tier.label}
-            </button>
-          ))}
+      <div className="pointer-events-auto flex items-end gap-2">
+        <div className="flex flex-col items-end gap-2">
+          <button
+            type="button"
+            onClick={() => onSpeedChange(speedTier.nextLevel)}
+            aria-label={`Cycle speed tier (${speedTier.label} ${speedLevel})`}
+            className={`flex h-11 min-w-[54px] select-none touch-none items-center justify-center rounded-full border-2 bg-[#070d19]/90 px-2.5 font-mono text-[11px] font-black tracking-wider transition-transform active:scale-95 ${speedTier.tone}`}
+          >
+            {speedTier.label} {speedLevel}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              heldRef.current = { up: false, down: false, left: false, right: false };
+              onStop();
+            }}
+            aria-label="Stop robot"
+            className="flex h-11 min-w-[54px] select-none touch-none items-center justify-center rounded-full border-2 border-red-400/65 bg-[#070d19]/90 px-2.5 font-mono text-[10px] font-extrabold tracking-wider text-red-300 transition-transform active:scale-95 active:bg-red-500/25"
+          >
+            STOP
+          </button>
         </div>
         <button
           type="button"
@@ -6341,10 +6719,10 @@ function MobileDpadControls({
           onPointerCancel={() => {
             if (boostMode === 'hold') onBoostChange(false);
           }}
-          className={`flex h-16 w-20 select-none touch-none flex-col items-center justify-center rounded-2xl border font-mono text-xs font-extrabold transition-colors ${
+          className={`flex h-20 w-20 select-none touch-none flex-col items-center justify-center rounded-full border-2 font-mono text-xs font-extrabold transition-colors ${
             boosting
               ? 'border-amber-300 bg-amber-400 text-slate-950'
-              : 'border-[#F05A1A]/60 bg-[#070d19]/90 text-amber-200'
+              : 'border-[#F05A1A]/75 bg-[#070d19]/92 text-amber-200'
           }`}
         >
           <Zap className="h-4 w-4" aria-hidden="true" />
