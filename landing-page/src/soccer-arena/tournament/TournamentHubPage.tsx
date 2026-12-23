@@ -13910,7 +13910,7 @@ export function TournamentHubPage({
             onClick={(e) => e.stopPropagation()}
             className="flex max-h-[90dvh] w-full max-w-4xl flex-col gap-3 overflow-hidden rounded-3xl border border-amber-400/40 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
               <div className="flex items-center gap-2">
                 <Trophy className="h-5 w-5 text-amber-400" />
                 <h2 className="font-display text-lg font-extrabold text-white">
@@ -14975,9 +14975,9 @@ export function TournamentHubPage({
               e.stopPropagation();
               if (openSlotMenuId) setOpenSlotMenuId(null);
             }}
-            className="flex max-h-[90dvh] w-full max-w-4xl flex-col gap-3.5 overflow-hidden rounded-3xl border border-white/[0.14] bg-[#0a1222] p-4 text-slate-100 shadow-2xl sm:p-5"
+            className="flex max-h-[92dvh] w-full max-w-4xl flex-col gap-2.5 overflow-hidden rounded-3xl border border-white/[0.14] bg-[#0a1222] p-3.5 text-slate-100 shadow-2xl sm:p-4"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
               <div className="flex items-center gap-2.5">
                 {switcherTab === 'create' && (createModalStep === 'setup' || IS_SOCCER_ONLY) ? (
                   <>
@@ -16040,7 +16040,7 @@ export function TournamentHubPage({
                       : 'E-Robot Soccer';
 
                 return (
-                  <div className="flex min-h-0 flex-1 flex-col gap-3">
+                  <div className="flex min-h-0 flex-1 flex-col gap-2.5">
                     {/* Top Discipline Selection Bar (hidden in Soccer-only Cloudflare release) */}
                     {!IS_SOCCER_ONLY && (
                     <div className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-4">
@@ -16202,15 +16202,15 @@ export function TournamentHubPage({
 
                         {/* Right Column: Selected Tournament Info & Quick Actions */}
                         {selectedSlot && (
-                          <div className="relative flex min-h-0 flex-col justify-between gap-3 overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0e182c] p-4 lg:col-span-5">
+                          <div className="relative flex min-h-0 flex-col justify-between gap-2.5 overflow-hidden rounded-2xl border border-white/[0.12] bg-[#0e182c] p-3.5 lg:col-span-5">
                             <span
                               className={`pointer-events-none absolute inset-x-0 top-0 h-[3px] ${selAccentBar}`}
                               aria-hidden="true"
                             />
-                            <div className="flex flex-col gap-3">
-                              <div className="flex items-start justify-between gap-2">
+                            <div className="flex flex-col gap-2.5">
+                              <div className="flex items-center justify-between gap-2">
                                 <span
-                                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider ${selBadgeClass}`}
+                                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider ${selBadgeClass}`}
                                 >
                                   <DisciplineEmblem discipline={selGameType} className="h-3.5 w-3.5" />
                                   {selGameLabel}
@@ -16222,26 +16222,15 @@ export function TournamentHubPage({
                                 )}
                               </div>
 
-                              <div>
-                                <h3 className="font-display text-xl font-extrabold leading-tight text-white">
-                                  {selectedSlot.eventMeta.eventName}
-                                </h3>
-                                <p className="mt-1 font-mono text-[11px] text-slate-400">
-                                  {selFinished
-                                    ? 'Completed tournament · Results ready to view or export.'
-                                    : selectedSlot.tournamentStatus === 'STARTED'
-                                      ? 'Live tournament in progress.'
-                                      : selectedSlot.tournamentStatus === 'PAUSED'
-                                        ? 'Paused by Management.'
-                                        : 'Standby lobby · Ready for teams & players.'}
-                                </p>
-                              </div>
+                              <h3 className="font-display text-lg font-extrabold leading-tight text-white">
+                                {selectedSlot.eventMeta.eventName}
+                              </h3>
 
                               {selFinished && (
-                                <div className="flex items-center gap-2.5 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3 py-2.5">
-                                  <Crown className="h-5 w-5 shrink-0 text-amber-300" />
+                                <div className="flex items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-2">
+                                  <Crown className="h-4 w-4 shrink-0 text-amber-300" />
                                   <div className="min-w-0">
-                                    <div className="font-mono text-[9.5px] font-extrabold uppercase tracking-wider text-emerald-300">
+                                    <div className="font-mono text-[9px] font-extrabold uppercase tracking-wider text-emerald-300">
                                       Finished Tournament · Champion
                                     </div>
                                     <div className="truncate font-display text-sm font-extrabold text-white">
@@ -16251,15 +16240,15 @@ export function TournamentHubPage({
                                 </div>
                               )}
 
-                              <div className="grid grid-cols-1 gap-2 rounded-xl border border-slate-800/90 bg-slate-950/70 p-3 font-mono text-[11px]">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-slate-400">Date</span>
+                              <div className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl border border-slate-800/90 bg-slate-950/70 p-2.5 font-mono text-[10.5px]">
+                                <div className="flex flex-col gap-0.5">
+                                  <span className="text-[9px] uppercase text-slate-500">Date</span>
                                   <span className="font-bold text-slate-100">
                                     {formatEventDate(selectedSlot.eventMeta.eventDate)}
                                   </span>
                                 </div>
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-slate-400">Schedule</span>
+                                <div className="flex flex-col gap-0.5">
+                                  <span className="text-[9px] uppercase text-slate-500">Schedule</span>
                                   <span className="font-bold text-sky-300">
                                     {formatScheduleWindow(
                                       selectedSlot.eventMeta.startTime,
@@ -16267,18 +16256,18 @@ export function TournamentHubPage({
                                     )}
                                   </span>
                                 </div>
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-slate-400">Format</span>
-                                  <span className="text-right font-bold text-slate-100">
+                                <div className="flex flex-col gap-0.5">
+                                  <span className="text-[9px] uppercase text-slate-500">Format</span>
+                                  <span className="font-bold text-slate-100">
                                     {selGameType === 'mazebot'
                                       ? `${getMazeDifficultyLabel((selectedSlot.mazeConfig ?? selectedSlot.eventMeta.mazeConfig)?.difficulty ?? 'medium', (selectedSlot.mazeConfig ?? selectedSlot.eventMeta.mazeConfig)?.visionMode)} · ${resolveMazeTargetPlayers(selectedSlot.mazeConfig ?? selectedSlot.eventMeta.mazeConfig)} Slots`
                                       : selGameType === 'sumo'
-                                        ? `1v1 Dohyo · ${selectedSlot.seedRooms.length} Room${selectedSlot.seedRooms.length === 1 ? '' : 's'}`
+                                        ? `1v1 Dohyo · ${selectedSlot.seedRooms.length}R`
                                         : `${selectedSlot.seedRooms.length} Room${selectedSlot.seedRooms.length === 1 ? '' : 's'}`}
                                   </span>
                                 </div>
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-slate-400">Joining</span>
+                                <div className="flex flex-col gap-0.5">
+                                  <span className="text-[9px] uppercase text-slate-500">Joining</span>
                                   <span
                                     className={`inline-flex items-center gap-1 font-bold ${
                                       selectedSlot.tournamentLocked
@@ -16302,12 +16291,12 @@ export function TournamentHubPage({
                               </div>
                             </div>
 
-                            <div className="flex flex-col gap-2 font-mono text-[11px]">
+                            <div className="flex flex-col gap-1.5 font-mono text-[11px]">
                               {!selActive ? (
                                 <button
                                   type="button"
                                   onClick={() => handleSwitchTournament(selectedSlot.id)}
-                                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 font-display text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
+                                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 font-display text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
                                 >
                                   Open Tournament →
                                 </button>
@@ -16315,7 +16304,7 @@ export function TournamentHubPage({
                                 <button
                                   type="button"
                                   onClick={() => setSwitcherModalOpen(false)}
-                                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-4 py-2.5 font-display text-xs font-extrabold text-amber-200 transition-colors hover:bg-amber-500/25"
+                                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3.5 py-2 font-display text-xs font-extrabold text-amber-200 transition-colors hover:bg-amber-500/25"
                                 >
                                   Return to Active Workspace
                                 </button>
