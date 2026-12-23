@@ -1910,58 +1910,64 @@ export function register1v1InstantMatch(opts: {
 
   let resolvedAway = opts.awayName?.trim().toUpperCase().slice(0, 14) || 'TBD';
 
-  // Always auto-pair into an existing waiting 1v1 room (awayTeam === TBD, same win rule)
-  // so 2 PCs scanning their own QRs automatically become opponents in Room 1 instead of creating 2 separate rooms!
+  // Priority 1: Fill ANY existing 1v1 room that has 1 open slot + 1 waiting opponent FIRST
+  // (checks BOTH home=occupied/away=TBD AND home=TBD/away=occupied, e.g. Room 1: TBD vs AI, in Room 1..N order!)
   if (isPlaceholderTeamName(resolvedAway)) {
-    const waitingCandidates = nextSeeds.filter(
-      (r, idx) =>
-        idx !== existingIdx &&
-        r.mode === '2p-1v1' &&
-        (r.targetScore ?? 7) === (opts.targetScore === null ? null : opts.targetScore) &&
-        !isPlaceholderTeamName(r.homeTeam) &&
-        isPlaceholderTeamName(r.awayTeam) &&
-        (cid ? r.homeClientId !== cid : r.homeTeam.trim().toUpperCase() !== cleanHome),
-    );
+    const waitingCandidates = nextSeeds.filter((r, idx) => {
+      if (idx === existingIdx || r.mode !== '2p-1v1') return false;
+      const homeOpen = isPlaceholderTeamName(r.homeTeam);
+      const awayOpen = isPlaceholderTeamName(r.awayTeam);
+      if (homeOpen === awayOpen) return false; // skip 2/2 full or 0/2 empty rooms here
+      const oppName = homeOpen ? r.awayTeam : r.homeTeam;
+      const oppCid = homeOpen ? r.awayClientId : r.homeClientId;
+      return cid ? oppCid !== cid : oppName.trim().toUpperCase() !== cleanHome;
+    });
 
     if (waitingCandidates.length > 0) {
-      const picked = waitingCandidates[Math.floor(Math.random() * waitingCandidates.length)];
-      const existingHome = picked.homeTeam;
+      // Fill earliest room with an open slot first (Room 1 -> Room 2 -> ...) — never skip open top slots!
+      const picked = waitingCandidates[0];
+      const fillHome = isPlaceholderTeamName(picked.homeTeam);
+      const existingOpp = fillHome ? picked.awayTeam : picked.homeTeam;
       // Auto-disambiguate if both players kept the exact same name (e.g. both "PLAYER 1")
-      const assignedAwayName =
-        cleanHome === existingHome.trim().toUpperCase()
+      const assignedName =
+        cleanHome === existingOpp.trim().toUpperCase()
           ? cleanHome === 'PLAYER 1'
             ? 'PLAYER 2'
             : `${cleanHome.slice(0, 11)} 2`
           : cleanHome;
-      // Pair into picked's open away slot (and drop any old solo waiting room for this PC)
+
       nextSeeds = nextSeeds
         .filter((_, idx) => idx !== existingIdx)
         .map((r) =>
           r.roomId === picked.roomId
-            ? { ...r, awayTeam: assignedAwayName, awayClientId: cid }
+            ? fillHome
+              ? {
+                  ...r,
+                  targetScore: effectiveTarget,
+                  homeTeam: assignedName,
+                  homeClientId: cid,
+                }
+              : {
+                  ...r,
+                  targetScore: effectiveTarget,
+                  awayTeam: assignedName,
+                  awayClientId: cid,
+                }
             : r,
         );
       const freshBracket = buildDynamicBracket(nextSeeds, current.topPlacersCount);
       const nextState: SavedTournamentState = {
-        tournamentId: current.tournamentId,
-        tournamentStatus: current.tournamentStatus,
-        tournamentCountdown: current.tournamentCountdown,
+        ...current,
         seedRooms: nextSeeds,
         bracket: freshBracket,
-        targetScore: opts.targetScore,
-        topPlacersCount: current.topPlacersCount,
-        roomCodesByMatchId: current.roomCodesByMatchId,
-        archivedTournaments: current.archivedTournaments,
-        visibility: current.visibility,
-        eventMeta: current.eventMeta,
-        tournamentLocked: current.tournamentLocked,
-        lastRegisteredTeam: assignedAwayName,
+        targetScore: effectiveTarget,
+        lastRegisteredTeam: assignedName,
       };
       saveAndBroadcastTournamentState(nextState);
       return {
         roomId: picked.roomId,
-        homeTeam: existingHome,
-        awayTeam: assignedAwayName,
+        homeTeam: fillHome ? assignedName : existingOpp,
+        awayTeam: fillHome ? existingOpp : assignedName,
         state: nextState,
       };
     }

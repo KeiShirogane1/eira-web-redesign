@@ -22,7 +22,7 @@ export interface SumoSceneController {
   updateFrame(state: SumoMatchState, dt: number): void;
   setCameraMode(mode: SumoCameraMode): void;
   setFlippedOverhead(flipped: boolean): void;
-  setBotColors(p1Hex: string, p2Hex: string): void;
+  setBotColors(p1Hex: string, p2Hex: string, p1ArmHex?: string, p2ArmHex?: string): void;
   resize(): void;
   dispose(): void;
 }
@@ -117,6 +117,7 @@ function buildFallbackSumoBot(accentHex: string): THREE.Group {
     new THREE.BoxGeometry(0.28, 0.11, 0.34),
     new THREE.MeshStandardMaterial({ color: 0x161b24, roughness: 0.42, metalness: 0.25 }),
   );
+  body.name = 'Sumo_Chassis_Mesh';
   body.position.y = 0.085;
   g.add(body);
 
@@ -124,6 +125,7 @@ function buildFallbackSumoBot(accentHex: string): THREE.Group {
     new THREE.BoxGeometry(0.30, 0.09, 0.08),
     new THREE.MeshStandardMaterial({ color: 0x222936, roughness: 0.35, metalness: 0.6 }),
   );
+  plow.name = 'Sumo_Front_Blade_Mesh';
   plow.position.set(0, 0.055, 0.2);
   plow.rotation.x = 0.35;
   g.add(plow);
@@ -434,30 +436,46 @@ export function createSumoArenaScene(
 
   let curP1Hex = '#F05A1A';
   let curP2Hex = '#0EA5E9';
+  let curP1ArmHex = '#1E293B';
+  let curP2ArmHex = '#1E293B';
 
-  const applyRigColor = (rig: ReturnType<typeof makeBotRig>, hex: string) => {
-    const c = new THREE.Color(hex);
-    rig.ringMat.color.copy(c);
-    rig.boostLight.color.copy(c);
+  const applyRigColor = (
+    rig: ReturnType<typeof makeBotRig>,
+    bodyHex: string,
+    armHex: string,
+  ) => {
+    const bodyCol = new THREE.Color(bodyHex);
+    const armCol = new THREE.Color(armHex);
+    rig.ringMat.color.copy(bodyCol);
+    rig.boostLight.color.copy(bodyCol);
     rig.modelWrap.traverse((child) => {
       if (child instanceof THREE.Mesh) {
         const mats = Array.isArray(child.material) ? child.material : [child.material];
         for (const mat of mats) {
           if (mat instanceof THREE.MeshStandardMaterial) {
             const name = (child.name + ' ' + (mat.name || '')).toLowerCase();
+            // Separate front blade / plow arm from chassis body so both are independently customizable
+            const isBlade =
+              name.includes('blade') ||
+              name.includes('plow') ||
+              name.includes('scoop') ||
+              name.includes('wedge') ||
+              name.includes('arm');
+            if (isBlade) {
+              mat.color.copy(armCol);
+              mat.needsUpdate = true;
+              continue;
+            }
             const isChassis =
               name.includes('body') ||
               name.includes('chassis') ||
               name.includes('frame') ||
               name.includes('shell') ||
               name.includes('cover') ||
-              name.includes('scoop') ||
-              name.includes('plow') ||
-              name.includes('blade') ||
-              name.includes('wedge') ||
+              name.includes('pla') ||
               name.includes('accent');
             if (isChassis) {
-              mat.color.copy(c);
+              mat.color.copy(bodyCol);
               mat.needsUpdate = true;
             }
           }
@@ -469,7 +487,8 @@ export function createSumoArenaScene(
   const mountGlbIntoRig = (
     source: THREE.Group,
     rig: ReturnType<typeof makeBotRig>,
-    hex: string,
+    bodyHex: string,
+    armHex: string,
   ) => {
     const clone = source.clone(true);
     const toRemove: THREE.Object3D[] = [];
@@ -513,15 +532,15 @@ export function createSumoArenaScene(
     rig.modelWrap.clear();
     rig.modelWrap.add(clone);
     rig.wheels = wheels;
-    applyRigColor(rig, hex);
+    applyRigColor(rig, bodyHex, armHex);
   };
 
   loader.load(
     `${base}robots/e-mega-sumo-v1.glb`,
     (gltf) => {
       if (disposed) return;
-      mountGlbIntoRig(gltf.scene, p1Rig, curP1Hex);
-      mountGlbIntoRig(gltf.scene, p2Rig, curP2Hex);
+      mountGlbIntoRig(gltf.scene, p1Rig, curP1Hex, curP1ArmHex);
+      mountGlbIntoRig(gltf.scene, p2Rig, curP2Hex, curP2ArmHex);
     },
     undefined,
     () => {
@@ -561,26 +580,32 @@ export function createSumoArenaScene(
       flippedOverhead = flipped;
     },
 
-    setBotColors(p1Hex: string, p2Hex: string) {
+    setBotColors(p1Hex: string, p2Hex: string, p1ArmHex?: string, p2ArmHex?: string) {
       curP1Hex = p1Hex;
       curP2Hex = p2Hex;
-      applyRigColor(p1Rig, p1Hex);
-      applyRigColor(p2Rig, p2Hex);
+      if (p1ArmHex) curP1ArmHex = p1ArmHex;
+      if (p2ArmHex) curP2ArmHex = p2ArmHex;
+      applyRigColor(p1Rig, curP1Hex, curP1ArmHex);
+      applyRigColor(p2Rig, curP2Hex, curP2ArmHex);
     },
 
     updateFrame(state: SumoMatchState, dt: number) {
       if (disposed) return;
       const p1 = state.bots[0];
       const p2 = state.bots[1];
-      syncBotRig(p1, p1Rig);
-      syncBotRig(p2, p2Rig);
 
       // Center divider line & hidden opponent veil during POSITIONING phase
       const isPositioning = state.phase === 'POSITIONING';
-      const hideOpponent = isPositioning && state.playMode === '1vcpu';
-      centerDividerLine.visible = isPositioning;
-      opponentVeil.visible = hideOpponent;
+      const hideOpponent = (isPositioning && state.playMode === '1vcpu') || Boolean(p2.hidden);
+      const hideP1 = Boolean(p1.hidden);
+      p1Rig.root.visible = !hideP1;
       p2Rig.root.visible = !hideOpponent;
+      centerDividerLine.visible = isPositioning;
+      opponentVeil.visible = isPositioning && state.playMode === '1vcpu';
+
+      syncBotRig(p1, p1Rig);
+      syncBotRig(p2, p2Rig);
+      p1Rig.plate.sprite.visible = !hideP1 && !p1.ringOut;
       p2Rig.plate.sprite.visible = !hideOpponent && !p2.ringOut;
 
       // Edge-danger perimeter ring glow
@@ -664,8 +689,8 @@ export function createSumoArenaScene(
 
       // Smooth camera tracking — EXACT Soccer POV naming & angles:
       // 'overhead' = angled 3/4 stadium overhead (Soccer default), 'top' = straight top-down, 'chase' = behind P1
-      const midX = (p1.x + p2.x) * 0.5;
-      const midZ = (p1.z + p2.z) * 0.5;
+      const midX = hideOpponent ? p1.x * 0.45 : hideP1 ? p2.x * 0.45 : (p1.x + p2.x) * 0.5;
+      const midZ = hideOpponent ? p1.z * 0.45 : hideP1 ? p2.z * 0.45 : (p1.z + p2.z) * 0.5;
       const aspect = camera.aspect || 1.6;
       const portraitZoom = aspect < 1 ? 1.38 : 1.0;
       const flipSign = flippedOverhead ? -1 : 1;
@@ -763,10 +788,12 @@ export function createSumoArenaSceneCompat(
       const r1 = state.robots[1];
       const p1Hex = r0 ? resolveRobotHex(r0.color) : '#F05A1A';
       const p2Hex = r1 ? resolveRobotHex(r1.color) : '#0EA5E9';
-      const sig = `${p1Hex}|${p2Hex}`;
+      const p1ArmHex = r0?.armColor ? resolveRobotHex(r0.armColor) : '#1E293B';
+      const p2ArmHex = r1?.armColor ? resolveRobotHex(r1.armColor) : '#1E293B';
+      const sig = `${p1Hex}|${p2Hex}|${p1ArmHex}|${p2ArmHex}`;
       if (sig !== lastColorSig) {
         lastColorSig = sig;
-        sumoScene.setBotColors(p1Hex, p2Hex);
+        sumoScene.setBotColors(p1Hex, p2Hex, p1ArmHex, p2ArmHex);
       }
       syncMatchStateToSumoView(state, viewState);
       sumoScene.updateFrame(viewState, dt);

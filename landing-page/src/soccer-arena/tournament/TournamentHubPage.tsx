@@ -9751,6 +9751,16 @@ export function TournamentHubPage({
       if (spot) {
         if (render3D && liveCameraOpenRef.current) {
           if (activeGameTypeRef.current === 'sumo' && spot.sumoMatch) {
+            const r0 = spot.match.robots[0];
+            const r1 = spot.match.robots[1];
+            spot.sumoMatch.bots[0].hidden = Boolean(!r0 || r0.hidden);
+            spot.sumoMatch.bots[1].hidden = Boolean(!r1 || r1.hidden);
+            sumoSceneRef.current?.setBotColors(
+              r0 ? resolveRobotHex(r0.color) : '#F05A1A',
+              r1 ? resolveRobotHex(r1.color) : '#0EA5E9',
+              r0?.armColor ? resolveRobotHex(r0.armColor) : '#1E293B',
+              r1?.armColor ? resolveRobotHex(r1.armColor) : '#1E293B',
+            );
             sumoSceneRef.current?.updateFrame(spot.sumoMatch, dt);
           } else {
             sceneRef.current?.syncState(spot.match, dt);

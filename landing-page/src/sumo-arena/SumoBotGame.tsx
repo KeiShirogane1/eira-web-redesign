@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { ColorWheelPicker } from '../soccer-arena/ColorWheelPicker';
+import { resolveRobotHex } from '../soccer-arena/types';
 import { ErovoutikaSteerWing, ErovoutikaThrottleWing } from '../soccer-arena/ErovoutikaSideDock';
 import { MobileJoystick, type JoystickOutput } from '../soccer-arena/MobileJoystick';
 import {
@@ -160,11 +161,14 @@ export function SumoBotGame({
   const [mobileBoostP1, setMobileBoostP1] = useState<boolean>(false);
   const [kbControlsOpen, setKbControlsOpen] = useState<boolean>(false);
 
-  // Car Color Customizer (matches SoccerBotArena ColorWheelPicker)
+  // Car Color Customizer (matches SoccerBotArena ColorWheelPicker — separate Chassis Body + Front Blade/Arm)
   const [p1ColorHex, setP1ColorHex] = useState<string>('#F05A1A');
   const [p2ColorHex, setP2ColorHex] = useState<string>('#0EA5E9');
+  const [p1ArmColorHex, setP1ArmColorHex] = useState<string>('#1E293B');
+  const [p2ArmColorHex, setP2ArmColorHex] = useState<string>('#1E293B');
   const [colorModalOpen, setColorModalOpen] = useState<boolean>(false);
   const [colorEditSlot, setColorEditSlot] = useState<'p1' | 'p2'>('p1');
+  const [colorEditPart, setColorEditPart] = useState<'body' | 'arm'>('body');
   const [copiedJoinUrl, setCopiedJoinUrl] = useState<boolean>(false);
 
   // Global Erovoutika Phone QR Controller (identical to E-Robot Soccer)
@@ -295,8 +299,8 @@ export function SumoBotGame({
 
   // Sync live custom robot colors into 3D scene
   useEffect(() => {
-    sceneRef.current?.setBotColors(p1ColorHex, p2ColorHex);
-  }, [p1ColorHex, p2ColorHex]);
+    sceneRef.current?.setBotColors(p1ColorHex, p2ColorHex, p1ArmColorHex, p2ArmColorHex);
+  }, [p1ColorHex, p2ColorHex, p1ArmColorHex, p2ArmColorHex]);
 
   // Cleanup wireless phone host on unmount
   useEffect(() => {
@@ -317,12 +321,15 @@ export function SumoBotGame({
       },
       onProfileChange: (profile) => {
         const cleanName = profile.playerName?.trim();
-        if (!cleanName) return;
         if (profile.slot === 'p1') {
-          matchRef.current.bots[0].name = cleanName.slice(0, 14).toUpperCase();
+          if (cleanName) matchRef.current.bots[0].name = cleanName.slice(0, 14).toUpperCase();
+          if (profile.bodyColor) setP1ColorHex(resolveRobotHex(profile.bodyColor));
+          if (profile.armColor) setP1ArmColorHex(resolveRobotHex(profile.armColor));
           syncHudNow();
         } else if (profile.slot === 'p2' && matchRef.current.playMode === '1v1-local') {
-          matchRef.current.bots[1].name = cleanName.slice(0, 14).toUpperCase();
+          if (cleanName) matchRef.current.bots[1].name = cleanName.slice(0, 14).toUpperCase();
+          if (profile.bodyColor) setP2ColorHex(resolveRobotHex(profile.bodyColor));
+          if (profile.armColor) setP2ArmColorHex(resolveRobotHex(profile.armColor));
           syncHudNow();
         }
       },
@@ -1911,12 +1918,60 @@ export function SumoBotGame({
                 ))}
               </div>
 
+              {/* Part Selector: Chassis Body vs Front Arm / Blade */}
+              <div className="mt-2.5 grid grid-cols-2 gap-2">
+                {(
+                  [
+                    {
+                      id: 'body',
+                      label: 'Body',
+                      hex: colorEditSlot === 'p1' ? p1ColorHex : p2ColorHex,
+                    },
+                    {
+                      id: 'arm',
+                      label: 'Front Arm',
+                      hex: colorEditSlot === 'p1' ? p1ArmColorHex : p2ArmColorHex,
+                    },
+                  ] as const
+                ).map((part) => (
+                  <button
+                    key={part.id}
+                    type="button"
+                    onClick={() => setColorEditPart(part.id)}
+                    className={`flex h-8 cursor-pointer items-center justify-center gap-2 rounded-lg border font-mono text-[11px] font-bold uppercase transition-colors ${
+                      colorEditPart === part.id
+                        ? 'border-[#F05A1A] bg-[#F05A1A]/15 text-white'
+                        : 'border-white/10 bg-[#0B1526] text-slate-400 hover:border-white/20 hover:text-white'
+                    }`}
+                  >
+                    <span
+                      className="h-2.5 w-2.5 rounded-full border border-white/40"
+                      style={{ backgroundColor: part.hex }}
+                    />
+                    <span>{part.label}</span>
+                  </button>
+                ))}
+              </div>
+
               <div className="mt-4 flex justify-center">
                 <ColorWheelPicker
-                  value={colorEditSlot === 'p1' ? p1ColorHex : p2ColorHex}
+                  value={
+                    colorEditSlot === 'p1'
+                      ? colorEditPart === 'arm'
+                        ? p1ArmColorHex
+                        : p1ColorHex
+                      : colorEditPart === 'arm'
+                        ? p2ArmColorHex
+                        : p2ColorHex
+                  }
                   onChange={(hex) => {
-                    if (colorEditSlot === 'p1') setP1ColorHex(hex);
-                    else setP2ColorHex(hex);
+                    if (colorEditSlot === 'p1') {
+                      if (colorEditPart === 'arm') setP1ArmColorHex(hex);
+                      else setP1ColorHex(hex);
+                    } else {
+                      if (colorEditPart === 'arm') setP2ArmColorHex(hex);
+                      else setP2ColorHex(hex);
+                    }
                   }}
                   size={176}
                 />
@@ -1928,8 +1983,13 @@ export function SumoBotGame({
                     key={hex}
                     type="button"
                     onClick={() => {
-                      if (colorEditSlot === 'p1') setP1ColorHex(hex);
-                      else setP2ColorHex(hex);
+                      if (colorEditSlot === 'p1') {
+                        if (colorEditPart === 'arm') setP1ArmColorHex(hex);
+                        else setP1ColorHex(hex);
+                      } else {
+                        if (colorEditPart === 'arm') setP2ArmColorHex(hex);
+                        else setP2ColorHex(hex);
+                      }
                     }}
                     aria-label={`Select color ${hex}`}
                     className="h-7 w-7 cursor-pointer rounded-full border-2 border-white/30 transition-transform hover:scale-110"

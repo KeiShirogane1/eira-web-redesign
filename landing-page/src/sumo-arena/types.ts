@@ -43,6 +43,8 @@ export interface SumoBotState {
   wheelDist: number;
   edgeDanger: number; // 0..1 proximity to white Tawara border
   ringOut: boolean;
+  /** True when opponent slot is waiting/TBD and must not be rendered on the Dohyo */
+  hidden?: boolean;
   fallY: number;
   fallVy: number;
   fallPitch: number;

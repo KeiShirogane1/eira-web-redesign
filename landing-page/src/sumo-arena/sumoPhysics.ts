@@ -642,7 +642,8 @@ export function syncMatchStateToSumoView(
           ? 'READY'
           : 'PLAYING';
   const r0 = src.robots[0];
-  if (r0) {
+  if (r0 && !r0.hidden) {
+    dst.bots[0].hidden = false;
     dst.bots[0].x = r0.x;
     dst.bots[0].z = r0.z;
     dst.bots[0].yaw = r0.heading;
@@ -650,15 +651,24 @@ export function syncMatchStateToSumoView(
     dst.bots[0].ringOut = Math.hypot(r0.x, r0.z) > DOHYO_RADIUS + 0.05;
     dst.bots[0].fallY = dst.bots[0].ringOut ? -0.25 : 0;
     if (r0.playerName) dst.bots[0].name = r0.playerName;
+  } else {
+    dst.bots[0].hidden = true;
+    dst.bots[0].ringOut = false;
+    dst.bots[0].fallY = 0;
   }
   const r1 = src.robots[1];
-  if (r1) {
+  if (r1 && !r1.hidden) {
+    dst.bots[1].hidden = false;
     dst.bots[1].x = r1.x;
     dst.bots[1].z = r1.z;
     dst.bots[1].yaw = r1.heading;
     dst.bots[1].wheelDist = (r1.wheelAngleLeft ?? 0) / 8;
-    dst.bots[1].ringOut = Boolean(r1.hidden) || Math.hypot(r1.x, r1.z) > DOHYO_RADIUS + 0.05;
+    dst.bots[1].ringOut = Math.hypot(r1.x, r1.z) > DOHYO_RADIUS + 0.05;
     dst.bots[1].fallY = dst.bots[1].ringOut ? -0.25 : 0;
     if (r1.playerName) dst.bots[1].name = r1.playerName;
+  } else {
+    dst.bots[1].hidden = true;
+    dst.bots[1].ringOut = false;
+    dst.bots[1].fallY = 0;
   }
 }

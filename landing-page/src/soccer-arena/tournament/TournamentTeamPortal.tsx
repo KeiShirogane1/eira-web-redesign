@@ -2148,6 +2148,20 @@ export function TournamentTeamPortal({
     if (!duelMatchRef.current || duelMatchRef.current.mode !== activeArenaMode) {
       const m = createInitialMatchState(activeArenaMode, DEFAULT_SPEED_LEVEL);
       m.phase = 'READY';
+      if (isSumoPortal) {
+        if (m.robots[0]) {
+          m.robots[0].x = -0.42;
+          m.robots[0].z = 0;
+          m.robots[0].homeX = -0.42;
+          m.robots[0].homeZ = 0;
+        }
+        if (m.robots[1]) {
+          m.robots[1].x = 0.42;
+          m.robots[1].z = 0;
+          m.robots[1].homeX = 0.42;
+          m.robots[1].homeZ = 0;
+        }
+      }
       if (activeArenaMode === '2p-1v1' && m.robots[1]) {
         m.robots[1].hidden = true;
       }
@@ -2224,6 +2238,20 @@ export function TournamentTeamPortal({
             dt,
             slotDrives,
           );
+          if (isSumoPortal) {
+            const maxWarmupR = 1.24;
+            for (const bot of m.robots) {
+              if (bot.hidden) continue;
+              const dist = Math.hypot(bot.x, bot.z);
+              if (dist > maxWarmupR && dist > 1e-4) {
+                const s = maxWarmupR / dist;
+                bot.x *= s;
+                bot.z *= s;
+                bot.vx *= 0.2;
+                bot.vz *= 0.2;
+              }
+            }
+          }
           controller.syncState(m, dt);
 
           // Stream live arena frames to all connected phones so Phone Controller Live Arena shows all robots & ball!
@@ -3289,7 +3317,11 @@ export function TournamentTeamPortal({
           )}
           {(step === 'team' || step === 'screen' || step === 'duel1v1') && (
             <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-amber-300">
-              {ruleLabel(selectedRule, selectedMode)}
+              {selectedTargetScore === null
+                ? 'Deathmatch 3:00'
+                : isSumoPortal
+                  ? `First to ${selectedTargetScore}`
+                  : `Race to ${selectedTargetScore}`}
             </span>
           )}
           <span className="inline-flex items-center gap-1 rounded-full border border-[#F05A1A]/40 bg-[#F05A1A]/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-[#F05A1A]">
@@ -4062,7 +4094,12 @@ export function TournamentTeamPortal({
           <div className="flex w-full flex-col items-center gap-4 rounded-3xl border border-[#F05A1A]/50 bg-slate-900/95 p-6 shadow-2xl">
             <div className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/15 px-3 py-1 font-mono text-[10.5px] font-bold uppercase text-sky-300">
               <QrCode className="h-3.5 w-3.5" />
-              1v1 · {ruleLabel(selectedRule, '2p-1v1')}
+              1v1 ·{' '}
+              {selectedTargetScore === null
+                ? 'Deathmatch 3:00'
+                : isSumoPortal
+                  ? `First to ${selectedTargetScore}`
+                  : `Race to ${selectedTargetScore}`}
             </div>
 
             <h1 className="font-display text-2xl font-extrabold text-white">
