@@ -13331,6 +13331,7 @@ export function TournamentHubPage({
                         <MiniPitchPreview
                           getState={() => roomsRef.current.get(summary.roomId)?.match}
                           active={isSpot}
+                          gameType={activeGameType === 'sumo' ? 'sumo' : 'soccer'}
                         />
                       ) : (
                         <div className="flex h-16 items-center justify-center rounded-lg border border-slate-800 bg-slate-950 font-mono text-[10px] text-slate-500">

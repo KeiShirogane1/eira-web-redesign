@@ -1,16 +1,19 @@
 import { useEffect, useRef } from 'react';
 import { getArenaDimForMode } from '../physics';
 import { resolveRobotHex, type MatchState } from '../types';
+import { DOHYO_RADIUS, SHIKIRI_OFFSET_X, TAWARA_INNER_RADIUS } from '../../sumo-arena/types';
 
 interface MiniPitchPreviewProps {
   getState: () => MatchState | undefined;
   active: boolean;
+  gameType?: 'soccer' | 'sumo';
 }
 
 /**
- * Ultra-lightweight 2D Canvas mini-pitch for the 6 Management room cards (~15fps, zero WebGL overhead).
+ * Ultra-lightweight 2D Canvas mini-arena for the Management room cards (~15fps, zero WebGL overhead).
+ * Renders a rectangular Soccer pitch for E-Robot Soccer or a circular Tawara Dohyo for E-Sumo.
  */
-export function MiniPitchPreview({ getState, active }: MiniPitchPreviewProps) {
+export function MiniPitchPreview({ getState, active, gameType = 'soccer' }: MiniPitchPreviewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -31,17 +34,108 @@ export function MiniPitchPreview({ getState, active }: MiniPitchPreviewProps) {
       if (typeof document !== 'undefined' && document.hidden) return;
       const state = getState();
       const sig = state
-        ? `${state.phase}|${state.mode}|${Math.round(state.ball.x * 40)},${Math.round(state.ball.z * 40)}|` +
+        ? `${gameType}|${state.phase}|${state.mode}|${Math.round(state.ball.x * 40)},${Math.round(state.ball.z * 40)}|` +
           state.robots
-            .map((r) => (r.hidden ? '' : `${Math.round(r.x * 40)},${Math.round(r.z * 40)},${Math.round(r.heading * 20)},${r.isReady ? 1 : 0}`))
+            .map((r) => (r.hidden ? '' : `${Math.round(r.x * 40)},${Math.round(r.z * 40)},${Math.round(r.heading * 20)},${r.isReady ? 1 : 0},${r.color},${r.armColor ?? ''}`))
             .join(';')
-        : 'empty';
+        : `${gameType}|empty`;
       if (sig === lastSig) return;
       lastSig = sig;
+      ctx.clearRect(0, 0, w, h);
+
+      if (gameType === 'sumo') {
+        const cx = w / 2;
+        const cy = h / 2;
+        const outerR = Math.min(w, h) / 2 - 5;
+        const innerR = outerR * (TAWARA_INNER_RADIUS / DOHYO_RADIUS);
+        const mapSumoX = (x: number) => cx + (x / DOHYO_RADIUS) * outerR;
+        const mapSumoZ = (z: number) => cy + (z / DOHYO_RADIUS) * outerR;
+
+        // Subtle outer studio ring highlight
+        if (active) {
+          ctx.strokeStyle = 'rgba(239, 68, 68, 0.65)';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(cx, cy, outerR + 2.2, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // Crisp white outer Tawara ring
+        ctx.fillStyle = '#e2e8f0';
+        ctx.beginPath();
+        ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Matte-black competition Dohyo inner floor
+        const grad = ctx.createRadialGradient(cx, cy, innerR * 0.1, cx, cy, innerR);
+        grad.addColorStop(0, '#191f2a');
+        grad.addColorStop(1, '#0a0d13');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Official parallel Shikiri starting lines
+        const shikiriPx = (SHIKIRI_OFFSET_X / DOHYO_RADIUS) * outerR;
+        const lineHalfH = outerR * 0.22;
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.8)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(cx - shikiriPx, cy - lineHalfH);
+        ctx.lineTo(cx - shikiriPx, cy + lineHalfH);
+        ctx.moveTo(cx + shikiriPx, cy - lineHalfH);
+        ctx.lineTo(cx + shikiriPx, cy + lineHalfH);
+        ctx.stroke();
+
+        if (!state) return;
+
+        // Pre-round / Positioning center divider
+        if (state.phase === 'READY' || state.phase === 'COUNTDOWN') {
+          ctx.save();
+          ctx.strokeStyle = state.phase === 'COUNTDOWN' ? '#38bdf8' : '#fbbf24';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - innerR + 1);
+          ctx.lineTo(cx, cy + innerR - 1);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // SumoBots (no soccer ball, no goals)
+        for (const r of state.robots) {
+          if (r.hidden) continue;
+          const rx = mapSumoX(r.x);
+          const rz = mapSumoZ(r.z);
+          ctx.fillStyle = resolveRobotHex(r.color);
+          ctx.beginPath();
+          ctx.arc(rx, rz, 5.4, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Front steel plow / blade direction tick (Sumo yaw: +PI/2 faces +X, -PI/2 faces -X)
+          const fx = Math.sin(r.heading);
+          const fz = Math.cos(r.heading);
+          ctx.strokeStyle = resolveRobotHex(r.armColor ?? '#e2e8f0');
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.moveTo(rx + fx * 3.5 - fz * 4.5, rz + fz * 3.5 + fx * 4.5);
+          ctx.lineTo(rx + fx * 3.5 + fz * 4.5, rz + fz * 3.5 - fx * 4.5);
+          ctx.stroke();
+
+          if (state.phase === 'READY' && r.isReady) {
+            ctx.strokeStyle = '#34d399';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.arc(rx, rz, 7.6, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+        return;
+      }
+
       const dim = getArenaDimForMode(state?.mode);
       const mapX = (x: number) => padX + ((x + dim.pitchHalfX) / dim.pitchLength) * pitchW;
       const mapZ = (z: number) => padY + ((z + dim.pitchHalfZ) / dim.pitchWidth) * pitchH;
-      ctx.clearRect(0, 0, w, h);
 
       // Stadium dark blue floor
       ctx.fillStyle = '#0c1c36';
@@ -124,7 +218,7 @@ export function MiniPitchPreview({ getState, active }: MiniPitchPreviewProps) {
     draw();
     const timer = window.setInterval(draw, 65); // ~15fps ultra-low CPU
     return () => window.clearInterval(timer);
-  }, [active, getState]);
+  }, [active, gameType, getState]);
 
   return (
     <canvas
