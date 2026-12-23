@@ -170,7 +170,7 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
                 </div>
               </motion.a>
 
-              {/* Card 3: E-Sumo (Live Arena) */}
+              {/* Card 3: E-Sumo (Rendered 3D Poster) */}
               <motion.a
                 href={`${base}sumo.html`}
                 onClick={onClose}
@@ -179,30 +179,21 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
                 transition={{ delay: 0.14, duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
                 whileHover={{ y: -6, transition: CARD_SPRING }}
                 whileTap={{ scale: 0.985 }}
-                className="group relative flex aspect-[3/4] max-h-[440px] w-full flex-col justify-between overflow-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#060D19] p-4 shadow-[0_12px_36px_rgba(0,0,0,0.5)] transition-[border-color,box-shadow] duration-300 hover:border-[#F59E0B] hover:shadow-[0_20px_50px_rgba(245,158,11,0.28)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B]"
+                className="group relative flex aspect-[3/4] max-h-[440px] w-full flex-col justify-between overflow-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#060D19] shadow-[0_12px_36px_rgba(0,0,0,0.5)] transition-[border-color,box-shadow] duration-300 hover:border-[#F59E0B] hover:shadow-[0_20px_50px_rgba(245,158,11,0.28)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B]"
               >
-                {/* Atmospheric Amber Dohyo Ring Geometry */}
+                <img
+                  src={`${base}posters/e-sumo-poster.webp`}
+                  alt="E-Sumo Autonomous Dohyo Pure Ring-Out Physics"
+                  className="absolute inset-0 h-full w-full object-cover object-center transition-transform duration-500 ease-out group-hover:scale-[1.04]"
+                />
+                {/* Subtle bottom gradient for CTA legibility */}
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0"
-                  style={{
-                    backgroundImage:
-                      'radial-gradient(circle at 50% 44%, rgba(245, 158, 11, 0.18) 0%, rgba(245, 158, 11, 0.04) 48%, transparent 78%)',
-                  }}
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#020408]/95 via-[#020408]/55 to-transparent"
                 />
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 300 400"
-                  className="pointer-events-none absolute inset-0 h-full w-full opacity-[0.22] transition-transform duration-500 ease-out group-hover:scale-[1.04]"
-                  fill="none"
-                >
-                  <circle cx="150" cy="180" r="102" stroke="#F59E0B" strokeWidth="2.5" />
-                  <circle cx="150" cy="180" r="90" stroke="#F59E0B" strokeWidth="0.75" strokeDasharray="4 6" />
-                  <line x1="112" y1="180" x2="188" y2="180" stroke="#F59E0B" strokeWidth="1" />
-                </svg>
 
                 {/* Top Badge Row */}
-                <div className="relative z-10 flex items-center justify-between">
+                <div className="relative z-10 flex items-center justify-between p-3.5">
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/45 bg-[#020408]/85 px-2.5 py-1 font-mono text-[9.5px] font-bold uppercase tracking-widest text-emerald-300">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                     Live
@@ -212,29 +203,8 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
                   </span>
                 </div>
 
-                {/* Center Wordmark */}
-                <div className="relative z-10 my-auto py-4 text-center">
-                  <span className="font-mono text-[10px] font-bold uppercase tracking-[0.24em] text-[#F59E0B]">
-                    Autonomous Dohyo
-                  </span>
-                  <h3 className="mt-2 font-display text-3xl font-extrabold leading-[1.02] tracking-tight text-white">
-                    E-SUMO
-                  </h3>
-                  <p className="mx-auto mt-3 max-w-[210px] text-xs leading-relaxed text-slate-300">
-                    154 cm ring push-out physics &amp; steel-plow duels.
-                  </p>
-                  <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 font-mono text-[9.5px] font-semibold text-amber-200/90">
-                    <span className="rounded-md border border-[#F59E0B]/30 bg-[#F59E0B]/15 px-2 py-0.5">
-                      1vCPU / 1v1
-                    </span>
-                    <span className="rounded-md border border-[#F59E0B]/30 bg-[#F59E0B]/15 px-2 py-0.5">
-                      Pure Ring-Out
-                    </span>
-                  </div>
-                </div>
-
                 {/* Bottom Action Bar */}
-                <div className="relative z-10">
+                <div className="relative z-10 p-3.5">
                   <div className="flex items-center justify-between rounded-xl border border-[#F59E0B]/60 bg-[#F59E0B] px-3.5 py-2.5 text-sm font-bold text-[#020408] shadow-[0_8px_24px_rgba(245,158,11,0.35)] transition-all duration-200 group-hover:bg-[#FBBF24] sm:translate-y-1 sm:opacity-95 sm:group-hover:translate-y-0 sm:group-hover:opacity-100">
                     <span>Play E-Sumo</span>
                     <ArrowUpRight
