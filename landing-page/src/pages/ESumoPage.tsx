@@ -33,6 +33,9 @@ import type { SumoPlayMode } from '../sumo-arena/types';
 const SumoBotGame = lazy(() =>
   import('../sumo-arena/SumoBotGame').then((m) => ({ default: m.SumoBotGame })),
 );
+const OnlineQueuePage = lazy(() =>
+  import('../soccer-arena/OnlineQueuePage').then((m) => ({ default: m.OnlineQueuePage })),
+);
 const PhoneControllerPage = lazy(() =>
   import('../soccer-arena/PhoneControllerPage').then((m) => ({ default: m.PhoneControllerPage })),
 );
@@ -210,8 +213,16 @@ export function ESumoPage() {
     );
   }
 
-  if (choice === 'practice' || choice === 'pvp') {
-    const initialPlayMode: SumoPlayMode = choice === 'pvp' ? '1v1-local' : '1vcpu';
+  if (choice === 'pvp') {
+    return (
+      <Suspense fallback={<div className="fixed inset-0 bg-[#070d19]" />}>
+        <OnlineQueuePage gameType="sumo" onBack={() => setChoice('choose')} />
+      </Suspense>
+    );
+  }
+
+  if (choice === 'practice') {
+    const initialPlayMode: SumoPlayMode = '1vcpu';
     return (
       <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#060d19] text-slate-100">
         {/* Exact E-Robot Soccer Practice Match Outer Header */}
@@ -231,7 +242,7 @@ export function ESumoPage() {
               className="h-7 w-auto shrink-0 object-contain sm:h-8"
             />
             <span className="hidden rounded-full border border-white/15 bg-white/5 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-300 sm:inline">
-              {choice === 'pvp' ? 'PVP Match' : 'Practice Match'}
+              Practice Match
             </span>
           </div>
           <div className="w-12 sm:w-16" />

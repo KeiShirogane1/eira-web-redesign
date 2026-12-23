@@ -85,6 +85,7 @@ export function getActiveRelayHttpBase(): string {
 
 export interface RelayLiveRoomEntry {
   roomCode: string;
+  gameType?: 'soccer' | 'sumo';
   category: 'pvp' | 'practice';
   mode: GameMode;
   homeName: string;
@@ -2969,6 +2970,8 @@ export function connectMatchmakingQueue(options: {
   playerName: string;
   bodyColor: string;
   armColor: string;
+  /** Optional isolated queue hub id (e.g. '__sumo_queue__'); omitted uses Soccer's global /ws/queue */
+  queueId?: string;
   onConnected?: () => void;
   onStatus?: (waitingCount: number) => void;
   onMatchFound: (match: QueueMatchFoundPacket) => void;
@@ -2997,7 +3000,10 @@ export function connectMatchmakingQueue(options: {
     if (closed || matched) return;
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
-    const sock = new WebSocket(`${getActiveRelayWsBase()}/ws/queue`);
+    const wsPath = options.queueId
+      ? `/ws/hub/${encodeURIComponent(options.queueId)}?queue=1`
+      : '/ws/queue';
+    const sock = new WebSocket(`${getActiveRelayWsBase()}${wsPath}`);
     ws = sock;
 
     sock.onopen = () => {

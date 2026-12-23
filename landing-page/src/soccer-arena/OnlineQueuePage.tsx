@@ -39,6 +39,9 @@ import {
 } from './physics';
 import { SnapshotInterpolator } from './netInterp';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from './scene';
+import { createInitialSumoMatch, stepSumoPhysics } from '../sumo-arena/sumoPhysics';
+import { createSumoArenaSceneCompat } from '../sumo-arena/sumoScene';
+import type { SumoInput, SumoMatchPhase, SumoMatchState } from '../sumo-arena/types';
 import {
   isSoundMuted,
   playChampionFanfare,
@@ -86,6 +89,7 @@ import {
 
 export interface OnlineQueuePageProps {
   onBack: () => void;
+  gameType?: 'soccer' | 'sumo';
 }
 
 type QueueStage = 'setup' | 'queueing' | 'vs_intro' | 'arena';
@@ -110,6 +114,7 @@ const LIVE_ROOM_STALE_MS = 12_000;
 
 interface LiveRoomDirectoryEntry {
   roomCode: string;
+  gameType?: 'soccer' | 'sumo';
   category: 'pvp' | 'practice';
   mode: '1v1-cpu' | '2p-1v1' | '2v2-cpu' | '3v3-cpu';
   homeName: string;
@@ -214,6 +219,7 @@ function formatKeyCode(code: string): string {
 
 interface QueueHudSnapshot {
   phase: MatchPhase;
+  sumoPhase?: SumoMatchPhase;
   scoreHome: number;
   scoreAway: number;
   matchTimeRemaining: number;
@@ -309,7 +315,9 @@ function formatMatchTimer(sec: number): string {
   return `${m}:${String(rem).padStart(2, '0')}`;
 }
 
-export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
+export function OnlineQueuePage({ onBack, gameType = 'soccer' }: OnlineQueuePageProps) {
+  const isSumo = gameType === 'sumo';
+  const targetScore = isSumo ? 3 : QUEUE_TARGET_SCORE;
   const initPrefs = useRef(loadQueuePrefs());
 
   const [stage, setStage] = useState<QueueStage>('setup');
@@ -441,6 +449,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   const guestFrameRef = useRef<SpectatorStateSnapshot | null>(null);
   const guestInterpRef = useRef<SnapshotInterpolator>(new SnapshotInterpolator());
   const hostMatchRef = useRef<MatchState | null>(null);
+  const hostSumoRef = useRef<SumoMatchState | null>(null);
   const hostRemoteDrivesRef = useRef<Partial<Record<PlayerSlot, DriveInput>>>({});
   const hostTeamNamesRef = useRef<{ home: string; away: string }>({ home: 'PLAYER 1', away: 'PLAYER 2' });
   const hostLastLobbyPhaseRef = useRef<MatchPhase>('READY');
@@ -516,6 +525,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       guestFrameRef.current = null;
       guestInterpRef.current.reset();
       hostMatchRef.current = null;
+      hostSumoRef.current = null;
       hostRemoteDrivesRef.current = {};
       hostSeenGuestRef.current = false;
       guestSeenOpponentRef.current = false;
@@ -717,8 +727,18 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
   // Build snapshot from Host's MatchState
   const buildHostSnapshot = useCallback((m: MatchState, roomCode: string): SpectatorStateSnapshot => {
+    const sm = hostSumoRef.current;
     return {
       roomCode,
+      gameType: isSumo ? 'sumo' : 'soccer',
+      ...(isSumo && sm
+        ? {
+            sumoPhase: sm.phase,
+            sumoP1Ready: sm.p1Ready,
+            sumoP2Ready: sm.p2Ready,
+            sumoRoundNumber: sm.roundNumber,
+          }
+        : {}),
       mode: '2p-1v1',
       phase: m.phase,
       scoreHome: m.scoreHome,
@@ -758,14 +778,14 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           wheelAngleRight: r.wheelAngleRight,
         })),
     };
-  }, []);
+  }, [isSumo]);
 
   // Helper: broadcast authoritative Queue Lobby metadata (including per-slot camera mode, flipped POV & isQueueMatch)
   const syncHostLobbyMeta = useCallback(
     (phase: MatchPhase, guestQueueSignal?: 'queue_again' | 'queue_menu' | null) => {
       hostRef.current?.updateLobbyMeta('2p-1v1', hostTeamNamesRef.current, phase, {
         waitingForOpponent: false,
-        roomLabel: '1v1 PVP Online Match',
+        roomLabel: isSumo ? '1v1 E-Sumo PVP Online' : '1v1 PVP Online Match',
         allowPlayerPause: false,
         tournamentStarted: true,
         isQueueMatch: true,
@@ -869,6 +889,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         playerName: clean,
         bodyColor: bodyHexRef.current,
         armColor: armHexRef.current,
+        queueId: isSumo ? '__sumo_queue__' : undefined,
         onConnected: () => {
           setQueueOnline(true);
           setQueueStatusText('Waiting for another player in queue…');
@@ -993,7 +1014,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
   // SERVER-AUTHORITATIVE 1V1 CLIENT (Cloudflare Public Web — zero cross-player freeze!)
   // ============================================================================
   useEffect(() => {
-    if (!matchInfo || isLanRelayActive()) return;
+    if (!matchInfo || isLanRelayActive() || isSumo) return;
     if (stage !== 'vs_intro' && stage !== 'arena') return;
 
     let cancelled = false;
@@ -1163,11 +1184,26 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       DEFAULT_SPEED_LEVEL,
       pickArenaBackdropFromSeed(matchInfo.roomCode),
     );
-    setTargetScore(m, QUEUE_TARGET_SCORE);
+    setTargetScore(m, targetScore);
     m.phase = 'READY';
     setRobotColors(m, 'p1', matchInfo.homeBodyColor, matchInfo.homeArmColor, matchInfo.homeName);
     setRobotColors(m, 'p2', matchInfo.awayBodyColor, matchInfo.awayArmColor, matchInfo.awayName);
     hostMatchRef.current = m;
+    if (isSumo) {
+      const sm = createInitialSumoMatch({
+        playMode: '1v1-local',
+        difficulty: 'medium',
+        targetWins: targetScore,
+      });
+      sm.phase = 'POSITIONING';
+      sm.p1Ready = false;
+      sm.p2Ready = false;
+      sm.bots[0].name = matchInfo.homeName;
+      sm.bots[1].name = matchInfo.awayName;
+      hostSumoRef.current = sm;
+    } else {
+      hostSumoRef.current = null;
+    }
     hostTeamNamesRef.current = { home: matchInfo.homeName, away: matchInfo.awayName };
     hostLastLobbyPhaseRef.current = 'READY';
     hostRemoteDrivesRef.current = {};
@@ -1183,6 +1219,11 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       const awayRdy = p2Conn && Boolean(st?.readySlots.p2);
       if (curMatch.robots[0]) curMatch.robots[0].isReady = homeRdy;
       if (curMatch.robots[1]) curMatch.robots[1].isReady = awayRdy;
+      if (isSumo && hostSumoRef.current) {
+        hostSumoRef.current.p1Ready = homeRdy;
+        hostSumoRef.current.p2Ready = awayRdy;
+        return;
+      }
       if (homeRdy && awayRdy) {
         startCountdownInPlace(curMatch);
         hostLastLobbyPhaseRef.current = 'COUNTDOWN';
@@ -1328,12 +1369,17 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     const awayRdy = Boolean(st?.connectedSlots.p2 && st?.readySlots.p2);
     if (m.robots[0]) m.robots[0].isReady = homeRdy;
     if (m.robots[1]) m.robots[1].isReady = awayRdy;
+    if (isSumo && hostSumoRef.current) {
+      hostSumoRef.current.p1Ready = homeRdy;
+      hostSumoRef.current.p2Ready = awayRdy;
+      return;
+    }
     if (homeRdy && awayRdy) {
       startCountdownInPlace(m);
       hostLastLobbyPhaseRef.current = 'COUNTDOWN';
       syncHostLobbyMeta('COUNTDOWN');
     }
-  }, [localReady, matchInfo, syncHostLobbyMeta]);
+  }, [isSumo, localReady, matchInfo, syncHostLobbyMeta]);
 
   // ============================================================================
   // GUEST NETWORKING (Keyboard Controller mode vs Phone QR Spectator mode)
@@ -1488,7 +1534,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     const mInfo = matchInfoRef.current;
     if (!mInfo) return;
     unlockAudio();
-    if (!isLanRelayActive() && authWsRef.current) {
+    if (!isLanRelayActive() && !isSumo && authWsRef.current) {
       setLocalReady((prev) => {
         const next = !prev;
         localReadyRef.current = next;
@@ -1665,15 +1711,20 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     const mInfo = matchInfo;
     if (stage !== 'arena' || !container || !mInfo) return;
 
-    const controller = createSoccerArenaScene(container, {
-      darkMode: true,
-      cameraMode: cameraModeRef.current,
-      flippedOverhead: flippedOverheadRef.current,
-      onAutoPerfDowngrade: () => {
-        setAutoPerfToast(true);
-        window.setTimeout(() => setAutoPerfToast(false), 4500);
-      },
-    });
+    const controller = isSumo
+      ? createSumoArenaSceneCompat(container, {
+          cameraMode: cameraModeRef.current,
+          flippedOverhead: flippedOverheadRef.current,
+        })
+      : createSoccerArenaScene(container, {
+          darkMode: true,
+          cameraMode: cameraModeRef.current,
+          flippedOverhead: flippedOverheadRef.current,
+          onAutoPerfDowngrade: () => {
+            setAutoPerfToast(true);
+            window.setTimeout(() => setAutoPerfToast(false), 4500);
+          },
+        });
     controller.setSpectateTarget(mInfo.side === 'away' ? 'p2' : 'p1');
     controller.setFocusMode(isFullscreenRef.current);
     sceneRef.current = controller;
@@ -1683,7 +1734,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     const resizeTimer = window.setTimeout(() => controller.resize(), 80);
 
     const guestRenderState = createInitialMatchState('2p-1v1', DEFAULT_SPEED_LEVEL);
-    setTargetScore(guestRenderState, QUEUE_TARGET_SCORE);
+    setTargetScore(guestRenderState, targetScore);
     guestRenderState.phase = 'READY';
     setRobotColors(guestRenderState, 'p1', mInfo.homeBodyColor, mInfo.homeArmColor, mInfo.homeName);
     setRobotColors(guestRenderState, 'p2', mInfo.awayBodyColor, mInfo.awayArmColor, mInfo.awayName);
@@ -1758,18 +1809,90 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         p2: p2Input,
       };
 
-      for (let k = 0; k < subSteps; k++) {
-        stepMatchPhysics(m, p1Input, p2Input, stepDt, remotes, {
-          allowUnconnectedCpuFallback: false,
-          chaseSlots: {
-            p1: cameraModeBySlotRef.current.p1 === 'chase',
-            p2: cameraModeBySlotRef.current.p2 === 'chase',
-          },
-          flippedOverheadSlots: {
-            p1: flippedOverheadBySlotRef.current.p1,
-            p2: flippedOverheadBySlotRef.current.p2,
-          },
-        });
+      if (isSumo && hostSumoRef.current) {
+        const sm = hostSumoRef.current;
+        const p1Rdy = p1PhoneConnected ? Boolean(st?.readySlots.p1) : localReadyRef.current;
+        const p2Rdy = Boolean(st?.connectedSlots.p2 && st?.readySlots.p2);
+        if (sm.phase === 'POSITIONING') {
+          sm.p1Ready = p1Rdy;
+          sm.p2Ready = p2Rdy;
+        }
+        const p1Flip = flippedOverheadBySlotRef.current.p1 && p1Input.controlMode === 'arcade' ? -1 : 1;
+        const p2Flip = flippedOverheadBySlotRef.current.p2 && p2Input.controlMode === 'arcade' ? -1 : 1;
+        const p1SumoIn: SumoInput = {
+          throttle: p1Input.throttle * p1Flip,
+          steer: -p1Input.turn * p1Flip,
+          boost: p1Input.speedLevel >= 10,
+          speedLevel: 9,
+          controlMode: p1Input.controlMode === 'car' ? 'car' : 'arcade',
+        };
+        const p2SumoIn: SumoInput = {
+          throttle: p2Input.throttle * p2Flip,
+          steer: -p2Input.turn * p2Flip,
+          boost: p2Input.speedLevel >= 10,
+          speedLevel: 9,
+          controlMode: p2Input.controlMode === 'car' ? 'car' : 'arcade',
+        };
+        const prevSumoPhase = sm.phase;
+        const nowSec = now / 1000;
+        for (let k = 0; k < subSteps; k++) {
+          stepSumoPhysics(sm, p1SumoIn, p2SumoIn, stepDt, nowSec);
+        }
+        if (prevSumoPhase === 'ROUND_OVER' && sm.phase === 'POSITIONING') {
+          sm.p1Ready = false;
+          sm.p2Ready = false;
+          localReadyRef.current = false;
+          setLocalReady(false);
+          hostRef.current?.resetReadyStates();
+        }
+        m.scoreHome = sm.scoreP1;
+        m.scoreAway = sm.scoreP2;
+        m.matchTimeRemaining = sm.roundTimeLeft;
+        m.countdownTimer = sm.countdownTimer;
+        m.phase =
+          sm.phase === 'MATCH_OVER'
+            ? 'GAME_OVER'
+            : sm.phase === 'COUNTDOWN'
+              ? 'COUNTDOWN'
+              : sm.phase === 'POSITIONING' || sm.phase === 'READY'
+                ? 'READY'
+                : 'PLAYING';
+        if (m.robots[0]) {
+          m.robots[0].x = sm.bots[0].x;
+          m.robots[0].z = sm.bots[0].z;
+          m.robots[0].heading = sm.bots[0].yaw;
+          m.robots[0].vx = sm.bots[0].vx;
+          m.robots[0].vz = sm.bots[0].vz;
+          m.robots[0].boostEnergy = Math.round(sm.bots[0].boostEnergy * 100);
+          m.robots[0].isReady = sm.p1Ready;
+          m.robots[0].wheelAngleLeft = sm.bots[0].wheelDist * 8;
+          m.robots[0].wheelAngleRight = sm.bots[0].wheelDist * 8;
+        }
+        if (m.robots[1]) {
+          m.robots[1].x = sm.bots[1].x;
+          m.robots[1].z = sm.bots[1].z;
+          m.robots[1].heading = sm.bots[1].yaw;
+          m.robots[1].vx = sm.bots[1].vx;
+          m.robots[1].vz = sm.bots[1].vz;
+          m.robots[1].boostEnergy = Math.round(sm.bots[1].boostEnergy * 100);
+          m.robots[1].isReady = sm.p2Ready;
+          m.robots[1].wheelAngleLeft = sm.bots[1].wheelDist * 8;
+          m.robots[1].wheelAngleRight = sm.bots[1].wheelDist * 8;
+        }
+      } else {
+        for (let k = 0; k < subSteps; k++) {
+          stepMatchPhysics(m, p1Input, p2Input, stepDt, remotes, {
+            allowUnconnectedCpuFallback: false,
+            chaseSlots: {
+              p1: cameraModeBySlotRef.current.p1 === 'chase',
+              p2: cameraModeBySlotRef.current.p2 === 'chase',
+            },
+            flippedOverheadSlots: {
+              p1: flippedOverheadBySlotRef.current.p1,
+              p2: flippedOverheadBySlotRef.current.p2,
+            },
+          });
+        }
       }
 
       if (m.robots[0]) {
@@ -1790,6 +1913,21 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       }
 
       if (render3D) {
+        if (isSumo && hostSumoRef.current) {
+          const sm = hostSumoRef.current;
+          const mExt = m as MatchState & {
+            sumoPhase?: SumoMatchPhase;
+            hideOpponentSide?: 'left' | 'right' | null;
+            sumoP1Ready?: boolean;
+            sumoP2Ready?: boolean;
+            sumoRoundNumber?: number;
+          };
+          mExt.sumoPhase = sm.phase;
+          mExt.sumoP1Ready = sm.p1Ready;
+          mExt.sumoP2Ready = sm.p2Ready;
+          mExt.sumoRoundNumber = sm.roundNumber;
+          mExt.hideOpponentSide = sm.phase === 'POSITIONING' ? 'right' : null;
+        }
         controller.syncState(m, rawDt);
         const cInt = m.phase === 'COUNTDOWN' ? Math.max(1, Math.min(3, Math.ceil(m.countdownTimer))) : 0;
         triggerAudio(m.phase, cInt, m.scoreHome, m.scoreAway, m.overtime);
@@ -1847,7 +1985,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
     stepHostPhysicsRef.current = stepHost;
 
     const tick = (now: number) => {
-      if (mInfo.role === 'host' && isLanRelayActive()) {
+      if (mInfo.role === 'host' && (isLanRelayActive() || isSumo)) {
         stepHost(now, true);
       } else {
         const dt = Math.min(Math.max((now - lastTime) / 1000, 0.001), 0.05);
@@ -1858,19 +1996,40 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
         const localDrive = phoneDrive ?? readLocalDriveInput().drive;
         const frame = guestInterpRef.current.applyToMatch(guestRenderState, now, {
           hideMissingSlots: false,
-          localPrediction: {
-            slot: mInfo.side === 'away' ? 'p2' : 'p1',
-            throttle: localDrive.throttle,
-            turn: localDrive.turn,
-            speedLevel: localDrive.speedLevel,
-            controlMode: localDrive.controlMode === 'arcade' ? 'arcade' : 'car',
-            dt,
-            flippedOverhead: flippedOverheadRef.current,
-            isChase: cameraModeRef.current === 'chase',
-            rttMs: pingMsRef.current ?? 40,
-          },
+          localPrediction: isSumo
+            ? undefined
+            : {
+                slot: mInfo.side === 'away' ? 'p2' : 'p1',
+                throttle: localDrive.throttle,
+                turn: localDrive.turn,
+                speedLevel: localDrive.speedLevel,
+                controlMode: localDrive.controlMode === 'arcade' ? 'arcade' : 'car',
+                dt,
+                flippedOverhead: flippedOverheadRef.current,
+                isChase: cameraModeRef.current === 'chase',
+                rttMs: pingMsRef.current ?? 40,
+              },
         });
         if (frame) {
+          if (isSumo) {
+            const gExt = guestRenderState as MatchState & {
+              sumoPhase?: SumoMatchPhase;
+              hideOpponentSide?: 'left' | 'right' | null;
+              sumoP1Ready?: boolean;
+              sumoP2Ready?: boolean;
+              sumoRoundNumber?: number;
+            };
+            gExt.sumoPhase = frame.sumoPhase;
+            gExt.sumoP1Ready = frame.sumoP1Ready;
+            gExt.sumoP2Ready = frame.sumoP2Ready;
+            gExt.sumoRoundNumber = frame.sumoRoundNumber;
+            gExt.hideOpponentSide =
+              frame.sumoPhase === 'POSITIONING'
+                ? mInfo.side === 'away'
+                  ? 'left'
+                  : 'right'
+                : null;
+          }
           controller.syncState(guestRenderState, dt);
           const cInt =
             frame.phase === 'COUNTDOWN'
@@ -1969,6 +2128,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
       if (!m) return;
       const entry = {
         roomCode,
+        gameType: isSumo ? ('sumo' as const) : ('soccer' as const),
         category: 'pvp' as const,
         mode: '2p-1v1' as const,
         homeName: hostTeamNamesRef.current.home || matchInfo.homeName,
@@ -2241,7 +2401,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
           <div className="text-center">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F05A1A]/45 bg-[#F05A1A]/15 px-3 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-orange-300">
               <Swords className="h-3 w-3" />
-              PVP Online 1v1 · Race to {QUEUE_TARGET_SCORE}
+              {isSumo ? `E-Sumo PVP Online · First to ${targetScore}` : `PVP Online 1v1 · Race to ${targetScore}`}
             </span>
             <h1 className="mt-1.5 font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
               PVP Online 1v1
@@ -2668,7 +2828,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               <strong className="text-base font-black text-amber-300">{vsCountdown}</strong>…
             </span>
             <span className="text-[10px] text-slate-500">
-              Room {matchInfo.roomCode} · Race to {QUEUE_TARGET_SCORE} · Both players must tap READY
+              Room {matchInfo.roomCode} · {isSumo ? `First to ${targetScore} Ring-Outs` : `Race to ${targetScore}`} · Both players must tap READY
             </span>
           </div>
         </div>
@@ -2703,7 +2863,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
             Leave
           </button>
           <span className="hidden rounded-full border border-[#F05A1A]/40 bg-[#F05A1A]/15 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-orange-300 lg:inline-flex">
-            PVP Online · FT {QUEUE_TARGET_SCORE}
+            {isSumo ? `E-Sumo PVP · FT ${targetScore}` : `PVP Online · FT ${targetScore}`}
           </span>
 
           {/* Clear On-Screen Controller Status Pill (Zero backdrop-blur!) */}
@@ -3055,8 +3215,9 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
 
       {/* Bottom Compact Control & Ready Strip */}
       <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-slate-950/95 px-3 py-2">
-        {/* Left: Speed Presets + Finite Boost Energy Bar */}
+        {/* Left: Speed Presets (Soccer only) + Finite Boost Energy Bar */}
         <div className="flex items-center gap-2.5">
+          {!isSumo && (
           <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 p-0.5 font-mono text-[10px]">
             {(['low', 'med', 'high'] as const).map((p, idx) => (
               <button
@@ -3077,6 +3238,7 @@ export function OnlineQueuePage({ onBack }: OnlineQueuePageProps) {
               </button>
             ))}
           </div>
+          )}
 
           <div
             className={`flex items-center gap-2 rounded-xl border px-2.5 py-1 ${

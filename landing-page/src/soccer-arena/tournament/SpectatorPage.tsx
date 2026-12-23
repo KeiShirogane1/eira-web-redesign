@@ -107,6 +107,7 @@ type FormatFilter = 'all' | '1v1' | '2v2' | '3v3' | '5v5';
 
 export interface LiveRoomDirectoryEntry {
   roomCode: string;
+  gameType?: 'soccer' | 'sumo';
   category: 'pvp' | 'practice';
   mode: GameMode;
   homeName: string;
@@ -369,6 +370,7 @@ function readLiveRoomsFromStorage(): LiveRoomDirectoryEntry[] {
       const category = item.category === 'pvp' || item.category === 'practice' ? item.category : 'practice';
       list.push({
         roomCode,
+        gameType: item.gameType === 'sumo' ? 'sumo' : 'soccer',
         category,
         mode: (item.mode as GameMode) || '2p-1v1',
         homeName: (item.homeName || 'HOME').toString().slice(0, 18),
@@ -1597,19 +1599,28 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
   // HUB DERIVED DATA (PVP Online, Practice, Soccer-Only Live & Finished Tournaments)
   // ============================================================================
   const pvpRooms = useMemo(
-    () => liveRooms.filter((r) => r.category === 'pvp'),
-    [liveRooms],
+    () =>
+      liveRooms.filter(
+        (r) => r.category === 'pvp' && (r.gameType ?? 'soccer') === gameFilter,
+      ),
+    [gameFilter, liveRooms],
   );
   const practiceRooms = useMemo(
     () =>
       liveRooms.filter(
-        (r) => r.category === 'practice' && modeMatchesFilter(r.mode, formatFilter),
+        (r) =>
+          r.category === 'practice' &&
+          (r.gameType ?? 'soccer') === gameFilter &&
+          modeMatchesFilter(r.mode, formatFilter),
       ),
-    [formatFilter, liveRooms],
+    [formatFilter, gameFilter, liveRooms],
   );
   const allPracticeCount = useMemo(
-    () => liveRooms.filter((r) => r.category === 'practice').length,
-    [liveRooms],
+    () =>
+      liveRooms.filter(
+        (r) => r.category === 'practice' && (r.gameType ?? 'soccer') === gameFilter,
+      ).length,
+    [gameFilter, liveRooms],
   );
 
   // Strict game-filtered LIVE tournaments (Soccer or E-Sumo only, never includes FINISHED tournaments)
