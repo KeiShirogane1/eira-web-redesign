@@ -211,6 +211,7 @@ import { MazeLiveCameraCard } from '../../maze-arena/MazeLiveCameraCard';
 import { computeShortestPathToFinish, generateMaze } from '../../maze-arena/mazeGenerator';
 import { MazeSim } from '../../maze-arena/sensorPhysics';
 import { DisciplineEmblem } from '../../shared/DisciplineEmblem';
+import { IS_SOCCER_ONLY } from '../../shared/buildConfig';
 
 const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10'];
 
@@ -6399,14 +6400,14 @@ export function TournamentHubPage({
     setNewTournamentRoomsInput('4');
     setNewTournamentBreakdownAttackers(defaultBreakdownAttackersForMode(defaultFmt));
     setNewTournamentControlPolicy('any');
-    setCreateModalStep('choose');
+    setCreateModalStep(IS_SOCCER_ONLY ? 'setup' : 'choose');
     setSwitcherTab('create');
     setSwitcherModalOpen(true);
   }, [tournamentSlots.length]);
 
   const handleCreateNewTournament = useCallback(() => {
     const curState = buildCurrentSavedState();
-    const gameType = newTournamentGameType;
+    const gameType = IS_SOCCER_ONLY ? 'soccer' : newTournamentGameType;
     const fmt: GameMode = gameType === 'sumo' ? '2p-1v1' : (newTournamentDraft.format ?? '2v2-cpu');
     const parsedScore = Math.max(
       1,
@@ -14978,16 +14979,18 @@ export function TournamentHubPage({
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2.5">
-                {switcherTab === 'create' && createModalStep === 'setup' ? (
+                {switcherTab === 'create' && (createModalStep === 'setup' || IS_SOCCER_ONLY) ? (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => setCreateModalStep('choose')}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2.5 py-1.5 font-mono text-[11px] font-bold text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.09] hover:text-white"
-                    >
-                      <ArrowLeft className="h-3.5 w-3.5" />
-                      Back
-                    </button>
+                    {!IS_SOCCER_ONLY && (
+                      <button
+                        type="button"
+                        onClick={() => setCreateModalStep('choose')}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2.5 py-1.5 font-mono text-[11px] font-bold text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.09] hover:text-white"
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                        Back
+                      </button>
+                    )}
                     <span
                       className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider ${
                         newTournamentGameType === 'mazebot'
@@ -15030,7 +15033,13 @@ export function TournamentHubPage({
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    All Tournaments ({tournamentSlots.length})
+                    All Tournaments (
+                    {IS_SOCCER_ONLY
+                      ? tournamentSlots.filter(
+                          (s) => (s.gameType ?? s.eventMeta.gameType ?? 'soccer') === 'soccer',
+                        ).length
+                      : tournamentSlots.length}
+                    )
                   </button>
                   <button
                     type="button"
@@ -15059,7 +15068,7 @@ export function TournamentHubPage({
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
-              {switcherTab === 'create' && createModalStep === 'choose' ? (
+              {switcherTab === 'create' && createModalStep === 'choose' && !IS_SOCCER_ONLY ? (
                 <div className="flex flex-col gap-4 py-1">
                   <div className="flex flex-col gap-1">
                     <h3 className="font-display text-base font-extrabold text-white sm:text-lg">
@@ -15811,14 +15820,17 @@ export function TournamentHubPage({
                 const isSlotFinished = (s: SavedTournamentSlot): boolean =>
                   s.tournamentStatus === 'FINISHED' || Boolean(s.championName);
 
-                const soccerCount = tournamentSlots.filter((s) => getSlotGame(s) === 'soccer').length;
-                const mazeCount = tournamentSlots.filter((s) => getSlotGame(s) === 'mazebot').length;
-                const sumoCount = tournamentSlots.filter((s) => getSlotGame(s) === 'sumo').length;
+                const scopedAllSlots = IS_SOCCER_ONLY
+                  ? tournamentSlots.filter((s) => getSlotGame(s) === 'soccer')
+                  : tournamentSlots;
+                const soccerCount = scopedAllSlots.filter((s) => getSlotGame(s) === 'soccer').length;
+                const mazeCount = scopedAllSlots.filter((s) => getSlotGame(s) === 'mazebot').length;
+                const sumoCount = scopedAllSlots.filter((s) => getSlotGame(s) === 'sumo').length;
 
                 const gameScopedSlots =
-                  switcherGameFilter === 'all'
-                    ? tournamentSlots
-                    : tournamentSlots.filter((s) => getSlotGame(s) === switcherGameFilter);
+                  IS_SOCCER_ONLY || switcherGameFilter === 'all'
+                    ? scopedAllSlots
+                    : scopedAllSlots.filter((s) => getSlotGame(s) === switcherGameFilter);
 
                 const uniqueDates = Array.from(
                   new Set(gameScopedSlots.map((s) => s.eventMeta.eventDate)),
@@ -16023,7 +16035,8 @@ export function TournamentHubPage({
 
                 return (
                   <div className="flex flex-col gap-3">
-                    {/* Top Discipline Selection Bar: All · Soccer · MazeBot · Sumo */}
+                    {/* Top Discipline Selection Bar (hidden in Soccer-only Cloudflare release) */}
+                    {!IS_SOCCER_ONLY && (
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                       {disciplineTabs.map((tab) => {
                         const active = switcherGameFilter === tab.id;
@@ -16060,6 +16073,7 @@ export function TournamentHubPage({
                         );
                       })}
                     </div>
+                    )}
 
                     {/* Sub-Filter Bar: Status (All / Active / Finished) + Date Filter */}
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800/90 bg-slate-950/75 px-3 py-2 font-mono text-[11px]">

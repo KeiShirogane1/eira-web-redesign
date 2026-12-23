@@ -43,18 +43,25 @@ function openRouterChatProxy(env: Record<string, string>): Plugin {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
+  const soccerOnly = process.env.VITE_SOCCER_ONLY === 'true';
   return {
     base: process.env.VITE_BASE_PATH || '/',
     plugins: [react(), tailwindcss(), openRouterChatProxy(env)],
     build: {
       rollupOptions: {
-        input: {
-          main: fileURLToPath(new URL('./index.html', import.meta.url)),
-          storyTest: fileURLToPath(new URL('./story-test.html', import.meta.url)),
-          soccer: fileURLToPath(new URL('./soccer.html', import.meta.url)),
-          maze: fileURLToPath(new URL('./maze.html', import.meta.url)),
-          sumo: fileURLToPath(new URL('./sumo.html', import.meta.url)),
-        },
+        input: soccerOnly
+          ? {
+              main: fileURLToPath(new URL('./index.html', import.meta.url)),
+              storyTest: fileURLToPath(new URL('./story-test.html', import.meta.url)),
+              soccer: fileURLToPath(new URL('./soccer.html', import.meta.url)),
+            }
+          : {
+              main: fileURLToPath(new URL('./index.html', import.meta.url)),
+              storyTest: fileURLToPath(new URL('./story-test.html', import.meta.url)),
+              soccer: fileURLToPath(new URL('./soccer.html', import.meta.url)),
+              maze: fileURLToPath(new URL('./maze.html', import.meta.url)),
+              sumo: fileURLToPath(new URL('./sumo.html', import.meta.url)),
+            },
         output: {
           manualChunks: {
             'vendor-react': ['react', 'react-dom'],

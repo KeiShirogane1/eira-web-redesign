@@ -38,6 +38,7 @@ import {
   listActiveRejoinableTeams,
 } from '../soccer-arena/tournament/tournamentTypes';
 import { PlayerHistoryModal } from '../shared/PlayerHistoryModal';
+import { IS_SOCCER_ONLY } from '../shared/buildConfig';
 
 const PhoneControllerPage = lazy(() =>
   import('../soccer-arena/PhoneControllerPage').then((m) => ({ default: m.PhoneControllerPage })),
@@ -442,18 +443,22 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               >
                 E-Robot Soccer
               </a>
-              <a
-                href={`${import.meta.env.BASE_URL}maze.html`}
-                className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:bg-white/[0.05] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1324] sm:min-h-[32px] sm:px-3 sm:text-[13px]"
-              >
-                Ero-MazeBot
-              </a>
-              <a
-                href={`${import.meta.env.BASE_URL}sumo.html`}
-                className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:bg-white/[0.05] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1324] sm:min-h-[32px] sm:px-3 sm:text-[13px]"
-              >
-                E-Sumo
-              </a>
+              {!IS_SOCCER_ONLY && (
+                <>
+                  <a
+                    href={`${import.meta.env.BASE_URL}maze.html`}
+                    className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:bg-white/[0.05] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1324] sm:min-h-[32px] sm:px-3 sm:text-[13px]"
+                  >
+                    Ero-MazeBot
+                  </a>
+                  <a
+                    href={`${import.meta.env.BASE_URL}sumo.html`}
+                    className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:bg-white/[0.05] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1324] sm:min-h-[32px] sm:px-3 sm:text-[13px]"
+                  >
+                    E-Sumo
+                  </a>
+                </>
+              )}
             </nav>
           </div>
 

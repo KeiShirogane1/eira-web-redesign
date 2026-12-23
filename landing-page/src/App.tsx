@@ -10,6 +10,7 @@ import {
 import { Navbar, type UserSession } from './components/Navbar';
 import { Toast } from './components/Toast';
 import type { LegalDocKey, ProgramItem, ProgramTab } from './data/eiraData';
+import { IS_SOCCER_ONLY } from './shared/buildConfig';
 
 const YansheeAvelonStory = lazy(() =>
   import('./pages/YansheeAvelonStory').then((m) => ({ default: m.YansheeAvelonStory })),
@@ -74,15 +75,15 @@ function getInitialStage(): AppStage {
     return 'management';
   }
   if (view === 'maze' || /\/maze(?:\.html)?\/?$/i.test(window.location.pathname)) {
-    return 'maze';
+    return IS_SOCCER_ONLY ? 'soccer' : 'maze';
   }
   if (view === 'sumo' || /\/sumo(?:\.html)?\/?$/i.test(window.location.pathname)) {
-    return 'sumo';
+    return IS_SOCCER_ONLY ? 'soccer' : 'sumo';
   }
   if (view === 'soccer' || /\/soccer(?:\.html)?\/?$/i.test(window.location.pathname)) {
     return 'soccer';
   }
-  if (params.get('entered') === '1') {
+  if (view === 'landing' || params.get('entered') === '1') {
     return 'landing';
   }
   if (
@@ -131,10 +132,13 @@ export default function App() {
     }
   }, [darkMode]);
 
-  // Seamless white-flash dissolve + clean URL when arriving from the Yanshee 3D story tunnel
+  // Seamless white-flash dissolve + clean URL (strip ?entered=1 and ?view=landing)
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('view') === 'landing' || params.get('entered') === '1') {
+      window.history.replaceState({}, '', `${import.meta.env.BASE_URL}${window.location.hash}`);
+    }
     if (!enteredFromStoryRef.current) return;
-    window.history.replaceState({}, '', `${import.meta.env.BASE_URL}${window.location.hash}`);
     const raf = window.requestAnimationFrame(() => {
       setFlashVisible(false);
     });

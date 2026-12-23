@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowUpRight, X } from 'lucide-react';
+import { IS_SOCCER_ONLY } from '../shared/buildConfig';
 
 interface VirtualArenaModalProps {
   open: boolean;
@@ -36,7 +37,7 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
           key="virtual-arena-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="Virtual Arena Games"
+          aria-label="Virtual Games"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -51,17 +52,19 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
             exit={{ opacity: 0, y: 12, scale: 0.98 }}
             transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="relative my-auto w-full max-w-[940px] rounded-2xl border border-white/[0.12] bg-[#040914] p-4 shadow-[0_32px_96px_rgba(0,0,0,0.85)] sm:p-6"
+            className={`relative my-auto w-full rounded-2xl border border-white/[0.12] bg-[#040914] p-4 shadow-[0_32px_96px_rgba(0,0,0,0.85)] sm:p-6 ${
+              IS_SOCCER_ONLY ? 'max-w-[440px]' : 'max-w-[940px]'
+            }`}
           >
             {/* Header */}
             <div className="mb-4 flex items-start justify-between gap-4 border-b border-white/[0.08] pb-3.5 sm:mb-5">
               <div>
                 <div className="inline-flex items-center gap-2 font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-[#F05A1A]">
                   <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#F05A1A]" />
-                  <span>Erovoutika Virtual Arena</span>
+                  <span>Erovoutika Virtual Games</span>
                 </div>
                 <h2 className="mt-1 font-display text-2xl font-bold tracking-tight text-white sm:text-[28px]">
-                  Select Your Arena
+                  {IS_SOCCER_ONLY ? 'Featured Virtual Game' : 'Select Your Game'}
                 </h2>
               </div>
 
@@ -78,8 +81,12 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
               </button>
             </div>
 
-            {/* 3-Card Portrait Showcase Grid */}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            {/* Portrait Showcase Grid (1 centered card in Soccer-only mode, 3 cards in full build) */}
+            <div
+              className={`grid grid-cols-1 gap-4 ${
+                IS_SOCCER_ONLY ? 'mx-auto max-w-[360px]' : 'sm:grid-cols-3'
+              }`}
+            >
               {/* Card 1: E-Robot Soccer (Rendered 3D Poster) */}
               <motion.a
                 href={`${base}soccer.html`}
@@ -126,6 +133,8 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
               </motion.a>
 
               {/* Card 2: Ero-MazeBot (Rendered 3D Poster) */}
+              {!IS_SOCCER_ONLY && (
+                <>
               <motion.a
                 href={`${base}maze.html`}
                 onClick={onClose}
@@ -214,6 +223,8 @@ export function VirtualArenaModal({ open, onClose }: VirtualArenaModalProps) {
                   </div>
                 </div>
               </motion.a>
+                </>
+              )}
             </div>
           </motion.div>
         </motion.div>

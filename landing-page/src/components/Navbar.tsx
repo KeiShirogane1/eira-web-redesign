@@ -176,7 +176,7 @@ export function Navbar({
               <span className="relative inline-flex h-2 w-2 rounded-full bg-[#F05A1A]" />
             </span>
             <Gamepad2 className="relative h-3.5 w-3.5 shrink-0 transition-transform duration-200 group-hover:rotate-[-8deg] group-hover:scale-110" strokeWidth={1.9} />
-            <span className="relative">Virtual Arena</span>
+            <span className="relative">Virtual Games</span>
           </button>
           <a
             href="https://robocrabs.com/"
@@ -317,7 +317,7 @@ export function Navbar({
               <span className="inline-flex items-center gap-2">
                 <span className="h-2 w-2 animate-pulse rounded-full bg-[#F05A1A]" aria-hidden="true" />
                 <Gamepad2 className="h-4 w-4" strokeWidth={1.9} />
-                Virtual Arena
+                Virtual Games
               </span>
               <ArrowUpRight className="h-4 w-4" strokeWidth={1.75} />
             </button>
