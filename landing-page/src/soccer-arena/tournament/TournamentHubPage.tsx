@@ -9558,6 +9558,9 @@ export function TournamentHubPage({
             isAiOpponentName(rt.teamNames.away) ||
             (rt.byeAiActive && !remoteInputs.p2);
 
+          sm.bots[0].isCpu = p1IsCpu;
+          sm.bots[1].isCpu = p2IsCpu;
+
           // Sync Management Tournament Start / Room Start into Sumo POSITIONING (opponent side blind until both Ready -> Reveal -> 3-2-1!)
           const tournamentLiveAndPaired =
             tournamentStatusRef.current === 'STARTED' && !rt.waitingForOpponent;

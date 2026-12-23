@@ -26,11 +26,30 @@ export interface SumoInput {
   controlMode?: 'arcade' | 'car';
 }
 
+export type SumoAiArchetype = 'bull' | 'flanker' | 'matador' | 'tactician' | 'wildcard';
+export type SumoAiTactic = 'charge' | 'flank' | 'feint' | 'bait' | 'center_claim';
+
+export interface SumoAiBrain {
+  archetype: SumoAiArchetype;
+  preferredSide: 1 | -1;
+  aggression: number; // 0.35..1.0
+  flankRadius: number; // 0.24..0.52 m
+  leadFactor: number; // 0.08..0.34 s velocity prediction
+  phaseOffset: number; // unique per-bot phase offset
+  tactic: SumoAiTactic;
+  tacticUntil: number;
+  tacticSide: 1 | -1;
+  sidestepUntil: number;
+  sidestepDir: 1 | -1;
+  boostCooldownUntil: number;
+}
+
 export interface SumoBotState {
   id: 'p1' | 'p2';
   name: string;
   colorHex: string;
   isCpu: boolean;
+  aiBrain?: SumoAiBrain;
   x: number;
   z: number;
   vx: number;

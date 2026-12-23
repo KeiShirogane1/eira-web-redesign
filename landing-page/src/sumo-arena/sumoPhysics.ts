@@ -4,6 +4,9 @@ import {
   ROUND_DURATION_S,
   SHIKIRI_OFFSET_X,
   TAWARA_INNER_RADIUS,
+  type SumoAiArchetype,
+  type SumoAiBrain,
+  type SumoAiTactic,
   type SumoBotState,
   type SumoDifficulty,
   type SumoInput,
@@ -12,6 +15,74 @@ import {
   type SumoPlayMode,
   type SumoStepEvents,
 } from './types';
+
+const AI_ARCHETYPES: readonly SumoAiArchetype[] = [
+  'bull',
+  'flanker',
+  'matador',
+  'tactician',
+  'wildcard',
+];
+
+function createSumoAiBrain(existingArchetype?: SumoAiArchetype): SumoAiBrain {
+  const archetype =
+    existingArchetype ?? AI_ARCHETYPES[Math.floor(Math.random() * AI_ARCHETYPES.length)];
+  const preferredSide: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+  return {
+    archetype,
+    preferredSide,
+    aggression: 0.45 + Math.random() * 0.5,
+    flankRadius: 0.26 + Math.random() * 0.26,
+    leadFactor: 0.1 + Math.random() * 0.24,
+    phaseOffset: Math.random() * Math.PI * 2,
+    tactic:
+      archetype === 'bull'
+        ? 'charge'
+        : archetype === 'flanker'
+          ? 'flank'
+          : archetype === 'matador'
+            ? 'bait'
+            : archetype === 'tactician'
+              ? 'center_claim'
+              : 'feint',
+    tacticUntil: 0,
+    tacticSide: preferredSide,
+    sidestepUntil: 0,
+    sidestepDir: preferredSide,
+    boostCooldownUntil: 0,
+  };
+}
+
+function pickNextAiTactic(brain: SumoAiBrain, nowSec: number): void {
+  const r = Math.random();
+  let next: SumoAiTactic;
+  switch (brain.archetype) {
+    case 'bull':
+      next = r < 0.58 ? 'charge' : r < 0.8 ? 'flank' : 'center_claim';
+      break;
+    case 'flanker':
+      next = r < 0.52 ? 'flank' : r < 0.76 ? 'feint' : 'charge';
+      break;
+    case 'matador':
+      next = r < 0.42 ? 'bait' : r < 0.74 ? 'feint' : 'flank';
+      break;
+    case 'tactician':
+      next = r < 0.36 ? 'center_claim' : r < 0.66 ? 'flank' : r < 0.86 ? 'charge' : 'feint';
+      break;
+    default: {
+      const pool: SumoAiTactic[] = ['charge', 'flank', 'feint', 'bait', 'center_claim'];
+      next = pool[Math.floor(Math.random() * pool.length)];
+      break;
+    }
+  }
+  brain.tactic = next;
+  if (Math.random() < 0.45) {
+    brain.tacticSide = (brain.tacticSide === 1 ? -1 : 1) as 1 | -1;
+  } else if (Math.random() < 0.35) {
+    brain.tacticSide = brain.preferredSide;
+  }
+  brain.tacticUntil = nowSec + 1.05 + Math.random() * 1.75;
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -52,6 +123,7 @@ function createBot(
     fallVy: 0,
     fallPitch: 0,
     fallRoll: 0,
+    aiBrain: isCpu ? createSumoAiBrain() : undefined,
   };
 }
 
@@ -120,16 +192,26 @@ export function resetSumoRound(
   state.lastCollision = null;
   state.shakeIntensity = 0;
 
-  // In 1vCPU Positioning phase, CPU secretly chooses a tactical spot & angle on its hidden right half
-  if (nextPhase === 'POSITIONING' && state.playMode === '1vcpu') {
+  // Randomize starting position & opening brain tactic on each CPU bot's own half
+  // so every round and every tournament room plays out differently!
+  if (nextPhase === 'POSITIONING') {
     const maxR = TAWARA_INNER_RADIUS - ROBOT_RADIUS - 0.14;
-    const cpuX = 0.34 + Math.random() * 0.56;
-    const maxZ = Math.sqrt(Math.max(0.04, maxR * maxR - cpuX * cpuX));
-    const cpuZ = (Math.random() * 2 - 1) * maxZ * 0.82;
-    const aimYaw = Math.atan2(-cpuX, -cpuZ * 0.45) + (Math.random() - 0.5) * 0.38;
-    state.bots[1].x = cpuX;
-    state.bots[1].z = cpuZ;
-    state.bots[1].yaw = wrapAngle(aimYaw);
+    const randomizeCpuStart = (bot: SumoBotState, isP1: boolean) => {
+      const sign = isP1 ? -1 : 1;
+      const absX = 0.32 + Math.random() * 0.56;
+      const cpuX = sign * absX;
+      const maxZ = Math.sqrt(Math.max(0.04, maxR * maxR - absX * absX));
+      const cpuZ = (Math.random() * 2 - 1) * maxZ * 0.84;
+      const aimYaw = Math.atan2(-cpuX, -cpuZ * 0.45) + (Math.random() - 0.5) * 0.42;
+      bot.x = cpuX;
+      bot.z = cpuZ;
+      bot.yaw = wrapAngle(aimYaw);
+      bot.aiBrain = createSumoAiBrain(
+        bot.aiBrain && Math.random() > 0.3 ? bot.aiBrain.archetype : undefined,
+      );
+    };
+    if (state.bots[0].isCpu) randomizeCpuStart(state.bots[0], true);
+    if (state.bots[1].isCpu || state.playMode === '1vcpu') randomizeCpuStart(state.bots[1], false);
   }
 }
 
@@ -140,61 +222,141 @@ export function computeSumoCpuInput(
   nowSec: number,
 ): SumoInput {
   if (cpu.ringOut) {
-    return { throttle: 0, steer: 0, boost: false, speedLevel: 6 };
+    return { throttle: 0, steer: 0, boost: false, speedLevel: 9 };
+  }
+
+  // Lazily initialize a unique randomized tactical brain for this bot
+  if (!cpu.aiBrain) {
+    cpu.aiBrain = createSumoAiBrain();
+  }
+  const brain = cpu.aiBrain;
+
+  // Periodically re-evaluate tactical plan with per-bot randomized timers
+  if (nowSec >= brain.tacticUntil) {
+    pickNextAiTactic(brain, nowSec);
   }
 
   const distCenter = Math.hypot(cpu.x, cpu.z);
+  const oppEdge = Math.hypot(opp.x, opp.z);
   const dx = opp.x - cpu.x;
   const dz = opp.z - cpu.z;
   const distOpp = Math.hypot(dx, dz) || 0.001;
+  const ux = dx / distOpp;
+  const uz = dz / distOpp;
+  const px = -uz;
+  const pz = ux;
 
-  let targetX = opp.x;
-  let targetZ = opp.z;
-  const edgeLimit = difficulty === 'easy' ? 1.24 : difficulty === 'medium' ? 1.16 : 1.08;
+  // Reactive Interrupt: Detect incoming enemy Turbo charge -> Matador / Flanker sidestep!
+  const oppFwdX = Math.sin(opp.yaw);
+  const oppFwdZ = Math.cos(opp.yaw);
+  const oppAimDot = oppFwdX * -ux + oppFwdZ * -uz;
+  const evadeSkill = difficulty === 'easy' ? 0.18 : difficulty === 'medium' ? 0.52 : 0.85;
+  if (
+    opp.boostActive &&
+    oppAimDot > 0.86 &&
+    distOpp > 0.38 &&
+    distOpp < 1.25 &&
+    nowSec > brain.sidestepUntil + 0.9 &&
+    (brain.archetype === 'matador' || brain.archetype === 'flanker' || brain.archetype === 'wildcard') &&
+    Math.random() < evadeSkill * 0.16
+  ) {
+    const leftTestR = Math.hypot(cpu.x + px * 0.45, cpu.z + pz * 0.45);
+    const rightTestR = Math.hypot(cpu.x - px * 0.45, cpu.z - pz * 0.45);
+    brain.sidestepDir = leftTestR < rightTestR ? 1 : -1;
+    brain.sidestepUntil = nowSec + 0.52 + Math.random() * 0.35;
+  }
 
+  // Velocity-predicted intercept point (scaled by difficulty & bot's leadFactor)
+  const leadScale = difficulty === 'easy' ? 0.2 : difficulty === 'medium' ? 0.65 : 1.0;
+  const leadT = clamp(distOpp * 0.22, 0.05, 0.32) * brain.leadFactor * 3.0 * leadScale;
+  const predOppX = opp.x + opp.vx * leadT;
+  const predOppZ = opp.z + opp.vz * leadT;
+
+  let targetX = predOppX;
+  let targetZ = predOppZ;
+  let wantsReverse = false;
+  const edgeLimit = difficulty === 'easy' ? 1.22 : difficulty === 'medium' ? 1.13 : 1.05;
+
+  // 1. Reactive Priority: Curved Edge Escape when close to white Tawara border
   if (distCenter > edgeLimit) {
-    // Pull strongly back toward safe Dohyo center when close to the white border
     const w = clamp((distCenter - edgeLimit) / 0.24, 0, 1);
-    targetX = opp.x * (1 - w) + -cpu.x * 0.4 * w;
-    targetZ = opp.z * (1 - w) + -cpu.z * 0.4 * w;
-  } else if (difficulty === 'hard' && distOpp > 0.55) {
-    // Hard AI flanks to hit opponent's side with its steel plow
-    const side = Math.sin(nowSec * 1.25) >= 0 ? 1 : -1;
-    targetX = opp.x + (-dz / distOpp) * 0.30 * side;
-    targetZ = opp.z + (dx / distOpp) * 0.30 * side;
+    const escapeSide =
+      Math.hypot(cpu.x + px * 0.35, cpu.z + pz * 0.35) <
+      Math.hypot(cpu.x - px * 0.35, cpu.z - pz * 0.35)
+        ? 1
+        : -1;
+    const safeX = -cpu.x * 0.55 + px * escapeSide * 0.42;
+    const safeZ = -cpu.z * 0.55 + pz * escapeSide * 0.42;
+    targetX = predOppX * (1 - w) + safeX * w;
+    targetZ = predOppZ * (1 - w) + safeZ * w;
+  }
+  // 2. Reactive Priority: Active Matador Sidestep Dodge
+  else if (nowSec < brain.sidestepUntil) {
+    targetX = cpu.x + px * brain.sidestepDir * 0.65 + ux * 0.15;
+    targetZ = cpu.z + pz * brain.sidestepDir * 0.65 + uz * 0.15;
+  }
+  // 3. Reactive Priority: Decisive Ring-Out Finisher when opponent is on the edge
+  else if (oppEdge > 0.96 && distCenter < oppEdge + 0.08) {
+    const outX = opp.x / (oppEdge || 1);
+    const outZ = opp.z / (oppEdge || 1);
+    targetX = opp.x + outX * 0.18;
+    targetZ = opp.z + outZ * 0.18;
+  }
+  // 4. Planned Tactical Brain Moves (unique per bot!)
+  else {
+    const flankScale = difficulty === 'easy' ? 0.55 : difficulty === 'medium' ? 0.85 : 1.1;
+    if (brain.tactic === 'flank' && distOpp > 0.44) {
+      const offset = brain.flankRadius * flankScale * brain.tacticSide;
+      targetX = predOppX + px * offset;
+      targetZ = predOppZ + pz * offset;
+    } else if (brain.tactic === 'feint' && distOpp > 0.48) {
+      const feintFlip = Math.sin(nowSec * 3.1 + brain.phaseOffset) >= 0 ? 1 : -1;
+      const offset = 0.36 * flankScale * feintFlip;
+      targetX = predOppX + px * offset;
+      targetZ = predOppZ + pz * offset;
+    } else if (brain.tactic === 'bait' && distOpp > 0.52 && distOpp < 1.15 && distCenter < 0.85) {
+      targetX = predOppX + px * 0.42 * brain.tacticSide;
+      targetZ = predOppZ + pz * 0.42 * brain.tacticSide;
+      wantsReverse = distOpp < 0.72 && Math.sin(nowSec * 2.2 + brain.phaseOffset) > 0.25;
+    } else if (brain.tactic === 'center_claim' && distOpp > 0.65) {
+      targetX = predOppX * 0.55 + px * 0.18 * brain.tacticSide;
+      targetZ = predOppZ * 0.55 + pz * 0.18 * brain.tacticSide;
+    }
   }
 
   // Forward vector for yaw is (sin(yaw), cos(yaw))
   const desiredYaw = Math.atan2(targetX - cpu.x, targetZ - cpu.z);
   const err = wrapAngle(desiredYaw - cpu.yaw);
-  const turnGain = difficulty === 'easy' ? 2.1 : difficulty === 'medium' ? 3.0 : 4.1;
-  // Positive steer turns right (decreasing yaw in right-handed XZ with +Z forward)
+  const turnGain = difficulty === 'easy' ? 2.2 : difficulty === 'medium' ? 3.2 : 4.3;
   const steer = clamp(-err * turnGain, -1, 1);
   const align = Math.cos(err);
 
-  const throttle = align > -0.15 ? clamp(0.45 + align * 0.55, 0.25, 1) : -0.35;
+  const throttle = wantsReverse
+    ? -0.58
+    : align > -0.15
+      ? clamp(0.48 + align * 0.52, 0.28, 1)
+      : -0.35;
 
-  const oppEdge = Math.hypot(opp.x, opp.z);
-  const alignedCharge = Math.abs(err) < 0.26 && distOpp < 0.72;
-  const edgeFinish = Math.abs(err) < 0.38 && distOpp < 0.56 && oppEdge > 1.04;
+  const alignedCharge = Math.abs(err) < 0.26 && distOpp < 0.78 && !wantsReverse;
+  const edgeFinish = Math.abs(err) < 0.38 && distOpp < 0.62 && oppEdge > 0.96;
 
-  // Hysteresis + tactical burst windows so CPU never flickers or spams boost:
-  // Only starts a burst with high charge during a decisive window, then recharges cleanly before boosting again.
-  const startThreshold = difficulty === 'easy' ? 0.85 : difficulty === 'medium' ? 0.72 : 0.62;
+  // Hysteresis + per-bot randomized tactical burst windows (NEVER spams boost!)
+  const baseStart = difficulty === 'easy' ? 0.84 : difficulty === 'medium' ? 0.70 : 0.58;
+  const startThreshold = clamp(baseStart + (0.7 - brain.aggression) * 0.16, 0.52, 0.92);
   const stopThreshold = 0.26;
+  const waveFreq = 0.58 + brain.aggression * 0.34;
+  const waveGate = difficulty === 'easy' ? 0.64 : difficulty === 'medium' ? 0.42 : 0.22;
   const tacticalWindow =
-    difficulty === 'easy'
-      ? Math.sin(nowSec * 0.55) > 0.68
-      : difficulty === 'medium'
-        ? Math.sin(nowSec * 0.72) > 0.48
-        : Math.sin(nowSec * 0.88) > 0.28;
+    Math.sin(nowSec * waveFreq + brain.phaseOffset) > waveGate &&
+    nowSec >= brain.boostCooldownUntil;
 
   let boost = false;
   if (cpu.boostActive) {
-    // Continue current smooth burst until energy hits stopThreshold or alignment breaks
     boost = cpu.boostEnergy > stopThreshold && (alignedCharge || edgeFinish);
+    if (!boost) {
+      brain.boostCooldownUntil = nowSec + 1.1 + Math.random() * 1.4;
+    }
   } else {
-    // Only initiate a fresh burst when well-charged AND in a tactical window (or decisive ring-out finish)
     boost =
       cpu.boostEnergy >= startThreshold &&
       (edgeFinish || (alignedCharge && tacticalWindow));
