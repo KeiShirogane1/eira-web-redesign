@@ -2259,6 +2259,7 @@ export function TournamentTeamPortal({
             lastPhoneFrameAt = now;
             hostRef.current.broadcastSpectatorFrame({
               roomCode: hostRef.current.roomCode,
+              gameType: isSumoPortal ? 'sumo' : 'soccer',
               mode: m.mode,
               phase: m.phase,
               scoreHome: m.scoreHome,

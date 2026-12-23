@@ -312,6 +312,7 @@ export interface SpectatorBracketItem {
 
 export interface SpectatorStateSnapshot {
   roomCode: string;
+  gameType?: 'soccer' | 'sumo';
   roomLabel?: string;
   matchTitle?: string;
   matchStakes?: string;
@@ -796,7 +797,7 @@ const BIN_PHASES: readonly MatchPhase[] = [
 
 function computeFrameTemplateSig(frame: SpectatorStateSnapshot): string {
   return (
-    `${frame.roomCode}|${frame.mode}|${frame.arenaBackdrop ?? ''}|${frame.teamNames.home}|${frame.teamNames.away}|` +
+    `${frame.roomCode}|${frame.gameType ?? 'soccer'}|${frame.mode}|${frame.arenaBackdrop ?? ''}|${frame.teamNames.home}|${frame.teamNames.away}|` +
     `${frame.targetScore ?? ''}|${frame.isGrandFinal ? 1 : 0}|${frame.championName ?? ''}|` +
     frame.robots
       .map((r) => `${r.slot}:${r.id}:${r.team}:${r.color}:${r.armColor}:${r.playerName ?? ''}`)
@@ -1786,6 +1787,17 @@ export function createArenaWirelessHost(callbacks: {
       }
     },
     destroy() {
+      // Immediately notify every connected phone controller so it disconnects cleanly when host leaves the game!
+      for (const cid of Array.from(allClients)) {
+        const assignedSlot: PlayerSlot =
+          clientLockedSlot.get(cid) ??
+          (ALL_SLOTS.find((s) => slotClients[s] === cid) ?? 'p1');
+        sendToClient(cid, {
+          kind: 'rejected',
+          slot: assignedSlot,
+          reason: 'HOST_DISCONNECTED',
+        });
+      }
       destroyed = true;
       window.clearInterval(staleCheckTimer);
       if (reconnectTimer !== null) {

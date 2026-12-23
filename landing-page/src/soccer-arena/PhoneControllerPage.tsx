@@ -443,51 +443,108 @@ function ControllerLivePitch({
       const alpha = 1 - Math.exp(-20 * dt);
 
       const frame = frameRef.current;
+      const isSumoArena = frame?.gameType === 'sumo';
       frameDim = getArenaDimForMode(frame?.mode ?? modeRef.current);
       frameFlipSign = flippedRef.current ? -1 : 1;
       const drawMode = frame?.mode ?? modeRef.current;
       const homeAccent = getTeamAccent('home', drawMode);
       const awayAccent = getTeamAccent('away', drawMode);
 
+      // Sumo Dohyo coordinate mapping (circular 1.54m ring centered on canvas)
+      const dohyoCx = w / 2;
+      const dohyoCy = h / 2;
+      const dohyoPxR = Math.min(w, h) * 0.44;
+      const dohyoInnerPxR = dohyoPxR * (1.41 / 1.54);
+      const toCanvasX = (x: number) =>
+        isSumoArena ? dohyoCx + (x * frameFlipSign / 1.54) * dohyoPxR : mapX(x);
+      const toCanvasZ = (z: number) =>
+        isSumoArena ? dohyoCy + (z * frameFlipSign / 1.54) * dohyoPxR : mapZ(z);
+
       ctx.setTransform(dprScale, 0, 0, dprScale, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      // Stadium oval floor (3:2)
-      ctx.fillStyle = '#0c1f3d';
-      ctx.beginPath();
-      ctx.roundRect(padX, padY, pitchW, pitchH, 24);
-      ctx.fill();
-      ctx.strokeStyle =
-        frame?.overtime
-          ? 'rgba(251, 191, 36, 0.72)'
-          : 'rgba(148, 163, 184, 0.45)';
-      ctx.lineWidth = frame?.overtime ? 2 : 1.5;
-      ctx.stroke();
+      if (isSumoArena) {
+        // Official E-Sumo Circular Dohyo (dark studio ground + gold rim + crisp white Tawara + Shikiri lines)
+        ctx.fillStyle = '#060d19';
+        ctx.fillRect(0, 0, w, h);
 
-      // Halfway line & center circle
-      ctx.strokeStyle = 'rgba(226, 232, 240, 0.25)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(w / 2, padY);
-      ctx.lineTo(w / 2, h - padY);
-      ctx.stroke();
+        // Outer collar & amber perimeter glow ring
+        ctx.beginPath();
+        ctx.arc(dohyoCx, dohyoCy, dohyoPxR + 3, 0, Math.PI * 2);
+        ctx.fillStyle = '#0b1324';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
 
-      ctx.beginPath();
-      ctx.arc(w / 2, h / 2, 18, 0, Math.PI * 2);
-      ctx.stroke();
+        // Crisp white outer Tawara ring
+        ctx.beginPath();
+        ctx.arc(dohyoCx, dohyoCy, dohyoPxR, 0, Math.PI * 2);
+        ctx.fillStyle = '#e8edf3';
+        ctx.fill();
 
-      // Dynamic team-colored goals (swaps Left/Right when Overhead POV is Flipped 180°!)
-      // Fixed real goal width relative to the expanded 2v2 (+10%) and 3v3 (+20%) field width
-      const drawDim = getArenaDimForMode(drawMode);
-      const goalPx = Math.max(24, (drawDim.goalWidth / drawDim.pitchWidth) * pitchH);
-      const leftGoalAccent = flippedRef.current ? awayAccent : homeAccent;
-      const rightGoalAccent = flippedRef.current ? homeAccent : awayAccent;
-      ctx.fillStyle =
-        leftGoalAccent === 'blue' ? 'rgba(56, 189, 248, 0.72)' : 'rgba(240, 90, 26, 0.78)';
-      ctx.fillRect(padX - 7, h / 2 - goalPx / 2, 7, goalPx);
-      ctx.fillStyle =
-        rightGoalAccent === 'blue' ? 'rgba(56, 189, 248, 0.72)' : 'rgba(240, 90, 26, 0.78)';
-      ctx.fillRect(w - padX, h / 2 - goalPx / 2, 7, goalPx);
+        // Matte-black competition Dohyo inner surface
+        ctx.beginPath();
+        ctx.arc(dohyoCx, dohyoCy, dohyoInnerPxR, 0, Math.PI * 2);
+        ctx.fillStyle = '#12161e';
+        ctx.fill();
+
+        // Center divider & official parallel Shikiri starting lines
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(dohyoCx, dohyoCy - dohyoInnerPxR);
+        ctx.lineTo(dohyoCx, dohyoCy + dohyoInnerPxR);
+        ctx.stroke();
+
+        const shikiriDx = (0.42 / 1.54) * dohyoPxR;
+        const shikiriHalfH = dohyoPxR * 0.18;
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.85)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(dohyoCx - shikiriDx, dohyoCy - shikiriHalfH);
+        ctx.lineTo(dohyoCx - shikiriDx, dohyoCy + shikiriHalfH);
+        ctx.moveTo(dohyoCx + shikiriDx, dohyoCy - shikiriHalfH);
+        ctx.lineTo(dohyoCx + shikiriDx, dohyoCy + shikiriHalfH);
+        ctx.stroke();
+      } else {
+        // Stadium oval floor (3:2)
+        ctx.fillStyle = '#0c1f3d';
+        ctx.beginPath();
+        ctx.roundRect(padX, padY, pitchW, pitchH, 24);
+        ctx.fill();
+        ctx.strokeStyle =
+          frame?.overtime
+            ? 'rgba(251, 191, 36, 0.72)'
+            : 'rgba(148, 163, 184, 0.45)';
+        ctx.lineWidth = frame?.overtime ? 2 : 1.5;
+        ctx.stroke();
+
+        // Halfway line & center circle
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.25)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(w / 2, padY);
+        ctx.lineTo(w / 2, h - padY);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(w / 2, h / 2, 18, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Dynamic team-colored goals (swaps Left/Right when Overhead POV is Flipped 180°!)
+        // Fixed real goal width relative to the expanded 2v2 (+10%) and 3v3 (+20%) field width
+        const drawDim = getArenaDimForMode(drawMode);
+        const goalPx = Math.max(24, (drawDim.goalWidth / drawDim.pitchWidth) * pitchH);
+        const leftGoalAccent = flippedRef.current ? awayAccent : homeAccent;
+        const rightGoalAccent = flippedRef.current ? homeAccent : awayAccent;
+        ctx.fillStyle =
+          leftGoalAccent === 'blue' ? 'rgba(56, 189, 248, 0.72)' : 'rgba(240, 90, 26, 0.78)';
+        ctx.fillRect(padX - 7, h / 2 - goalPx / 2, 7, goalPx);
+        ctx.fillStyle =
+          rightGoalAccent === 'blue' ? 'rgba(56, 189, 248, 0.72)' : 'rgba(240, 90, 26, 0.78)';
+        ctx.fillRect(w - padX, h / 2 - goalPx / 2, 7, goalPx);
+      }
 
       if (!frame) return;
 
@@ -502,8 +559,13 @@ function ControllerLivePitch({
         ctx.lineWidth = 3.5;
         ctx.setLineDash([7, 4]);
         ctx.beginPath();
-        ctx.moveTo(w / 2, padY + 2);
-        ctx.lineTo(w / 2, h - padY - 2);
+        if (isSumoArena) {
+          ctx.moveTo(dohyoCx, dohyoCy - dohyoInnerPxR);
+          ctx.lineTo(dohyoCx, dohyoCy + dohyoInnerPxR);
+        } else {
+          ctx.moveTo(w / 2, padY + 2);
+          ctx.lineTo(w / 2, h - padY - 2);
+        }
         ctx.stroke();
         ctx.restore();
       }
@@ -551,8 +613,8 @@ function ControllerLivePitch({
           }
         }
 
-        const rx = mapX(sr.x);
-        const rz = mapZ(sr.z);
+        const rx = toCanvasX(sr.x);
+        const rz = toCanvasZ(sr.z);
         const isMe = r.slot === mySlot;
 
         if (isMe) {
@@ -572,16 +634,25 @@ function ControllerLivePitch({
 
         ctx.fillStyle = r.broken ? '#6B7280' : resolveRobotHex(r.color);
         ctx.beginPath();
-        ctx.arc(rx, rz, 6.8, 0, Math.PI * 2);
+        ctx.arc(rx, rz, isSumoArena ? 8.2 : 6.8, 0, Math.PI * 2);
         ctx.fill();
 
-        // Front arm heading notch (rotated 180° when Flipped Overhead POV is active!)
+        // Front blade / arm heading indicator (Sumo yaw 0=+Z, PI/2=+X; Soccer heading 0=+X)
         const drawHeading = flippedRef.current ? sr.heading + Math.PI : sr.heading;
         ctx.strokeStyle = r.broken ? '#4B5563' : resolveRobotHex(r.armColor);
-        ctx.lineWidth = 2.6;
+        ctx.lineWidth = isSumoArena ? 3.4 : 2.6;
         ctx.beginPath();
-        ctx.moveTo(rx, rz);
-        ctx.lineTo(rx + Math.cos(drawHeading) * 9.5, rz - Math.sin(drawHeading) * 9.5);
+        if (isSumoArena) {
+          const fx = Math.sin(drawHeading);
+          const fz = Math.cos(drawHeading);
+          const px = -fz;
+          const pz = fx;
+          ctx.moveTo(rx + fx * 8.4 - px * 6.2, rz + fz * 8.4 - pz * 6.2);
+          ctx.lineTo(rx + fx * 8.4 + px * 6.2, rz + fz * 8.4 + pz * 6.2);
+        } else {
+          ctx.moveTo(rx, rz);
+          ctx.lineTo(rx + Math.cos(drawHeading) * 9.5, rz - Math.sin(drawHeading) * 9.5);
+        }
         ctx.stroke();
 
         if (frame.phase === 'READY' && r.isReady) {
@@ -604,20 +675,22 @@ function ControllerLivePitch({
         if (!seenIds.has(id)) smooth.robots.delete(id);
       }
 
-      // Soccer ball (+ deadlock/idle pulsing warning halo)
-      const bx = mapX(smooth.ball.x);
-      const bz = mapZ(smooth.ball.z);
-      if (frame.deadlockCount !== null || frame.idleCountdown !== null) {
-        ctx.strokeStyle = `rgba(251, 191, 36, ${(0.45 + pulse * 0.5).toFixed(2)})`;
-        ctx.lineWidth = 2;
+      // Soccer ball (hidden in E-Sumo Dohyo!)
+      if (!isSumoArena) {
+        const bx = mapX(smooth.ball.x);
+        const bz = mapZ(smooth.ball.z);
+        if (frame.deadlockCount !== null || frame.idleCountdown !== null) {
+          ctx.strokeStyle = `rgba(251, 191, 36, ${(0.45 + pulse * 0.5).toFixed(2)})`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(bx, bz, 7.5 + pulse * 3.5, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#ffffff';
         ctx.beginPath();
-        ctx.arc(bx, bz, 7.5 + pulse * 3.5, 0, Math.PI * 2);
-        ctx.stroke();
+        ctx.arc(bx, bz, 4.4, 0, Math.PI * 2);
+        ctx.fill();
       }
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(bx, bz, 4.4, 0, Math.PI * 2);
-      ctx.fill();
     };
 
     rafId = window.requestAnimationFrame(draw);

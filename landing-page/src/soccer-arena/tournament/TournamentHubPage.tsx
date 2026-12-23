@@ -448,6 +448,7 @@ function buildSnapshot(
 
   return {
     roomCode: rt.host.roomCode,
+    gameType: rt.sumoMatch ? 'sumo' : 'soccer',
     roomLabel: rt.label,
     matchTitle: stakes?.title,
     matchStakes: stakes?.stakesLine,
@@ -17098,7 +17099,7 @@ export function TournamentHubPage({
                   <div
                     key={slot.side}
                     onPointerDown={(e) => {
-                      if (!slot.isReal) return;
+                      if (!slot.isReal && !slot.isAi) return;
                       if ((e.target as HTMLElement).closest('button')) return;
                       e.preventDefault();
                       setDragTeamState({
@@ -17117,7 +17118,7 @@ export function TournamentHubPage({
                       slot.isReal
                         ? `${slot.sideAccent} cursor-grab active:cursor-grabbing hover:border-white/[0.28]`
                         : slot.isAi
-                          ? 'border-amber-400/40 bg-[#070d19]'
+                          ? 'cursor-grab border-amber-400/40 bg-[#070d19] active:cursor-grabbing hover:border-amber-300/70'
                           : 'border-dashed border-white/[0.12] bg-[#070d19]/70'
                     }`}
                   >
@@ -17126,12 +17127,13 @@ export function TournamentHubPage({
                         {slot.label}
                       </span>
                       <div className="flex items-center gap-1.5">
-                        {slot.isReal && (
+                        {(slot.isReal || slot.isAi) && (
                           <span
-                            title="Drag team to another bracket match"
-                            className="inline-flex h-8 w-6 items-center justify-center text-slate-500"
+                            title="Drag team outside this modal to move or swap brackets"
+                            className="inline-flex h-7 items-center gap-1 rounded-md border border-white/[0.08] bg-slate-900/70 px-1.5 font-mono text-[9.5px] font-bold uppercase text-slate-400"
                           >
-                            <GripVertical className="h-3.5 w-3.5" />
+                            <GripVertical className="h-3 w-3" />
+                            Drag
                           </span>
                         )}
                         <button
@@ -17211,32 +17213,50 @@ export function TournamentHubPage({
 
               {/* Footer Quick Match Actions */}
               {m.roomId !== null && (
-                <div className="flex items-center justify-end gap-2 border-t border-white/[0.08] pt-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSpotlightRoomId(m.roomId!);
-                      setLiveCameraOpen(true);
-                      setSlotActionModal(null);
-                      setBracketMatchModalId(null);
-                    }}
-                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/12 px-3.5 font-mono text-xs font-bold text-sky-200 transition-colors hover:bg-sky-500/22"
-                  >
-                    <Camera className="h-3.5 w-3.5" />
-                    Watch Live Cam
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQrModalRoomId(m.roomId!);
-                      setSlotActionModal(null);
-                      setBracketMatchModalId(null);
-                    }}
-                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#070d19] px-3.5 font-mono text-xs font-bold text-slate-200 transition-colors hover:border-white/[0.25] hover:text-white"
-                  >
-                    <QrCode className="h-3.5 w-3.5" />
-                    Room QR
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] pt-3">
+                  <div>
+                    {m.roundIndex === 0 && seedRooms.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteRoomConfirm({ roomId: m.roomId!, label: m.label });
+                          setSlotActionModal(null);
+                          setBracketMatchModalId(null);
+                        }}
+                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/12 px-3.5 font-mono text-xs font-bold text-rose-200 transition-colors hover:bg-rose-500/22"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove Room
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSpotlightRoomId(m.roomId!);
+                        setLiveCameraOpen(true);
+                        setSlotActionModal(null);
+                        setBracketMatchModalId(null);
+                      }}
+                      className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/12 px-3.5 font-mono text-xs font-bold text-sky-200 transition-colors hover:bg-sky-500/22"
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      Watch Live Cam
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQrModalRoomId(m.roomId!);
+                        setSlotActionModal(null);
+                        setBracketMatchModalId(null);
+                      }}
+                      className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#070d19] px-3.5 font-mono text-xs font-bold text-slate-200 transition-colors hover:border-white/[0.25] hover:text-white"
+                    >
+                      <QrCode className="h-3.5 w-3.5" />
+                      Room QR
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

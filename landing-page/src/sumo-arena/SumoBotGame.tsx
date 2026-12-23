@@ -166,6 +166,18 @@ export function SumoBotGame({
   const [p2ColorHex, setP2ColorHex] = useState<string>('#0EA5E9');
   const [p1ArmColorHex, setP1ArmColorHex] = useState<string>('#1E293B');
   const [p2ArmColorHex, setP2ArmColorHex] = useState<string>('#1E293B');
+  const botColorsRef = useRef({
+    p1Body: '#F05A1A',
+    p2Body: '#0EA5E9',
+    p1Arm: '#1E293B',
+    p2Arm: '#1E293B',
+  });
+  botColorsRef.current = {
+    p1Body: p1ColorHex,
+    p2Body: p2ColorHex,
+    p1Arm: p1ArmColorHex,
+    p2Arm: p2ArmColorHex,
+  };
   const [colorModalOpen, setColorModalOpen] = useState<boolean>(false);
   const [colorEditSlot, setColorEditSlot] = useState<'p1' | 'p2'>('p1');
   const [colorEditPart, setColorEditPart] = useState<'body' | 'arm'>('body');
@@ -562,22 +574,29 @@ export function SumoBotGame({
       keysRef.current.delete(e.code);
     };
 
-    const clearKeys = () => {
+    const clearKeysAndPauseCpu = () => {
       keysRef.current.clear();
+      const st = matchRef.current;
+      // Auto-pause vs CPU when switching tabs or leaving the window; keep 1v1 human matches running (local keys released only)
+      if (st.playMode === '1vcpu' && (st.phase === 'PLAYING' || st.phase === 'COUNTDOWN')) {
+        setPaused(true);
+      }
     };
 
     const onVis = () => {
-      if (document.visibilityState === 'hidden') clearKeys();
+      if (document.visibilityState === 'hidden') {
+        clearKeysAndPauseCpu();
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', clearKeys);
+    window.addEventListener('blur', clearKeysAndPauseCpu);
     document.addEventListener('visibilitychange', onVis);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', clearKeys);
+      window.removeEventListener('blur', clearKeysAndPauseCpu);
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [handleCycleCamera, handleRestartRound]);
@@ -594,6 +613,7 @@ export function SumoBotGame({
     let rafId = 0;
     let lastTs = performance.now();
     let lastHudSync = 0;
+    let lastPhoneFrameAt = 0;
 
     const readInputs = (state: SumoMatchState, nowSec: number): [SumoInput, SumoInput] => {
       const keys = keysRef.current;
@@ -732,6 +752,60 @@ export function SumoBotGame({
       }
 
       sceneRef.current?.updateFrame(state, pausedRef.current ? 0 : dt);
+
+      // Stream live circular Sumo Dohyo frames to connected Phone Controllers (~30 Hz)
+      if (
+        wirelessHostRef.current &&
+        wirelessHostRef.current.getTotalConnectionCount() > 0 &&
+        nowMs - lastPhoneFrameAt >= 33
+      ) {
+        lastPhoneFrameAt = nowMs;
+        const bc = botColorsRef.current;
+        const mappedPhase =
+          state.phase === 'MATCH_OVER'
+            ? 'GAME_OVER'
+            : state.phase === 'COUNTDOWN'
+              ? 'COUNTDOWN'
+              : state.phase === 'READY' || state.phase === 'POSITIONING'
+                ? 'READY'
+                : pausedRef.current
+                  ? 'PAUSED'
+                  : 'PLAYING';
+        wirelessHostRef.current.broadcastSpectatorFrame({
+          roomCode: wirelessHostRef.current.roomCode,
+          gameType: 'sumo',
+          mode: '2p-1v1',
+          phase: mappedPhase,
+          scoreHome: state.scoreP1,
+          scoreAway: state.scoreP2,
+          matchTimeRemaining: state.roundTimeLeft,
+          targetScore: state.targetWins,
+          teamNames: { home: state.bots[0].name, away: state.bots[1].name },
+          lastScorer: null,
+          goalBannerTimer: 0,
+          countdownTimer: state.countdownTimer,
+          startFlashTimer: 0,
+          deadlockCount: null,
+          idleCountdown: null,
+          ball: { x: 0, z: 0, vx: 0, vz: 0, radius: 0 },
+          robots: state.bots
+            .filter((b) => !b.hidden)
+            .map((b, idx) => ({
+              id: b.id,
+              slot: idx === 0 ? 'p1' : 'p2',
+              team: idx === 0 ? 'home' : 'away',
+              color: idx === 0 ? bc.p1Body : bc.p2Body,
+              armColor: idx === 0 ? bc.p1Arm : bc.p2Arm,
+              playerName: b.name,
+              isReady: idx === 0 ? state.p1Ready : state.p2Ready,
+              x: Number(b.x.toFixed(3)),
+              z: Number(b.z.toFixed(3)),
+              heading: Number(b.yaw.toFixed(3)),
+              wheelAngleLeft: Number((b.wheelDist * 8).toFixed(2)),
+              wheelAngleRight: Number((b.wheelDist * 8).toFixed(2)),
+            })),
+        });
+      }
 
       if (stateChanged || nowMs - lastHudSync > 55) {
         lastHudSync = nowMs;

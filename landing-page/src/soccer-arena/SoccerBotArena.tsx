@@ -1446,17 +1446,37 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       }
     };
 
-    const onBlur = () => {
+    const pauseIfCpuMatch = () => {
       keysRef.current.clear();
+      smoothInputRef.current = { throttle: 0, turn: 0 };
+      smoothP2InputRef.current = { throttle: 0, turn: 0 };
+      const s = matchRef.current;
+      // Auto-pause vs CPU when switching tabs or leaving the window; keep 1v1 human matches running (local keys released only)
+      if (s.mode !== '2p-1v1' && (s.phase === 'PLAYING' || s.phase === 'COUNTDOWN')) {
+        s.phase = 'PAUSED';
+        syncHudFromState();
+      }
+    };
+
+    const onBlur = () => {
+      pauseIfCpuMatch();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        pauseIfCpuMatch();
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [arenaFocused, fullscreen, exitFullscreen, handleTogglePlay, syncHudFromState]);
 
