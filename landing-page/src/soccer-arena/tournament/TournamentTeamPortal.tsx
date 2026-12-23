@@ -2903,10 +2903,28 @@ export function TournamentTeamPortal({
       autoResumedOnceRef.current = true;
       return;
     }
-    if (initialNav.current?.step === 'duel1v1') {
-      start1v1InstantQrHost(ruleToTargetScore(initialNav.current.rule, '2p-1v1'));
+    if (isSumoPortal || initialNav.current?.step === 'duel1v1') {
+      const target =
+        tournamentState.targetScore !== undefined
+          ? tournamentState.targetScore
+          : isSumoPortal
+            ? 2
+            : ruleToTargetScore(initialNav.current?.rule ?? 'race7', '2p-1v1');
+      start1v1InstantQrHost(target);
     }
-  }, [start1v1InstantQrHost, startLocalTeamHost]);
+  }, [isSumoPortal, start1v1InstantQrHost, startLocalTeamHost, tournamentState.targetScore]);
+
+  // Safety net: if step === 'duel1v1' ever has no active QR host (e.g. after a deleted tournament), immediately boot one!
+  useEffect(() => {
+    if (step !== 'duel1v1' || hostRef.current) return;
+    const target =
+      tournamentState.targetScore !== undefined
+        ? tournamentState.targetScore
+        : isSumoPortal
+          ? 2
+          : ruleToTargetScore(selectedRule, '2p-1v1');
+    start1v1InstantQrHost(target);
+  }, [isSumoPortal, selectedRule, start1v1InstantQrHost, step, tournamentState.targetScore]);
 
   // Automatically return this PC to its live Team Screen if the team has NOT been deleted!
   const autoResumedOnceRef = useRef<boolean>(false);
@@ -5557,10 +5575,11 @@ export function TournamentTeamPortal({
 
       {/* REJOIN EXISTING TEAM / MATCH MODAL (1v1, 2v2, AND 3v3 — Works even when LOCKED or STARTED!) */}
       {rejoinModalOpen && (() => {
+        const effectiveRejoinFilter = isSumoPortal ? '2p-1v1' : rejoinFormatFilter;
         const filteredRejoin =
-          rejoinFormatFilter === 'all'
+          effectiveRejoinFilter === 'all'
             ? rejoinableTeams
-            : rejoinableTeams.filter((t) => t.mode === rejoinFormatFilter);
+            : rejoinableTeams.filter((t) => t.mode === effectiveRejoinFilter);
 
         return (
           <div
@@ -5602,31 +5621,37 @@ export function TournamentTeamPortal({
                 </button>
               </div>
 
-              {/* Format Filter Pills */}
+              {/* Format Filter Pills (hidden in E-Sumo — strictly 1v1 Dohyo!) */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950 p-0.5 font-mono text-[11px]">
-                  {(
-                    [
-                      { id: 'all', label: 'All', active: 'bg-slate-200 text-slate-950' },
-                      { id: '2p-1v1', label: '1v1', active: 'bg-sky-500 text-slate-950' },
-                      { id: '2v2-cpu', label: '2v2', active: 'bg-emerald-500 text-slate-950' },
-                      { id: '3v3-cpu', label: '3v3', active: 'bg-[#F05A1A] text-white' },
-                    ] as const
-                  ).map((cat) => (
-                    <button
-                      key={`rejoin-filter-${cat.id}`}
-                      type="button"
-                      onClick={() => setRejoinFormatFilter(cat.id)}
-                      className={`cursor-pointer rounded-lg px-3 py-1 font-extrabold uppercase transition-colors ${
-                        rejoinFormatFilter === cat.id
-                          ? cat.active
-                          : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-                      }`}
-                    >
-                      {cat.label}
-                    </button>
-                  ))}
-                </div>
+                {isSumoPortal ? (
+                  <span className="inline-flex items-center rounded-lg border border-sky-400/45 bg-sky-500/15 px-3 py-1 font-mono text-[11px] font-extrabold uppercase text-sky-300">
+                    1v1 Dohyo
+                  </span>
+                ) : (
+                  <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950 p-0.5 font-mono text-[11px]">
+                    {(
+                      [
+                        { id: 'all', label: 'All', active: 'bg-slate-200 text-slate-950' },
+                        { id: '2p-1v1', label: '1v1', active: 'bg-sky-500 text-slate-950' },
+                        { id: '2v2-cpu', label: '2v2', active: 'bg-emerald-500 text-slate-950' },
+                        { id: '3v3-cpu', label: '3v3', active: 'bg-[#F05A1A] text-white' },
+                      ] as const
+                    ).map((cat) => (
+                      <button
+                        key={`rejoin-filter-${cat.id}`}
+                        type="button"
+                        onClick={() => setRejoinFormatFilter(cat.id)}
+                        className={`cursor-pointer rounded-lg px-3 py-1 font-extrabold uppercase transition-colors ${
+                          rejoinFormatFilter === cat.id
+                            ? cat.active
+                            : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <span className="font-mono text-[11px] font-bold text-slate-400">
                   {filteredRejoin.length} Active Team{filteredRejoin.length === 1 ? '' : 's'}
                 </span>
