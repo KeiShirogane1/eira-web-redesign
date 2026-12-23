@@ -331,41 +331,54 @@ export function stepSumoPhysics(
   state.shakeIntensity *= Math.exp(-dt * 12);
   if (state.shakeIntensity < 0.004) state.shakeIntensity = 0;
 
-  if (state.phase === 'READY' || state.phase === 'MATCH_OVER') {
+  if (state.phase === 'MATCH_OVER') {
+    return events;
+  }
+
+  // Helper to keep robots on their own half of the Dohyo during READY warmup & POSITIONING
+  const maxHalfR = TAWARA_INNER_RADIUS - ROBOT_RADIUS - 0.03;
+  const minCenterGap = ROBOT_RADIUS + 0.04;
+  const clampToHalf = (bot: SumoBotState, side: 'left' | 'right') => {
+    if (side === 'left') {
+      if (bot.x > -minCenterGap) {
+        bot.x = -minCenterGap;
+        if (bot.vx > 0) bot.vx = 0;
+      }
+    } else {
+      if (bot.x < minCenterGap) {
+        bot.x = minCenterGap;
+        if (bot.vx < 0) bot.vx = 0;
+      }
+    }
+    const r = Math.hypot(bot.x, bot.z);
+    if (r > maxHalfR) {
+      const s = maxHalfR / r;
+      bot.x *= s;
+      bot.z *= s;
+      bot.vx *= 0.2;
+      bot.vz *= 0.2;
+    }
+    bot.boostEnergy = 1.0;
+    bot.boostActive = false;
+    bot.edgeDanger = 0;
+  };
+
+  // Pre-Tournament READY Warmup: players can drive freely on their own half while waiting for Management to start!
+  if (state.phase === 'READY') {
+    if (!state.bots[0].hidden) {
+      stepBot(state.bots[0], { ...inP1, boost: false }, dt);
+      clampToHalf(state.bots[0], 'left');
+    }
+    if (!state.bots[1].hidden && state.playMode === '1v1-local') {
+      stepBot(state.bots[1], { ...inP2, boost: false }, dt);
+      clampToHalf(state.bots[1], 'right');
+    }
     return events;
   }
 
   // Hidden-Opponent Pre-Round Positioning Phase:
   // Each player moves freely inside their half of the Dohyo (cannot cross x = 0 center divider or leave black zone)
   if (state.phase === 'POSITIONING') {
-    const maxR = TAWARA_INNER_RADIUS - ROBOT_RADIUS - 0.03;
-    const minCenterGap = ROBOT_RADIUS + 0.04;
-
-    const clampToHalf = (bot: SumoBotState, side: 'left' | 'right') => {
-      if (side === 'left') {
-        if (bot.x > -minCenterGap) {
-          bot.x = -minCenterGap;
-          if (bot.vx > 0) bot.vx = 0;
-        }
-      } else {
-        if (bot.x < minCenterGap) {
-          bot.x = minCenterGap;
-          if (bot.vx < 0) bot.vx = 0;
-        }
-      }
-      const r = Math.hypot(bot.x, bot.z);
-      if (r > maxR) {
-        const s = maxR / r;
-        bot.x *= s;
-        bot.z *= s;
-        bot.vx *= 0.2;
-        bot.vz *= 0.2;
-      }
-      bot.boostEnergy = 1.0;
-      bot.boostActive = false;
-      bot.edgeDanger = 0;
-    };
-
     if (!state.p1Ready) {
       stepBot(state.bots[0], { ...inP1, boost: false }, dt);
       clampToHalf(state.bots[0], 'left');
@@ -618,6 +631,11 @@ export function syncMatchStateToSumoView(
     scoreAway: number;
     matchTimeRemaining: number;
     countdownTimer: number;
+    sumoPhase?: SumoMatchPhase;
+    hideOpponentSide?: 'left' | 'right' | null;
+    sumoP1Ready?: boolean;
+    sumoP2Ready?: boolean;
+    sumoRoundNumber?: number;
     robots: Array<{
       x: number;
       z: number;
@@ -633,14 +651,19 @@ export function syncMatchStateToSumoView(
   dst.scoreP2 = src.scoreAway;
   dst.roundTimeLeft = src.matchTimeRemaining;
   dst.countdownTimer = src.countdownTimer;
+  dst.hideOpponentSide = src.hideOpponentSide ?? null;
+  if (typeof src.sumoP1Ready === 'boolean') dst.p1Ready = src.sumoP1Ready;
+  if (typeof src.sumoP2Ready === 'boolean') dst.p2Ready = src.sumoP2Ready;
+  if (typeof src.sumoRoundNumber === 'number') dst.roundNumber = src.sumoRoundNumber;
   dst.phase =
-    src.phase === 'GAME_OVER'
+    src.sumoPhase ??
+    (src.phase === 'GAME_OVER'
       ? 'MATCH_OVER'
       : src.phase === 'COUNTDOWN'
         ? 'COUNTDOWN'
         : src.phase === 'READY'
           ? 'READY'
-          : 'PLAYING';
+          : 'PLAYING');
   const r0 = src.robots[0];
   if (r0 && !r0.hidden) {
     dst.bots[0].hidden = false;

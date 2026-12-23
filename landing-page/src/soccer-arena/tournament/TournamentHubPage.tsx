@@ -449,6 +449,10 @@ function buildSnapshot(
   return {
     roomCode: rt.host.roomCode,
     gameType: rt.sumoMatch ? 'sumo' : 'soccer',
+    sumoPhase: rt.sumoMatch?.phase,
+    sumoP1Ready: rt.sumoMatch?.p1Ready,
+    sumoP2Ready: rt.sumoMatch?.p2Ready,
+    sumoRoundNumber: rt.sumoMatch?.roundNumber,
     roomLabel: rt.label,
     matchTitle: stakes?.title,
     matchStakes: stakes?.stakesLine,
@@ -7270,6 +7274,15 @@ export function TournamentHubPage({
             const robot = rt.match.robots.find((r) => r.slot === resolvedSlot);
             if (robot) robot.isReady = cmd.ready;
 
+            // E-Sumo: lock this player's pre-round POSITIONING readiness directly so both Ready -> REVEAL -> 3-2-1 -> FIGHT!
+            if (activeGameTypeRef.current === 'sumo' && rt.sumoMatch) {
+              if (rt.sumoMatch.phase === 'POSITIONING') {
+                if (isHome) rt.sumoMatch.p1Ready = cmd.ready;
+                if (isAway) rt.sumoMatch.p2Ready = cmd.ready;
+              }
+              continue;
+            }
+
             if (rt.match.phase === 'READY' && !rt.waitingForOpponent) {
               const eff = getEffectiveSlotFlags(rt);
               if (areBothSidesReady(rt.match.mode, eff.connectedSlots, eff.readySlots)) {
@@ -9533,10 +9546,25 @@ export function TournamentHubPage({
           sm.targetWins = targetWins;
           sm.bots[0].name = rt.teamNames.home || 'P1';
           sm.bots[1].name = rt.teamNames.away || 'P2';
+          sm.bots[0].hidden = Boolean(!rt.match.robots[0] || rt.match.robots[0].hidden);
+          sm.bots[1].hidden = Boolean(!rt.match.robots[1] || rt.match.robots[1].hidden);
 
-          // Sync Management Start / Countdown into Sumo state
+          const p1IsCpu =
+            Boolean(rt.cpuFilledSlots.p1) ||
+            isAiOpponentName(rt.teamNames.home) ||
+            (rt.byeAiActive && !remoteInputs.p1);
+          const p2IsCpu =
+            Boolean(rt.cpuFilledSlots.p2) ||
+            isAiOpponentName(rt.teamNames.away) ||
+            (rt.byeAiActive && !remoteInputs.p2);
+
+          // Sync Management Tournament Start / Room Start into Sumo POSITIONING (opponent side blind until both Ready -> Reveal -> 3-2-1!)
+          const tournamentLiveAndPaired =
+            tournamentStatusRef.current === 'STARTED' && !rt.waitingForOpponent;
           if (
-            (rt.match.phase === 'COUNTDOWN' || rt.match.phase === 'PLAYING') &&
+            (rt.match.phase === 'COUNTDOWN' ||
+              rt.match.phase === 'PLAYING' ||
+              tournamentLiveAndPaired) &&
             (sm.phase === 'READY' || sm.phase === 'MATCH_OVER')
           ) {
             sm.scoreP1 = 0;
@@ -9544,8 +9572,18 @@ export function TournamentHubPage({
             sm.roundNumber = 1;
             sm.matchWinner = null;
             resetSumoRound(sm, 'POSITIONING');
-            rt.sumoPosStartAt = now;
-          } else if (rt.match.phase === 'READY' && sm.phase !== 'READY') {
+            sm.p1Ready = p1IsCpu;
+            sm.p2Ready = p2IsCpu;
+            for (const s of ALL_SLOTS) rt.relayedReadySlots[s] = false;
+            rt.host.resetReadyStates();
+            for (const r of rt.match.robots) {
+              r.isReady = r.slot === 'p1' ? p1IsCpu : p2IsCpu;
+            }
+          } else if (
+            rt.match.phase === 'READY' &&
+            !tournamentLiveAndPaired &&
+            sm.phase !== 'READY'
+          ) {
             sm.scoreP1 = 0;
             sm.scoreP2 = 0;
             sm.roundNumber = 1;
@@ -9555,50 +9593,55 @@ export function TournamentHubPage({
 
           if (rt.match.phase !== 'PAUSED' && rt.match.phase !== 'GAME_OVER') {
             const nowSec = now / 1000;
-            const p1IsCpu =
-              Boolean(rt.cpuFilledSlots.p1) ||
-              isAiOpponentName(rt.teamNames.home) ||
-              (rt.byeAiActive && !remoteInputs.p1);
-            const p2IsCpu =
-              Boolean(rt.cpuFilledSlots.p2) ||
-              isAiOpponentName(rt.teamNames.away) ||
-              (rt.byeAiActive && !remoteInputs.p2);
 
             if (sm.phase === 'POSITIONING') {
-              if (!rt.sumoPosStartAt) rt.sumoPosStartAt = now;
-              const posElapsed = now - rt.sumoPosStartAt;
+              // Sync direct-connected or relayed ready flags; CPUs auto-ready, humans MUST press Ready!
               if (p1IsCpu) sm.p1Ready = true;
+              else if (rt.relayedReadySlots.p1 || rt.status?.readySlots.p1) sm.p1Ready = true;
               if (p2IsCpu) sm.p2Ready = true;
-              // Auto-lock positioning after 3.5s in live tournament rooms so matches never stall
-              if (posElapsed >= 3500 || (p1IsCpu && p2IsCpu)) {
-                sm.p1Ready = true;
-                sm.p2Ready = true;
-              }
-            } else {
-              rt.sumoPosStartAt = undefined;
+              else if (rt.relayedReadySlots.p2 || rt.status?.readySlots.p2) sm.p2Ready = true;
             }
 
+            const p1Flip = rt.flippedSlots.p1 && p1Fallback.controlMode === 'arcade' ? -1 : 1;
+            const p2Flip = rt.flippedSlots.p2 && p2Fallback?.controlMode === 'arcade' ? -1 : 1;
+
             const p1In: SumoInput = p1IsCpu
-              ? computeSumoCpuInput(sm.bots[0], sm.bots[1], rt.cpuDifficultyBySide.home ?? 'medium', nowSec)
+              ? sm.phase === 'READY'
+                ? { throttle: 0, steer: 0, boost: false, speedLevel: 9, controlMode: 'arcade' }
+                : computeSumoCpuInput(sm.bots[0], sm.bots[1], rt.cpuDifficultyBySide.home ?? 'medium', nowSec)
               : {
-                  throttle: p1Fallback.throttle,
-                  steer: -p1Fallback.turn,
+                  throttle: p1Fallback.throttle * p1Flip,
+                  steer: -p1Fallback.turn * p1Flip,
                   boost: p1Fallback.speedLevel >= 10,
                   speedLevel: 9,
                   controlMode: p1Fallback.controlMode === 'car' ? 'car' : 'arcade',
                 };
             const p2In: SumoInput = p2IsCpu
-              ? computeSumoCpuInput(sm.bots[1], sm.bots[0], rt.cpuDifficultyBySide.away ?? 'medium', nowSec)
+              ? sm.phase === 'READY'
+                ? { throttle: 0, steer: 0, boost: false, speedLevel: 9, controlMode: 'arcade' }
+                : computeSumoCpuInput(sm.bots[1], sm.bots[0], rt.cpuDifficultyBySide.away ?? 'medium', nowSec)
               : {
-                  throttle: p2Fallback?.throttle ?? 0,
-                  steer: -(p2Fallback?.turn ?? 0),
+                  throttle: (p2Fallback?.throttle ?? 0) * p2Flip,
+                  steer: -(p2Fallback?.turn ?? 0) * p2Flip,
                   boost: (p2Fallback?.speedLevel ?? 0) >= 10,
                   speedLevel: 9,
                   controlMode: p2Fallback?.controlMode === 'car' ? 'car' : 'arcade',
                 };
 
+            const prevSumoPhase = sm.phase;
             for (let k = 0; k < subStepCount; k++) {
               stepSumoPhysics(sm, p1In, p2In, stepDt, nowSec);
+            }
+
+            // When a new round begins (ROUND_OVER -> POSITIONING), reset human Ready flags so players press Ready again!
+            if (prevSumoPhase === 'ROUND_OVER' && sm.phase === 'POSITIONING') {
+              sm.p1Ready = p1IsCpu;
+              sm.p2Ready = p2IsCpu;
+              for (const s of ALL_SLOTS) rt.relayedReadySlots[s] = false;
+              rt.host.resetReadyStates();
+              for (const r of rt.match.robots) {
+                r.isReady = r.slot === 'p1' ? p1IsCpu : p2IsCpu;
+              }
             }
 
             // Mirror live Sumo state into rt.match so Bracket, Leaderboard, Spectator & Snapshots work 1:1
@@ -9620,6 +9663,7 @@ export function TournamentHubPage({
               rt.match.robots[0].heading = sm.bots[0].yaw;
               rt.match.robots[0].vx = sm.bots[0].vx;
               rt.match.robots[0].vz = sm.bots[0].vz;
+              rt.match.robots[0].isReady = sm.p1Ready;
               rt.match.robots[0].wheelAngleLeft = sm.bots[0].wheelDist * 8;
               rt.match.robots[0].wheelAngleRight = sm.bots[0].wheelDist * 8;
             }
@@ -9629,6 +9673,7 @@ export function TournamentHubPage({
               rt.match.robots[1].heading = sm.bots[1].yaw;
               rt.match.robots[1].vx = sm.bots[1].vx;
               rt.match.robots[1].vz = sm.bots[1].vz;
+              rt.match.robots[1].isReady = sm.p2Ready;
               rt.match.robots[1].wheelAngleLeft = sm.bots[1].wheelDist * 8;
               rt.match.robots[1].wheelAngleRight = sm.bots[1].wheelDist * 8;
             }

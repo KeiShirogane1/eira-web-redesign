@@ -313,6 +313,10 @@ export interface SpectatorBracketItem {
 export interface SpectatorStateSnapshot {
   roomCode: string;
   gameType?: 'soccer' | 'sumo';
+  sumoPhase?: 'READY' | 'POSITIONING' | 'REVEAL' | 'COUNTDOWN' | 'PLAYING' | 'ROUND_OVER' | 'MATCH_OVER';
+  sumoP1Ready?: boolean;
+  sumoP2Ready?: boolean;
+  sumoRoundNumber?: number;
   roomLabel?: string;
   matchTitle?: string;
   matchStakes?: string;
@@ -797,7 +801,7 @@ const BIN_PHASES: readonly MatchPhase[] = [
 
 function computeFrameTemplateSig(frame: SpectatorStateSnapshot): string {
   return (
-    `${frame.roomCode}|${frame.gameType ?? 'soccer'}|${frame.mode}|${frame.arenaBackdrop ?? ''}|${frame.teamNames.home}|${frame.teamNames.away}|` +
+    `${frame.roomCode}|${frame.gameType ?? 'soccer'}|${frame.sumoPhase ?? ''}|${frame.sumoP1Ready ? 1 : 0}|${frame.sumoP2Ready ? 1 : 0}|${frame.sumoRoundNumber ?? 1}|${frame.mode}|${frame.arenaBackdrop ?? ''}|${frame.teamNames.home}|${frame.teamNames.away}|` +
     `${frame.targetScore ?? ''}|${frame.isGrandFinal ? 1 : 0}|${frame.championName ?? ''}|` +
     frame.robots
       .map((r) => `${r.slot}:${r.id}:${r.team}:${r.color}:${r.armColor}:${r.playerName ?? ''}`)

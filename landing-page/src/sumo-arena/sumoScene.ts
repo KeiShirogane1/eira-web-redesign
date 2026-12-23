@@ -268,19 +268,26 @@ export function createSumoArenaScene(
   centerDividerLine.visible = false;
   scene.add(centerDividerLine);
 
-  // Opaque dark privacy veil covering the opponent's right half (x > 0) during 1vCPU positioning
-  const veilGeo = new THREE.CircleGeometry(TAWARA_INNER_RADIUS + 0.02, 48, -Math.PI / 2, Math.PI);
+  // Opaque dark privacy veils covering either right half (x > 0) or left half (x < 0) during blind POSITIONING
   const veilMat = new THREE.MeshBasicMaterial({
     color: 0x060d19,
     transparent: true,
     opacity: 0.96,
     side: THREE.DoubleSide,
   });
-  const opponentVeil = new THREE.Mesh(veilGeo, veilMat);
+  const rightVeilGeo = new THREE.CircleGeometry(TAWARA_INNER_RADIUS + 0.02, 48, -Math.PI / 2, Math.PI);
+  const opponentVeil = new THREE.Mesh(rightVeilGeo, veilMat);
   opponentVeil.rotation.x = -Math.PI / 2;
   opponentVeil.position.set(0.012, 0.018, 0);
   opponentVeil.visible = false;
   scene.add(opponentVeil);
+
+  const leftVeilGeo = new THREE.CircleGeometry(TAWARA_INNER_RADIUS + 0.02, 48, Math.PI / 2, Math.PI);
+  const leftOpponentVeil = new THREE.Mesh(leftVeilGeo, veilMat);
+  leftOpponentVeil.rotation.x = -Math.PI / 2;
+  leftOpponentVeil.position.set(-0.012, 0.018, 0);
+  leftOpponentVeil.visible = false;
+  scene.add(leftOpponentVeil);
 
   // Crisp floating robot nameplate sprite (matches Soccer's ● P1 · YOU / ● CPU pill)
   const makeNameplate = (label: string, accent: string) => {
@@ -594,14 +601,22 @@ export function createSumoArenaScene(
       const p1 = state.bots[0];
       const p2 = state.bots[1];
 
-      // Center divider line & hidden opponent veil during POSITIONING phase
+      // Center divider line & hidden opponent veil during POSITIONING phase (supports both Home & Away blind sides!)
       const isPositioning = state.phase === 'POSITIONING';
-      const hideOpponent = (isPositioning && state.playMode === '1vcpu') || Boolean(p2.hidden);
-      const hideP1 = Boolean(p1.hidden);
+      const veilSide: 'left' | 'right' | null = isPositioning
+        ? state.hideOpponentSide !== undefined
+          ? state.hideOpponentSide
+          : state.playMode === '1vcpu'
+            ? 'right'
+            : null
+        : null;
+      const hideOpponent = veilSide === 'right' || Boolean(p2.hidden);
+      const hideP1 = veilSide === 'left' || Boolean(p1.hidden);
       p1Rig.root.visible = !hideP1;
       p2Rig.root.visible = !hideOpponent;
-      centerDividerLine.visible = isPositioning;
-      opponentVeil.visible = isPositioning && state.playMode === '1vcpu';
+      centerDividerLine.visible = isPositioning || state.phase === 'READY';
+      opponentVeil.visible = veilSide === 'right';
+      leftOpponentVeil.visible = veilSide === 'left';
 
       syncBotRig(p1, p1Rig);
       syncBotRig(p2, p2Rig);
@@ -795,7 +810,16 @@ export function createSumoArenaSceneCompat(
         lastColorSig = sig;
         sumoScene.setBotColors(p1Hex, p2Hex, p1ArmHex, p2ArmHex);
       }
-      syncMatchStateToSumoView(state, viewState);
+      syncMatchStateToSumoView(
+        state as MatchState & {
+          sumoPhase?: SumoMatchState['phase'];
+          hideOpponentSide?: 'left' | 'right' | null;
+          sumoP1Ready?: boolean;
+          sumoP2Ready?: boolean;
+          sumoRoundNumber?: number;
+        },
+        viewState,
+      );
       sumoScene.updateFrame(viewState, dt);
     },
     setCameraMode(mode: CameraMode) {

@@ -72,6 +72,8 @@ export interface SumoMatchState {
   roundOverTimer: number;
   p1Ready: boolean;
   p2Ready: boolean;
+  /** Which half of the Dohyo is veiled during POSITIONING ('right' for Home/1vCPU, 'left' for Away, null for Management/Spectator) */
+  hideOpponentSide?: 'left' | 'right' | null;
   lastRoundWinner: 'p1' | 'p2' | 'draw' | null;
   lastRoundReason: string;
   matchWinner: 'p1' | 'p2' | null;

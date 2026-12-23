@@ -477,6 +477,12 @@ export function TournamentTeamPortal({
   );
   const [liveDuelPhase, setLiveDuelPhase] = useState<MatchPhase>('READY');
   const [liveDuelCountdown, setLiveDuelCountdown] = useState<number>(0);
+  const [liveSumoState, setLiveSumoState] = useState<{
+    phase: 'READY' | 'POSITIONING' | 'REVEAL' | 'COUNTDOWN' | 'PLAYING' | 'ROUND_OVER' | 'MATCH_OVER';
+    p1Ready: boolean;
+    p2Ready: boolean;
+    roundNumber: number;
+  } | null>(null);
   const [liveDuelHud, setLiveDuelHud] = useState<{
     scoreHome: number;
     scoreAway: number;
@@ -2010,6 +2016,23 @@ export function TournamentTeamPortal({
           }
           setLiveDuelPhase((prev) => (prev === frame.phase ? prev : frame.phase));
           setLiveDuelCountdown(Math.ceil(frame.countdownTimer || 0));
+          if (frame.sumoPhase) {
+            const nextSumo = {
+              phase: frame.sumoPhase,
+              p1Ready: Boolean(frame.sumoP1Ready),
+              p2Ready: Boolean(frame.sumoP2Ready),
+              roundNumber: frame.sumoRoundNumber ?? 1,
+            };
+            setLiveSumoState((prev) =>
+              prev &&
+              prev.phase === nextSumo.phase &&
+              prev.p1Ready === nextSumo.p1Ready &&
+              prev.p2Ready === nextSumo.p2Ready &&
+              prev.roundNumber === nextSumo.roundNumber
+                ? prev
+                : nextSumo,
+            );
+          }
           const sec = Math.floor(frame.matchTimeRemaining || 0);
           const fHome = frame.teamNames?.home || 'HOME';
           const fAway = frame.teamNames?.away || 'AWAY';
@@ -2196,6 +2219,25 @@ export function TournamentTeamPortal({
         if (liveMgmt) {
           // Adaptive jitter-buffered interpolation + damped velocity coasting (silky smooth across 1v1, 2v2, and 3v3!)
           mgmtInterpRef.current.applyToMatch(m, now, { hideMissingSlots: true });
+          if (isSumoPortal) {
+            const sumoExt = m as MatchState & {
+              sumoPhase?: SpectatorStateSnapshot['sumoPhase'];
+              hideOpponentSide?: 'left' | 'right' | null;
+              sumoP1Ready?: boolean;
+              sumoP2Ready?: boolean;
+              sumoRoundNumber?: number;
+            };
+            const myTeamUpperNow = (activeTeamNameRef.current || '').trim().toUpperCase();
+            const isAwayNow =
+              Boolean(myTeamUpperNow) &&
+              (liveMgmt.teamNames?.away || '').trim().toUpperCase() === myTeamUpperNow;
+            sumoExt.sumoPhase = liveMgmt.sumoPhase;
+            sumoExt.sumoP1Ready = liveMgmt.sumoP1Ready;
+            sumoExt.sumoP2Ready = liveMgmt.sumoP2Ready;
+            sumoExt.sumoRoundNumber = liveMgmt.sumoRoundNumber;
+            sumoExt.hideOpponentSide =
+              liveMgmt.sumoPhase === 'POSITIONING' ? (isAwayNow ? 'left' : 'right') : null;
+          }
           controller.syncState(m, dt);
           if (
             now - lastPhoneFrameAt >= 45 &&
@@ -4511,6 +4553,61 @@ export function TournamentTeamPortal({
                 </div>
               );
             })()}
+
+            {/* E-Sumo Pre-Round Blind-Opponent Positioning & Ready / Reveal HUD (Practice Parity!) */}
+            {isSumoPortal && liveSumoState?.phase === 'POSITIONING' && (() => {
+              const mySideNow = progress?.mySide ?? 'home';
+              const myLocked = mySideNow === 'away' ? liveSumoState.p2Ready : liveSumoState.p1Ready;
+              const oppLocked = mySideNow === 'away' ? liveSumoState.p1Ready : liveSumoState.p2Ready;
+              return (
+                <>
+                  <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-3">
+                    <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/50 bg-[#060D19]/92 px-3.5 py-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-amber-200 shadow-lg">
+                      <span className="h-2 w-2 animate-pulse rounded-full bg-amber-400" />
+                      <span>
+                        ROUND {liveSumoState.roundNumber} · POSITION YOUR BOT ON YOUR SIDE · OPPONENT HIDDEN
+                      </span>
+                    </div>
+                  </div>
+                  <div className="pointer-events-none absolute inset-x-0 bottom-5 z-20 flex flex-col items-center gap-2 px-3">
+                    {!myLocked ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const team = activeTeamNameRef.current || duelP1Team || duelP1Name;
+                          mgmtClientRef.current?.sendCommand({
+                            kind: 'relay_player_ready',
+                            teamName: team,
+                            slot: 'p1',
+                            ready: true,
+                            clientId: portalClientIdRef.current,
+                          });
+                        }}
+                        className="pointer-events-auto inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-2xl border border-[#F05A1A]/80 bg-[#F05A1A] px-7 py-2.5 font-display text-sm font-extrabold uppercase tracking-wider text-white shadow-[0_12px_32px_rgba(240,90,26,0.45)] transition-transform hover:scale-[1.02] hover:bg-[#ff6a2b] active:scale-[0.98]"
+                      >
+                        <Check className="h-4 w-4" />
+                        <span>READY · LOCK POSITION</span>
+                      </button>
+                    ) : (
+                      <div className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl border border-emerald-400/55 bg-emerald-950/92 px-6 py-2 font-mono text-xs font-extrabold uppercase tracking-wider text-emerald-200 shadow-xl">
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                        <span>
+                          {oppLocked ? 'BOTH READY · REVEALING…' : 'POSITION LOCKED · WAITING FOR OPPONENT…'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
+
+            {isSumoPortal && liveSumoState?.phase === 'REVEAL' && (
+              <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-3">
+                <div className="inline-flex items-center gap-2 rounded-full border border-emerald-400/55 bg-emerald-950/92 px-4 py-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-emerald-200 shadow-lg">
+                  <span>ROUND {liveSumoState.roundNumber} · POSITIONS REVEALED · GET READY!</span>
+                </div>
+              </div>
+            )}
 
             {/* Ally-Only Bottom-Right Repair PiP Camera (strictly own team only; disabled in E-Sumo) */}
             {!isSumoPortal && liveBrokenAllies.length > 0 && <AllyRepairPipCamera allies={liveBrokenAllies} />}
