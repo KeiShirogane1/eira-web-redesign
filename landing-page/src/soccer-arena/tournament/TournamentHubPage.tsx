@@ -15067,7 +15067,13 @@ export function TournamentHubPage({
               </div>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+            <div
+              className={`min-h-0 flex-1 ${
+                switcherTab === 'switch'
+                  ? 'flex flex-col overflow-hidden'
+                  : 'overflow-y-auto pr-0.5'
+              }`}
+            >
               {switcherTab === 'create' && createModalStep === 'choose' && !IS_SOCCER_ONLY ? (
                 <div className="flex flex-col gap-4 py-1">
                   <div className="flex flex-col gap-1">
@@ -16034,10 +16040,10 @@ export function TournamentHubPage({
                       : 'E-Robot Soccer';
 
                 return (
-                  <div className="flex flex-col gap-3">
+                  <div className="flex min-h-0 flex-1 flex-col gap-3">
                     {/* Top Discipline Selection Bar (hidden in Soccer-only Cloudflare release) */}
                     {!IS_SOCCER_ONLY && (
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <div className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-4">
                       {disciplineTabs.map((tab) => {
                         const active = switcherGameFilter === tab.id;
                         return (
@@ -16076,7 +16082,7 @@ export function TournamentHubPage({
                     )}
 
                     {/* Sub-Filter Bar: Status (All / Active / Finished) + Date Filter */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800/90 bg-slate-950/75 px-3 py-2 font-mono text-[11px]">
+                    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800/90 bg-slate-950/75 px-3 py-2 font-mono text-[11px]">
                       <div className="flex flex-wrap items-center gap-1">
                         {(
                           [
@@ -16169,9 +16175,9 @@ export function TournamentHubPage({
                         </button>
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
+                      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3.5 lg:grid-cols-12">
                         {/* Left Column: Active & Finished Tournament Lists */}
-                        <div className="flex max-h-[46dvh] flex-col gap-2.5 overflow-y-auto pr-1 lg:col-span-7">
+                        <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto pr-1 lg:col-span-7">
                           {ongoingSlots.length > 0 && (
                             <div className="flex flex-col gap-2">
                               {finishedSlots.length > 0 && (
@@ -16196,7 +16202,7 @@ export function TournamentHubPage({
 
                         {/* Right Column: Selected Tournament Info & Quick Actions */}
                         {selectedSlot && (
-                          <div className="relative flex flex-col justify-between gap-4 overflow-hidden rounded-2xl border border-white/[0.12] bg-[#0e182c] p-4 lg:col-span-5">
+                          <div className="relative flex min-h-0 flex-col justify-between gap-3 overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0e182c] p-4 lg:col-span-5">
                             <span
                               className={`pointer-events-none absolute inset-x-0 top-0 h-[3px] ${selAccentBar}`}
                               aria-hidden="true"
