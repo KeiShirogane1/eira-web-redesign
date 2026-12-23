@@ -4091,135 +4091,143 @@ export function TournamentTeamPortal({
       {/* 1v1 INSTANT-QR -> CLEAN QR ONLY -> OPENS LIVE 3D WAITING ARENA!      */}
       {/* ==================================================================== */}
       {step === 'duel1v1' && !duelArenaOpen && (
-        <main className="mx-auto my-auto flex w-full max-w-md flex-col items-center gap-4 px-4 py-8 text-center">
-          <div className="flex w-full flex-col items-center gap-4 rounded-3xl border border-[#F05A1A]/50 bg-slate-900/95 p-6 shadow-2xl">
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/15 px-3 py-1 font-mono text-[10.5px] font-bold uppercase text-sky-300">
-              <QrCode className="h-3.5 w-3.5" />
-              1v1 ·{' '}
-              {selectedTargetScore === null
-                ? 'Deathmatch 3:00'
-                : isSumoPortal
-                  ? `First to ${selectedTargetScore}`
-                  : `Race to ${selectedTargetScore}`}
-            </div>
-
-            <h1 className="font-display text-2xl font-extrabold text-white">
-              Scan QR on Phone
-            </h1>
-
-            <div className="rounded-2xl bg-white p-3.5 shadow-xl">
-              {qrDataUrl ? (
-                <img
-                  src={qrDataUrl}
-                  alt="Scan QR on phone to connect 1v1 controller"
-                  className="h-56 w-56"
-                />
-              ) : (
-                <div className="h-56 w-56 animate-pulse rounded-xl bg-slate-200" />
-              )}
-            </div>
-
-            {/* Your Team & Name + Live Controller Connection Status */}
-            <div className="flex w-full flex-col gap-2 rounded-xl border border-slate-800 bg-slate-950/90 p-3 font-mono text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-400">Your Team / Name</span>
-                <span className="truncate font-extrabold text-emerald-300">
-                  {duelP1Team || duelP1Name || 'Waiting for Phone…'}
-                </span>
+        <main className="mx-auto my-auto flex w-full max-w-md flex-col items-center justify-center px-4 py-4 md:max-w-[780px] md:py-5">
+          <div className="grid w-full grid-cols-1 items-center gap-5 rounded-3xl border border-[#F05A1A]/50 bg-slate-900/95 p-5 shadow-2xl md:grid-cols-[auto_minmax(0,1fr)] md:gap-7 md:p-7">
+            {/* Left Column (PC / Landscape Tablet): Large QR Code + Room Code & Live Badge */}
+            <div className="flex flex-col items-center gap-3">
+              <div className="rounded-2xl bg-white p-3.5 shadow-xl">
+                {qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt="Scan QR on phone to connect 1v1 controller"
+                    className="h-52 w-52 md:h-56 md:w-56"
+                  />
+                ) : (
+                  <div className="h-52 w-52 animate-pulse rounded-xl bg-slate-200 md:h-56 md:w-56" />
+                )}
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2">
+
+              <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-xs">
+                <span className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-bold text-white">
+                  CODE: <span className="text-[#F05A1A]">{activeRoomCode || '----'}</span>
+                </span>
                 <span
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold ${
-                    connectedCount > 0
-                      ? 'border-emerald-400/55 bg-emerald-500/15 text-emerald-200'
-                      : 'border-rose-500/55 bg-rose-500/15 text-rose-200'
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${
+                    managementRoomCode || hostStatus?.hostReady
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-amber-500/20 text-amber-300'
                   }`}
                 >
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      connectedCount > 0 ? 'bg-emerald-400' : 'bg-rose-400'
-                    }`}
-                  />
-                  Controllers: {connectedCount}/{mySlots.length} Connected
+                  <Wifi className="h-3.5 w-3.5" />
+                  {managementRoomCode
+                    ? 'LINKED TO MANAGEMENT'
+                    : hostStatus?.hostReady
+                      ? 'QR LIVE'
+                      : 'CONNECTING…'}
                 </span>
-                {controllerSlotStatuses.map((s) => (
+              </div>
+            </div>
+
+            {/* Right Column (PC / Landscape Tablet): Heading, Status & Action Buttons */}
+            <div className="flex min-w-0 flex-col items-center gap-3.5 text-center md:items-start md:text-left">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/15 px-3 py-1 font-mono text-[10.5px] font-bold uppercase text-sky-300">
+                <QrCode className="h-3.5 w-3.5" />
+                1v1 ·{' '}
+                {selectedTargetScore === null
+                  ? 'Deathmatch 3:00'
+                  : isSumoPortal
+                    ? `First to ${selectedTargetScore}`
+                    : `Race to ${selectedTargetScore}`}
+              </div>
+
+              <h1 className="font-display text-2xl font-extrabold leading-tight text-white md:text-[28px]">
+                Scan QR on Phone
+              </h1>
+
+              {/* Your Team & Name + Live Controller Connection Status */}
+              <div className="flex w-full flex-col gap-2 rounded-xl border border-slate-800 bg-slate-950/90 p-3 font-mono text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Your Team / Name</span>
+                  <span className="truncate font-extrabold text-emerald-300">
+                    {duelP1Team || duelP1Name || 'Waiting for Phone…'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2">
                   <span
-                    key={`duel-pre-slot-${s.slot}`}
-                    className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[10px] font-bold ${
-                      s.connected
-                        ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
-                        : 'border-amber-400/45 bg-amber-500/12 text-amber-200'
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold ${
+                      connectedCount > 0
+                        ? 'border-emerald-400/55 bg-emerald-500/15 text-emerald-200'
+                        : 'border-rose-500/55 bg-rose-500/15 text-rose-200'
                     }`}
                   >
                     <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        s.connected ? 'bg-emerald-400' : 'bg-amber-400'
+                      className={`h-2 w-2 rounded-full ${
+                        connectedCount > 0 ? 'bg-emerald-400' : 'bg-rose-400'
                       }`}
                     />
-                    {s.label}: {s.connected ? s.playerName || 'CONNECTED' : 'NOT CONNECTED'}
+                    Controllers: {connectedCount}/{mySlots.length} Connected
                   </span>
-                ))}
+                  {controllerSlotStatuses.map((s) => (
+                    <span
+                      key={`duel-pre-slot-${s.slot}`}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[10px] font-bold ${
+                        s.connected
+                          ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
+                          : 'border-amber-400/45 bg-amber-500/12 text-amber-200'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          s.connected ? 'bg-emerald-400' : 'bg-amber-400'
+                        }`}
+                      />
+                      {s.label}: {s.connected ? s.playerName || 'CONNECTED' : 'NOT CONNECTED'}
+                    </span>
+                  ))}
+                </div>
               </div>
+
+              <div className="flex w-full flex-col gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!activeRoomCode) return;
+                    void navigator.clipboard?.writeText(
+                      buildRoomJoinUrl(activeRoomCode, '2p-1v1', {
+                        side: progress?.mySide ?? 'home',
+                        ...(activeTeamName || duelP1Team
+                          ? { teamName: activeTeamName || duelP1Team }
+                          : {}),
+                      }),
+                    );
+                    setCopiedLink(true);
+                    window.setTimeout(() => setCopiedLink(false), 1800);
+                  }}
+                  className="inline-flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/15 py-2 font-mono text-xs font-bold text-sky-300 transition-colors hover:bg-sky-500/25"
+                >
+                  {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedLink ? 'Copied Phone Link!' : 'Copy Phone Controller Link'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRejoinFormatFilter('2p-1v1');
+                    setRejoinModalOpen(true);
+                  }}
+                  className="inline-flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-emerald-400/50 bg-emerald-500/15 py-2 font-mono text-xs font-extrabold text-emerald-200 transition-colors hover:bg-emerald-500/25"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 text-emerald-400" />
+                  Rejoin Existing Team / Match
+                  {rejoinableTeams.length > 0 ? ` (${rejoinableTeams.length})` : ''}
+                </button>
+              </div>
+
+              <p className="font-mono text-[10.5px] text-slate-400">
+                Tap <strong className="text-emerald-300">Join &amp; Drive</strong> on your phone to
+                enter the live 3D Arena!
+              </p>
             </div>
-
-            <div className="flex w-full items-center justify-center gap-2 font-mono text-xs">
-              <span className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-bold text-white">
-                CODE: <span className="text-[#F05A1A]">{activeRoomCode || '----'}</span>
-              </span>
-              <span
-                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${
-                  managementRoomCode || hostStatus?.hostReady
-                    ? 'bg-emerald-500/20 text-emerald-300'
-                    : 'bg-amber-500/20 text-amber-300'
-                }`}
-              >
-                <Wifi className="h-3.5 w-3.5" />
-                {managementRoomCode
-                  ? 'LINKED TO MANAGEMENT'
-                  : hostStatus?.hostReady
-                    ? 'QR LIVE'
-                    : 'CONNECTING…'}
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (!activeRoomCode) return;
-                void navigator.clipboard?.writeText(
-                  buildRoomJoinUrl(activeRoomCode, '2p-1v1', {
-                    side: progress?.mySide ?? 'home',
-                    ...(activeTeamName || duelP1Team
-                      ? { teamName: activeTeamName || duelP1Team }
-                      : {}),
-                  }),
-                );
-                setCopiedLink(true);
-                window.setTimeout(() => setCopiedLink(false), 1800);
-              }}
-              className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/15 py-2 font-mono text-xs font-bold text-sky-300 hover:bg-sky-500/25"
-            >
-              {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              {copiedLink ? 'Copied Phone Link!' : 'Copy Phone Controller Link'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setRejoinFormatFilter('2p-1v1');
-                setRejoinModalOpen(true);
-              }}
-              className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-emerald-400/50 bg-emerald-500/15 py-2 font-mono text-xs font-extrabold text-emerald-200 transition-colors hover:bg-emerald-500/25"
-            >
-              <RotateCcw className="h-3.5 w-3.5 text-emerald-400" />
-              Rejoin Existing Team / Match
-              {rejoinableTeams.length > 0 ? ` (${rejoinableTeams.length})` : ''}
-            </button>
-
-            <p className="font-mono text-[10.5px] text-slate-400">
-              Tap <strong className="text-emerald-300">Join &amp; Drive</strong> on your phone to
-              enter the live 3D Arena!
-            </p>
           </div>
         </main>
       )}
