@@ -294,7 +294,7 @@ export function ESumoPage() {
           className="absolute inset-0"
           style={{
             background:
-              'radial-gradient(50% 48% at 22% 40%, rgba(240, 90, 26, 0.13) 0%, rgba(240, 90, 26, 0) 68%), radial-gradient(58% 54% at 72% 52%, rgba(24, 52, 98, 0.28) 0%, rgba(7, 13, 25, 0) 100%)',
+              'radial-gradient(50% 48% at 22% 40%, rgba(239, 68, 68, 0.14) 0%, rgba(239, 68, 68, 0) 68%), radial-gradient(58% 54% at 72% 52%, rgba(24, 52, 98, 0.28) 0%, rgba(7, 13, 25, 0) 100%)',
           }}
         />
         <svg
@@ -306,7 +306,7 @@ export function ESumoPage() {
           <circle cx="600" cy="380" r="290" stroke="#93c5fd" strokeWidth="1.5" />
           <circle cx="600" cy="380" r="260" stroke="#93c5fd" strokeWidth="1" />
           <line x1="340" y1="380" x2="860" y2="380" stroke="#93c5fd" strokeWidth="1" />
-          <line x1="545" y1="330" x2="545" y2="430" stroke="#F05A1A" strokeWidth="2" />
+          <line x1="545" y1="330" x2="545" y2="430" stroke="#EF4444" strokeWidth="2" />
           <line x1="655" y1="330" x2="655" y2="430" stroke="#0EA5E9" strokeWidth="2" />
         </svg>
       </div>
@@ -351,7 +351,7 @@ export function ESumoPage() {
             <a
               href={`${base}sumo.html`}
               aria-current="page"
-              className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg bg-[#F05A1A] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors duration-150 hover:bg-[#ff6a2b] sm:min-h-[32px] sm:px-3 sm:text-[13px]"
+              className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg bg-[#DC2626] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors duration-150 hover:bg-[#EF4444] sm:min-h-[32px] sm:px-3 sm:text-[13px]"
             >
               E-Sumo
             </a>
@@ -377,8 +377,8 @@ export function ESumoPage() {
         <div className="mx-auto grid w-full max-w-[1160px] grid-cols-1 items-center gap-6 lg:grid-cols-12 lg:gap-10">
           {/* Left column — E-Sumo identity + Dohyo diagram card */}
           <div className="lg:col-span-5">
-            <div className="inline-flex items-center gap-2 rounded-full border border-[#F05A1A]/35 bg-[#F05A1A]/10 px-3 py-1 text-[12px] font-semibold uppercase tracking-wider text-[#fdba74]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#F05A1A]" aria-hidden="true" />
+            <div className="inline-flex items-center gap-2 rounded-full border border-[#EF4444]/40 bg-[#EF4444]/12 px-3 py-1 text-[12px] font-semibold uppercase tracking-wider text-[#fca5a5]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#EF4444]" aria-hidden="true" />
               <span>ARENA 03 · AUTONOMOUS DOHYO</span>
             </div>
 
@@ -391,7 +391,7 @@ export function ESumoPage() {
               momentum, turbo push, and ring-out physics.
             </p>
 
-            <div className="mt-5 overflow-hidden rounded-2xl border border-[#F05A1A]/35 bg-[#050a14] shadow-[0_24px_56px_-24px_rgba(0,0,0,0.9)]">
+            <div className="mt-5 overflow-hidden rounded-2xl border border-[#EF4444]/40 bg-[#050a14] shadow-[0_24px_56px_-24px_rgba(0,0,0,0.9)]">
               <div className="flex items-center justify-between border-b border-white/[0.08] bg-[#0a1222]/90 px-3.5 py-2 font-mono text-[11px] text-[#9eb0c9]">
                 <span>E-SumoBot V1</span>
                 <span>120 cm Dohyo · 1v1 · 60 Hz</span>
@@ -424,22 +424,22 @@ export function ESumoPage() {
               <div className="flex flex-col gap-3">
                 {/* Primary competitive match modes — EXACT Soccer order & colors */}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {/* Top-Left Orange: PVP Online */}
+                  {/* Top-Left Red: PVP Online */}
                   <button
                     type="button"
                     onClick={() => setChoice('pvp')}
-                    className="group relative flex min-h-[212px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-[#F05A1A]/35 bg-[#0c1629]/95 p-6 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F05A1A]/80 hover:bg-[#101e36] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
+                    className="group relative flex min-h-[212px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-[#EF4444]/35 bg-[#0c1629]/95 p-6 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#EF4444]/80 hover:bg-[#101e36] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
                   >
                     <span
-                      className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F05A1A]"
+                      className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#EF4444]"
                       aria-hidden="true"
                     />
                     <div>
                       <div className="flex items-center justify-between gap-3">
-                        <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#F05A1A]/30 bg-[#F05A1A]/12 text-[#F05A1A]">
+                        <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#EF4444]/35 bg-[#EF4444]/12 text-[#EF4444]">
                           <Zap className="h-5 w-5" aria-hidden="true" />
                         </span>
-                        <span className="text-[13px] font-medium text-[#f6a57f]">1v1 Versus</span>
+                        <span className="text-[13px] font-medium text-[#fca5a5]">1v1 Versus</span>
                       </div>
                       <h3 className="mt-4 font-display text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]">
                         PVP Online
@@ -450,7 +450,7 @@ export function ESumoPage() {
                       </p>
                     </div>
                     <div className="mt-5">
-                      <span className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-[background-color,transform] duration-150 ease-out group-hover:bg-[#F05A1A] group-active:scale-[0.985]">
+                      <span className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#DC2626] px-4 text-[14px] font-semibold text-white transition-[background-color,transform] duration-150 ease-out group-hover:bg-[#EF4444] group-active:scale-[0.985]">
                         <span>Find PVP match</span>
                         <ArrowRight
                           className="h-4 w-4 transition-transform duration-150 ease-out group-hover:translate-x-[3px]"
