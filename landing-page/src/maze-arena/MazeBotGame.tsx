@@ -3991,7 +3991,6 @@ export function MazeBotGame() {
               });
             }
           }}
-          onOptions={() => setShowOptions(true)}
           onHistory={() => setShowHistory(true)}
           onOpenTournamentModal={() => {
             cancelQueue();
@@ -6850,7 +6849,6 @@ interface MenuProps {
   urlSeed: string | null;
   urlRoom: string | null;
   onStart: () => void;
-  onOptions: () => void;
   onHistory: () => void;
   onOpenTournamentModal: () => void;
   onExit: () => void;
@@ -8597,15 +8595,6 @@ function MenuScreen(p: MenuProps) {
           >
             <History className="h-3.5 w-3.5 shrink-0 text-cyan-300" aria-hidden="true" />
             <span className="hidden sm:inline">My History</span>
-          </button>
-          <button
-            type="button"
-            onClick={p.onOptions}
-            aria-label="Options"
-            className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408] sm:px-3"
-          >
-            <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="hidden sm:inline">Options</span>
           </button>
         </div>
       </header>
