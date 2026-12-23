@@ -210,6 +210,7 @@ import { MazeAlgoPreview } from '../../maze-arena/BlindMinimap';
 import { MazeLiveCameraCard } from '../../maze-arena/MazeLiveCameraCard';
 import { computeShortestPathToFinish, generateMaze } from '../../maze-arena/mazeGenerator';
 import { MazeSim } from '../../maze-arena/sensorPhysics';
+import { DisciplineEmblem } from '../../shared/DisciplineEmblem';
 
 const ALL_SLOTS: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10'];
 
@@ -5590,6 +5591,9 @@ export function TournamentHubPage({
     () => (!initialSaved.current.tournamentCreated && initialSlotsBundle.current.slots.length === 0 ? 'create' : 'switch'),
   );
   const [switcherDateFilter, setSwitcherDateFilter] = useState<string>('all');
+  const [switcherGameFilter, setSwitcherGameFilter] = useState<'all' | TournamentGameType>('all');
+  const [switcherStatusFilter, setSwitcherStatusFilter] = useState<'all' | 'active' | 'finished'>('all');
+  const [selectedSwitcherSlotId, setSelectedSwitcherSlotId] = useState<string | null>(null);
   const [newTournamentDraft, setNewTournamentDraft] = useState<TournamentEventSchedule>(() => ({
     ...getDefaultTournamentEventMeta(),
     eventName: `Tournament ${initialSlotsBundle.current.slots.length + 1}`,
@@ -14970,7 +14974,7 @@ export function TournamentHubPage({
               e.stopPropagation();
               if (openSlotMenuId) setOpenSlotMenuId(null);
             }}
-            className="flex max-h-[90dvh] w-full max-w-3xl flex-col gap-3.5 overflow-hidden rounded-3xl border border-amber-400/45 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5"
+            className="flex max-h-[90dvh] w-full max-w-4xl flex-col gap-3.5 overflow-hidden rounded-3xl border border-white/[0.14] bg-[#0a1222] p-4 text-slate-100 shadow-2xl sm:p-5"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2.5">
@@ -14985,14 +14989,15 @@ export function TournamentHubPage({
                       Back
                     </button>
                     <span
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider ${
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider ${
                         newTournamentGameType === 'mazebot'
                           ? 'border-cyan-400/45 bg-cyan-500/15 text-cyan-300'
                           : newTournamentGameType === 'sumo'
-                            ? 'border-amber-400/45 bg-amber-500/15 text-amber-300'
+                            ? 'border-red-500/45 bg-red-500/15 text-red-300'
                             : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#fb923c]'
                       }`}
                     >
+                      <DisciplineEmblem discipline={newTournamentGameType} className="h-3.5 w-3.5" />
                       {newTournamentGameType === 'mazebot'
                         ? 'Ero-MazeBot'
                         : newTournamentGameType === 'sumo'
@@ -15065,7 +15070,7 @@ export function TournamentHubPage({
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
                     {/* E-Robot Soccer */}
                     <button
                       type="button"
@@ -15073,26 +15078,36 @@ export function TournamentHubPage({
                         setNewTournamentGameType('soccer');
                         setCreateModalStep('setup');
                       }}
-                      className="group relative flex min-h-[196px] cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border border-[#F05A1A]/35 bg-[#0c1629] p-4 text-left transition-[transform,background-color,border-color] duration-150 hover:-translate-y-[2px] hover:border-[#F05A1A]/80 hover:bg-[#101e36]"
+                      className="group relative flex min-h-[220px] cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border border-[#F05A1A]/40 bg-[#0d172a] p-4 text-left transition-[transform,background-color,border-color] duration-150 hover:-translate-y-[2px] hover:border-[#F05A1A] hover:bg-[#111f38]"
                     >
                       <span
-                        className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F05A1A]"
+                        className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-[#F05A1A]"
                         aria-hidden="true"
                       />
                       <div>
-                        <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#F05A1A]/30 bg-[#F05A1A]/15 text-[#F05A1A]">
-                          <Trophy className="h-5 w-5" />
-                        </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#F05A1A]/40 bg-[#F05A1A]/15 text-[#F05A1A] transition-transform duration-150 group-hover:scale-105">
+                            <DisciplineEmblem discipline="soccer" className="h-6 w-6" />
+                          </span>
+                          <span className="rounded-full border border-[#F05A1A]/35 bg-[#F05A1A]/10 px-2 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider text-orange-300">
+                            Arena 01
+                          </span>
+                        </div>
                         <h4 className="mt-3.5 font-display text-lg font-extrabold leading-tight text-white">
                           E-Robot Soccer
                         </h4>
                         <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
-                          1v1, 2v2, or 3v3 knockout &amp; placement brackets.
+                          1v1, 2v2, or 3v3 knockout &amp; placement brackets with live pitch rooms.
                         </p>
                       </div>
-                      <span className="mt-4 inline-flex items-center justify-center rounded-xl bg-[#D94A10] px-3 py-2 font-mono text-[11px] font-extrabold text-white transition-colors group-hover:bg-[#F05A1A]">
-                        Configure Soccer →
-                      </span>
+                      <div className="mt-4 flex flex-col gap-2">
+                        <span className="font-mono text-[10px] text-slate-400">
+                          1v1 · 2v2 · 3v3 · Knockout Bracket
+                        </span>
+                        <span className="inline-flex items-center justify-center rounded-xl bg-[#D94A10] px-3 py-2 font-mono text-[11px] font-extrabold text-white transition-colors group-hover:bg-[#F05A1A]">
+                          Configure Soccer →
+                        </span>
+                      </div>
                     </button>
 
                     {/* Ero-MazeBot */}
@@ -15102,26 +15117,36 @@ export function TournamentHubPage({
                         setNewTournamentGameType('mazebot');
                         setCreateModalStep('setup');
                       }}
-                      className="group relative flex min-h-[196px] cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border border-cyan-400/35 bg-[#0b1526] p-4 text-left transition-[transform,background-color,border-color] duration-150 hover:-translate-y-[2px] hover:border-cyan-400/80 hover:bg-[#0f1d33]"
+                      className="group relative flex min-h-[220px] cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border border-cyan-400/40 bg-[#0c1628] p-4 text-left transition-[transform,background-color,border-color] duration-150 hover:-translate-y-[2px] hover:border-cyan-400 hover:bg-[#102038]"
                     >
                       <span
-                        className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-cyan-400"
+                        className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-cyan-400"
                         aria-hidden="true"
                       />
                       <div>
-                        <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-400/30 bg-cyan-500/15 text-cyan-300">
-                          <Compass className="h-5 w-5" />
-                        </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300 transition-transform duration-150 group-hover:scale-105">
+                            <DisciplineEmblem discipline="mazebot" className="h-6 w-6" />
+                          </span>
+                          <span className="rounded-full border border-cyan-400/35 bg-cyan-500/10 px-2 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider text-cyan-300">
+                            Arena 02
+                          </span>
+                        </div>
                         <h4 className="mt-3.5 font-display text-lg font-extrabold leading-tight text-white">
                           Ero-MazeBot
                         </h4>
                         <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
-                          Blind ultrasonic labyrinth with ready-all time-trial table.
+                          Blind ultrasonic labyrinth with ready-all time-trial table &amp; live cams.
                         </p>
                       </div>
-                      <span className="mt-4 inline-flex items-center justify-center rounded-xl border border-cyan-400/45 bg-cyan-500/15 px-3 py-2 font-mono text-[11px] font-extrabold text-cyan-200 transition-colors group-hover:bg-cyan-500/25 group-hover:text-white">
-                        Configure MazeBot →
-                      </span>
+                      <div className="mt-4 flex flex-col gap-2">
+                        <span className="font-mono text-[10px] text-slate-400">
+                          Sonar · Total Blackout · Spotlight
+                        </span>
+                        <span className="inline-flex items-center justify-center rounded-xl border border-cyan-400/50 bg-cyan-500/15 px-3 py-2 font-mono text-[11px] font-extrabold text-cyan-200 transition-colors group-hover:bg-cyan-500/30 group-hover:text-white">
+                          Configure MazeBot →
+                        </span>
+                      </div>
                     </button>
 
                     {/* E-Sumo (LIVE 1v1 Dohyo Knockout Bracket) */}
@@ -15136,26 +15161,36 @@ export function TournamentHubPage({
                         setNewTournamentRoomsInput('4');
                         setCreateModalStep('setup');
                       }}
-                      className="group relative flex min-h-[196px] cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border border-amber-400/35 bg-[#0b1526] p-4 text-left transition-[transform,background-color,border-color] duration-150 hover:-translate-y-[2px] hover:border-amber-400/80 hover:bg-[#0f1d33]"
+                      className="group relative flex min-h-[220px] cursor-pointer flex-col justify-between overflow-hidden rounded-2xl border border-red-500/40 bg-[#0d1628] p-4 text-left transition-[transform,background-color,border-color] duration-150 hover:-translate-y-[2px] hover:border-red-500 hover:bg-[#151c30]"
                     >
                       <span
-                        className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-amber-400"
+                        className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-red-500"
                         aria-hidden="true"
                       />
                       <div>
-                        <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-400/30 bg-amber-500/15 text-amber-300">
-                          <Shield className="h-5 w-5" />
-                        </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-red-500/40 bg-red-500/15 text-red-400 transition-transform duration-150 group-hover:scale-105">
+                            <DisciplineEmblem discipline="sumo" className="h-6 w-6" />
+                          </span>
+                          <span className="rounded-full border border-red-500/35 bg-red-500/10 px-2 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider text-red-300">
+                            Arena 03
+                          </span>
+                        </div>
                         <h4 className="mt-3.5 font-display text-lg font-extrabold leading-tight text-white">
                           E-Sumo
                         </h4>
                         <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
-                          120 cm Dohyo · 1v1 ring-out knockout &amp; placement bracket.
+                          120 cm circular Dohyo · 1v1 ring-out knockout &amp; placement bracket.
                         </p>
                       </div>
-                      <span className="mt-4 inline-flex items-center justify-center rounded-xl border border-amber-400/45 bg-amber-500/15 px-3 py-2 font-mono text-[11px] font-extrabold text-amber-200 transition-colors group-hover:bg-amber-500/25 group-hover:text-white">
-                        Configure E-Sumo →
-                      </span>
+                      <div className="mt-4 flex flex-col gap-2">
+                        <span className="font-mono text-[10px] text-slate-400">
+                          1v1 Dohyo · Ring-Out Physics
+                        </span>
+                        <span className="inline-flex items-center justify-center rounded-xl border border-red-500/50 bg-red-500/15 px-3 py-2 font-mono text-[11px] font-extrabold text-red-200 transition-colors group-hover:bg-red-500/30 group-hover:text-white">
+                          Configure E-Sumo →
+                        </span>
+                      </div>
                     </button>
                   </div>
                 </div>
@@ -15771,232 +15806,559 @@ export function TournamentHubPage({
                   </div>
                 </div>
               ) : (() => {
-                const uniqueDates = Array.from(
-                  new Set(tournamentSlots.map((s) => s.eventMeta.eventDate)),
-                ).sort((a, b) => b.localeCompare(a));
-                const filteredSlots =
-                  switcherDateFilter === 'all'
+                const getSlotGame = (s: SavedTournamentSlot): TournamentGameType =>
+                  s.gameType ?? s.eventMeta.gameType ?? 'soccer';
+                const isSlotFinished = (s: SavedTournamentSlot): boolean =>
+                  s.tournamentStatus === 'FINISHED' || Boolean(s.championName);
+
+                const soccerCount = tournamentSlots.filter((s) => getSlotGame(s) === 'soccer').length;
+                const mazeCount = tournamentSlots.filter((s) => getSlotGame(s) === 'mazebot').length;
+                const sumoCount = tournamentSlots.filter((s) => getSlotGame(s) === 'sumo').length;
+
+                const gameScopedSlots =
+                  switcherGameFilter === 'all'
                     ? tournamentSlots
-                    : tournamentSlots.filter((s) => s.eventMeta.eventDate === switcherDateFilter);
+                    : tournamentSlots.filter((s) => getSlotGame(s) === switcherGameFilter);
+
+                const uniqueDates = Array.from(
+                  new Set(gameScopedSlots.map((s) => s.eventMeta.eventDate)),
+                ).sort((a, b) => b.localeCompare(a));
+
+                const dateScopedSlots =
+                  switcherDateFilter === 'all'
+                    ? gameScopedSlots
+                    : gameScopedSlots.filter((s) => s.eventMeta.eventDate === switcherDateFilter);
+
+                const activeCountInScope = dateScopedSlots.filter((s) => !isSlotFinished(s)).length;
+                const finishedCountInScope = dateScopedSlots.filter((s) => isSlotFinished(s)).length;
+
+                const filteredSlots =
+                  switcherStatusFilter === 'active'
+                    ? dateScopedSlots.filter((s) => !isSlotFinished(s))
+                    : switcherStatusFilter === 'finished'
+                      ? dateScopedSlots.filter((s) => isSlotFinished(s))
+                      : dateScopedSlots;
+
+                const ongoingSlots = filteredSlots.filter((s) => !isSlotFinished(s));
+                const finishedSlots = filteredSlots.filter((s) => isSlotFinished(s));
+
+                const selectedSlot =
+                  filteredSlots.find((s) => s.id === selectedSwitcherSlotId) ??
+                  filteredSlots.find((s) => s.id === activeSlotId) ??
+                  filteredSlots[0] ??
+                  null;
+
+                const openCreateForDiscipline = (gt: TournamentGameType) => {
+                  setNewTournamentGameType(gt);
+                  if (gt === 'sumo') {
+                    setNewTournamentDraft((prev) => ({ ...prev, format: '2p-1v1' }));
+                    setNewTournamentRule('score');
+                    setNewTournamentScore('2');
+                    setNewTournamentRooms(4);
+                    setNewTournamentRoomsInput('4');
+                  }
+                  setCreateModalStep('setup');
+                  setSwitcherTab('create');
+                };
+
+                const disciplineTabs: Array<{
+                  id: 'all' | TournamentGameType;
+                  label: string;
+                  count: number;
+                  activeClasses: string;
+                  badgeClasses: string;
+                }> = [
+                  {
+                    id: 'all',
+                    label: 'All Games',
+                    count: tournamentSlots.length,
+                    activeClasses: 'border-amber-400/75 bg-amber-500/15 text-amber-200',
+                    badgeClasses: 'bg-amber-400/20 text-amber-200',
+                  },
+                  {
+                    id: 'soccer',
+                    label: 'Soccer',
+                    count: soccerCount,
+                    activeClasses: 'border-[#F05A1A] bg-[#F05A1A]/15 text-orange-200',
+                    badgeClasses: 'bg-[#F05A1A]/25 text-orange-200',
+                  },
+                  {
+                    id: 'mazebot',
+                    label: 'MazeBot',
+                    count: mazeCount,
+                    activeClasses: 'border-cyan-400 bg-cyan-500/15 text-cyan-200',
+                    badgeClasses: 'bg-cyan-500/25 text-cyan-200',
+                  },
+                  {
+                    id: 'sumo',
+                    label: 'Sumo',
+                    count: sumoCount,
+                    activeClasses: 'border-red-500 bg-red-500/15 text-red-200',
+                    badgeClasses: 'bg-red-500/25 text-red-200',
+                  },
+                ];
+
+                const renderSlotRow = (slot: SavedTournamentSlot) => {
+                  const isActive = slot.id === activeSlotId;
+                  const isSelected = selectedSlot?.id === slot.id;
+                  const isFinished = isSlotFinished(slot);
+                  const slotGameType = getSlotGame(slot);
+                  const accentBorder =
+                    slotGameType === 'mazebot'
+                      ? 'border-cyan-400/80 bg-cyan-500/10'
+                      : slotGameType === 'sumo'
+                        ? 'border-red-500/80 bg-red-500/10'
+                        : 'border-[#F05A1A]/80 bg-[#F05A1A]/10';
+                  const iconBox =
+                    slotGameType === 'mazebot'
+                      ? 'border-cyan-400/35 bg-cyan-500/15 text-cyan-300'
+                      : slotGameType === 'sumo'
+                        ? 'border-red-500/35 bg-red-500/15 text-red-400'
+                        : 'border-[#F05A1A]/35 bg-[#F05A1A]/15 text-[#F05A1A]';
+
+                  return (
+                    <button
+                      key={slot.id}
+                      type="button"
+                      onClick={() => setSelectedSwitcherSlotId(slot.id)}
+                      onDoubleClick={() => {
+                        if (!isActive) handleSwitchTournament(slot.id);
+                      }}
+                      className={`group flex w-full cursor-pointer items-center gap-3 rounded-2xl border p-3 text-left transition-[transform,background-color,border-color] duration-150 hover:-translate-y-[1px] ${
+                        isSelected
+                          ? accentBorder
+                          : 'border-slate-800/90 bg-slate-950/75 hover:border-slate-700 hover:bg-slate-900/80'
+                      }`}
+                    >
+                      <span
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${iconBox}`}
+                      >
+                        <DisciplineEmblem discipline={slotGameType} className="h-5 w-5" />
+                      </span>
+
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate font-display text-sm font-extrabold text-white">
+                            {slot.eventMeta.eventName}
+                          </span>
+                          {isActive && (
+                            <span className="rounded-full bg-amber-400 px-2 py-0.5 font-mono text-[9px] font-extrabold uppercase text-slate-950">
+                              Active
+                            </span>
+                          )}
+                          {isFinished ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[9px] font-extrabold text-emerald-200">
+                              <Crown className="h-2.5 w-2.5 text-amber-300" />
+                              FINISHED
+                            </span>
+                          ) : slot.tournamentStatus === 'STARTED' ? (
+                            <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[9px] font-extrabold text-emerald-300">
+                              LIVE
+                            </span>
+                          ) : slot.tournamentStatus === 'PAUSED' ? (
+                            <span className="rounded-full bg-amber-500/20 px-2 py-0.5 font-mono text-[9px] font-extrabold text-amber-300">
+                              PAUSED
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[9px] font-bold text-slate-300">
+                              STANDBY
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-[10.5px] text-slate-400">
+                          <span className="text-slate-300">
+                            {formatEventDate(slot.eventMeta.eventDate)}
+                          </span>
+                          <span>·</span>
+                          <span>
+                            {slotGameType === 'mazebot'
+                              ? `${resolveMazeTargetPlayers(slot.mazeConfig ?? slot.eventMeta.mazeConfig)} Slots`
+                              : slotGameType === 'sumo'
+                                ? `1v1 Dohyo · ${slot.seedRooms.length}R`
+                                : `${slot.seedRooms.length} Room${slot.seedRooms.length === 1 ? '' : 's'}`}
+                          </span>
+                          {isFinished && slot.championName && (
+                            <>
+                              <span>·</span>
+                              <span className="truncate font-bold text-amber-300">
+                                {slot.championName}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <ChevronRight
+                        className={`h-4 w-4 shrink-0 transition-transform ${
+                          isSelected
+                            ? 'translate-x-0.5 text-white'
+                            : 'text-slate-600 group-hover:text-slate-300'
+                        }`}
+                      />
+                    </button>
+                  );
+                };
+
+                const selGameType = selectedSlot ? getSlotGame(selectedSlot) : 'soccer';
+                const selFinished = selectedSlot ? isSlotFinished(selectedSlot) : false;
+                const selActive = selectedSlot?.id === activeSlotId;
+                const selAccentBar =
+                  selGameType === 'mazebot'
+                    ? 'bg-cyan-400'
+                    : selGameType === 'sumo'
+                      ? 'bg-red-500'
+                      : 'bg-[#F05A1A]';
+                const selBadgeClass =
+                  selGameType === 'mazebot'
+                    ? 'border-cyan-400/40 bg-cyan-500/15 text-cyan-200'
+                    : selGameType === 'sumo'
+                      ? 'border-red-500/40 bg-red-500/15 text-red-200'
+                      : 'border-[#F05A1A]/40 bg-[#F05A1A]/15 text-orange-200';
+                const selGameLabel =
+                  selGameType === 'mazebot'
+                    ? 'Ero-MazeBot'
+                    : selGameType === 'sumo'
+                      ? 'E-Sumo 1v1'
+                      : 'E-Robot Soccer';
 
                 return (
                   <div className="flex flex-col gap-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-950/80 px-3 py-2 font-mono text-[11px]">
-                      <label className="inline-flex items-center gap-1.5 text-slate-400">
-                        <Calendar className="h-3.5 w-3.5 text-amber-400" />
-                        <span>Filter Date:</span>
-                        <select
-                          value={switcherDateFilter}
-                          onChange={(e) => setSwitcherDateFilter(e.target.value)}
-                          className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-bold text-white outline-none focus:border-amber-400"
-                        >
-                          <option value="all">All Dates ({tournamentSlots.length})</option>
-                          {uniqueDates.map((d) => (
-                            <option key={`sw-date-${d}`} value={d}>
-                              {formatEventDate(d)}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={handleOpenCreateTournament}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1 text-[10px] font-extrabold text-slate-950 hover:bg-emerald-400"
-                      >
-                        <Plus className="h-3 w-3" />
-                        New Tournament
-                      </button>
-                    </div>
-
-                    {filteredSlots.map((slot) => {
-                      const isActive = slot.id === activeSlotId;
-                      const isFinished = slot.tournamentStatus === 'FINISHED' || Boolean(slot.championName);
-                      const isMenuOpen = openSlotMenuId === slot.id;
-                      const slotGameType: TournamentGameType = slot.gameType ?? slot.eventMeta.gameType ?? 'soccer';
-                      const slotGameBadge = getGameTypeBadgeMeta(slotGameType);
-                      return (
-                        <div
-                          key={slot.id}
-                          className={`relative flex items-center justify-between gap-3 rounded-2xl border p-3.5 transition-colors ${
-                            isActive
-                              ? 'border-amber-400/70 bg-amber-500/10'
-                              : 'border-slate-800 bg-slate-950/85 hover:border-slate-700'
-                          } ${isMenuOpen ? 'z-20' : 'z-0'}`}
-                        >
-                          <div className="flex min-w-0 flex-1 flex-col gap-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-display text-sm font-extrabold text-white">
-                                {slot.eventMeta.eventName}
-                              </span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 font-mono text-[9px] font-extrabold uppercase ${slotGameBadge.className}`}
-                              >
-                                {slotGameBadge.label}
-                              </span>
-                              {isActive && (
-                                <span className="rounded-full bg-amber-400 px-2 py-0.5 font-mono text-[9.5px] font-extrabold uppercase text-slate-950">
-                                  Active
-                                </span>
-                              )}
-                              {isFinished ? (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-0.5 font-mono text-[9.5px] font-extrabold text-emerald-200">
-                                  <Crown className="h-3 w-3 text-amber-300" />
-                                  {slot.championName
-                                    ? `TOURNAMENT FINISHED · ${slot.championName}`
-                                    : 'TOURNAMENT FINISHED'}
-                                </span>
-                              ) : slot.tournamentStatus === 'PAUSED' ? (
-                                <span className="rounded-full bg-amber-500/20 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-amber-300">
-                                  PAUSED
-                                </span>
-                              ) : slot.tournamentStatus === 'STARTED' ? (
-                                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-emerald-300">
-                                  LIVE
-                                </span>
+                    {/* Top Discipline Selection Bar: All · Soccer · MazeBot · Sumo */}
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {disciplineTabs.map((tab) => {
+                        const active = switcherGameFilter === tab.id;
+                        return (
+                          <button
+                            key={`sw-game-${tab.id}`}
+                            type="button"
+                            onClick={() => {
+                              setSwitcherGameFilter(tab.id);
+                              setSwitcherDateFilter('all');
+                            }}
+                            className={`flex cursor-pointer items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 font-mono text-xs font-extrabold transition-[transform,background-color,border-color] duration-150 hover:-translate-y-[1px] ${
+                              active
+                                ? tab.activeClasses
+                                : 'border-slate-800 bg-slate-950/80 text-slate-300 hover:border-slate-700 hover:text-white'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              {tab.id === 'all' ? (
+                                <Trophy className="h-4 w-4 shrink-0 text-amber-400" />
                               ) : (
-                                <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[9.5px] font-bold text-slate-300">
-                                  STANDBY
-                                </span>
+                                <DisciplineEmblem discipline={tab.id} className="h-4 w-4 shrink-0" />
                               )}
-                              {slot.tournamentLocked && (
-                                <span className="inline-flex items-center gap-0.5 rounded-full bg-rose-500/20 px-2 py-0.5 font-mono text-[9.5px] font-extrabold text-rose-300">
-                                  <Lock className="h-2.5 w-2.5" />
-                                  LOCKED
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
-                              <span className="inline-flex items-center gap-1 text-sky-300">
-                                <Calendar className="h-3 w-3" />
-                                {formatEventDate(slot.eventMeta.eventDate)} ·{' '}
-                                {formatScheduleWindow(
-                                  slot.eventMeta.startTime,
-                                  slot.eventMeta.endTime,
-                                )}
-                              </span>
-                              <span>
-                                ·{' '}
-                                {slotGameType === 'mazebot'
-                                  ? `${getMazeDifficultyLabel((slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.difficulty ?? 'medium', (slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.visionMode)} · Seed ${(slot.mazeConfig ?? slot.eventMeta.mazeConfig)?.seed ?? 'AUTO'} · ${resolveMazeTargetPlayers(slot.mazeConfig ?? slot.eventMeta.mazeConfig)} Slots`
-                                  : slotGameType === 'sumo'
-                                    ? `1v1 Dohyo · ${slot.seedRooms.length} Room${slot.seedRooms.length === 1 ? '' : 's'}`
-                                    : `${slot.seedRooms.length} Room${slot.seedRooms.length === 1 ? '' : 's'}`}
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="relative flex shrink-0 items-center gap-2 font-mono text-[10.5px]">
-                            {!isActive && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOpenSlotMenuId(null);
-                                  handleSwitchTournament(slot.id);
-                                }}
-                                title={`Switch active Management view to ${slot.eventMeta.eventName}`}
-                                className="cursor-pointer rounded-xl bg-emerald-500 px-3 py-1.5 font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
-                              >
-                                Open
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              aria-label={`Actions for ${slot.eventMeta.eventName}`}
-                              aria-haspopup="menu"
-                              aria-expanded={isMenuOpen}
-                              title="Tournament actions"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setOpenSlotMenuId((prev) => (prev === slot.id ? null : slot.id));
-                              }}
-                              className={`inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border transition-colors ${
-                                isMenuOpen
-                                  ? 'border-amber-400 bg-slate-800 text-amber-300'
-                                  : 'border-slate-700 bg-slate-900/90 text-slate-300 hover:border-slate-500 hover:bg-slate-800 hover:text-white'
+                              <span className="truncate">{tab.label}</span>
+                            </span>
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${
+                                active ? tab.badgeClasses : 'bg-slate-800 text-slate-400'
                               }`}
                             >
-                              <MoreVertical className="h-4 w-4" />
-                            </button>
+                              {tab.count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
 
-                            {isMenuOpen && (
-                              <div
-                                role="menu"
-                                onClick={(e) => e.stopPropagation()}
-                                className="absolute right-0 top-11 z-40 w-52 overflow-hidden rounded-2xl border border-slate-700 bg-slate-950 p-1.5 text-left font-mono text-[11px] shadow-2xl"
-                              >
-                                {isFinished && (
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      setOpenSlotMenuId(null);
-                                      setSwitcherModalOpen(false);
-                                      handleOpenSlotExport(slot);
-                                    }}
-                                    className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-bold text-amber-300 transition-colors hover:bg-amber-500/15"
-                                  >
-                                    <Download className="h-3.5 w-3.5" />
-                                    Export Results
-                                  </button>
+                    {/* Sub-Filter Bar: Status (All / Active / Finished) + Date Filter */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800/90 bg-slate-950/75 px-3 py-2 font-mono text-[11px]">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(
+                          [
+                            { id: 'all', label: `All (${dateScopedSlots.length})` },
+                            { id: 'active', label: `Active (${activeCountInScope})` },
+                            { id: 'finished', label: `Finished (${finishedCountInScope})` },
+                          ] as const
+                        ).map((st) => (
+                          <button
+                            key={`sw-st-${st.id}`}
+                            type="button"
+                            onClick={() => setSwitcherStatusFilter(st.id)}
+                            className={`cursor-pointer rounded-lg px-2.5 py-1 text-[10.5px] font-bold transition-colors ${
+                              switcherStatusFilter === st.id
+                                ? st.id === 'finished'
+                                  ? 'bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/50'
+                                  : 'bg-white/10 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 text-slate-400">
+                          <Calendar className="h-3.5 w-3.5 text-amber-400" />
+                          <select
+                            aria-label="Filter tournaments by date"
+                            value={switcherDateFilter}
+                            onChange={(e) => setSwitcherDateFilter(e.target.value)}
+                            className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[10.5px] font-bold text-white outline-none focus:border-amber-400"
+                          >
+                            <option value="all">All Dates</option>
+                            {uniqueDates.map((d) => (
+                              <option key={`sw-date-${d}`} value={d}>
+                                {formatEventDate(d)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* 2-Column Master-Detail: Scrollable Tournament List (Left) + Tournament Info & Actions (Right) */}
+                    {filteredSlots.length === 0 ? (
+                      <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-slate-800 bg-slate-950/60 px-6 py-10 text-center">
+                        <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-slate-700 bg-slate-900 text-slate-300">
+                          {switcherGameFilter === 'all' ? (
+                            <Trophy className="h-6 w-6 text-amber-400" />
+                          ) : (
+                            <DisciplineEmblem discipline={switcherGameFilter} className="h-6 w-6" />
+                          )}
+                        </span>
+                        <div className="flex flex-col gap-1">
+                          <h4 className="font-display text-base font-extrabold text-white">
+                            No {switcherStatusFilter === 'finished' ? 'finished ' : ''}
+                            {switcherGameFilter === 'all'
+                              ? 'tournaments'
+                              : switcherGameFilter === 'mazebot'
+                                ? 'MazeBot tournaments'
+                                : switcherGameFilter === 'sumo'
+                                  ? 'E-Sumo tournaments'
+                                  : 'Soccer tournaments'}{' '}
+                            found
+                          </h4>
+                          <p className="font-mono text-xs text-slate-400">
+                            Create a new tournament or switch filters above.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            switcherGameFilter === 'all'
+                              ? handleOpenCreateTournament()
+                              : openCreateForDiscipline(switcherGameFilter)
+                          }
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 font-mono text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
+                        >
+                          <Plus className="h-4 w-4" />
+                          New{' '}
+                          {switcherGameFilter === 'all'
+                            ? 'Tournament'
+                            : switcherGameFilter === 'mazebot'
+                              ? 'MazeBot Tournament'
+                              : switcherGameFilter === 'sumo'
+                                ? 'E-Sumo Tournament'
+                                : 'Soccer Tournament'}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
+                        {/* Left Column: Active & Finished Tournament Lists */}
+                        <div className="flex max-h-[46dvh] flex-col gap-2.5 overflow-y-auto pr-1 lg:col-span-7">
+                          {ongoingSlots.length > 0 && (
+                            <div className="flex flex-col gap-2">
+                              {finishedSlots.length > 0 && (
+                                <span className="px-1 font-mono text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                                  Active &amp; Standby ({ongoingSlots.length})
+                                </span>
+                              )}
+                              {ongoingSlots.map(renderSlotRow)}
+                            </div>
+                          )}
+
+                          {finishedSlots.length > 0 && (
+                            <div className="flex flex-col gap-2">
+                              <span className="inline-flex items-center gap-1.5 px-1 pt-1 font-mono text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+                                <Crown className="h-3 w-3 text-amber-300" />
+                                Finished Tournaments ({finishedSlots.length})
+                              </span>
+                              {finishedSlots.map(renderSlotRow)}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Right Column: Selected Tournament Info & Quick Actions */}
+                        {selectedSlot && (
+                          <div className="relative flex flex-col justify-between gap-4 overflow-hidden rounded-2xl border border-white/[0.12] bg-[#0e182c] p-4 lg:col-span-5">
+                            <span
+                              className={`pointer-events-none absolute inset-x-0 top-0 h-[3px] ${selAccentBar}`}
+                              aria-hidden="true"
+                            />
+                            <div className="flex flex-col gap-3">
+                              <div className="flex items-start justify-between gap-2">
+                                <span
+                                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider ${selBadgeClass}`}
+                                >
+                                  <DisciplineEmblem discipline={selGameType} className="h-3.5 w-3.5" />
+                                  {selGameLabel}
+                                </span>
+                                {selActive && (
+                                  <span className="rounded-full bg-amber-400 px-2.5 py-0.5 font-mono text-[9.5px] font-extrabold uppercase text-slate-950">
+                                    Currently Open
+                                  </span>
                                 )}
+                              </div>
+
+                              <div>
+                                <h3 className="font-display text-xl font-extrabold leading-tight text-white">
+                                  {selectedSlot.eventMeta.eventName}
+                                </h3>
+                                <p className="mt-1 font-mono text-[11px] text-slate-400">
+                                  {selFinished
+                                    ? 'Completed tournament · Results ready to view or export.'
+                                    : selectedSlot.tournamentStatus === 'STARTED'
+                                      ? 'Live tournament in progress.'
+                                      : selectedSlot.tournamentStatus === 'PAUSED'
+                                        ? 'Paused by Management.'
+                                        : 'Standby lobby · Ready for teams & players.'}
+                                </p>
+                              </div>
+
+                              {selFinished && (
+                                <div className="flex items-center gap-2.5 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3 py-2.5">
+                                  <Crown className="h-5 w-5 shrink-0 text-amber-300" />
+                                  <div className="min-w-0">
+                                    <div className="font-mono text-[9.5px] font-extrabold uppercase tracking-wider text-emerald-300">
+                                      Finished Tournament · Champion
+                                    </div>
+                                    <div className="truncate font-display text-sm font-extrabold text-white">
+                                      {selectedSlot.championName || 'Completed'}
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
+
+                              <div className="grid grid-cols-1 gap-2 rounded-xl border border-slate-800/90 bg-slate-950/70 p-3 font-mono text-[11px]">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-slate-400">Date</span>
+                                  <span className="font-bold text-slate-100">
+                                    {formatEventDate(selectedSlot.eventMeta.eventDate)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-slate-400">Schedule</span>
+                                  <span className="font-bold text-sky-300">
+                                    {formatScheduleWindow(
+                                      selectedSlot.eventMeta.startTime,
+                                      selectedSlot.eventMeta.endTime,
+                                    )}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-slate-400">Format</span>
+                                  <span className="text-right font-bold text-slate-100">
+                                    {selGameType === 'mazebot'
+                                      ? `${getMazeDifficultyLabel((selectedSlot.mazeConfig ?? selectedSlot.eventMeta.mazeConfig)?.difficulty ?? 'medium', (selectedSlot.mazeConfig ?? selectedSlot.eventMeta.mazeConfig)?.visionMode)} · ${resolveMazeTargetPlayers(selectedSlot.mazeConfig ?? selectedSlot.eventMeta.mazeConfig)} Slots`
+                                      : selGameType === 'sumo'
+                                        ? `1v1 Dohyo · ${selectedSlot.seedRooms.length} Room${selectedSlot.seedRooms.length === 1 ? '' : 's'}`
+                                        : `${selectedSlot.seedRooms.length} Room${selectedSlot.seedRooms.length === 1 ? '' : 's'}`}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-slate-400">Joining</span>
+                                  <span
+                                    className={`inline-flex items-center gap-1 font-bold ${
+                                      selectedSlot.tournamentLocked
+                                        ? 'text-rose-300'
+                                        : 'text-emerald-300'
+                                    }`}
+                                  >
+                                    {selectedSlot.tournamentLocked ? (
+                                      <>
+                                        <Lock className="h-3 w-3" />
+                                        Locked
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Unlock className="h-3 w-3" />
+                                        Open Lobby
+                                      </>
+                                    )}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-col gap-2 font-mono text-[11px]">
+                              {!selActive ? (
                                 <button
                                   type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenSlotMenuId(null);
-                                    handleToggleSlotLock(slot);
-                                  }}
-                                  className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-bold text-slate-200 transition-colors hover:bg-slate-800"
+                                  onClick={() => handleSwitchTournament(selectedSlot.id)}
+                                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 font-display text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
                                 >
-                                  {slot.tournamentLocked ? (
+                                  Open Tournament →
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setSwitcherModalOpen(false)}
+                                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-4 py-2.5 font-display text-xs font-extrabold text-amber-200 transition-colors hover:bg-amber-500/25"
+                                >
+                                  Return to Active Workspace
+                                </button>
+                              )}
+
+                              {selFinished && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSwitcherModalOpen(false);
+                                    handleOpenSlotExport(selectedSlot);
+                                  }}
+                                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-400/45 bg-amber-500/15 px-3 py-2 font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                  Export Results (PDF / Excel)
+                                </button>
+                              )}
+
+                              <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleSlotLock(selectedSlot)}
+                                  className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-900/90 px-2 py-2 font-bold text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800"
+                                >
+                                  {selectedSlot.tournamentLocked ? (
                                     <>
-                                      <Unlock className="h-3.5 w-3.5 text-emerald-400" />
-                                      Unlock Joining
+                                      <Unlock className="h-3 w-3 text-emerald-400" />
+                                      Unlock
                                     </>
                                   ) : (
                                     <>
-                                      <Lock className="h-3.5 w-3.5 text-rose-400" />
-                                      Lock Joining
+                                      <Lock className="h-3 w-3 text-rose-400" />
+                                      Lock
                                     </>
                                   )}
                                 </button>
                                 <button
                                   type="button"
-                                  role="menuitem"
                                   onClick={() => {
-                                    setOpenSlotMenuId(null);
-                                    if (!isActive) {
-                                      handleSwitchTournament(slot.id);
-                                    }
+                                    if (!selActive) handleSwitchTournament(selectedSlot.id);
                                     setSwitcherModalOpen(false);
-                                    handleOpenEditTournament(slot);
+                                    handleOpenEditTournament(selectedSlot);
                                   }}
-                                  className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-bold text-slate-200 transition-colors hover:bg-slate-800"
+                                  className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-900/90 px-2 py-2 font-bold text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800"
                                 >
-                                  <Pencil className="h-3.5 w-3.5 text-sky-400" />
-                                  Edit Tournament
+                                  <Pencil className="h-3 w-3 text-sky-400" />
+                                  Edit
                                 </button>
-                                <div className="my-1 border-t border-slate-800" />
                                 <button
                                   type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenSlotMenuId(null);
-                                    handleDeleteTournamentSlot(slot);
-                                  }}
-                                  className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 font-bold text-rose-300 transition-colors hover:bg-rose-500/20 hover:text-rose-200"
+                                  onClick={() => handleDeleteTournamentSlot(selectedSlot)}
+                                  className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-xl border border-rose-500/35 bg-rose-500/10 px-2 py-2 font-bold text-rose-300 transition-colors hover:border-rose-500/60 hover:bg-rose-500/20"
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                  Delete Tournament
+                                  <Trash2 className="h-3 w-3" />
+                                  Delete
                                 </button>
                               </div>
-                            )}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
-                    {openSlotMenuId && <div className="h-36 shrink-0" />}
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })()}
