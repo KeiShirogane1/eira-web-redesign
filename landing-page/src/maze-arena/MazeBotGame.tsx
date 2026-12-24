@@ -8958,7 +8958,7 @@ function MenuScreen(p: MenuProps) {
   }
 
   return (
-    <div className="fixed inset-0 z-30 flex flex-col overflow-y-auto bg-[#020408]/88">
+    <div className="fixed inset-0 z-30 flex flex-col overflow-y-auto bg-[#070d19]">
       {/* Signature Ero-MazeBot background: cyan ultrasonic sonar radial + radar rings + maze blueprint */}
       <div
         aria-hidden="true"
