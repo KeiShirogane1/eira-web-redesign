@@ -322,6 +322,35 @@ export function createSumoArenaScene(
     return { sprite, tex, mat };
   };
 
+  // Crisp emerald "✓ READY" floating badge rendered right on top of each ready SumoBot
+  const makeReadyBadge = () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 220;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, 220, 64);
+    ctx.fillStyle = 'rgba(6, 78, 59, 0.94)';
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(14, 12, 192, 40, 20);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ecfdf5';
+    ctx.font = '800 22px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('✓ READY', 110, 33);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(0.46, 0.135, 1);
+    sprite.visible = false;
+    sprite.renderOrder = 25;
+    return { sprite, tex, mat };
+  };
+
   // Robot Rigs (P1 Orange, P2 Sky Blue)
   const makeBotRig = (accent: string, label: string) => {
     const root = new THREE.Group();
@@ -347,8 +376,11 @@ export function createSumoArenaScene(
     const plate = makeNameplate(label, accent);
     scene.add(plate.sprite);
 
+    const readyBadge = makeReadyBadge();
+    scene.add(readyBadge.sprite);
+
     scene.add(root);
-    return { root, modelWrap, idRing, ringMat, boostLight, plate, wheels: [] as WheelHandle[] };
+    return { root, modelWrap, idRing, ringMat, boostLight, plate, readyBadge, wheels: [] as WheelHandle[] };
   };
 
   const p1Rig = makeBotRig('#F05A1A', 'P1 · YOU');
@@ -808,6 +840,12 @@ export function createSumoArenaScene(
       syncBotRig(p2, p2Rig, p2BaseCol);
       p1Rig.plate.sprite.visible = !hideP1 && !p1.ringOut;
       p2Rig.plate.sprite.visible = !hideOpponent && !p2.ringOut;
+
+      const showReadyBadges = state.phase === 'POSITIONING' || state.phase === 'READY';
+      p1Rig.readyBadge.sprite.position.set(p1.x, Math.max(0.36, p1.fallY + 0.36), p1.z);
+      p1Rig.readyBadge.sprite.visible = showReadyBadges && Boolean(state.p1Ready) && !hideP1 && !p1.ringOut;
+      p2Rig.readyBadge.sprite.position.set(p2.x, Math.max(0.36, p2.fallY + 0.36), p2.z);
+      p2Rig.readyBadge.sprite.visible = showReadyBadges && Boolean(state.p2Ready) && !hideOpponent && !p2.ringOut;
 
       // Edge-danger perimeter ring glow + directional red-amber danger arc on threatened Tawara sector
       const maxDanger = Math.max(p1.edgeDanger, p2.edgeDanger);

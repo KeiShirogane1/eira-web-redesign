@@ -494,17 +494,23 @@ function ControllerLivePitch({
         ctx.fillStyle = '#12161e';
         ctx.fill();
 
-        // Center divider & official parallel Shikiri starting lines
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(dohyoCx, dohyoCy - dohyoInnerPxR);
-        ctx.lineTo(dohyoCx, dohyoCy + dohyoInnerPxR);
+        // Crisp inner Tawara edge ring (matches 3D Dohyo texture 1:1)
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+        ctx.lineWidth = 1.2;
         ctx.stroke();
 
+        // Subtle horizontal center seam line (matches 3D createDohyoTexture 1:1)
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(dohyoCx - dohyoInnerPxR, dohyoCy);
+        ctx.lineTo(dohyoCx + dohyoInnerPxR, dohyoCy);
+        ctx.stroke();
+
+        // Official parallel Shikiri starting lines (exact 3D proportions: 0.156 * outerR)
         const shikiriDx = (shikiriOffsetM / dohyoRadiusM) * dohyoPxR;
-        const shikiriHalfH = dohyoPxR * 0.18;
-        ctx.strokeStyle = 'rgba(226, 232, 240, 0.85)';
+        const shikiriHalfH = dohyoPxR * 0.156;
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.88)';
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(dohyoCx - shikiriDx, dohyoCy - shikiriHalfH);
@@ -667,6 +673,24 @@ function ControllerLivePitch({
           ctx.beginPath();
           ctx.arc(rx, rz, 13.5, 0, Math.PI * 2);
           ctx.stroke();
+
+          // Crisp "READY" pill right on top of the player
+          const pillW = 36;
+          const pillH = 12;
+          const pillY = Math.max(2, rz - 22);
+          ctx.fillStyle = 'rgba(6, 78, 59, 0.94)';
+          ctx.strokeStyle = '#34d399';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(rx - pillW / 2, pillY, pillW, pillH, 6);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#ecfdf5';
+          ctx.font = 'bold 7.5px monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('READY', rx, pillY + pillH / 2 + 0.5);
+          ctx.textBaseline = 'alphabetic';
         }
 
         // Crisp mini player name label below each robot so you see your & your friend's real name
