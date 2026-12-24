@@ -781,11 +781,12 @@ function isHostPacket(data: unknown): data is HostPacket {
 }
 
 const BACKPRESSURE_LIMIT_BYTES = 8192; // Tight 8KB drop guard prevents TCP bufferbloat ("stop then burst") across 20+ players
+const MAX_WS_BACKPRESSURE_BYTES = 65536; // 64KB hard cap for high-frequency inputs, urgent frames, and hub state broadcasts
 const PLAYER_FRAME_MIN_INTERVAL_MS = 65; // ~15Hz lean mini-pitch updates on phones (smooth radar, ~30% less Wi-Fi downlink!)
 const SPECTATOR_FRAME_MIN_INTERVAL_MS = 15; // Full 60Hz cap for live 3D Team PCs & Spectators
 
-function isWsBackpressured(ws: WebSocket | null): boolean {
-  return !ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > BACKPRESSURE_LIMIT_BYTES;
+function isWsBackpressured(ws: WebSocket | null, limit = BACKPRESSURE_LIMIT_BYTES): boolean {
+  return !ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount >= limit;
 }
 
 function stripMetaFromFrame(frame: SpectatorStateSnapshot): SpectatorStateSnapshot {
@@ -1008,6 +1009,7 @@ export function createArenaWirelessHost(callbacks: {
   let relaySupportsBinary = false;
   let lastSpectatorTemplateSig = '';
   let lastPlayerTemplateSig = '';
+  let lastBroadcastLobbyJson = '';
   let reconnectAttempt = 0;
   const slotClients = makeSlotMap<string | null>(() => null);
   const slotReady = makeSlotMap<boolean>(() => false);
@@ -1081,9 +1083,16 @@ export function createArenaWirelessHost(callbacks: {
   };
 
   const broadcastLobby = () => {
-    if (destroyed || allClients.size === 0) return;
+    if (destroyed || allClients.size === 0 || !ws || ws.readyState !== WebSocket.OPEN) return;
     const pkt: HostLobbyStatePacket = { kind: 'lobby_state', lobby: buildLobbySnapshot() };
-    sendRaw({ _broadcast: 'all', pkt });
+    const serialized = JSON.stringify({ _broadcast: 'all', pkt });
+    if (serialized === lastBroadcastLobbyJson) return;
+    lastBroadcastLobbyJson = serialized;
+    try {
+      ws.send(serialized);
+    } catch {
+      // ignore
+    }
   };
 
   const emitStatus = () => {
@@ -1442,6 +1451,7 @@ export function createArenaWirelessHost(callbacks: {
     relaySupportsBinary = false;
     lastSpectatorTemplateSig = '';
     lastPlayerTemplateSig = '';
+    lastBroadcastLobbyJson = '';
 
     sock.onopen = () => {
       if (destroyed || ws !== sock) return;
@@ -1597,9 +1607,15 @@ export function createArenaWirelessHost(callbacks: {
     broadcastSpectatorFrame(frame) {
       latestSpectatorFrame = frame;
       if (destroyed || allClients.size === 0) return;
+      if (isWsBackpressured(ws, MAX_WS_BACKPRESSURE_BYTES)) return;
 
       const now = performance.now();
       const eventSig = `${frame.phase}|${frame.sumoPhase ?? ''}|${frame.sumoP1Ready ? 1 : 0}|${frame.sumoP2Ready ? 1 : 0}|${frame.sumoRoundNumber ?? ''}|${frame.sumoLastRoundWinner ?? ''}|${frame.sumoBothOut ? 1 : 0}|${frame.scoreHome}:${frame.scoreAway}|${frame.overtime ? 1 : 0}|${frame.deadlockCount ?? ''}|${frame.lastScorer ?? ''}|${Math.ceil(frame.countdownTimer)}|${Math.ceil(frame.matchTimeRemaining)}`;
+      const urgentEvent = eventSig !== lastPlayerEventSig;
+
+      // Drop non-urgent motion frames early when socket queue exceeds tight 8KB guard (avoids string/buffer allocations)
+      if (!urgentEvent && isWsBackpressured(ws, BACKPRESSURE_LIMIT_BYTES)) return;
+
       const motionSig =
         `${eventSig}|${Math.round(frame.ball.x * 200)},${Math.round(frame.ball.z * 200)}|` +
         frame.robots
@@ -1608,7 +1624,6 @@ export function createArenaWirelessHost(callbacks: {
               `${r.slot}:${Math.round(r.x * 200)},${Math.round(r.z * 200)},${Math.round(r.heading * 100)},${r.color},${r.armColor},${r.isReady ? 1 : 0}`,
           )
           .join(';');
-      const urgentEvent = eventSig !== lastPlayerEventSig;
       const stateChanged = motionSig !== lastFrameMotionSig;
 
       // Skip redundant frames when stationary (idle READY, PAUSED, GAME_OVER) — keep 1Hz keepalive only!
@@ -1616,19 +1631,17 @@ export function createArenaWirelessHost(callbacks: {
       const playerInterval = stateChanged ? PLAYER_FRAME_MIN_INTERVAL_MS : 1500;
 
       const templateSig = relaySupportsBinary ? computeFrameTemplateSig(frame) : '';
+      const bpLimit = urgentEvent ? MAX_WS_BACKPRESSURE_BYTES : BACKPRESSURE_LIMIT_BYTES;
 
       // 1. Single edge-fanned message to all spectators (60Hz binary ArrayBuffer when template seeded!)
       if (
         spectatorClients.size > 0 &&
-        (urgentEvent || now - lastSpectatorFrameAt >= spectatorInterval)
+        (urgentEvent || now - lastSpectatorFrameAt >= spectatorInterval) &&
+        ws &&
+        !isWsBackpressured(ws, bpLimit)
       ) {
         lastSpectatorFrameAt = now;
-        if (
-          relaySupportsBinary &&
-          templateSig === lastSpectatorTemplateSig &&
-          ws &&
-          !isWsBackpressured(ws)
-        ) {
+        if (relaySupportsBinary && templateSig === lastSpectatorTemplateSig) {
           try {
             ws.send(encodeBinaryFrameEnvelope(1, frame));
           } catch {
@@ -1637,26 +1650,26 @@ export function createArenaWirelessHost(callbacks: {
         } else {
           lastSpectatorTemplateSig = templateSig;
           const spectatorFrame = latestTournamentMeta ? stripMetaFromFrame(frame) : frame;
-          broadcastToTag('spectators', {
-            kind: 'spectator_frame',
-            frame: spectatorFrame,
+          sendRaw({
+            _broadcast: 'spectators',
+            pkt: {
+              kind: 'spectator_frame',
+              frame: spectatorFrame,
+            },
           });
         }
       }
 
-      // 2. Single edge-fanned lean mini-pitch message to controller phones ONLY when phones are connected (~22Hz binary!)
+      // 2. Single edge-fanned lean mini-pitch message to controller phones ONLY when phones are connected (~15Hz binary!)
       const hasPlayerClients = allClients.size > spectatorClients.size;
       if (
         hasPlayerClients &&
-        (urgentEvent || now - lastPlayerFrameAt >= playerInterval)
+        (urgentEvent || now - lastPlayerFrameAt >= playerInterval) &&
+        ws &&
+        !isWsBackpressured(ws, bpLimit)
       ) {
         lastPlayerFrameAt = now;
-        if (
-          relaySupportsBinary &&
-          templateSig === lastPlayerTemplateSig &&
-          ws &&
-          !isWsBackpressured(ws)
-        ) {
+        if (relaySupportsBinary && templateSig === lastPlayerTemplateSig) {
           try {
             ws.send(encodeBinaryFrameEnvelope(2, frame));
           } catch {
@@ -1664,9 +1677,12 @@ export function createArenaWirelessHost(callbacks: {
           }
         } else {
           lastPlayerTemplateSig = templateSig;
-          broadcastToTag('players', {
-            kind: 'spectator_frame',
-            frame: stripMetaFromFrame(frame),
+          sendRaw({
+            _broadcast: 'players',
+            pkt: {
+              kind: 'spectator_frame',
+              frame: stripMetaFromFrame(frame),
+            },
           });
         }
       }
@@ -2350,12 +2366,20 @@ export function connectPhoneController(options: {
           controlMode,
         };
         if (rtcDc && rtcDc.readyState === 'open') {
+          // Drop stale active drive frames when DataChannel buffer is congested; never drop stop (active=false)
+          if (active && rtcDc.bufferedAmount >= MAX_WS_BACKPRESSURE_BYTES) {
+            return;
+          }
           try {
             rtcDc.send(JSON.stringify(pkt));
             return;
           } catch {
             // fall back to WebSocket
           }
+        }
+        // Backpressure guard prevents slow mobile connections from queuing multi-second drive lag
+        if (active && (!ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount >= MAX_WS_BACKPRESSURE_BYTES)) {
+          return;
         }
         sendPkt(pkt);
       }
@@ -2749,8 +2773,44 @@ export function createManagementHubServer(callbacks: {
   let destroyed = false;
   let ws: WebSocket | null = null;
   let reconnectTimer: number | null = null;
+  let backpressureFlushTimer: number | null = null;
+  let pendingBackpressureState: unknown = null;
+  let hasPendingBackpressureState = false;
+  let lastSentStateJson: string | null = null;
   let hydratedOnce = false;
   const hubPeerId = getManagementHubPeerId(callbacks.tournamentId);
+
+  const flushStateNow = (state: unknown) => {
+    if (destroyed || !ws || ws.readyState !== WebSocket.OPEN) return;
+    if (ws.bufferedAmount >= MAX_WS_BACKPRESSURE_BYTES) {
+      pendingBackpressureState = state;
+      hasPendingBackpressureState = true;
+      if (backpressureFlushTimer === null) {
+        backpressureFlushTimer = window.setTimeout(() => {
+          backpressureFlushTimer = null;
+          if (!hasPendingBackpressureState) return;
+          const next = pendingBackpressureState;
+          pendingBackpressureState = null;
+          hasPendingBackpressureState = false;
+          flushStateNow(next);
+        }, 100);
+      }
+      return;
+    }
+    let serialized: string;
+    try {
+      serialized = JSON.stringify({ kind: 'mgmt_state', state });
+    } catch {
+      return;
+    }
+    if (serialized === lastSentStateJson) return;
+    lastSentStateJson = serialized;
+    try {
+      ws.send(serialized);
+    } catch {
+      // ignore
+    }
+  };
 
   const openHostSocket = () => {
     if (destroyed) return;
@@ -2761,6 +2821,7 @@ export function createManagementHubServer(callbacks: {
 
     sock.onopen = () => {
       if (destroyed || ws !== sock) return;
+      lastSentStateJson = null;
       callbacks.onHubReady?.(hubPeerId);
       const initial = callbacks.getState() as {
         seedRooms?: unknown[];
@@ -2774,11 +2835,7 @@ export function createManagementHubServer(callbacks: {
             initial.tournamentCreated),
       );
       if (hasData) {
-        try {
-          sock.send(JSON.stringify({ kind: 'mgmt_state', state: initial }));
-        } catch {
-          // ignore
-        }
+        flushStateNow(initial);
       }
       // Never blindly overwrite persisted MgmtHubDO state with an empty 0-tournament state on fresh boot
     };
@@ -2917,12 +2974,7 @@ export function createManagementHubServer(callbacks: {
   return {
     peerId: hubPeerId,
     broadcastState(state: unknown) {
-      if (destroyed || !ws || ws.readyState !== WebSocket.OPEN) return;
-      try {
-        ws.send(JSON.stringify({ kind: 'mgmt_state', state }));
-      } catch {
-        // ignore
-      }
+      flushStateNow(state);
     },
     destroy() {
       destroyed = true;
@@ -2930,6 +2982,13 @@ export function createManagementHubServer(callbacks: {
         window.clearTimeout(reconnectTimer);
         reconnectTimer = null;
       }
+      if (backpressureFlushTimer !== null) {
+        window.clearTimeout(backpressureFlushTimer);
+        backpressureFlushTimer = null;
+      }
+      pendingBackpressureState = null;
+      hasPendingBackpressureState = false;
+      lastSentStateJson = null;
       try {
         ws?.close(1000, 'hub_destroyed');
       } catch {
@@ -3015,6 +3074,22 @@ export function connectToManagementHub(callbacks: {
   return {
     sendCommand(cmd: ManagementHubCommand) {
       if (closed) return;
+      if (cmd.kind === 'relay_player_input') {
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          openConnection();
+          return;
+        }
+        // Drop stale active drive frames when send buffer is backed up; always let stop (active=false) through
+        if (cmd.active && ws.bufferedAmount >= MAX_WS_BACKPRESSURE_BYTES) {
+          return;
+        }
+        try {
+          ws.send(JSON.stringify(cmd));
+        } catch {
+          // ignore transient send error on high-frequency input
+        }
+        return;
+      }
       if (ws && ws.readyState === WebSocket.OPEN) {
         try {
           ws.send(JSON.stringify(cmd));

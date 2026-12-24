@@ -1325,6 +1325,18 @@ export interface SavedTournamentState {
   controlPolicy?: TournamentControlPolicy;
   /** Live Management WebRTC room codes keyed by BracketMatch.id so Team Screens auto-link to the exact room! */
   roomCodesByMatchId?: Record<string, string>;
+  /** Live per-match room snapshots (scores, remaining clock, phase, prePausePhase) persisted on pause/unload so reload never resets matches */
+  liveRoomSnapshotsByMatchId?: Record<
+    string,
+    {
+      scoreHome: number;
+      scoreAway: number;
+      matchTimeRemaining: number;
+      phase: MatchPhase;
+      prePausePhase?: MatchPhase | null;
+      overtime?: boolean;
+    }
+  >;
   /** Archived snapshots of completed tournaments (persisted across resets) */
   archivedTournaments?: ArchivedTournamentRecord[];
   /** Management-controlled public visibility settings */
@@ -1474,6 +1486,9 @@ export function loadSavedTournamentState(
           breakdownRequiredAttackers: parsed.breakdownRequiredAttackers,
           controlPolicy: parsed.controlPolicy,
           roomCodesByMatchId: allLegacyTeamPlaceholders ? {} : parsed.roomCodesByMatchId,
+          liveRoomSnapshotsByMatchId: allLegacyTeamPlaceholders
+            ? undefined
+            : parsed.liveRoomSnapshotsByMatchId,
           archivedTournaments: Array.isArray(parsed.archivedTournaments)
             ? parsed.archivedTournaments
             : [],
