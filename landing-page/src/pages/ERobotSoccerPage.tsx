@@ -533,18 +533,17 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
           </svg>
         </div>
 
-        <header className="relative z-20 flex h-16 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#070d19]/92 px-3 backdrop-blur-md sm:px-6">
+        <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-1.5 border-b border-white/[0.08] bg-[#070d19]/92 px-2.5 backdrop-blur-md sm:h-16 sm:gap-2 sm:px-6">
           <a
             href={`${import.meta.env.BASE_URL}?entered=1`}
             aria-label="Back to EIRA"
-            className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:gap-2 sm:px-3"
+            className="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-white/[0.24] hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:h-11 sm:w-auto sm:gap-2 sm:px-3"
           >
-            <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <ArrowLeft className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">Back to EIRA</span>
-            <span className="hidden min-[380px]:inline sm:hidden">Back</span>
           </a>
 
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <div className="hidden shrink-0 items-center sm:flex">
               <img
                 src={`${import.meta.env.BASE_URL}erovoutika-header-logo.png`}
@@ -555,28 +554,31 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
 
             <nav
               aria-label="Arena games"
-              className="inline-flex shrink-0 items-center gap-0.5 rounded-xl border border-white/[0.1] bg-[#0b1324] p-1"
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-xl border border-white/[0.1] bg-[#0b1324] p-0.5 sm:p-1"
             >
               <a
                 href={`${import.meta.env.BASE_URL}soccer.html`}
                 aria-current="page"
-                className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg bg-[#F05A1A] px-2.5 py-1 text-[12px] font-semibold text-white transition-colors duration-150 hover:bg-[#ff6a2b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1324] sm:min-h-[32px] sm:px-3 sm:text-[13px]"
+                className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg bg-[#F05A1A] px-2.5 py-1 text-[11.5px] font-semibold text-white transition-colors duration-150 hover:bg-[#ff6a2b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1324] sm:min-h-[32px] sm:px-3 sm:text-[13px]"
               >
-                E-Robot Soccer
+                <span className="sm:hidden">Soccer</span>
+                <span className="hidden sm:inline">E-Robot Soccer</span>
               </a>
               {!IS_SOCCER_ONLY && (
                 <>
                   <a
                     href={`${import.meta.env.BASE_URL}maze.html`}
-                    className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:bg-white/[0.05] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1324] sm:min-h-[32px] sm:px-3 sm:text-[13px]"
+                    className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2.5 py-1 text-[11.5px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:bg-white/[0.05] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1324] sm:min-h-[32px] sm:px-3 sm:text-[13px]"
                   >
-                    Ero-MazeBot
+                    <span className="sm:hidden">Maze</span>
+                    <span className="hidden sm:inline">Ero-MazeBot</span>
                   </a>
                   <a
                     href={`${import.meta.env.BASE_URL}sumo.html`}
-                    className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:bg-white/[0.05] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1324] sm:min-h-[32px] sm:px-3 sm:text-[13px]"
+                    className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2.5 py-1 text-[11.5px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:bg-white/[0.05] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1324] sm:min-h-[32px] sm:px-3 sm:text-[13px]"
                   >
-                    E-Sumo
+                    <span className="sm:hidden">Sumo</span>
+                    <span className="hidden sm:inline">E-Sumo</span>
                   </a>
                 </>
               )}
@@ -587,10 +589,11 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
             type="button"
             onClick={() => setPlayerHistoryOpen(true)}
             aria-label="Open My Tournament History"
-            className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#06B6D4]/40 bg-[#06B6D4]/10 px-2.5 text-[13px] font-semibold text-[#bae6fd] transition-colors duration-150 ease-out hover:border-[#06B6D4]/75 hover:bg-[#06B6D4]/20 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:gap-2 sm:px-3"
+            title="My History"
+            className="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[#06B6D4]/40 bg-[#06B6D4]/10 text-[13px] font-semibold text-[#bae6fd] transition-colors duration-150 ease-out hover:border-[#06B6D4]/75 hover:bg-[#06B6D4]/20 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:h-11 sm:w-auto sm:gap-2 sm:px-3"
           >
             <History className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
-            <span className="hidden min-[380px]:inline">My History</span>
+            <span className="hidden sm:inline">My History</span>
           </button>
         </header>
 

@@ -9021,26 +9021,29 @@ function MenuScreen(p: MenuProps) {
           </div>
           <nav
             aria-label="Arena game switcher"
-            className="flex shrink-0 items-center gap-0.5 rounded-xl border border-white/[0.1] bg-[#060d19] p-1"
+            className="flex shrink-0 items-center gap-0.5 rounded-xl border border-white/[0.1] bg-[#060d19] p-0.5 sm:p-1"
           >
             <a
               href={`${import.meta.env.BASE_URL}soccer.html`}
-              className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] sm:px-3 sm:text-[13px]"
+              className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2.5 py-1 text-[11.5px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] sm:px-3 sm:text-[13px]"
             >
-              E-Robot Soccer
+              <span className="sm:hidden">Soccer</span>
+              <span className="hidden sm:inline">E-Robot Soccer</span>
             </a>
             <a
               href={`${import.meta.env.BASE_URL}maze.html`}
               aria-current="page"
-              className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg bg-[#06B6D4] px-2 py-1 text-[11px] font-bold text-slate-950 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:px-3 sm:text-[13px]"
+              className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg bg-[#06B6D4] px-2.5 py-1 text-[11.5px] font-bold text-slate-950 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:px-3 sm:text-[13px]"
             >
-              Ero-MazeBot
+              <span className="sm:hidden">Maze</span>
+              <span className="hidden sm:inline">Ero-MazeBot</span>
             </a>
             <a
               href={`${import.meta.env.BASE_URL}sumo.html`}
-              className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] sm:px-3 sm:text-[13px]"
+              className="inline-flex min-h-[34px] items-center whitespace-nowrap rounded-lg px-2.5 py-1 text-[11.5px] font-medium text-[#9eb0c9] transition-colors duration-150 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] sm:px-3 sm:text-[13px]"
             >
-              E-Sumo
+              <span className="sm:hidden">Sumo</span>
+              <span className="hidden sm:inline">E-Sumo</span>
             </a>
           </nav>
         </div>
@@ -9050,9 +9053,10 @@ function MenuScreen(p: MenuProps) {
             type="button"
             onClick={p.onHistory}
             aria-label="My History"
-            className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-2.5 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-cyan-400/50 hover:bg-cyan-500/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408] sm:px-3"
+            title="My History"
+            className="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-cyan-400/50 hover:bg-cyan-500/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408] sm:h-11 sm:w-auto sm:px-3"
           >
-            <History className="h-3.5 w-3.5 shrink-0 text-cyan-300" aria-hidden="true" />
+            <History className="h-4 w-4 shrink-0 text-cyan-300 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">My History</span>
           </button>
         </div>
