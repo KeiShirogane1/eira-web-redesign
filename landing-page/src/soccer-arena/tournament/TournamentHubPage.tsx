@@ -12300,6 +12300,22 @@ export function TournamentHubPage({
       homeIsAi || (liveRoom?.homeAllConnected ?? false);
     const awayReadyForBorder =
       awayIsAi || (liveRoom?.awayAllConnected ?? false);
+    const homeStatusDot: 'ready' | 'registered' | 'not-ready' | null =
+      m.status === 'FINISHED' || !hasHome || m.homeTeam === 'BYE'
+        ? null
+        : homeReadyForBorder
+          ? 'ready'
+          : !isCurrentPlayerActive || (liveRoom?.connectedCount ?? 0) === 0
+            ? 'registered'
+            : 'not-ready';
+    const awayStatusDot: 'ready' | 'registered' | 'not-ready' | null =
+      m.status === 'FINISHED' || !hasAway || m.awayTeam === 'BYE'
+        ? null
+        : awayReadyForBorder
+          ? 'ready'
+          : !isCurrentPlayerActive || (liveRoom?.connectedCount ?? 0) === 0
+            ? 'registered'
+            : 'not-ready';
 
     return (
       <div
@@ -12390,7 +12406,7 @@ export function TournamentHubPage({
           )}
         </div>
 
-        {/* Home Team Row (Green/Red readiness border pre-match; Win/Lose once finished) */}
+        {/* Home Team Row (Green/Amber/Red readiness border pre-match; Win/Lose once finished) */}
         <div
           className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${
             (isSingleTeamBye && !hasHome) || (showStructuralBye && m.homeTeam === 'BYE')
@@ -12399,13 +12415,34 @@ export function TournamentHubPage({
                 ? 'border-emerald-400 bg-emerald-500/25'
                 : m.status === 'FINISHED' && m.winner === 'away'
                   ? 'border-red-500/80 bg-red-500/20'
-                  : isPreMatchStandby && hasHome && m.homeTeam !== 'BYE'
-                    ? homeReadyForBorder
-                      ? 'border-emerald-400/90 bg-emerald-500/[0.12]'
-                      : 'border-rose-500/90 bg-rose-500/[0.12]'
-                    : 'border-slate-800 bg-slate-950/80'
+                  : isPreMatchStandby && homeStatusDot === 'ready'
+                    ? 'border-emerald-400/90 bg-emerald-500/[0.12]'
+                    : isPreMatchStandby && homeStatusDot === 'registered'
+                      ? 'border-amber-400/85 bg-amber-500/[0.10]'
+                      : isPreMatchStandby && homeStatusDot === 'not-ready'
+                        ? 'border-rose-500/90 bg-rose-500/[0.12]'
+                        : 'border-slate-800 bg-slate-950/80'
           }`}
         >
+          {homeStatusDot && (
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                homeStatusDot === 'ready'
+                  ? 'bg-emerald-400'
+                  : homeStatusDot === 'registered'
+                    ? 'bg-amber-400'
+                    : 'bg-rose-500'
+              }`}
+              title={
+                homeStatusDot === 'ready'
+                  ? 'Ready'
+                  : homeStatusDot === 'registered'
+                    ? 'Registered'
+                    : 'Not Ready'
+              }
+              aria-hidden="true"
+            />
+          )}
           <input
             type="text"
             value={homeDisplay}
@@ -12452,7 +12489,7 @@ export function TournamentHubPage({
           </div>
         </div>
 
-        {/* Away Team Row (Green/Red readiness border pre-match; Win/Lose once finished; or BYE badge) */}
+        {/* Away Team Row (Green/Amber/Red readiness border pre-match; Win/Lose once finished; or BYE badge) */}
         <div
           className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${
             (showStructuralBye && m.homeTeam !== 'BYE') || (isSingleTeamBye && !hasAway) || (showStructuralBye && m.awayTeam === 'BYE')
@@ -12461,11 +12498,13 @@ export function TournamentHubPage({
                 ? 'border-emerald-400 bg-emerald-500/25'
                 : m.status === 'FINISHED' && m.winner === 'home'
                   ? 'border-red-500/80 bg-red-500/20'
-                  : isPreMatchStandby && hasAway && m.awayTeam !== 'BYE'
-                    ? awayReadyForBorder
-                      ? 'border-emerald-400/90 bg-emerald-500/[0.12]'
-                      : 'border-rose-500/90 bg-rose-500/[0.12]'
-                    : 'border-slate-800 bg-slate-950/80'
+                  : isPreMatchStandby && awayStatusDot === 'ready'
+                    ? 'border-emerald-400/90 bg-emerald-500/[0.12]'
+                    : isPreMatchStandby && awayStatusDot === 'registered'
+                      ? 'border-amber-400/85 bg-amber-500/[0.10]'
+                      : isPreMatchStandby && awayStatusDot === 'not-ready'
+                        ? 'border-rose-500/90 bg-rose-500/[0.12]'
+                        : 'border-slate-800 bg-slate-950/80'
           }`}
         >
           {showStructuralBye && m.homeTeam !== 'BYE' ? (
@@ -12474,6 +12513,25 @@ export function TournamentHubPage({
             </span>
           ) : (
             <>
+              {awayStatusDot && (
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    awayStatusDot === 'ready'
+                      ? 'bg-emerald-400'
+                      : awayStatusDot === 'registered'
+                        ? 'bg-amber-400'
+                        : 'bg-rose-500'
+                  }`}
+                  title={
+                    awayStatusDot === 'ready'
+                      ? 'Ready'
+                      : awayStatusDot === 'registered'
+                        ? 'Registered'
+                        : 'Not Ready'
+                  }
+                  aria-hidden="true"
+                />
+              )}
               <input
                 type="text"
                 value={awayDisplay}
@@ -13147,6 +13205,25 @@ export function TournamentHubPage({
                     </div>
                   );
                 })()}
+              </div>
+
+              {/* Top-Right Status Color Legend Pill inside Bracket Border */}
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="pointer-events-auto absolute right-2.5 top-2.5 z-20 flex flex-wrap items-center gap-2.5 rounded-lg border border-white/[0.12] bg-[#0b1324]/95 px-2.5 py-1.5 font-mono text-[10px] font-bold text-[#cbd5e1] shadow-lg"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
+                  <span>Ready</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-amber-400" aria-hidden="true" />
+                  <span>Registered</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-rose-500" aria-hidden="true" />
+                  <span>Not Ready</span>
+                </span>
               </div>
 
               {/* Floating Zoom & Pan Controls Pill */}
