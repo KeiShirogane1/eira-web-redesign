@@ -2820,7 +2820,37 @@ export function createManagementHubServer(callbacks: {
     sock.onclose = (ev) => {
       if (ws === sock) ws = null;
       if (destroyed) return;
-      callbacks.onHubError?.(ev.reason === 'hub_host_replaced' ? 'hub_host_replaced' : 'hub_ws_closed');
+      if (ev.reason === 'hub_host_replaced') {
+        // Another Management device is actively hosting on a single-host relay.
+        // Never ping-pong kick each other — stay synced passively as a read/update client!
+        callbacks.onHubError?.('hub_host_replaced');
+        if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          if (destroyed) return;
+          try {
+            const clientSock = new WebSocket(
+              `${getActiveRelayWsBase()}/ws/hub/${hubPeerId}?role=client`,
+            );
+            ws = clientSock;
+            clientSock.onmessage = (msgEv) => {
+              if (destroyed || typeof msgEv.data !== 'string') return;
+              try {
+                const pkt = JSON.parse(msgEv.data) as { kind?: string; state?: unknown };
+                if (pkt.kind === 'mgmt_state' && pkt.state) {
+                  callbacks.onRemoteState?.(pkt.state);
+                }
+              } catch {
+                // ignore
+              }
+            };
+          } catch {
+            // ignore
+          }
+        }, 600);
+        return;
+      }
+      callbacks.onHubError?.('hub_ws_closed');
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       reconnectTimer = window.setTimeout(() => {
         reconnectTimer = null;
