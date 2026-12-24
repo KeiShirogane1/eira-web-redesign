@@ -196,6 +196,7 @@ export function SumoBotGame({
     p1: { throttle: number; turn: number; speedLevel: number; boost: boolean; controlMode?: 'arcade' | 'car'; at: number } | null;
     p2: { throttle: number; turn: number; speedLevel: number; boost: boolean; controlMode?: 'arcade' | 'car'; at: number } | null;
   }>({ p1: null, p2: null });
+  const prevPhoneReadyRef = useRef<{ p1: boolean; p2: boolean }>({ p1: false, p2: false });
 
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -337,18 +338,26 @@ export function SumoBotGame({
       initialMatchPhase: 'READY',
       onStatus: (status) => {
         setWirelessStatus(status);
-        // Sync Phone Controller READY button directly into E-Sumo Positioning / Ready flow!
+        // Sync Phone Controller READY button directly into E-Sumo Positioning / Ready flow
+        // Track edge transitions via prevPhoneReadyRef so desktop Ready toggles or phase resets never wipe phone Ready.
         const st = matchRef.current;
-        if (st.phase === 'READY' && status.readySlots.p1) {
+        const nextP1Ready = Boolean(status.readySlots.p1);
+        const nextP2Ready = Boolean(status.readySlots.p2);
+        const p1Changed = nextP1Ready !== prevPhoneReadyRef.current.p1;
+        const p2Changed = nextP2Ready !== prevPhoneReadyRef.current.p2;
+        prevPhoneReadyRef.current = { p1: nextP1Ready, p2: nextP2Ready };
+
+        if (st.phase === 'READY' && ((p1Changed && nextP1Ready) || (p2Changed && nextP2Ready))) {
           resetSumoRound(st, 'POSITIONING');
-          st.p1Ready = true;
+          if (nextP1Ready) st.p1Ready = true;
           if (st.playMode === '1vcpu') st.p2Ready = true;
+          else if (nextP2Ready) st.p2Ready = true;
           playCountdownBeep(false);
           syncHudNow();
         } else if (st.phase === 'POSITIONING') {
           let changed = false;
-          if (status.connectedSlots.p1 && st.p1Ready !== Boolean(status.readySlots.p1)) {
-            st.p1Ready = Boolean(status.readySlots.p1);
+          if (status.connectedSlots.p1 && p1Changed && st.p1Ready !== nextP1Ready) {
+            st.p1Ready = nextP1Ready;
             changed = true;
           }
           if (st.playMode === '1vcpu') {
@@ -356,8 +365,8 @@ export function SumoBotGame({
               st.p2Ready = true;
               changed = true;
             }
-          } else if (status.connectedSlots.p2 && st.p2Ready !== Boolean(status.readySlots.p2)) {
-            st.p2Ready = Boolean(status.readySlots.p2);
+          } else if (status.connectedSlots.p2 && p2Changed && st.p2Ready !== nextP2Ready) {
+            st.p2Ready = nextP2Ready;
             changed = true;
           }
           if (changed) {
@@ -419,12 +428,14 @@ export function SumoBotGame({
             st.roundNumber = 1;
             st.matchWinner = null;
             resetSumoRound(st, 'POSITIONING');
+            prevPhoneReadyRef.current = { p1: false, p2: false };
             wirelessHostRef.current?.resetReadyStates();
             syncHudNow();
           }
         } else if (pkt.action === 'restart') {
           const st = matchRef.current;
           resetSumoRound(st, 'POSITIONING');
+          prevPhoneReadyRef.current = { p1: false, p2: false };
           wirelessHostRef.current?.resetReadyStates();
           syncHudNow();
         } else if (pkt.action === 'camera') {
@@ -835,7 +846,9 @@ export function SumoBotGame({
           if (maxEdge > 0.72) playEdgePulse(maxEdge);
         }
         if (events.ringOutWinner !== undefined) {
-          playRingOutSound(events.ringOutWinner === 'p1');
+          const celebratory =
+            state.playMode === '1v1-local' ? true : events.ringOutWinner === 'p1';
+          playRingOutSound(celebratory);
           stateChanged = true;
         }
 
@@ -849,6 +862,14 @@ export function SumoBotGame({
           stateChanged = true;
         }
       }
+
+      // Enforce 1v1-local main-screen blackout during POSITIONING so neither player peeks on the shared PC screen
+      state.hideOpponentSide =
+        state.phase === 'POSITIONING'
+          ? state.playMode === '1v1-local'
+            ? 'both'
+            : 'right'
+          : null;
 
       sceneRef.current?.updateFrame(state, pausedRef.current ? 0 : dt);
 
@@ -872,7 +893,16 @@ export function SumoBotGame({
                   : 'PLAYING';
         if (lastBroadcastSumoPhase !== state.phase) {
           lastBroadcastSumoPhase = state.phase;
-          if (state.phase === 'POSITIONING') {
+          // Clear phone controller Ready flags when POSITIONING ends (REVEAL/COUNTDOWN/PLAYING/ROUND_OVER),
+          // NEVER on entering POSITIONING — otherwise a phone READY press that triggered POSITIONING is wiped next frame!
+          if (
+            state.phase === 'REVEAL' ||
+            state.phase === 'COUNTDOWN' ||
+            state.phase === 'PLAYING' ||
+            state.phase === 'ROUND_OVER' ||
+            state.phase === 'MATCH_OVER'
+          ) {
+            prevPhoneReadyRef.current = { p1: false, p2: false };
             wirelessHostRef.current.resetReadyStates();
           }
           wirelessHostRef.current.updateLobbyMeta(
@@ -888,6 +918,13 @@ export function SumoBotGame({
           sumoP1Ready: state.p1Ready,
           sumoP2Ready: state.p2Ready,
           sumoRoundNumber: state.roundNumber,
+          sumoLastRoundWinner:
+            state.lastRoundWinner === 'p1' || state.lastRoundWinner === 'p2'
+              ? state.lastRoundWinner
+              : null,
+          sumoFirstOutSlot: state.firstOutSlot ?? null,
+          sumoBothOut: Boolean(state.bothOut),
+          sumoLastRoundReason: state.lastRoundReason || undefined,
           mode: '2p-1v1',
           phase: mappedPhase,
           scoreHome: state.scoreP1,
@@ -895,7 +932,12 @@ export function SumoBotGame({
           matchTimeRemaining: state.roundTimeLeft,
           targetScore: state.targetWins,
           teamNames: { home: state.bots[0].name, away: state.bots[1].name },
-          lastScorer: null,
+          lastScorer:
+            state.lastRoundWinner === 'p1'
+              ? 'home'
+              : state.lastRoundWinner === 'p2'
+                ? 'away'
+                : null,
           goalBannerTimer: 0,
           countdownTimer: state.countdownTimer,
           startFlashTimer: 0,
@@ -1632,16 +1674,63 @@ export function SumoBotGame({
           </div>
         )}
 
-        {/* POSITIONING Phase — Non-Blocking Banner & Ready Button(s) so player can freely drive in their half */}
-        {hud.phase === 'POSITIONING' && (
+        {/* POSITIONING Phase — 1v1-local Solid Blackout Overlay (no peeking on shared PC) vs 1vCPU Non-Blocking Half-Veil */}
+        {hud.phase === 'POSITIONING' && playMode === '1v1-local' && (
+          <div className="absolute inset-0 z-[15] flex flex-col items-center justify-center bg-black px-4 text-center">
+            <div className="w-full max-w-[460px] rounded-2xl border border-white/15 bg-[#060D19] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.95)] sm:p-6">
+              <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/45 bg-amber-500/12 px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-amber-300">
+                <span className="h-2 w-2 rounded-full bg-amber-400" />
+                <span>ROUND {hud.roundNumber} · BLIND POSITIONING</span>
+              </div>
+
+              <h2 className="mt-3 font-display text-xl font-extrabold tracking-tight text-white sm:text-2xl">
+                POSITION ON YOUR CONTROLLER
+              </h2>
+              <p className="mt-1 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-400">
+                ARENA HIDDEN UNTIL BOTH READY
+              </p>
+
+              <div className="mt-5 grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleToggleSlotReady('p1')}
+                  className={`flex h-12 cursor-pointer flex-col items-center justify-center rounded-xl border font-display text-sm font-extrabold tracking-wide transition-colors active:scale-[0.98] ${
+                    hud.p1Ready
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                      : 'border-[#F05A1A] bg-[#F05A1A] text-white hover:bg-[#ff6a2b]'
+                  }`}
+                >
+                  <span>{hud.p1Ready ? 'P1 READY ✓' : 'P1 READY'}</span>
+                  <span className="font-mono text-[9px] font-semibold uppercase tracking-wider opacity-85">
+                    {hud.p1Ready ? 'Locked In' : 'Tap or Press on Phone'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleToggleSlotReady('p2')}
+                  className={`flex h-12 cursor-pointer flex-col items-center justify-center rounded-xl border font-display text-sm font-extrabold tracking-wide transition-colors active:scale-[0.98] ${
+                    hud.p2Ready
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                      : 'border-[#0EA5E9] bg-[#0EA5E9] text-slate-950 hover:bg-[#38bdf8]'
+                  }`}
+                >
+                  <span>{hud.p2Ready ? 'P2 READY ✓' : 'P2 READY'}</span>
+                  <span className="font-mono text-[9px] font-semibold uppercase tracking-wider opacity-85">
+                    {hud.p2Ready ? 'Locked In' : 'Tap or Press on Phone'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {hud.phase === 'POSITIONING' && playMode !== '1v1-local' && (
           <>
             <div className="pointer-events-none absolute inset-x-0 top-[82px] z-25 flex justify-center px-3 sm:top-[92px]">
               <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/50 bg-[#060D19]/92 px-3.5 py-1.5 font-mono text-[11px] font-bold text-amber-200 shadow-lg">
                 <span className="h-2 w-2 rounded-full bg-amber-400" />
-                <span>
-                  ROUND {hud.roundNumber} · POSITION YOUR BOT ON YOUR SIDE
-                  {playMode === '1vcpu' ? ' · OPPONENT HIDDEN' : ''}
-                </span>
+                <span>ROUND {hud.roundNumber} · POSITION YOUR BOT ON YOUR SIDE · OPPONENT HIDDEN</span>
               </div>
             </div>
 
@@ -1656,28 +1745,8 @@ export function SumoBotGame({
                       : 'bg-[#F05A1A] text-white shadow-[0_8px_24px_rgba(240,90,26,0.45)] hover:bg-[#ff6a2b]'
                   }`}
                 >
-                  <span>
-                    {playMode === '1v1-local'
-                      ? hud.p1Ready
-                        ? 'P1 READY ✓'
-                        : 'P1 READY'
-                      : 'READY · LOCK POSITION'}
-                  </span>
+                  <span>READY · LOCK POSITION</span>
                 </button>
-
-                {playMode === '1v1-local' && (
-                  <button
-                    type="button"
-                    onClick={() => handleToggleSlotReady('p2')}
-                    className={`flex h-11 cursor-pointer items-center gap-2 rounded-xl px-5 font-display text-sm font-extrabold tracking-wide transition-colors active:scale-[0.98] ${
-                      hud.p2Ready
-                        ? 'border border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                        : 'bg-[#0EA5E9] text-slate-950 shadow-[0_8px_24px_rgba(14,165,233,0.4)] hover:bg-[#38bdf8]'
-                    }`}
-                  >
-                    <span>{hud.p2Ready ? 'P2 READY ✓' : 'P2 READY'}</span>
-                  </button>
-                )}
               </div>
             </div>
           </>
@@ -1750,20 +1819,37 @@ export function SumoBotGame({
           </div>
         )}
 
-        {/* ROUND_OVER Banner */}
+        {/* ROUND_OVER Banner — Explicit Winner & Loser (never a draw on ring-out) */}
         {hud.phase === 'ROUND_OVER' && (
           <div className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center p-4">
-            <div className="rounded-2xl border border-white/20 bg-[#060D19]/95 px-6 py-4 text-center shadow-[0_20px_60px_rgba(0,0,0,0.8)] sm:px-8 sm:py-5">
+            <div
+              className={`rounded-2xl border bg-[#060D19]/95 px-6 py-4 text-center shadow-[0_20px_60px_rgba(0,0,0,0.85)] sm:px-8 sm:py-5 ${
+                hud.lastRoundWinner === 'p1'
+                  ? 'border-[#F05A1A]/60'
+                  : 'border-[#0EA5E9]/60'
+              }`}
+            >
               <div
                 className={`font-display text-3xl font-black tracking-tight sm:text-4xl ${
-                  hud.lastRoundWinner === 'p1'
-                    ? 'text-[#F05A1A]'
-                    : hud.lastRoundWinner === 'p2'
-                      ? 'text-[#0EA5E9]'
-                      : 'text-amber-300'
+                  hud.lastRoundWinner === 'p1' ? 'text-[#F05A1A]' : 'text-[#0EA5E9]'
                 }`}
               >
-                {hud.lastRoundWinner === 'draw' ? 'DRAW ROUND' : 'RING OUT! +1'}
+                {hud.lastRoundWinner === 'p1'
+                  ? playMode === '1vcpu'
+                    ? 'YOU WIN ROUND!'
+                    : 'P1 WINS ROUND!'
+                  : playMode === '1vcpu'
+                    ? 'CPU WINS ROUND!'
+                    : 'P2 WINS ROUND!'}
+              </div>
+              <div className="mt-1 font-mono text-[11px] font-bold uppercase tracking-[0.16em] text-slate-300">
+                {hud.lastRoundWinner === 'p1'
+                  ? playMode === '1vcpu'
+                    ? 'CPU LOSES · +1 YOU'
+                    : 'P2 LOSES · +1 P1'
+                  : playMode === '1vcpu'
+                    ? 'YOU LOSE · +1 CPU'
+                    : 'P1 LOSES · +1 P2'}
               </div>
               <p className="mt-1.5 font-mono text-xs font-semibold text-slate-200 sm:text-sm">
                 {hud.lastRoundReason}
@@ -1801,7 +1887,21 @@ export function SumoBotGame({
                     ? 'DEFEAT'
                     : 'P2 WINS!'}
               </h2>
-              <p className="mt-1 font-mono text-sm font-bold text-slate-300 tabular-nums">
+              <p className="mt-1 font-mono text-[11px] font-bold uppercase tracking-[0.14em] text-slate-300">
+                {hud.matchWinner === 'p1'
+                  ? playMode === '1vcpu'
+                    ? 'YOU WIN · CPU LOSES'
+                    : 'P1 WINS · P2 LOSES'
+                  : playMode === '1vcpu'
+                    ? 'CPU WINS · YOU LOSE'
+                    : 'P2 WINS · P1 LOSES'}
+              </p>
+              {hud.lastRoundReason && (
+                <p className="mt-1 font-mono text-[11px] font-semibold text-slate-400">
+                  {hud.lastRoundReason}
+                </p>
+              )}
+              <p className="mt-2 font-mono text-sm font-bold text-slate-300 tabular-nums">
                 Final Score: <span className="text-[#F05A1A]">{hud.scoreP1}</span> –{' '}
                 <span className="text-[#0EA5E9]">{hud.scoreP2}</span>
               </p>

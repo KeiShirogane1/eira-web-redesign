@@ -289,37 +289,57 @@ export function createSumoArenaScene(
   leftOpponentVeil.visible = false;
   scene.add(leftOpponentVeil);
 
-  // Crisp floating robot nameplate sprite (matches Soccer's ● P1 · YOU / ● CPU pill)
-  const makeNameplate = (label: string, accent: string) => {
+  // Full pure-black Dohyo veil for 1v1-local blind positioning on a shared screen
+  const fullBlackoutMat = new THREE.MeshBasicMaterial({
+    color: 0x000000,
+    side: THREE.DoubleSide,
+  });
+  const fullBlackoutGeo = new THREE.CircleGeometry(DOHYO_RADIUS + 0.35, 64);
+  const fullBlackoutVeil = new THREE.Mesh(fullBlackoutGeo, fullBlackoutMat);
+  fullBlackoutVeil.rotation.x = -Math.PI / 2;
+  fullBlackoutVeil.position.set(0, 0.024, 0);
+  fullBlackoutVeil.visible = false;
+  scene.add(fullBlackoutVeil);
+
+  // Crisp floating robot nameplate sprite (dynamically reflects bot.name: P1 · YOU / P1 / P2 / CPU / Player Name)
+  const makeNameplate = (initialLabel: string, accent: string) => {
     const canvas = document.createElement('canvas');
     canvas.width = 256;
     canvas.height = 64;
     const ctx = canvas.getContext('2d')!;
-    ctx.clearRect(0, 0, 256, 64);
-    ctx.fillStyle = 'rgba(6, 13, 25, 0.9)';
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.roundRect(14, 12, 228, 40, 20);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = accent;
-    ctx.beginPath();
-    ctx.arc(40, 32, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 21px "JetBrains Mono", monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, 140, 33);
+    let currentLabel = '';
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
+    const setLabel = (nextLabel: string) => {
+      const clean = (nextLabel || initialLabel).slice(0, 12);
+      if (clean === currentLabel) return;
+      currentLabel = clean;
+      ctx.clearRect(0, 0, 256, 64);
+      ctx.fillStyle = 'rgba(6, 13, 25, 0.9)';
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.roundRect(14, 12, 228, 40, 20);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.arc(40, 32, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 21px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(clean, 140, 33);
+      tex.needsUpdate = true;
+    };
+    setLabel(initialLabel);
     const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
     const sprite = new THREE.Sprite(mat);
     sprite.scale.set(0.56, 0.14, 1);
     sprite.position.set(0, 0.04, 0.31);
     sprite.renderOrder = 20;
-    return { sprite, tex, mat };
+    return { sprite, tex, mat, setLabel };
   };
 
   // Crisp emerald "✓ READY" floating badge rendered right on top of each ready SumoBot
@@ -765,6 +785,7 @@ export function createSumoArenaScene(
       rig.idRing.scale.setScalar(0.84 + e * 0.20);
     }
 
+    rig.plate.setLabel(bot.name);
     rig.plate.sprite.position.set(
       bot.x,
       Math.max(0.03, bot.fallY + 0.03),
@@ -819,22 +840,26 @@ export function createSumoArenaScene(
         }
       }
 
-      // Center divider line & hidden opponent veil during POSITIONING phase (supports both Home & Away blind sides!)
+      // Center divider line & hidden opponent veil during POSITIONING phase (supports Home, Away, and full 'both' blackout)
       const isPositioning = state.phase === 'POSITIONING';
-      const veilSide: 'left' | 'right' | null = isPositioning
+      const veilSide: 'left' | 'right' | 'both' | null = isPositioning
         ? state.hideOpponentSide !== undefined
           ? state.hideOpponentSide
           : state.playMode === '1vcpu'
             ? 'right'
-            : null
+            : state.playMode === '1v1-local'
+              ? 'both'
+              : null
         : null;
-      const hideOpponent = veilSide === 'right' || Boolean(p2.hidden);
-      const hideP1 = veilSide === 'left' || Boolean(p1.hidden);
+      const hideBoth = veilSide === 'both';
+      const hideOpponent = hideBoth || veilSide === 'right' || Boolean(p2.hidden);
+      const hideP1 = hideBoth || veilSide === 'left' || Boolean(p1.hidden);
       p1Rig.root.visible = !hideP1;
       p2Rig.root.visible = !hideOpponent;
-      centerDividerLine.visible = isPositioning || state.phase === 'READY';
+      centerDividerLine.visible = !hideBoth && (isPositioning || state.phase === 'READY');
       opponentVeil.visible = veilSide === 'right';
       leftOpponentVeil.visible = veilSide === 'left';
+      fullBlackoutVeil.visible = hideBoth;
 
       syncBotRig(p1, p1Rig, p1BaseCol);
       syncBotRig(p2, p2Rig, p2BaseCol);
@@ -1056,8 +1081,8 @@ export function createSumoArenaScene(
 
       // Smooth camera tracking — EXACT Soccer POV naming & angles:
       // 'overhead' = angled 3/4 stadium overhead (Soccer default), 'top' = straight top-down, 'chase' = behind P1
-      const midX = hideOpponent ? p1.x * 0.45 : hideP1 ? p2.x * 0.45 : (p1.x + p2.x) * 0.5;
-      const midZ = hideOpponent ? p1.z * 0.45 : hideP1 ? p2.z * 0.45 : (p1.z + p2.z) * 0.5;
+      const midX = hideBoth ? 0 : hideOpponent ? p1.x * 0.45 : hideP1 ? p2.x * 0.45 : (p1.x + p2.x) * 0.5;
+      const midZ = hideBoth ? 0 : hideOpponent ? p1.z * 0.45 : hideP1 ? p2.z * 0.45 : (p1.z + p2.z) * 0.5;
       const aspect = camera.aspect || 1.6;
       const portraitZoom = aspect < 1 ? 1.38 : 1.0;
       const flipSign = flippedOverhead ? -1 : 1;
@@ -1114,6 +1139,8 @@ export function createSumoArenaScene(
       skidMat.dispose();
       dangerArcGeo.dispose();
       dangerArcMat.dispose();
+      fullBlackoutGeo.dispose();
+      fullBlackoutMat.dispose();
       clashRing.geometry.dispose();
       clashRingMat.dispose();
       renderer.dispose();
@@ -1169,7 +1196,7 @@ export function createSumoArenaSceneCompat(
       syncMatchStateToSumoView(
         state as MatchState & {
           sumoPhase?: SumoMatchState['phase'];
-          hideOpponentSide?: 'left' | 'right' | null;
+          hideOpponentSide?: 'left' | 'right' | 'both' | null;
           sumoP1Ready?: boolean;
           sumoP2Ready?: boolean;
           sumoRoundNumber?: number;

@@ -318,6 +318,11 @@ export interface SpectatorStateSnapshot {
   sumoP1Ready?: boolean;
   sumoP2Ready?: boolean;
   sumoRoundNumber?: number;
+  /** Winner of the last finished round (never a draw — on a double ring-out the 2nd car out wins). */
+  sumoLastRoundWinner?: 'p1' | 'p2' | null;
+  sumoFirstOutSlot?: 'p1' | 'p2' | null;
+  sumoBothOut?: boolean;
+  sumoLastRoundReason?: string;
   roomLabel?: string;
   matchTitle?: string;
   matchStakes?: string;
@@ -802,7 +807,7 @@ const BIN_PHASES: readonly MatchPhase[] = [
 
 function computeFrameTemplateSig(frame: SpectatorStateSnapshot): string {
   return (
-    `${frame.roomCode}|${frame.gameType ?? 'soccer'}|${frame.sumoPhase ?? ''}|${frame.sumoP1Ready ? 1 : 0}|${frame.sumoP2Ready ? 1 : 0}|${frame.sumoRoundNumber ?? 1}|${frame.mode}|${frame.arenaBackdrop ?? ''}|${frame.teamNames.home}|${frame.teamNames.away}|` +
+    `${frame.roomCode}|${frame.gameType ?? 'soccer'}|${frame.sumoPhase ?? ''}|${frame.sumoP1Ready ? 1 : 0}|${frame.sumoP2Ready ? 1 : 0}|${frame.sumoRoundNumber ?? 1}|${frame.sumoLastRoundWinner ?? ''}|${frame.sumoFirstOutSlot ?? ''}|${frame.sumoBothOut ? 1 : 0}|${frame.sumoLastRoundReason ?? ''}|${frame.mode}|${frame.arenaBackdrop ?? ''}|${frame.teamNames.home}|${frame.teamNames.away}|` +
     `${frame.targetScore ?? ''}|${frame.isGrandFinal ? 1 : 0}|${frame.championName ?? ''}|` +
     frame.robots
       .map((r) => `${r.slot}:${r.id}:${r.team}:${r.color}:${r.armColor}:${r.playerName ?? ''}`)
@@ -1594,7 +1599,7 @@ export function createArenaWirelessHost(callbacks: {
       if (destroyed || allClients.size === 0) return;
 
       const now = performance.now();
-      const eventSig = `${frame.phase}|${frame.scoreHome}:${frame.scoreAway}|${frame.overtime ? 1 : 0}|${frame.deadlockCount ?? ''}|${frame.lastScorer ?? ''}|${Math.ceil(frame.countdownTimer)}|${Math.ceil(frame.matchTimeRemaining)}`;
+      const eventSig = `${frame.phase}|${frame.sumoPhase ?? ''}|${frame.sumoP1Ready ? 1 : 0}|${frame.sumoP2Ready ? 1 : 0}|${frame.sumoRoundNumber ?? ''}|${frame.sumoLastRoundWinner ?? ''}|${frame.sumoBothOut ? 1 : 0}|${frame.scoreHome}:${frame.scoreAway}|${frame.overtime ? 1 : 0}|${frame.deadlockCount ?? ''}|${frame.lastScorer ?? ''}|${Math.ceil(frame.countdownTimer)}|${Math.ceil(frame.matchTimeRemaining)}`;
       const motionSig =
         `${eventSig}|${Math.round(frame.ball.x * 200)},${Math.round(frame.ball.z * 200)}|` +
         frame.robots

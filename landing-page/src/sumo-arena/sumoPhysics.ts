@@ -163,6 +163,8 @@ export function createInitialSumoMatch(opts: {
     p2Ready: opts.playMode === '1vcpu',
     lastRoundWinner: null,
     lastRoundReason: '',
+    firstOutSlot: null,
+    bothOut: false,
     matchWinner: null,
     bots: [
       createBot('p1', 'P1 · YOU', '#F05A1A', false),
@@ -246,6 +248,8 @@ export function resetSumoRound(
   state.roundOverTimer = 0;
   state.p1Ready = false;
   state.p2Ready = state.playMode === '1vcpu';
+  state.firstOutSlot = null;
+  state.bothOut = false;
   state.lastCollision = null;
   state.shakeIntensity = 0;
   state.hitstopTimer = 0;
@@ -905,10 +909,64 @@ export function stepSumoPhysics(
     return events;
   }
 
+  // Ring-Out Detection with Edge-Cling claw-back save window (scales cleanly with DOHYO_RADIUS)
+  const clingStartR = DOHYO_RADIUS - 0.06;
+  const clingMaxR = DOHYO_RADIUS + 0.03;
+  const clingHoldR = DOHYO_RADIUS + 0.025;
+  const evaluateRingOut = (bot: SumoBotState): boolean => {
+    const d = Math.hypot(bot.x, bot.z);
+    if (d < clingStartR) {
+      bot.edgeClingTimer = Math.max(0, (bot.edgeClingTimer ?? 0) - dt * 1.5);
+      return false;
+    }
+    const outVel = (bot.vx * bot.x + bot.vz * bot.z) / (d || 1);
+    if (d <= DOHYO_RADIUS) {
+      if (outVel > 0.05 && outVel < 0.55) {
+        bot.edgeClingTimer = Math.min(0.35, (bot.edgeClingTimer ?? 0) + dt * 0.35);
+      }
+      return false;
+    }
+    const canCling =
+      d <= clingMaxR &&
+      outVel < 0.55 &&
+      (bot.edgeClingTimer ?? 0) < 0.35 &&
+      (bot.scoopedTimer ?? 0) <= 0 &&
+      (bot.staggerTimer ?? 0) <= 0;
+    if (canCling) {
+      bot.edgeClingTimer = (bot.edgeClingTimer ?? 0) + dt;
+      if (d > clingHoldR) {
+        const s = clingHoldR / d;
+        bot.x *= s;
+        bot.z *= s;
+      }
+      return false;
+    }
+    return true;
+  };
+
   if (state.phase === 'ROUND_OVER') {
-    // Keep ring-out bot tumbling off the raised Dohyo
+    // Keep ring-out bot(s) tumbling off the raised Dohyo, and let any surviving bot
+    // whose follow-through momentum carries it off the edge also fall into the void
+    // without flipping the 1st-out-loses / 2nd-out-wins winner or double-scoring.
     stepBot(state.bots[0], { throttle: 0, steer: 0, boost: false, speedLevel: 5 }, dt);
     stepBot(state.bots[1], { throttle: 0, steer: 0, boost: false, speedLevel: 5 }, dt);
+    for (const bot of state.bots) {
+      if (!bot.ringOut && evaluateRingOut(bot)) {
+        bot.ringOut = true;
+      }
+    }
+    if (
+      state.firstOutSlot &&
+      !state.bothOut &&
+      state.bots[0].ringOut &&
+      state.bots[1].ringOut
+    ) {
+      state.bothOut = true;
+      state.lastRoundReason =
+        state.firstOutSlot === 'p1'
+          ? 'BOTH OUT · P1 FELL FIRST'
+          : 'BOTH OUT · P2 FELL FIRST';
+    }
     state.clinchActive = false;
     state.clinchAdvantage = 0;
     state.roundOverTimer -= dt;
@@ -955,6 +1013,8 @@ export function stepSumoPhysics(
     else if (rw === 'p2') state.scoreP2 += 1;
     state.lastRoundWinner = rw;
     state.lastRoundReason = rw === 'draw' ? 'Time Up · Draw' : 'Time Up · Center Control';
+    state.firstOutSlot = null;
+    state.bothOut = false;
     state.phase = 'ROUND_OVER';
     state.roundOverTimer = 1.85;
     state.clinchActive = false;
@@ -962,6 +1022,10 @@ export function stepSumoPhysics(
     events.ringOutWinner = rw;
     return events;
   }
+
+  // Capture pre-step radial distances so same-tick double ring-outs resolve exact crossing order
+  const prevDistP1 = Math.hypot(state.bots[0].x, state.bots[0].z);
+  const prevDistP2 = Math.hypot(state.bots[1].x, state.bots[1].z);
 
   const r1 = stepBot(state.bots[0], inP1, dt);
   const r2 = stepBot(state.bots[1], inP2, dt);
@@ -1253,61 +1317,42 @@ export function stepSumoPhysics(
     }
   }
 
-  // Ring-Out Detection with Edge-Cling claw-back save window (scales cleanly with DOHYO_RADIUS)
-  const clingStartR = DOHYO_RADIUS - 0.06;
-  const clingMaxR = DOHYO_RADIUS + 0.03;
-  const clingHoldR = DOHYO_RADIUS + 0.025;
-  const evaluateRingOut = (bot: SumoBotState): boolean => {
-    const d = Math.hypot(bot.x, bot.z);
-    if (d < clingStartR) {
-      bot.edgeClingTimer = Math.max(0, (bot.edgeClingTimer ?? 0) - dt * 1.5);
-      return false;
-    }
-    const outVel = (bot.vx * bot.x + bot.vz * bot.z) / (d || 1);
-    if (d <= DOHYO_RADIUS) {
-      if (outVel > 0.05 && outVel < 0.55) {
-        bot.edgeClingTimer = Math.min(0.35, (bot.edgeClingTimer ?? 0) + dt * 0.35);
-      }
-      return false;
-    }
-    const canCling =
-      d <= clingMaxR &&
-      outVel < 0.55 &&
-      (bot.edgeClingTimer ?? 0) < 0.35 &&
-      (bot.scoopedTimer ?? 0) <= 0 &&
-      (bot.staggerTimer ?? 0) <= 0;
-    if (canCling) {
-      bot.edgeClingTimer = (bot.edgeClingTimer ?? 0) + dt;
-      if (d > clingHoldR) {
-        const s = clingHoldR / d;
-        bot.x *= s;
-        bot.z *= s;
-      }
-      return false;
-    }
-    return true;
-  };
-
   const d1 = Math.hypot(p1.x, p1.z);
   const d2 = Math.hypot(p2.x, p2.z);
   const p1Out = evaluateRingOut(p1);
   const p2Out = evaluateRingOut(p2);
 
   if (p1Out || p2Out) {
-    let rw: 'p1' | 'p2' = 'p1';
+    // Rule: 1st car out LOSES, 2nd car WINS (never a draw when both go out).
+    let firstOut: 'p1' | 'p2';
     if (p1Out && p2Out) {
-      rw = d1 > d2 ? 'p2' : 'p1';
+      const t1 = (DOHYO_RADIUS - prevDistP1) / Math.max(1e-6, d1 - prevDistP1);
+      const t2 = (DOHYO_RADIUS - prevDistP2) / Math.max(1e-6, d2 - prevDistP2);
+      if (Math.abs(t1 - t2) > 1e-6) {
+        firstOut = t1 < t2 ? 'p1' : 'p2';
+      } else {
+        firstOut = d1 >= d2 ? 'p1' : 'p2';
+      }
     } else {
-      rw = p1Out ? 'p2' : 'p1';
+      firstOut = p1Out ? 'p1' : 'p2';
     }
+    const rw: 'p1' | 'p2' = firstOut === 'p1' ? 'p2' : 'p1';
+    const bothOutNow = p1Out && p2Out;
+
     if (p1Out) p1.ringOut = true;
     if (p2Out) p2.ringOut = true;
 
     if (rw === 'p1') state.scoreP1 += 1;
     else state.scoreP2 += 1;
 
+    state.firstOutSlot = firstOut;
+    state.bothOut = bothOutNow;
     state.lastRoundWinner = rw;
-    state.lastRoundReason = 'RING OUT!';
+    state.lastRoundReason = bothOutNow
+      ? firstOut === 'p1'
+        ? 'BOTH OUT · P1 FELL FIRST'
+        : 'BOTH OUT · P2 FELL FIRST'
+      : 'RING OUT!';
     state.phase = 'ROUND_OVER';
     state.roundOverTimer = 1.85;
     state.hitstopTimer = 0.050;
@@ -1332,7 +1377,7 @@ export function syncMatchStateToSumoView(
     matchTimeRemaining: number;
     countdownTimer: number;
     sumoPhase?: SumoMatchPhase;
-    hideOpponentSide?: 'left' | 'right' | null;
+    hideOpponentSide?: 'left' | 'right' | 'both' | null;
     sumoP1Ready?: boolean;
     sumoP2Ready?: boolean;
     sumoRoundNumber?: number;

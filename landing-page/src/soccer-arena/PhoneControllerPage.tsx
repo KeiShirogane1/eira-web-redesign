@@ -170,6 +170,11 @@ interface StoredControllerPrefs {
 
 interface ControllerFrameHud {
   roomCode: string;
+  gameType?: 'soccer' | 'sumo';
+  sumoPhase?: SpectatorStateSnapshot['sumoPhase'];
+  sumoP1Ready?: boolean;
+  sumoP2Ready?: boolean;
+  sumoRoundNumber?: number;
   mode: GameMode;
   phase: MatchPhase;
   scoreHome: number;
@@ -423,10 +428,18 @@ function ControllerLivePitch({
       roomCode: string | null;
       ball: { x: number; z: number } | null;
       robots: Map<string, { x: number; z: number; heading: number }>;
+      sumoLastPhase: SpectatorStateSnapshot['sumoPhase'] | null;
+      sumoPrevScoreHome: number;
+      sumoPrevScoreAway: number;
+      sumoRoundWinner: 'p1' | 'p2' | null;
     } = {
       roomCode: null,
       ball: null,
       robots: new Map(),
+      sumoLastPhase: null,
+      sumoPrevScoreHome: 0,
+      sumoPrevScoreAway: 0,
+      sumoRoundWinner: null,
     };
 
     let rafId = 0;
@@ -560,11 +573,16 @@ function ControllerLivePitch({
       if (!frame) return;
 
       // Glowing pre-match Center Barrier along x = 0 until READY + 3-2-1 finishes!
-      if (frame.phase === 'READY' || frame.phase === 'COUNTDOWN') {
+      const showCenterBarrier = isSumoArena
+        ? frame.sumoPhase === 'READY' ||
+          frame.sumoPhase === 'POSITIONING' ||
+          frame.sumoPhase === 'COUNTDOWN'
+        : frame.phase === 'READY' || frame.phase === 'COUNTDOWN';
+      if (showCenterBarrier) {
         const bPulse = 0.55 + 0.45 * Math.sin(now * 0.008);
         ctx.save();
         ctx.strokeStyle =
-          frame.phase === 'COUNTDOWN'
+          (isSumoArena ? frame.sumoPhase === 'COUNTDOWN' : frame.phase === 'COUNTDOWN')
             ? `rgba(56, 189, 248, ${bPulse.toFixed(2)})`
             : `rgba(251, 191, 36, ${bPulse.toFixed(2)})`;
         ctx.lineWidth = 3.5;
@@ -586,6 +604,34 @@ function ControllerLivePitch({
         smooth.roomCode = frame.roomCode;
         smooth.ball = { x: frame.ball.x, z: frame.ball.z };
         smooth.robots.clear();
+        smooth.sumoLastPhase = frame.sumoPhase ?? null;
+        smooth.sumoPrevScoreHome = frame.scoreHome;
+        smooth.sumoPrevScoreAway = frame.scoreAway;
+        smooth.sumoRoundWinner = null;
+      }
+
+      // E-Sumo round winner: authoritative from host (never a draw), fallback to score delta
+      if (isSumoArena) {
+        const sp = frame.sumoPhase ?? null;
+        if (sp === 'ROUND_OVER' || sp === 'MATCH_OVER') {
+          if (frame.sumoLastRoundWinner) {
+            smooth.sumoRoundWinner = frame.sumoLastRoundWinner;
+          } else if (frame.lastScorer === 'home') {
+            smooth.sumoRoundWinner = 'p1';
+          } else if (frame.lastScorer === 'away') {
+            smooth.sumoRoundWinner = 'p2';
+          } else {
+            const dh = frame.scoreHome - smooth.sumoPrevScoreHome;
+            const da = frame.scoreAway - smooth.sumoPrevScoreAway;
+            if (dh > 0 && da <= 0) smooth.sumoRoundWinner = 'p1';
+            else if (da > 0 && dh <= 0) smooth.sumoRoundWinner = 'p2';
+          }
+        } else {
+          smooth.sumoPrevScoreHome = frame.scoreHome;
+          smooth.sumoPrevScoreAway = frame.scoreAway;
+          smooth.sumoRoundWinner = null;
+        }
+        smooth.sumoLastPhase = sp;
       }
 
       // Interpolate or snap ball (teleport snap threshold > 1.1m)
@@ -707,20 +753,147 @@ function ControllerLivePitch({
 
       // Black out opponent's half of the Dohyo on the phone screen during E-Sumo POSITIONING
       if (hideSumoOpponent) {
+        const oppReady = mySlot === 'p1' ? Boolean(frame.sumoP2Ready) : Boolean(frame.sumoP1Ready);
         ctx.save();
         ctx.beginPath();
-        ctx.arc(dohyoCx, dohyoCy, dohyoInnerPxR, 0, Math.PI * 2);
+        ctx.arc(dohyoCx, dohyoCy, dohyoPxR + 1, 0, Math.PI * 2);
         ctx.clip();
-        const veilX = myOnRightCanvas ? dohyoCx - dohyoInnerPxR : dohyoCx;
-        ctx.fillStyle = '#02050c';
-        ctx.fillRect(veilX, dohyoCy - dohyoInnerPxR, dohyoInnerPxR, dohyoInnerPxR * 2);
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.6)';
-        ctx.font = '700 8px ui-monospace, SFMono-Regular, monospace';
+        const veilX = myOnRightCanvas ? dohyoCx - (dohyoPxR + 2) : dohyoCx;
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(veilX, dohyoCy - (dohyoPxR + 2), dohyoPxR + 2, (dohyoPxR + 2) * 2);
+        // Crisp center edge separating your visible half from opponent's solid black veil
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.9)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(dohyoCx, dohyoCy - dohyoPxR);
+        ctx.lineTo(dohyoCx, dohyoCy + dohyoPxR);
+        ctx.stroke();
+
+        const labelX = myOnRightCanvas
+          ? dohyoCx - dohyoInnerPxR * 0.48
+          : dohyoCx + dohyoInnerPxR * 0.48;
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
+        ctx.font = '700 7.5px ui-monospace, SFMono-Regular, monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const labelX = myOnRightCanvas ? dohyoCx - dohyoInnerPxR * 0.48 : dohyoCx + dohyoInnerPxR * 0.48;
-        ctx.fillText('HIDDEN', labelX, dohyoCy);
+        ctx.fillText('OPPONENT', labelX, dohyoCy - (oppReady ? 10 : 5));
+        ctx.fillText('HIDDEN', labelX, dohyoCy + (oppReady ? 0 : 5));
+        if (oppReady) {
+          ctx.fillStyle = '#34d399';
+          ctx.font = '700 7px ui-monospace, SFMono-Regular, monospace';
+          ctx.fillText('READY', labelX, dohyoCy + 11);
+        }
         ctx.restore();
+      }
+
+      // Crisp solid-background E-Sumo phase / ready / reveal / countdown / round-over HUD pill on canvas
+      if (isSumoArena && frame.sumoPhase && frame.sumoPhase !== 'PLAYING') {
+        const myReady = mySlot === 'p1' ? Boolean(frame.sumoP1Ready) : Boolean(frame.sumoP2Ready);
+        const oppReady = mySlot === 'p1' ? Boolean(frame.sumoP2Ready) : Boolean(frame.sumoP1Ready);
+        let pillText = '';
+        let borderCol = '#f59e0b';
+        let textCol = '#fef3c7';
+        let bgCol = '#0b1324';
+        let centerPill = false;
+
+        if (frame.sumoPhase === 'POSITIONING') {
+          if (myReady && oppReady) {
+            pillText = 'BOTH READY · REVEALING';
+            borderCol = '#10b981';
+            textCol = '#d1fae5';
+          } else if (myReady) {
+            pillText = 'YOU READY · WAITING FOR OPPONENT';
+            borderCol = '#10b981';
+            textCol = '#a7f3d0';
+          } else if (oppReady) {
+            pillText = 'OPPONENT READY · TAP READY';
+            borderCol = '#f59e0b';
+            textCol = '#fde68a';
+          } else {
+            pillText = 'POSITION YOUR CAR · TAP READY';
+            borderCol = '#f59e0b';
+            textCol = '#fef3c7';
+          }
+        } else if (frame.sumoPhase === 'REVEAL') {
+          pillText = 'REVEAL!';
+          borderCol = '#f59e0b';
+          textCol = '#fef3c7';
+          bgCol = '#1c1917';
+          centerPill = true;
+        } else if (frame.sumoPhase === 'COUNTDOWN') {
+          const cd = Math.max(1, Math.ceil(frame.countdownTimer));
+          pillText = `FIGHT IN ${cd}`;
+          borderCol = '#38bdf8';
+          textCol = '#e0f2fe';
+          bgCol = '#082f49';
+          centerPill = true;
+        } else if (frame.sumoPhase === 'ROUND_OVER') {
+          const rw = smooth.sumoRoundWinner;
+          const fellFirst = frame.sumoBothOut ? frame.sumoFirstOutSlot : null;
+          if (rw === mySlot) {
+            pillText = fellFirst ? 'YOU WIN · OPPONENT FELL FIRST' : 'ROUND OVER · YOU WIN';
+            borderCol = '#10b981';
+            textCol = '#d1fae5';
+            bgCol = '#064e3b';
+          } else if (rw) {
+            pillText = fellFirst ? 'OPPONENT WINS · YOU FELL FIRST' : 'ROUND OVER · OPPONENT WINS';
+            borderCol = '#f05a1a';
+            textCol = '#ffedd5';
+            bgCol = '#431407';
+          } else {
+            pillText = 'ROUND OVER';
+            borderCol = '#f59e0b';
+            textCol = '#fef3c7';
+          }
+          centerPill = true;
+        } else if (frame.sumoPhase === 'MATCH_OVER') {
+          const mw =
+            frame.scoreHome > frame.scoreAway
+              ? 'p1'
+              : frame.scoreAway > frame.scoreHome
+                ? 'p2'
+                : smooth.sumoRoundWinner;
+          if (mw === mySlot) {
+            pillText = 'MATCH OVER · YOU WIN!';
+            borderCol = '#10b981';
+            textCol = '#d1fae5';
+            bgCol = '#064e3b';
+          } else if (mw) {
+            pillText = 'MATCH OVER · OPPONENT WINS';
+            borderCol = '#f05a1a';
+            textCol = '#ffedd5';
+            bgCol = '#431407';
+          } else {
+            pillText = 'MATCH OVER';
+            borderCol = '#f59e0b';
+            textCol = '#fef3c7';
+          }
+          centerPill = true;
+        }
+
+        if (pillText) {
+          ctx.save();
+          ctx.font = centerPill
+            ? '800 9px ui-monospace, SFMono-Regular, monospace'
+            : '700 7.5px ui-monospace, SFMono-Regular, monospace';
+          const textW = ctx.measureText(pillText).width;
+          const pillW = Math.min(w - 12, textW + 16);
+          const pillH = centerPill ? 18 : 14;
+          const pillX = (w - pillW) / 2;
+          const pillY = centerPill ? dohyoCy - pillH / 2 : 4;
+          ctx.fillStyle = bgCol;
+          ctx.strokeStyle = borderCol;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.roundRect(pillX, pillY, pillW, pillH, 6);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = textCol;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(pillText, w / 2, pillY + pillH / 2 + 0.5);
+          ctx.restore();
+        }
       }
 
       // Soccer ball (hidden in E-Sumo Dohyo!)
@@ -1784,6 +1957,11 @@ export function PhoneControllerPage({
             if (
               cur &&
               cur.roomCode === frame.roomCode &&
+              cur.gameType === frame.gameType &&
+              cur.sumoPhase === frame.sumoPhase &&
+              cur.sumoP1Ready === frame.sumoP1Ready &&
+              cur.sumoP2Ready === frame.sumoP2Ready &&
+              cur.sumoRoundNumber === frame.sumoRoundNumber &&
               cur.mode === frame.mode &&
               cur.phase === frame.phase &&
               cur.scoreHome === frame.scoreHome &&
@@ -1807,6 +1985,11 @@ export function PhoneControllerPage({
             }
             return {
               roomCode: frame.roomCode,
+              gameType: frame.gameType,
+              sumoPhase: frame.sumoPhase,
+              sumoP1Ready: frame.sumoP1Ready,
+              sumoP2Ready: frame.sumoP2Ready,
+              sumoRoundNumber: frame.sumoRoundNumber,
               mode: frame.mode,
               phase: frame.phase,
               scoreHome: frame.scoreHome,
@@ -4353,7 +4536,18 @@ export function PhoneControllerPage({
         )}
 
         {/* PRE-MATCH POSITIONING READY / FIX SETUP BUTTONS (Always pops up in READY or Standby!) */}
-        {(effectiveMatchPhase === 'READY' || lobby?.tournamentStarted === false) && (
+        {(effectiveMatchPhase === 'READY' || lobby?.tournamentStarted === false) && (() => {
+          const isSumoPositioning = frameHud?.gameType === 'sumo';
+          const sumoMyReady =
+            selectedSlot === 'p1' ? Boolean(frameHud?.sumoP1Ready) : Boolean(frameHud?.sumoP2Ready);
+          const sumoOppReady =
+            selectedSlot === 'p1' ? Boolean(frameHud?.sumoP2Ready) : Boolean(frameHud?.sumoP1Ready);
+          const displayReadyCount = isSumoPositioning
+            ? (frameHud?.sumoP1Ready ? 1 : 0) + (frameHud?.sumoP2Ready ? 1 : 0)
+            : readyCount;
+          const displayTotalCount = isSumoPositioning ? 2 : Math.max(connectedCount, 1);
+          const effectiveReady = isSumoPositioning ? sumoMyReady : isReady;
+          return (
           <div className="flex shrink-0 flex-col gap-0.5">
             {!isCompactControls && (
               <div className="flex items-center justify-between font-mono text-[8.5px] uppercase text-sky-300">
@@ -4362,12 +4556,20 @@ export function PhoneControllerPage({
                     ? lobby?.roomLabel === '1v1 Queue Standby'
                       ? 'In Queue · Waiting for Next Opponent'
                       : 'Standby · Waiting for Management to Start'
-                    : isReady
-                      ? 'Ready! Waiting for others'
-                      : 'Fix Setup & Position, Then Ready'}
+                    : isSumoPositioning
+                      ? sumoMyReady && sumoOppReady
+                        ? 'Both Ready · Revealing!'
+                        : sumoMyReady
+                          ? 'You Ready · Waiting for Opponent'
+                          : sumoOppReady
+                            ? 'Opponent Ready · Position & Tap Ready'
+                            : 'Position Your Car · Tap Ready'
+                      : isReady
+                        ? 'Ready! Waiting for others'
+                        : 'Fix Setup & Position, Then Ready'}
                 </span>
                 <span className="shrink-0 font-bold text-emerald-300">
-                  {readyCount}/{Math.max(connectedCount, 1)} Ready
+                  {displayReadyCount}/{displayTotalCount} Ready
                 </span>
               </div>
             )}
@@ -4392,7 +4594,7 @@ export function PhoneControllerPage({
                 className={`flex flex-1 items-center justify-center gap-1 rounded-xl border-2 py-1 font-display text-[10.5px] font-extrabold tracking-wider transition-all sm:py-1.5 sm:text-[11px] ${
                   lobby?.tournamentStarted === false
                     ? 'cursor-not-allowed border-amber-500/50 bg-amber-500/15 text-amber-200 opacity-90'
-                    : isReady
+                    : effectiveReady
                       ? 'cursor-pointer border-red-400/80 bg-red-500/20 text-red-200 hover:bg-red-500/30 active:scale-95'
                       : 'animate-pulse cursor-pointer border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35 hover:bg-emerald-400 active:scale-95'
                 }`}
@@ -4410,11 +4612,11 @@ export function PhoneControllerPage({
                   </>
                 ) : (
                   <>
-                    {isReady ? <X className="h-3 w-3 sm:h-3.5 sm:w-3.5" /> : <CheckCircle2 className="h-3 w-3 sm:h-3.5 sm:w-3.5" />}
-                    {isReady
-                      ? `CANCEL (${readyCount}/${Math.max(connectedCount, 1)})`
+                    {effectiveReady ? <X className="h-3 w-3 sm:h-3.5 sm:w-3.5" /> : <CheckCircle2 className="h-3 w-3 sm:h-3.5 sm:w-3.5" />}
+                    {effectiveReady
+                      ? `CANCEL (${displayReadyCount}/${displayTotalCount})`
                       : isCompactControls
-                        ? `READY (${readyCount}/${Math.max(connectedCount, 1)})`
+                        ? `READY (${displayReadyCount}/${displayTotalCount})`
                         : justEnteredTurnRoom
                           ? 'TAP WHEN READY'
                           : 'READY'}
@@ -4423,7 +4625,8 @@ export function PhoneControllerPage({
               </button>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* Speed Selector + HOLD BOOST (Combined into ONE compact row on short portrait & landscape phones so Live Arena + Boost never clip!) */}
         <div

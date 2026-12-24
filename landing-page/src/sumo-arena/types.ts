@@ -106,10 +106,14 @@ export interface SumoMatchState {
   roundOverTimer: number;
   p1Ready: boolean;
   p2Ready: boolean;
-  /** Which half of the Dohyo is veiled during POSITIONING ('right' for Home/1vCPU, 'left' for Away, null for Management/Spectator) */
-  hideOpponentSide?: 'left' | 'right' | null;
+  /** Which half of the Dohyo is veiled during POSITIONING ('right' for Home/1vCPU, 'left' for Away, 'both' for 1v1-local main screen, null for Management/Spectator) */
+  hideOpponentSide?: 'left' | 'right' | 'both' | null;
   lastRoundWinner: 'p1' | 'p2' | 'draw' | null;
   lastRoundReason: string;
+  /** Which bot crossed the ring-out boundary first (the loser of a ring-out round), or null if not a ring-out */
+  firstOutSlot?: 'p1' | 'p2' | null;
+  /** True when both bots went out of the Dohyo / into the void (same tick or follow-through during ROUND_OVER) */
+  bothOut?: boolean;
   matchWinner: 'p1' | 'p2' | null;
   bots: [SumoBotState, SumoBotState];
   lastCollision: SumoCollisionFX | null;
