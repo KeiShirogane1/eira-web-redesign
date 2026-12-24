@@ -38,6 +38,12 @@ import {
   listActiveRejoinableTeams,
 } from '../soccer-arena/tournament/tournamentTypes';
 import { PlayerHistoryModal } from '../shared/PlayerHistoryModal';
+import {
+  findPlayerHistoryEntryForTournament,
+  hasPlayerJoinedTournament,
+  loadPlayerTournamentHistory,
+  type PersonalTournamentHistoryEntry,
+} from '../shared/playerTournamentHistory';
 import { IS_SOCCER_ONLY } from '../shared/buildConfig';
 
 const PhoneControllerPage = lazy(() =>
@@ -137,7 +143,11 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   const [copiedMgmt, setCopiedMgmt] = useState(false);
   const [practiceLeaveConfirmOpen, setPracticeLeaveConfirmOpen] = useState(false);
   const [tournamentEntryOpen, setTournamentEntryOpen] = useState(false);
+  const [entryModalTab, setEntryModalTab] = useState<'active' | 'finished'>('active');
   const [playerHistoryOpen, setPlayerHistoryOpen] = useState(false);
+  const [playerSoccerHistory, setPlayerSoccerHistory] = useState<PersonalTournamentHistoryEntry[]>(
+    () => loadPlayerTournamentHistory('soccer'),
+  );
   const [openTournamentRejoin, setOpenTournamentRejoin] = useState(false);
   const [selectedEntryTournamentId, setSelectedEntryTournamentId] = useState<string | null>(null);
   const [tournamentPreviewState, setTournamentPreviewState] = useState<SavedTournamentState>(() =>
@@ -564,7 +574,11 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
 
                     <button
                       type="button"
-                      onClick={() => setTournamentEntryOpen(true)}
+                      onClick={() => {
+                        setEntryModalTab('active');
+                        setPlayerSoccerHistory(loadPlayerTournamentHistory('soccer'));
+                        setTournamentEntryOpen(true);
+                      }}
                       className="group relative flex min-h-[212px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-[#F59E0B]/30 bg-[#0c1526]/95 p-6 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F59E0B]/75 hover:bg-[#111e35] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
                     >
                       <span
@@ -782,11 +796,25 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               : hasCreatedTournament
                 ? [fallbackChoice]
                 : [];
-          const tournamentChoices: PublicTournamentSummary[] = rawTournamentChoices.filter(
+          const allSoccerChoices: PublicTournamentSummary[] = rawTournamentChoices.filter(
             (t) => (t.eventMeta?.gameType ?? 'soccer') === 'soccer',
           );
+          const isFinishedSummary = (t: PublicTournamentSummary) =>
+            t.tournamentStatus === 'FINISHED' || Boolean(t.championName);
+          const activeChoices = allSoccerChoices.filter((t) => !isFinishedSummary(t));
+          const myFinishedChoices = allSoccerChoices.filter(
+            (t) =>
+              isFinishedSummary(t) &&
+              hasPlayerJoinedTournament(
+                'soccer',
+                { id: t.id, tournamentId: t.id, eventName: t.eventMeta?.eventName },
+                playerSoccerHistory,
+              ),
+          );
+          const tournamentChoices =
+            entryModalTab === 'finished' ? myFinishedChoices : activeChoices;
 
-          if (!hasCreatedTournament || tournamentChoices.length === 0) {
+          if (tournamentChoices.length === 0) {
             return (
               <div
                 role="dialog"
@@ -797,7 +825,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
               >
                 <div
                   onClick={(e) => e.stopPropagation()}
-                  className="relative flex max-h-[92dvh] w-full max-w-[500px] flex-col gap-4 overflow-y-auto rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-5 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)] sm:p-6"
+                  className="relative flex max-h-[92dvh] w-full max-w-[540px] flex-col gap-4 overflow-y-auto rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-5 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)] sm:p-6"
                 >
                   <span
                     className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F59E0B]"
@@ -812,30 +840,125 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                     <X className="h-4 w-4" />
                   </button>
 
-                  <div className="flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-wider text-[#F59E0B]">
-                    <Trophy className="h-4 w-4" aria-hidden="true" />
-                    <span>Waiting for Management</span>
-                  </div>
-                  <h2
-                    id="tournament-entry-title"
-                    className="font-display text-2xl font-bold text-[#f1f5fb]"
-                  >
-                    No Active Tournament Yet
-                  </h2>
-                  <p className="text-[13.5px] leading-relaxed text-[#9eb0c9]">
-                    Management needs to create a tournament first (choosing the schedule, format{' '}
-                    <strong className="text-white">1v1 / 2v2 / 3v3</strong>, and match rooms). As
-                    soon as Management creates it, it will appear right here automatically.
-                  </p>
-                  <div className="flex flex-col gap-2.5 pt-1 sm:flex-row">
-                    <button
-                      type="button"
-                      onClick={() => setTournamentEntryOpen(false)}
-                      className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-lg border border-white/[0.14] bg-white/[0.04] px-5 text-[14px] font-semibold text-white transition-colors hover:bg-white/[0.09]"
+                  {/* Top Switch: Active vs My Finished */}
+                  <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.08] pb-3.5 pr-10">
+                    <div
+                      role="tablist"
+                      aria-label="Tournament status filter"
+                      className="inline-flex items-center rounded-lg border border-white/[0.12] bg-[#060c18] p-0.5"
                     >
-                      Back to Roles
-                    </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={entryModalTab === 'active'}
+                        onClick={() => setEntryModalTab('active')}
+                        className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 font-mono text-[11px] font-bold uppercase tracking-wider transition-colors ${
+                          entryModalTab === 'active'
+                            ? 'bg-[#F05A1A] text-white'
+                            : 'text-[#9eb0c9] hover:text-white'
+                        }`}
+                      >
+                        <span>Active</span>
+                        <span className="rounded bg-black/25 px-1.5 py-0.5 text-[10px] tabular-nums">
+                          {activeChoices.length}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={entryModalTab === 'finished'}
+                        onClick={() => setEntryModalTab('finished')}
+                        className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 font-mono text-[11px] font-bold uppercase tracking-wider transition-colors ${
+                          entryModalTab === 'finished'
+                            ? 'bg-[#F59E0B] text-slate-950'
+                            : 'text-[#9eb0c9] hover:text-white'
+                        }`}
+                      >
+                        <span>Finished</span>
+                        <span className="rounded bg-black/20 px-1.5 py-0.5 text-[10px] tabular-nums">
+                          {myFinishedChoices.length}
+                        </span>
+                      </button>
+                    </div>
                   </div>
+
+                  {entryModalTab === 'finished' ? (
+                    <>
+                      <div className="flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-wider text-[#F59E0B]">
+                        <History className="h-4 w-4" aria-hidden="true" />
+                        <span>My Finished Tournaments</span>
+                      </div>
+                      <h2
+                        id="tournament-entry-title"
+                        className="font-display text-2xl font-bold text-[#f1f5fb]"
+                      >
+                        No Finished Tournaments Joined
+                      </h2>
+                      <p className="text-[13.5px] leading-relaxed text-[#9eb0c9]">
+                        Only finished E-Robot Soccer tournaments that you joined appear here.
+                        Tournaments you did not participate in are hidden.
+                      </p>
+                      <div className="flex flex-col gap-2.5 pt-1 sm:flex-row">
+                        {playerSoccerHistory.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTournamentEntryOpen(false);
+                              setPlayerHistoryOpen(true);
+                            }}
+                            className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#0284C7] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#0EA5E9]"
+                          >
+                            <History className="h-4 w-4" aria-hidden="true" />
+                            <span>Open My History ({playerSoccerHistory.length})</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setTournamentEntryOpen(false)}
+                          className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-lg border border-white/[0.14] bg-white/[0.04] px-5 text-[14px] font-semibold text-white transition-colors hover:bg-white/[0.09]"
+                        >
+                          Back to Roles
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-wider text-[#F59E0B]">
+                        <Trophy className="h-4 w-4" aria-hidden="true" />
+                        <span>Waiting for Management</span>
+                      </div>
+                      <h2
+                        id="tournament-entry-title"
+                        className="font-display text-2xl font-bold text-[#f1f5fb]"
+                      >
+                        No Active Tournament Yet
+                      </h2>
+                      <p className="text-[13.5px] leading-relaxed text-[#9eb0c9]">
+                        Management needs to create a tournament first (choosing the schedule, format{' '}
+                        <strong className="text-white">1v1 / 2v2 / 3v3</strong>, and match rooms). As
+                        soon as Management creates it, it will appear right here automatically.
+                      </p>
+                      <div className="flex flex-col gap-2.5 pt-1 sm:flex-row">
+                        {myFinishedChoices.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setEntryModalTab('finished')}
+                            className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-4 text-[14px] font-semibold text-[#fde68a] transition-colors hover:bg-[#F59E0B]/25"
+                          >
+                            <Trophy className="h-4 w-4" aria-hidden="true" />
+                            <span>View My Finished ({myFinishedChoices.length})</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setTournamentEntryOpen(false)}
+                          className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-lg border border-white/[0.14] bg-white/[0.04] px-5 text-[14px] font-semibold text-white transition-colors hover:bg-white/[0.09]"
+                        >
+                          Back to Roles
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             );
@@ -845,6 +968,18 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
             tournamentChoices.find((t) => t.id === selectedEntryTournamentId) ??
             tournamentChoices.find((t) => t.isActive) ??
             tournamentChoices[0];
+          const isFinishedTab = entryModalTab === 'finished';
+          const myHistoryMatch = isFinishedTab
+            ? findPlayerHistoryEntryForTournament(
+                'soccer',
+                {
+                  id: selectedTournament.id,
+                  tournamentId: selectedTournament.id,
+                  eventName: selectedTournament.eventMeta?.eventName,
+                },
+                playerSoccerHistory,
+              )
+            : null;
 
           const meta = selectedTournament.eventMeta ?? fallbackMeta;
           const selectedFormat =
@@ -925,32 +1060,76 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                   <X className="h-4 w-4" />
                 </button>
 
-                {/* Registration Status Badge */}
+                {/* Top Switch + Registration Status Badge */}
                 <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-white/[0.08] pb-3.5 pr-10">
+                  <div
+                    role="tablist"
+                    aria-label="Tournament status filter"
+                    className="inline-flex items-center rounded-lg border border-white/[0.12] bg-[#060c18] p-0.5"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={entryModalTab === 'active'}
+                      onClick={() => setEntryModalTab('active')}
+                      className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 font-mono text-[11px] font-bold uppercase tracking-wider transition-colors ${
+                        entryModalTab === 'active'
+                          ? 'bg-[#F05A1A] text-white'
+                          : 'text-[#9eb0c9] hover:text-white'
+                      }`}
+                    >
+                      <span>Active</span>
+                      <span className="rounded bg-black/25 px-1.5 py-0.5 text-[10px] tabular-nums">
+                        {activeChoices.length}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={entryModalTab === 'finished'}
+                      onClick={() => setEntryModalTab('finished')}
+                      className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 font-mono text-[11px] font-bold uppercase tracking-wider transition-colors ${
+                        entryModalTab === 'finished'
+                          ? 'bg-[#F59E0B] text-slate-950'
+                          : 'text-[#9eb0c9] hover:text-white'
+                      }`}
+                    >
+                      <span>Finished</span>
+                      <span className="rounded bg-black/20 px-1.5 py-0.5 text-[10px] tabular-nums">
+                        {myFinishedChoices.length}
+                      </span>
+                    </button>
+                  </div>
+
                   <span
                     className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold uppercase tracking-wider ${
-                      isLocked
-                        ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
-                        : 'border-[#10B981]/45 bg-[#10B981]/15 text-[#6ee7b7]'
+                      isFinishedTab
+                        ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
+                        : isLocked
+                          ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                          : 'border-[#10B981]/45 bg-[#10B981]/15 text-[#6ee7b7]'
                     }`}
                   >
-                    {isLocked ? (
+                    {isFinishedTab ? (
+                      <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : isLocked ? (
                       <Lock className="h-3.5 w-3.5" aria-hidden="true" />
                     ) : (
                       <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
-                    <span>{isLocked ? 'LOCKED BY MANAGEMENT' : 'OPEN FOR JOINING'}</span>
+                    <span>
+                      {isFinishedTab
+                        ? 'FINISHED · JOINED'
+                        : isLocked
+                          ? 'LOCKED BY MANAGEMENT'
+                          : 'OPEN FOR JOINING'}
+                    </span>
                   </span>
                   <span
                     className={`inline-flex items-center rounded-lg border px-2.5 py-1 font-mono text-[11px] font-extrabold uppercase tracking-wider ${formatBadgeClass}`}
                   >
                     {selectedFormatLabel} · {selectedRuleLabel}
                   </span>
-                  {tournamentChoices.length > 1 && (
-                    <span className="rounded-lg border border-white/[0.10] bg-white/[0.04] px-2.5 py-1 font-mono text-[10.5px] font-semibold text-[#9eb0c9]">
-                      {tournamentChoices.length} Tournaments
-                    </span>
-                  )}
                 </div>
 
                 {/* Desktop 2-Column Split (Left: scrollable Choose Tournament | Right: non-scrolling Official Details & Actions) */}
@@ -1077,7 +1256,52 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                       </div>
                     </div>
 
-                    {isLocked ? (
+                    {isFinishedTab ? (
+                      <div className="flex flex-col gap-3">
+                        <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-[13px] leading-relaxed text-emerald-100">
+                          {selectedTournament.championName && (
+                            <div className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#fcd34d]">
+                              Champion: {selectedTournament.championName}
+                            </div>
+                          )}
+                          {myHistoryMatch ? (
+                            <div className="mt-1 font-medium text-white">
+                              Your Result ({myHistoryMatch.playerName}):{' '}
+                              <span className="text-emerald-300">{myHistoryMatch.resultSummary}</span>
+                            </div>
+                          ) : (
+                            <div className="mt-0.5 text-[#cbd5e1]">
+                              This tournament has finished. View your standings or export your PDF report.
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex flex-col gap-2.5 sm:flex-row">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTournamentEntryOpen(false);
+                              setPlayerHistoryOpen(true);
+                            }}
+                            className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#F05A1A]"
+                          >
+                            <History className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            <span>View Results &amp; PDF</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenTournamentRejoin(false);
+                              setTournamentEntryOpen(false);
+                              setPublicChoice('spectator');
+                            }}
+                            className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#0EA5E9]/40 bg-[#0EA5E9]/12 px-4 text-[14px] font-semibold text-[#bae6fd] transition-colors hover:border-[#0EA5E9]/75 hover:bg-[#0EA5E9]/22"
+                          >
+                            <Eye className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+                            <span>View Bracket</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : isLocked ? (
                       <div className="flex flex-col gap-3">
                         <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-[13px] leading-relaxed text-rose-200">
                           New team registration is locked by Management.{' '}

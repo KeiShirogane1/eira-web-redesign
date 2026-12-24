@@ -15,6 +15,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { PlayerHistoryModal } from '../shared/PlayerHistoryModal';
+import {
+  findPlayerHistoryEntryForTournament,
+  hasPlayerJoinedTournament,
+  loadPlayerTournamentHistory,
+  type PersonalTournamentHistoryEntry,
+} from '../shared/playerTournamentHistory';
 import { connectToManagementHub } from '../soccer-arena/wirelessLink';
 import {
   buildPublicTournamentSummaries,
@@ -71,6 +77,10 @@ export function ESumoPage() {
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
   const [playerHistoryOpen, setPlayerHistoryOpen] = useState(false);
   const [tournamentEntryOpen, setTournamentEntryOpen] = useState(false);
+  const [entryModalTab, setEntryModalTab] = useState<'active' | 'finished'>('active');
+  const [playerSumoHistory, setPlayerSumoHistory] = useState<PersonalTournamentHistoryEntry[]>(
+    () => loadPlayerTournamentHistory('sumo'),
+  );
   const [selectedEntryTournamentId, setSelectedEntryTournamentId] = useState<string | null>(null);
   const [tournamentPreviewState, setTournamentPreviewState] = useState<SavedTournamentState>(() =>
     loadSavedTournamentState(),
@@ -474,7 +484,11 @@ export function ESumoPage() {
                   {/* Top-Right Amber: Tournament */}
                   <button
                     type="button"
-                    onClick={() => setTournamentEntryOpen(true)}
+                    onClick={() => {
+                      setEntryModalTab('active');
+                      setPlayerSumoHistory(loadPlayerTournamentHistory('sumo'));
+                      setTournamentEntryOpen(true);
+                    }}
                     className="group relative flex min-h-[212px] cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-[#F59E0B]/30 bg-[#0c1526]/95 p-6 text-left transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F59E0B]/75 hover:bg-[#111e35] hover:shadow-[0_20px_44px_-22px_rgba(0,0,0,0.85)] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
                   >
                     <span
@@ -653,12 +667,39 @@ export function ESumoPage() {
                   },
                 ]
               : [];
-        const sumoTournaments = rawChoices.filter((t) => t.eventMeta?.gameType === 'sumo');
+        const allSumoTournaments = rawChoices.filter((t) => t.eventMeta?.gameType === 'sumo');
+        const isFinishedSumo = (t: PublicTournamentSummary) =>
+          t.tournamentStatus === 'FINISHED' || Boolean(t.championName);
+        const activeSumoTournaments = allSumoTournaments.filter((t) => !isFinishedSumo(t));
+        const myFinishedSumoTournaments = allSumoTournaments.filter(
+          (t) =>
+            isFinishedSumo(t) &&
+            hasPlayerJoinedTournament(
+              'sumo',
+              { id: t.id, tournamentId: t.id, eventName: t.eventMeta?.eventName },
+              playerSumoHistory,
+            ),
+        );
+        const sumoTournaments =
+          entryModalTab === 'finished' ? myFinishedSumoTournaments : activeSumoTournaments;
         const activeChoice =
           sumoTournaments.find((t) => t.id === selectedEntryTournamentId) ??
           sumoTournaments.find((t) => t.isActive) ??
           sumoTournaments[0] ??
           null;
+        const isFinishedTab = entryModalTab === 'finished';
+        const mySumoHistoryMatch =
+          isFinishedTab && activeChoice
+            ? findPlayerHistoryEntryForTournament(
+                'sumo',
+                {
+                  id: activeChoice.id,
+                  tournamentId: activeChoice.id,
+                  eventName: activeChoice.eventMeta?.eventName,
+                },
+                playerSumoHistory,
+              )
+            : null;
 
         return (
           <div
@@ -687,43 +728,135 @@ export function ESumoPage() {
                 <X className="h-4 w-4" />
               </button>
 
-              <div className="flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-wider text-[#F59E0B]">
-                <Trophy className="h-4 w-4" aria-hidden="true" />
-                <span>{activeChoice ? 'E-Sumo Official 1v1 Tournament' : 'Waiting for Management'}</span>
+              <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.08] pb-3.5 pr-10">
+                <div
+                  role="tablist"
+                  aria-label="Tournament status filter"
+                  className="inline-flex items-center rounded-lg border border-white/[0.12] bg-[#060c18] p-0.5"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={entryModalTab === 'active'}
+                    onClick={() => setEntryModalTab('active')}
+                    className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 font-mono text-[11px] font-bold uppercase tracking-wider transition-colors ${
+                      entryModalTab === 'active'
+                        ? 'bg-[#F05A1A] text-white'
+                        : 'text-[#9eb0c9] hover:text-white'
+                    }`}
+                  >
+                    <span>Active</span>
+                    <span className="rounded bg-black/25 px-1.5 py-0.5 text-[10px] tabular-nums">
+                      {activeSumoTournaments.length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={entryModalTab === 'finished'}
+                    onClick={() => setEntryModalTab('finished')}
+                    className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 font-mono text-[11px] font-bold uppercase tracking-wider transition-colors ${
+                      entryModalTab === 'finished'
+                        ? 'bg-[#F59E0B] text-slate-950'
+                        : 'text-[#9eb0c9] hover:text-white'
+                    }`}
+                  >
+                    <span>Finished</span>
+                    <span className="rounded bg-black/20 px-1.5 py-0.5 text-[10px] tabular-nums">
+                      {myFinishedSumoTournaments.length}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-[#F59E0B]">
+                  <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {isFinishedTab
+                      ? 'My Finished E-Sumo'
+                      : activeChoice
+                        ? 'E-Sumo Official 1v1'
+                        : 'Waiting for Management'}
+                  </span>
+                </div>
               </div>
 
               {!activeChoice ? (
-                <>
-                  <h2
-                    id="sumo-tournament-entry-title"
-                    className="font-display text-2xl font-bold text-[#f1f5fb]"
-                  >
-                    No Active E-Sumo Tournament Yet
-                  </h2>
-                  <p className="text-[13.5px] leading-relaxed text-[#9eb0c9]">
-                    Management has not scheduled an E-Sumo 1v1 tournament yet. Once an organizer
-                    creates one in Room Management, it will appear here automatically.
-                  </p>
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTournamentEntryOpen(false);
-                        setChoice('pvp');
-                      }}
-                      className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg bg-[#F05A1A] px-4 text-xs font-bold text-white hover:bg-[#ff6a2b]"
+                isFinishedTab ? (
+                  <>
+                    <h2
+                      id="sumo-tournament-entry-title"
+                      className="font-display text-2xl font-bold text-[#f1f5fb]"
                     >
-                      Play 1v1 PVP Instead
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTournamentEntryOpen(false)}
-                      className="inline-flex h-10 cursor-pointer items-center rounded-lg border border-white/15 bg-white/5 px-4 text-xs font-semibold text-slate-300 hover:text-white"
+                      No Finished E-Sumo Tournaments Joined
+                    </h2>
+                    <p className="text-[13.5px] leading-relaxed text-[#9eb0c9]">
+                      Only finished E-Sumo 1v1 tournaments that you joined appear here. Tournaments
+                      you did not participate in are hidden.
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {playerSumoHistory.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTournamentEntryOpen(false);
+                            setPlayerHistoryOpen(true);
+                          }}
+                          className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg bg-[#0284C7] px-4 text-xs font-bold text-white hover:bg-[#0EA5E9]"
+                        >
+                          Open My History ({playerSumoHistory.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setTournamentEntryOpen(false)}
+                        className="inline-flex h-10 cursor-pointer items-center rounded-lg border border-white/15 bg-white/5 px-4 text-xs font-semibold text-slate-300 hover:text-white"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <h2
+                      id="sumo-tournament-entry-title"
+                      className="font-display text-2xl font-bold text-[#f1f5fb]"
                     >
-                      Close
-                    </button>
-                  </div>
-                </>
+                      No Active E-Sumo Tournament Yet
+                    </h2>
+                    <p className="text-[13.5px] leading-relaxed text-[#9eb0c9]">
+                      Management has not scheduled an E-Sumo 1v1 tournament yet. Once an organizer
+                      creates one in Room Management, it will appear here automatically.
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {myFinishedSumoTournaments.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setEntryModalTab('finished')}
+                          className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-4 text-xs font-bold text-[#fde68a] hover:bg-[#F59E0B]/25"
+                        >
+                          View My Finished ({myFinishedSumoTournaments.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTournamentEntryOpen(false);
+                          setChoice('pvp');
+                        }}
+                        className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg bg-[#F05A1A] px-4 text-xs font-bold text-white hover:bg-[#ff6a2b]"
+                      >
+                        Play 1v1 PVP Instead
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTournamentEntryOpen(false)}
+                        className="inline-flex h-10 cursor-pointer items-center rounded-lg border border-white/15 bg-white/5 px-4 text-xs font-semibold text-slate-300 hover:text-white"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </>
+                )
               ) : (
                 <div
                   className={
@@ -803,20 +936,54 @@ export function ESumoPage() {
                       </span>
                     </div>
 
+                    {isFinishedTab && (
+                      <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-100">
+                        {activeChoice.championName && (
+                          <div className="font-mono text-[10.5px] font-bold uppercase tracking-wider text-[#fcd34d]">
+                            Champion: {activeChoice.championName}
+                          </div>
+                        )}
+                        {mySumoHistoryMatch ? (
+                          <div className="mt-1 font-medium text-white">
+                            Your Result ({mySumoHistoryMatch.playerName}):{' '}
+                            <span className="text-emerald-300">{mySumoHistoryMatch.resultSummary}</span>
+                          </div>
+                        ) : (
+                          <div className="mt-0.5 text-slate-300">
+                            Finished tournament. View standings or export your PDF report.
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <div className="flex flex-col gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOpenTournamentRejoin(Boolean(activeChoice.tournamentLocked));
-                          setTournamentEntryOpen(false);
-                          setChoice('tournament');
-                        }}
-                        className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#F05A1A] px-4 text-xs font-extrabold text-white hover:bg-[#ff6a2b]"
-                      >
-                        {activeChoice.tournamentLocked
-                          ? 'Rejoin Existing Match'
-                          : 'Enter 1v1 Sumo Tournament'}
-                      </button>
+                      {isFinishedTab ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTournamentEntryOpen(false);
+                            setPlayerHistoryOpen(true);
+                          }}
+                          className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#F05A1A] px-4 text-xs font-extrabold text-white hover:bg-[#ff6a2b]"
+                        >
+                          <History className="h-4 w-4" aria-hidden="true" />
+                          <span>View Results &amp; PDF</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenTournamentRejoin(Boolean(activeChoice.tournamentLocked));
+                            setTournamentEntryOpen(false);
+                            setChoice('tournament');
+                          }}
+                          className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#F05A1A] px-4 text-xs font-extrabold text-white hover:bg-[#ff6a2b]"
+                        >
+                          {activeChoice.tournamentLocked
+                            ? 'Rejoin Existing Match'
+                            : 'Enter 1v1 Sumo Tournament'}
+                        </button>
+                      )}
                       <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
@@ -848,6 +1015,7 @@ export function ESumoPage() {
       <PlayerHistoryModal
         open={playerHistoryOpen}
         onClose={() => setPlayerHistoryOpen(false)}
+        defaultGame="sumo"
       />
     </div>
   );

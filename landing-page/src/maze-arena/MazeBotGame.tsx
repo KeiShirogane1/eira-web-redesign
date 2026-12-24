@@ -91,9 +91,12 @@ import {
   type RelayMazeTournamentEntry,
 } from './mazeTournamentLink';
 import {
+  findPlayerHistoryEntryForTournament,
+  hasPlayerJoinedTournament,
   loadPlayerTournamentHistory,
   PLAYER_HISTORY_UPDATED_EVENT,
   savePlayerTournamentHistory,
+  type PersonalTournamentHistoryEntry,
 } from '../shared/playerTournamentHistory';
 import { PlayerHistoryModal } from '../shared/PlayerHistoryModal';
 import { DEFAULT_SENSOR_RANGE_CM, MazeSim, type MazeStepResult } from './sensorPhysics';
@@ -1514,6 +1517,10 @@ export function MazeBotGame() {
   const [showOptions, setShowOptions] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [tournModalOpen, setTournModalOpen] = useState(false);
+  const [tournModalTab, setTournModalTab] = useState<'active' | 'finished'>('active');
+  const [playerMazeHistory, setPlayerMazeHistory] = useState<PersonalTournamentHistoryEntry[]>(() =>
+    loadPlayerTournamentHistory('mazebot'),
+  );
   const [selectedModalTournId, setSelectedModalTournId] = useState<string>('');
   const [showQr, setShowQr] = useState(false);
   const [showMap, setShowMap] = useState(false);
@@ -3483,6 +3490,8 @@ export function MazeBotGame() {
     setTournCodeInput('');
     setActiveTournId('');
     setMenuView('roles');
+    setTournModalTab('active');
+    setPlayerMazeHistory(loadPlayerTournamentHistory('mazebot'));
     setTournModalOpen(true);
   }, [tournJoined, activeTournId, tournSnapshot?.phase, playerId]);
 
@@ -4341,6 +4350,8 @@ export function MazeBotGame() {
           onOpenTournamentModal={() => {
             cancelQueue();
             setTournCodeError('');
+            setTournModalTab('active');
+            setPlayerMazeHistory(loadPlayerTournamentHistory('mazebot'));
             setTournModalOpen(true);
           }}
           onExit={exitGame}
@@ -6381,10 +6392,50 @@ export function MazeBotGame() {
 
       {/* SoccerBot-identical Tournament Selector Modal over the Role Screen (no backdrop-blur over WebGL) */}
       {tournModalOpen && screen === 'menu' && (() => {
+        const activeMazeTournaments = discoveredTournaments.filter((d) => d.phase !== 'FINISHED');
+        const myFinishedMazeTournaments = discoveredTournaments.filter((d) => {
+          if (d.phase !== 'FINISHED') return false;
+          if (
+            hasPlayerJoinedTournament(
+              'mazebot',
+              {
+                id: d.tournamentId,
+                tournamentId: d.tournamentId,
+                shortCode: d.shortCode,
+                eventName: d.eventName,
+              },
+              playerMazeHistory,
+            )
+          ) {
+            return true;
+          }
+          const snap = liveSnapshots[sanitizeMazeTournamentId(d.tournamentId)];
+          return Boolean(
+            snap &&
+              playerId &&
+              snap.players.some((p) => p.playerId === playerId),
+          );
+        });
+        const visibleTournaments =
+          tournModalTab === 'finished' ? myFinishedMazeTournaments : activeMazeTournaments;
+        const isFinishedTab = tournModalTab === 'finished';
         const selected =
-          discoveredTournaments.find((d) => d.tournamentId === selectedModalTournId) ??
-          discoveredTournaments[0] ??
+          visibleTournaments.find((d) => d.tournamentId === selectedModalTournId) ??
+          visibleTournaments[0] ??
           null;
+        const myMazeHistoryMatch =
+          isFinishedTab && selected
+            ? findPlayerHistoryEntryForTournament(
+                'mazebot',
+                {
+                  id: selected.tournamentId,
+                  tournamentId: selected.tournamentId,
+                  shortCode: selected.shortCode,
+                  eventName: selected.eventName,
+                },
+                playerMazeHistory,
+              )
+            : null;
         const selectedPhase = selected?.phase ?? null;
         const statusBadge =
           selectedPhase === 'LIVE'
@@ -6435,7 +6486,7 @@ export function MazeBotGame() {
             <div
               onClick={(e) => e.stopPropagation()}
               className={`relative flex max-h-[92dvh] w-full flex-col gap-4 overflow-y-auto overflow-x-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-4 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)] sm:p-6 md:max-h-[86dvh] md:overflow-hidden ${
-                discoveredTournaments.length > 0 ? 'max-w-[540px] md:max-w-[900px]' : 'max-w-[540px]'
+                visibleTournaments.length > 0 ? 'max-w-[540px] md:max-w-[900px]' : 'max-w-[540px]'
               }`}
             >
               <span
@@ -6452,8 +6503,47 @@ export function MazeBotGame() {
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
 
-              {/* Top Pills: Status · Difficulty/Vision · Tournament Count */}
+              {/* Top Switch + Pills: Active / Finished · Status · Difficulty/Vision */}
               <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-white/[0.08] pb-3.5 pr-10">
+                <div
+                  role="tablist"
+                  aria-label="Tournament status filter"
+                  className="inline-flex items-center rounded-lg border border-white/[0.12] bg-[#060c18] p-0.5"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tournModalTab === 'active'}
+                    onClick={() => setTournModalTab('active')}
+                    className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 font-mono text-[11px] font-bold uppercase tracking-wider transition-colors ${
+                      tournModalTab === 'active'
+                        ? 'bg-[#F05A1A] text-white'
+                        : 'text-[#9eb0c9] hover:text-white'
+                    }`}
+                  >
+                    <span>Active</span>
+                    <span className="rounded bg-black/25 px-1.5 py-0.5 text-[10px] tabular-nums">
+                      {activeMazeTournaments.length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tournModalTab === 'finished'}
+                    onClick={() => setTournModalTab('finished')}
+                    className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 font-mono text-[11px] font-bold uppercase tracking-wider transition-colors ${
+                      tournModalTab === 'finished'
+                        ? 'bg-[#F59E0B] text-slate-950'
+                        : 'text-[#9eb0c9] hover:text-white'
+                    }`}
+                  >
+                    <span>Finished</span>
+                    <span className="rounded bg-black/20 px-1.5 py-0.5 text-[10px] tabular-nums">
+                      {myFinishedMazeTournaments.length}
+                    </span>
+                  </button>
+                </div>
+
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold uppercase tracking-wider ${statusBadge.cls}`}
                 >
@@ -6479,28 +6569,22 @@ export function MazeBotGame() {
                     {selectedDiffMeta?.label ?? selected.difficulty} · {selectedVisionLabel}
                   </span>
                 )}
-                {discoveredTournaments.length > 0 && (
-                  <span className="rounded-lg border border-white/[0.10] bg-white/[0.04] px-2.5 py-1 font-mono text-[10.5px] font-semibold text-[#9eb0c9]">
-                    {discoveredTournaments.length}{' '}
-                    {discoveredTournaments.length === 1 ? 'Tournament' : 'Tournaments'}
-                  </span>
-                )}
               </div>
 
               {/* Desktop 2-Column Split (Left: scrollable Choose Tournament | Right: non-scrolling Details & Actions) */}
               <div
                 className={`grid min-h-0 flex-1 grid-cols-1 gap-4 md:overflow-hidden ${
-                  discoveredTournaments.length > 0 ? 'md:grid-cols-12 md:gap-5' : ''
+                  visibleTournaments.length > 0 ? 'md:grid-cols-12 md:gap-5' : ''
                 }`}
               >
                 {/* Left Column: CHOOSE TOURNAMENT Selectable List (only scrollable area on PC) */}
-                {discoveredTournaments.length > 0 && (
+                {visibleTournaments.length > 0 && (
                   <div className="flex min-h-0 flex-col gap-2 md:col-span-5 md:border-r md:border-white/[0.08] md:pr-5">
                     <div className="shrink-0 font-mono text-[10.5px] font-bold uppercase tracking-wider text-[#8da2bf]">
-                      Choose Tournament
+                      {isFinishedTab ? 'My Finished Tournaments' : 'Choose Tournament'}
                     </div>
                     <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 max-h-[200px] md:max-h-[420px]">
-                      {discoveredTournaments.map((choice) => {
+                      {visibleTournaments.map((choice) => {
                         const isSelected = selected?.tournamentId === choice.tournamentId;
                         const cDiff = DIFFICULTIES.find((d) => d.id === choice.difficulty);
                         const cStatus =
@@ -6566,19 +6650,27 @@ export function MazeBotGame() {
                 {/* Right Column: Selected Tournament Details, Code Input & Actions */}
                 <div
                   className={`flex min-h-0 flex-col justify-between gap-4 ${
-                    discoveredTournaments.length > 0 ? 'md:col-span-7' : ''
+                    visibleTournaments.length > 0 ? 'md:col-span-7' : ''
                   }`}
                 >
                   <div>
                     <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wider text-[#F59E0B]">
                       <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Erovoutika Official Tournament</span>
+                      <span>
+                        {isFinishedTab
+                          ? 'My Finished MazeBot Tournament'
+                          : 'Erovoutika Official Tournament'}
+                      </span>
                     </div>
                     <h2
                       id="maze-tournament-entry-title"
                       className="mt-1 font-display text-[24px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]"
                     >
-                      {selected ? selected.eventName : 'MazeBot Time-Trial'}
+                      {selected
+                        ? selected.eventName
+                        : isFinishedTab
+                          ? 'No Finished Tournaments Joined'
+                          : 'MazeBot Time-Trial'}
                     </h2>
 
                     {selected ? (
@@ -6605,6 +6697,17 @@ export function MazeBotGame() {
                             {selected.readyCount}/{selected.totalCount} slots ready
                           </span>
                         </div>
+                        {isFinishedTab && myMazeHistoryMatch && (
+                          <div className="border-t border-white/[0.07] pt-2 text-[12.5px] text-emerald-200">
+                            Your Result ({myMazeHistoryMatch.playerName}):{' '}
+                            <strong className="text-white">{myMazeHistoryMatch.resultSummary}</strong>
+                          </div>
+                        )}
+                      </div>
+                    ) : isFinishedTab ? (
+                      <div className="mt-3 rounded-xl border border-dashed border-white/[0.12] bg-[#070d19] px-4 py-3 text-[13px] leading-relaxed text-[#9eb0c9]">
+                        Only finished Ero-MazeBot tournaments that you joined appear here.
+                        Tournaments you did not participate in are hidden.
                       </div>
                     ) : (
                       <div className="mt-3 rounded-xl border border-dashed border-white/[0.12] bg-[#070d19] px-4 py-3 text-[13px] leading-relaxed text-[#9eb0c9]">
@@ -6613,76 +6716,111 @@ export function MazeBotGame() {
                     )}
                   </div>
 
-                  {/* Compact 4-char Code Input Fallback */}
-                  <div className="rounded-xl border border-white/[0.09] bg-[#070d19] p-3">
-                    <label
-                      htmlFor="maze-modal-tourn-code"
-                      className="mb-1.5 block font-mono text-[10.5px] font-bold uppercase tracking-wider text-[#8da2bf]"
-                    >
-                      Have a 4-char code?
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        id="maze-modal-tourn-code"
-                        className={`${field} font-mono uppercase tracking-widest`}
-                        value={tournCodeInput}
-                        maxLength={64}
-                        placeholder="e.g. M4K9"
-                        onChange={(e) => {
-                          setTournCodeInput(e.target.value.toUpperCase());
-                          if (tournCodeError) setTournCodeError('');
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && tournCodeInput.trim()) {
-                            connectToTournament(tournCodeInput);
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => connectToTournament(tournCodeInput)}
-                        disabled={!tournCodeInput.trim()}
-                        className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.15] bg-white/[0.05] px-4 text-xs font-semibold text-white transition-colors hover:border-white/[0.28] hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40"
+                  {/* Compact 4-char Code Input Fallback (Active tab only) */}
+                  {!isFinishedTab && (
+                    <div className="rounded-xl border border-white/[0.09] bg-[#070d19] p-3">
+                      <label
+                        htmlFor="maze-modal-tourn-code"
+                        className="mb-1.5 block font-mono text-[10.5px] font-bold uppercase tracking-wider text-[#8da2bf]"
                       >
-                        Enter
-                      </button>
+                        Have a 4-char code?
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          id="maze-modal-tourn-code"
+                          className={`${field} font-mono uppercase tracking-widest`}
+                          value={tournCodeInput}
+                          maxLength={64}
+                          placeholder="e.g. M4K9"
+                          onChange={(e) => {
+                            setTournCodeInput(e.target.value.toUpperCase());
+                            if (tournCodeError) setTournCodeError('');
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && tournCodeInput.trim()) {
+                              connectToTournament(tournCodeInput);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => connectToTournament(tournCodeInput)}
+                          disabled={!tournCodeInput.trim()}
+                          className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.15] bg-white/[0.05] px-4 text-xs font-semibold text-white transition-colors hover:border-white/[0.28] hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          Enter
+                        </button>
+                      </div>
+                      {tournCodeError && (
+                        <p className="mt-1.5 font-mono text-[11px] text-amber-400">{tournCodeError}</p>
+                      )}
                     </div>
-                    {tournCodeError && (
-                      <p className="mt-1.5 font-mono text-[11px] text-amber-400">{tournCodeError}</p>
-                    )}
-                  </div>
+                  )}
 
                   {/* Bottom Action Buttons */}
                   <div className="flex flex-col gap-2.5 sm:flex-row">
-                    <button
-                      type="button"
-                      disabled={!selected && !tournCodeInput.trim()}
-                      onClick={() => {
-                        if (selected) {
-                          connectToTournament(selected.tournamentId);
-                        } else if (tournCodeInput.trim()) {
-                          connectToTournament(tournCodeInput);
-                        }
-                      }}
-                      className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#F05A1A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] disabled:cursor-not-allowed disabled:opacity-45"
-                    >
-                      <span>Join Tournament</span>
-                      <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                  onClick={() => {
-                    setTournModalOpen(false);
-                    setSpecCodeError('');
-                    setSpecTournId(selected ? selected.tournamentId : '');
-                    setMenuView('spectator');
-                  }}
-                  className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#0EA5E9]/40 bg-[#0EA5E9]/12 px-4 text-[14px] font-semibold text-[#bae6fd] transition-colors hover:border-[#0EA5E9]/75 hover:bg-[#0EA5E9]/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
-                >
-                  <Eye className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
-                  <span>View Cameras / Spectate</span>
-                </button>
-              </div>
+                    {isFinishedTab ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTournModalOpen(false);
+                            setShowHistory(true);
+                          }}
+                          className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#F05A1A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A]"
+                        >
+                          <Trophy className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>View Results &amp; PDF</span>
+                        </button>
+                        {selected && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTournModalOpen(false);
+                              setSpecCodeError('');
+                              setSpecTournId(selected.tournamentId);
+                              setMenuView('spectator');
+                            }}
+                            className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#0EA5E9]/40 bg-[#0EA5E9]/12 px-4 text-[14px] font-semibold text-[#bae6fd] transition-colors hover:border-[#0EA5E9]/75 hover:bg-[#0EA5E9]/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+                          >
+                            <Eye className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+                            <span>View Standings</span>
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={!selected && !tournCodeInput.trim()}
+                          onClick={() => {
+                            if (selected) {
+                              connectToTournament(selected.tournamentId);
+                            } else if (tournCodeInput.trim()) {
+                              connectToTournament(tournCodeInput);
+                            }
+                          }}
+                          className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#F05A1A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          <span>Join Tournament</span>
+                          <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTournModalOpen(false);
+                            setSpecCodeError('');
+                            setSpecTournId(selected ? selected.tournamentId : '');
+                            setMenuView('spectator');
+                          }}
+                          className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#0EA5E9]/40 bg-[#0EA5E9]/12 px-4 text-[14px] font-semibold text-[#bae6fd] transition-colors hover:border-[#0EA5E9]/75 hover:bg-[#0EA5E9]/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+                        >
+                          <Eye className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+                          <span>View Cameras / Spectate</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

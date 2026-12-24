@@ -1918,9 +1918,10 @@ export function TournamentTeamPortal({
     if (lastSavedHistorySigRef.current === sig) return;
     lastSavedHistorySigRef.current = sig;
 
+    const historyGame = isSumoPortal ? 'sumo' : 'soccer';
     savePlayerTournamentHistory({
-      id: `soccer:${resolvedTournamentId}`,
-      game: 'soccer',
+      id: `${historyGame}:${resolvedTournamentId}`,
+      game: historyGame,
       tournamentId: resolvedTournamentId,
       eventName,
       playedAt: Date.now(),

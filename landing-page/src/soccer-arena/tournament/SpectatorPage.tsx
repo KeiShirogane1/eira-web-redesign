@@ -588,7 +588,7 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
     loadGameSlotsFromStorage(gameFilter),
   );
   const [playerSoccerHistory, setPlayerSoccerHistory] = useState<PersonalTournamentHistoryEntry[]>(
-    () => loadPlayerTournamentHistory('soccer'),
+    () => loadPlayerTournamentHistory(gameFilter),
   );
   const [unlockedFinishedCodes, setUnlockedFinishedCodes] = useState<string[]>(() =>
     readUnlockedFinishedCodes(),
@@ -714,7 +714,7 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
 
     const refreshPlayerHistory = () => {
       if (disposed) return;
-      setPlayerSoccerHistory(loadPlayerTournamentHistory('soccer'));
+      setPlayerSoccerHistory(loadPlayerTournamentHistory(gameFilter));
     };
 
     const onStorage = (e: StorageEvent) => {

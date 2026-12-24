@@ -120,11 +120,13 @@ export function PlayerHistoryModal({
   const counts = useMemo(() => {
     let soccer = 0;
     let mazebot = 0;
+    let sumo = 0;
     for (const item of entries) {
       if (item.game === 'soccer') soccer += 1;
       else if (item.game === 'mazebot') mazebot += 1;
+      else if (item.game === 'sumo') sumo += 1;
     }
-    return { all: entries.length, soccer, mazebot };
+    return { all: entries.length, soccer, mazebot, sumo };
   }, [entries]);
 
   const filteredEntries = useMemo(() => {
@@ -197,6 +199,7 @@ export function PlayerHistoryModal({
                   { id: 'all', label: 'All', count: counts.all },
                   { id: 'soccer', label: 'E-Robot Soccer', count: counts.soccer },
                   { id: 'mazebot', label: 'Ero-MazeBot', count: counts.mazebot },
+                  { id: 'sumo', label: 'E-Sumo', count: counts.sumo },
                 ] as const
               ).map((tab) => {
                 const isActive = activeFilter === tab.id;
@@ -205,7 +208,9 @@ export function PlayerHistoryModal({
                     ? 'border-[#F05A1A] bg-[#F05A1A] text-white'
                     : tab.id === 'mazebot'
                       ? 'border-[#06B6D4] bg-[#06B6D4] text-[#041019]'
-                      : 'border-[#F59E0B]/60 bg-[#F59E0B]/18 text-[#fde68a]';
+                      : tab.id === 'sumo'
+                        ? 'border-[#E11D48] bg-[#E11D48] text-white'
+                        : 'border-[#F59E0B]/60 bg-[#F59E0B]/18 text-[#fde68a]';
                 return (
                   <button
                     key={tab.id}
@@ -284,12 +289,15 @@ export function PlayerHistoryModal({
                     ? 'Complete a match in an E-Robot Soccer tournament and your team placement and standings will appear here.'
                     : activeFilter === 'mazebot'
                       ? 'Finish a run in an Ero-MazeBot tournament and your placement, clear time, and standings will appear here.'
-                      : 'Play a tournament in E-Robot Soccer or Ero-MazeBot and your personal results will be saved here automatically.'}
+                      : activeFilter === 'sumo'
+                        ? 'Complete a match in an E-Sumo 1v1 tournament and your placement and standings will appear here.'
+                        : 'Play a tournament in E-Robot Soccer, Ero-MazeBot, or E-Sumo and your personal results will be saved here automatically.'}
                 </p>
               </div>
             ) : (
               filteredEntries.map((entry) => {
                 const isSoccer = entry.game === 'soccer';
+                const isSumo = entry.game === 'sumo';
                 const placement =
                   typeof entry.placement === 'number' && entry.placement > 0 ? entry.placement : null;
 
@@ -304,10 +312,12 @@ export function PlayerHistoryModal({
                           className={`rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold uppercase tracking-wider ${
                             isSoccer
                               ? 'border-[#F05A1A]/45 bg-[#F05A1A]/14 text-[#fdba74]'
-                              : 'border-cyan-400/45 bg-cyan-500/14 text-cyan-200'
+                              : isSumo
+                                ? 'border-[#E11D48]/45 bg-[#E11D48]/14 text-[#fda4af]'
+                                : 'border-cyan-400/45 bg-cyan-500/14 text-cyan-200'
                           }`}
                         >
-                          {isSoccer ? 'E-Robot Soccer' : 'Ero-MazeBot'}
+                          {isSoccer ? 'E-Robot Soccer' : isSumo ? 'E-Sumo' : 'Ero-MazeBot'}
                         </span>
                         {placement !== null && (
                           <span
@@ -377,7 +387,8 @@ export function PlayerHistoryModal({
 
       {/* SoccerBot-Parity Official Results & PDF Export Modal (opens when clicking View) */}
       {selectedEntry && (() => {
-        const isSoccer = selectedEntry.game === 'soccer';
+        const isSoccer = selectedEntry.game === 'soccer' || selectedEntry.game === 'sumo';
+        const isSumo = selectedEntry.game === 'sumo';
         const placement =
           typeof selectedEntry.placement === 'number' && selectedEntry.placement > 0
             ? selectedEntry.placement
@@ -417,12 +428,14 @@ export function PlayerHistoryModal({
                     <span>Official Tournament Results</span>
                     <span
                       className={`rounded border px-1.5 py-0.5 text-[9.5px] font-extrabold ${
-                        isSoccer
-                          ? 'border-[#F05A1A]/45 bg-[#F05A1A]/14 text-[#fdba74]'
-                          : 'border-cyan-400/45 bg-cyan-500/14 text-cyan-200'
+                        isSumo
+                          ? 'border-[#E11D48]/45 bg-[#E11D48]/14 text-[#fda4af]'
+                          : isSoccer
+                            ? 'border-[#F05A1A]/45 bg-[#F05A1A]/14 text-[#fdba74]'
+                            : 'border-cyan-400/45 bg-cyan-500/14 text-cyan-200'
                       }`}
                     >
-                      {isSoccer ? 'E-Robot Soccer' : 'Ero-MazeBot'}
+                      {isSumo ? 'E-Sumo' : isSoccer ? 'E-Robot Soccer' : 'Ero-MazeBot'}
                     </span>
                   </div>
                   <h2

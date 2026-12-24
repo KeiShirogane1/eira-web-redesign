@@ -1,4 +1,4 @@
-export type PersonalHistoryGame = 'mazebot' | 'soccer';
+export type PersonalHistoryGame = 'mazebot' | 'soccer' | 'sumo';
 
 export interface PersonalHistoryBracketNode {
   id: string;
@@ -44,7 +44,7 @@ export const PLAYER_HISTORY_UPDATED_EVENT = 'erovoutika-player-history-updated';
 const MAX_HISTORY_ENTRIES = 200;
 
 function isValidGame(value: unknown): value is PersonalHistoryGame {
-  return value === 'mazebot' || value === 'soccer';
+  return value === 'mazebot' || value === 'soccer' || value === 'sumo';
 }
 
 function isValidEntry(raw: unknown): raw is PersonalTournamentHistoryEntry {
@@ -98,6 +98,78 @@ export function loadPlayerTournamentHistory(
   const all = readAllEntries();
   if (!game) return all;
   return all.filter((entry) => entry.game === game);
+}
+
+function normalizeHistoryToken(raw?: string | null): string {
+  return (raw ?? '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+}
+
+function normalizeHistoryName(raw?: string | null): string {
+  return (raw ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export interface PlayerJoinedTournamentTarget {
+  id?: string | null;
+  tournamentId?: string | null;
+  shortCode?: string | null;
+  eventName?: string | null;
+}
+
+export function findPlayerHistoryEntryForTournament(
+  game: PersonalHistoryGame,
+  target: PlayerJoinedTournamentTarget,
+  entries?: PersonalTournamentHistoryEntry[],
+): PersonalTournamentHistoryEntry | null {
+  const pool = entries ?? readAllEntries();
+  const idTok = normalizeHistoryToken(target.id);
+  const tidTok = normalizeHistoryToken(target.tournamentId);
+  const shortTok = normalizeHistoryToken(target.shortCode);
+  const nameNorm = normalizeHistoryName(target.eventName);
+
+  const matchEntry = (entry: PersonalTournamentHistoryEntry, strictIdOnly: boolean): boolean => {
+    const hTid = normalizeHistoryToken(entry.tournamentId);
+    const hShort = normalizeHistoryToken(entry.shortCode);
+    const hName = normalizeHistoryName(entry.eventName);
+
+    if (hTid && ((idTok && hTid === idTok) || (tidTok && hTid === tidTok))) {
+      return true;
+    }
+    if (
+      hShort &&
+      ((shortTok && hShort === shortTok) ||
+        (idTok && hShort === idTok) ||
+        (tidTok && hShort === tidTok))
+    ) {
+      return true;
+    }
+    if (!strictIdOnly && nameNorm && hName && hName === nameNorm) {
+      return true;
+    }
+    return false;
+  };
+
+  for (const entry of pool) {
+    if (entry.game === game && matchEntry(entry, false)) {
+      return entry;
+    }
+  }
+  // Backward compatibility: older Sumo records saved before 'sumo' game tag existed
+  if (game === 'sumo') {
+    for (const entry of pool) {
+      if (entry.game === 'soccer' && matchEntry(entry, true)) {
+        return entry;
+      }
+    }
+  }
+  return null;
+}
+
+export function hasPlayerJoinedTournament(
+  game: PersonalHistoryGame,
+  target: PlayerJoinedTournamentTarget,
+  entries?: PersonalTournamentHistoryEntry[],
+): boolean {
+  return findPlayerHistoryEntryForTournament(game, target, entries) !== null;
 }
 
 export function savePlayerTournamentHistory(entry: PersonalTournamentHistoryEntry): void {
@@ -204,7 +276,12 @@ export function exportPlayerHistoryCsv(
   ];
 
   const rows = entries.map((entry) => {
-    const gameLabel = entry.game === 'soccer' ? 'E-Robot Soccer' : 'Ero-MazeBot';
+    const gameLabel =
+      entry.game === 'soccer'
+        ? 'E-Robot Soccer'
+        : entry.game === 'sumo'
+          ? 'E-Sumo'
+          : 'Ero-MazeBot';
     const playedIso = new Date(entry.playedAt).toISOString();
     const detailsText = entry.details
       ? Object.entries(entry.details)
@@ -269,7 +346,12 @@ function ordinalRank(n: number): string {
  */
 export function exportPlayerHistoryPdf(entry: PersonalTournamentHistoryEntry): void {
   if (typeof window === 'undefined') return;
-  const gameTitle = entry.game === 'mazebot' ? 'Ero-MazeBot Arena' : 'E-Robot Soccer Arena';
+  const gameTitle =
+    entry.game === 'mazebot'
+      ? 'Ero-MazeBot Arena'
+      : entry.game === 'sumo'
+        ? 'E-Sumo Arena'
+        : 'E-Robot Soccer Arena';
   const playedStr = new Date(entry.playedAt).toLocaleString();
   const generatedStr = new Date().toLocaleString();
   const placementText =
