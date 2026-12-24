@@ -419,6 +419,7 @@ function buildSlotFromState(
   id: string,
   state: SavedTournamentState,
   prevSlot?: SavedTournamentSlot,
+  championOverride?: string | null,
 ): SavedTournamentSlot {
   const resolvedGameType = state.eventMeta?.gameType ?? prevSlot?.gameType ?? 'soccer';
   const resolvedMazeConfig = state.eventMeta?.mazeConfig ?? prevSlot?.mazeConfig;
@@ -447,7 +448,11 @@ function buildSlotFromState(
     tournamentStatus: state.tournamentStatus ?? 'STANDBY',
     tournamentLocked: Boolean(state.tournamentLocked),
     visibility: state.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
-    championName: extractChampionName(state.bracket) ?? prevSlot?.championName ?? null,
+    championName:
+      (championOverride && championOverride !== '—' ? championOverride : null) ??
+      extractChampionName(state.bracket) ??
+      prevSlot?.championName ??
+      null,
     updatedAt: Date.now(),
   };
 }
@@ -497,11 +502,12 @@ export function loadAllTournaments(fallbackState?: SavedTournamentState): Stored
 export function upsertTournamentSlot(
   slotId: string,
   state: SavedTournamentState,
+  championOverride?: string | null,
 ): StoredTournamentsBundle {
   const bundle = loadAllTournaments(state);
   if (!slotId) return bundle;
   const prevSlot = bundle.slots.find((s) => s.id === slotId);
-  const updatedSlot = buildSlotFromState(slotId, state, prevSlot);
+  const updatedSlot = buildSlotFromState(slotId, state, prevSlot, championOverride);
   const exists = Boolean(prevSlot);
   const nextSlots = exists
     ? bundle.slots.map((s) => (s.id === slotId ? updatedSlot : s))

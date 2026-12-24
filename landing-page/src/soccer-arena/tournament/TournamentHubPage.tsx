@@ -1695,8 +1695,17 @@ function MazeBotTournamentOpsPanel({
     });
   };
   useEffect(() => {
-    setArchivedBadge(Boolean(snapshot.archived || isTournamentArchived));
+    setArchivedBadge(Boolean(snapshot.archived && isTournamentArchived));
   }, [snapshot.archived, isTournamentArchived, tid]);
+
+  // Self-heal: if a MazeBot snapshot was already archived locally while its parent Management slot
+  // still shows STANDBY (no FINISHED status / championName), sync it immediately so Switcher matches!
+  useEffect(() => {
+    if (!snapshot.archived || isTournamentArchived) return;
+    const sorted = sortMazeTournamentPlayers(snapshot.players);
+    const champ = sorted.find((p) => p.runStatus !== 'DQ')?.name ?? sorted[0]?.name ?? '—';
+    onFinishArchiveTournament?.(champ, snapshot);
+  }, [snapshot, isTournamentArchived, onFinishArchiveTournament]);
 
   // Automatic pre-save every 1.5s + synchronous beforeunload/pagehide flush so sudden shutdowns
   // or refreshes never lose AI runners, player slots, or round progress.
@@ -12334,7 +12343,11 @@ export function TournamentHubPage({
               archivedTournamentsRef.current = archivedState.archivedTournaments;
               setArchivedTournaments(archivedState.archivedTournaments);
             }
-            const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, archivedState);
+            const updatedBundle = upsertTournamentSlot(
+              activeSlotIdRef.current,
+              archivedState,
+              champName,
+            );
             tournamentSlotsRef.current = updatedBundle.slots;
             setTournamentSlots(updatedBundle.slots);
             archivedState.availableTournaments = buildPublicTournamentSummaries(
