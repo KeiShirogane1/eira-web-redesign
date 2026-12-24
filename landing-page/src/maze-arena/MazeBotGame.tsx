@@ -136,11 +136,7 @@ function difficultySizeLabel(id: MazeDifficulty, visionMode: MazeVisionMode): st
   const g = getMazeGrid(id, visionMode);
   return `${g.cols}×${g.rows}`;
 }
-const QUICK_SPEED_TIERS = [
-  { id: 'lo', label: 'LO', level: 3 },
-  { id: 'md', label: 'MD', level: 6 },
-  { id: 'hi', label: 'HI', level: 9 },
-] as const;
+const MAZE_FIXED_HIGH_SPEED = 9;
 const SENSOR_RANGE_MIN_CM = 80;
 const SENSOR_RANGE_MAX_CM = 150;
 const ALGORITHMS: Array<{ id: MazeAlgorithm; label: string }> = [
@@ -220,7 +216,7 @@ const DEFAULT_OPTS: MazeOptions = {
   robotModel: 'v2',
   cameraMode: 'chase',
   controlMode: 'car',
-  speedLevel: 5,
+  speedLevel: MAZE_FIXED_HIGH_SPEED,
   sensorRangeCm: DEFAULT_SENSOR_RANGE_CM,
   soundFx: true,
   visionMode: 'blind',
@@ -298,10 +294,7 @@ function sanitizeOptions(raw: Partial<MazeOptions> | null | undefined, forceDefa
       : 'chase';
   const robotModel = src.robotModel === 'v1' ? 'v1' : 'v2';
   const controlMode = src.controlMode === 'arcade' ? 'arcade' : 'car';
-  const speedLevel =
-    typeof src.speedLevel === 'number' && Number.isFinite(src.speedLevel)
-      ? Math.min(9, Math.max(1, Math.round(src.speedLevel)))
-      : DEFAULT_OPTS.speedLevel;
+  const speedLevel = MAZE_FIXED_HIGH_SPEED;
   const sensorRangeCm =
     typeof src.sensorRangeCm === 'number' && Number.isFinite(src.sensorRangeCm)
       ? Math.min(SENSOR_RANGE_MAX_CM, Math.max(SENSOR_RANGE_MIN_CM, Math.round(src.sensorRangeCm / 5) * 5))
@@ -1402,8 +1395,8 @@ export function MazeBotGame() {
   const prevTournCountdownRef = useRef<number | null>(null);
   const lastHostQrSigRef = useRef('');
   const playerId = useMemo(() => getOrCreateMazePlayerId(), []);
-  const phoneDrive = useRef<DriveRefState>({ throttle: 0, turn: 0, speedLevel: 5, boost: false, active: false, at: 0 });
-  const touchDriveRef = useRef<DriveRefState>({ throttle: 0, turn: 0, speedLevel: 5, boost: false, active: false, at: 0 });
+  const phoneDrive = useRef<DriveRefState>({ throttle: 0, turn: 0, speedLevel: MAZE_FIXED_HIGH_SPEED, boost: false, active: false, at: 0 });
+  const touchDriveRef = useRef<DriveRefState>({ throttle: 0, turn: 0, speedLevel: MAZE_FIXED_HIGH_SPEED, boost: false, active: false, at: 0 });
   const eroDriveRef = useRef<EroDriveRefState>({ throttle: 0, turn: 0, throttleActive: false, turnActive: false });
   const boostRef = useRef(false);
   const boostFillRef = useRef<HTMLDivElement | null>(null);
@@ -3385,10 +3378,6 @@ export function MazeBotGame() {
         if (L.readyStage === 'live') boostCodes.current.add(e.code);
         return;
       }
-      if (/^[1-9]$/.test(k)) {
-        setOpts((o) => ({ ...o, speedLevel: Number(k) }));
-        return;
-      }
       if (k === 'm') setShowMap((v) => !v);
       else if (k === 'c') setOpts((o) => ({ ...o, cameraMode: nextCamera(o.cameraMode) }));
       else if (k === 'p') {
@@ -3768,11 +3757,10 @@ export function MazeBotGame() {
           },
           onDrive: (pkt) => {
             const rawBoost = Boolean((pkt as { boost?: unknown }).boost) || pkt.speedLevel >= 10;
-            const clampedBase = Math.min(9, Math.max(1, Math.round(pkt.speedLevel || speedLevelRef.current)));
             phoneDrive.current = {
               throttle: pkt.throttle,
               turn: pkt.turn,
-              speedLevel: clampedBase,
+              speedLevel: MAZE_FIXED_HIGH_SPEED,
               boost: rawBoost,
               active: pkt.active,
               at: performance.now(),
@@ -4007,8 +3995,8 @@ export function MazeBotGame() {
     eroDriveRef.current.turn = turn;
     eroDriveRef.current.turnActive = active;
   }, []);
-  const handleMobileSpeed = useCallback((lvl: number) => {
-    setOpts((o) => ({ ...o, speedLevel: Math.min(9, Math.max(1, Math.round(lvl))) }));
+  const handleMobileSpeed = useCallback((_lvl: number) => {
+    // Ero-MazeBot is locked to fixed High Speed (9) across all modes.
   }, []);
   const handleMobileStop = useCallback(() => {
     boostRef.current = false;
@@ -5423,34 +5411,6 @@ export function MazeBotGame() {
                     100%
                   </span>
                 </div>
-
-                {run.kind !== 'spectator' && !isCompactMobileHud && (
-                  <div className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-white/10 bg-[#020408]/90 p-0.5 font-mono text-[9px] font-extrabold">
-                    {QUICK_SPEED_TIERS.map((tier) => {
-                      const active =
-                        tier.id === 'lo'
-                          ? opts.speedLevel <= 4
-                          : tier.id === 'md'
-                            ? opts.speedLevel >= 5 && opts.speedLevel <= 7
-                            : opts.speedLevel >= 8;
-                      return (
-                        <button
-                          key={tier.id}
-                          type="button"
-                          onClick={() => handleMobileSpeed(tier.level)}
-                          aria-pressed={active}
-                          className={`rounded px-1.5 py-0.5 text-[9px] tracking-wider transition-colors ${
-                            active
-                              ? 'bg-[#F05A1A] text-white shadow-[0_0_8px_rgba(240,90,26,0.45)]'
-                              : 'text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          {tier.label} {tier.level}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
               </div>
 
               {/* Row 2: 5 Compact Sensor Bars (green full line when clear; yellow -> orange -> red when wall detected) */}
@@ -6001,38 +5961,7 @@ export function MazeBotGame() {
                 })}
               </div>
 
-              <div className="grid grid-cols-2 gap-2 rounded-xl border border-white/10 bg-[#040914] p-2.5">
-                <div>
-                  <span className="mb-1.5 block font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Speed Level
-                  </span>
-                  <div className="grid grid-cols-3 gap-1">
-                    {QUICK_SPEED_TIERS.map((tier) => {
-                      const active =
-                        tier.id === 'lo'
-                          ? opts.speedLevel <= 4
-                          : tier.id === 'md'
-                            ? opts.speedLevel >= 5 && opts.speedLevel <= 7
-                            : opts.speedLevel >= 8;
-                      return (
-                        <button
-                          key={tier.id}
-                          type="button"
-                          onClick={() => handleMobileSpeed(tier.level)}
-                          aria-pressed={active}
-                          className={`min-h-[36px] cursor-pointer rounded-lg border font-mono text-[10px] font-extrabold transition-colors ${
-                            active
-                              ? 'border-[#F05A1A] bg-[#F05A1A] text-white'
-                              : 'border-white/10 bg-[#071122] text-slate-300 hover:border-white/25 hover:text-white'
-                          }`}
-                        >
-                          {tier.label} {tier.level}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
+              <div className="rounded-xl border border-white/10 bg-[#040914] p-2.5">
                 <div>
                   <span className="mb-1.5 block font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
                     Boost Mode
@@ -7197,24 +7126,6 @@ function OptionsModal({
             { id: 'arcade', label: 'Arcade (Screen-Relative)' },
           ]}
         />
-      </div>
-      <div>
-        <span className={label}>Speed level · {opts.speedLevel}</span>
-        <div className="grid grid-cols-9 gap-1">
-          {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
-            <button
-              key={n}
-              type="button"
-              onClick={() => set('speedLevel', n)}
-              aria-pressed={opts.speedLevel === n}
-              className={`rounded-md py-1.5 font-mono text-xs font-bold ${
-                opts.speedLevel === n ? 'bg-[#F05A1A] text-white' : 'bg-[#020408] text-slate-300 hover:bg-white/5'
-              }`}
-            >
-              {n}
-            </button>
-          ))}
-        </div>
       </div>
       <div>
         <label className={label} htmlFor="sensor-range">Sensor range · {opts.sensorRangeCm} cm</label>
