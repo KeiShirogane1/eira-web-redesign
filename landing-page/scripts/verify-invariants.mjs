@@ -101,6 +101,29 @@ const checks = [
       return null;
     },
   },
+  {
+    name: 'Failover host preserves READY phase and wires live controller status',
+    run() {
+      const portal = read('src/soccer-arena/tournament/TournamentTeamPortal.tsx');
+      if (portal.includes("snap.phase === 'READY' ? 'PLAYING'")) {
+        return "TournamentTeamPortal.tsx regressed: forces snap.phase === 'READY' -> 'PLAYING' on failover";
+      }
+      if (/onStatus:\s*\(\)\s*=>\s*\{\s*\}/.test(portal)) {
+        return 'TournamentTeamPortal.tsx regressed: failover host uses no-op onStatus: () => {}';
+      }
+      if (!portal.includes('setFailoverHostStatus') || !portal.includes('checkFailoverReadyGate')) {
+        return 'TournamentTeamPortal.tsx lost live failoverHostStatus / checkFailoverReadyGate wiring';
+      }
+      const hasCountdownAutoTick =
+        portal.includes('tournamentCountdown: nextCd') &&
+        portal.includes('tournamentCountdown: null') &&
+        portal.includes("tournamentStatus: 'STARTED'");
+      if (!hasCountdownAutoTick) {
+        return 'TournamentTeamPortal.tsx lost local tournamentCountdown auto-tick / clear logic for failover';
+      }
+      return null;
+    },
+  },
 ];
 
 let failed = 0;

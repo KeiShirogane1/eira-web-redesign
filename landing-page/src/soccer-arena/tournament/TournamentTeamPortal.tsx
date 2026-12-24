@@ -765,6 +765,9 @@ export function TournamentTeamPortal({
   const teamArenaOpenRef = useRef<boolean>(teamArenaOpen);
   teamArenaOpenRef.current = teamArenaOpen;
   const [failoverHosting, setFailoverHosting] = useState<boolean>(false);
+  const [failoverHostStatus, setFailoverHostStatus] = useState<WirelessHostStatus | null>(null);
+  const failoverHostStatusRef = useRef<WirelessHostStatus | null>(null);
+  const lastHubStateAtRef = useRef<number>(Date.now());
 
   // WebRTC Host + QR state for the Team's Screen
   const [qrDataUrl, setQrDataUrl] = useState('');
@@ -794,6 +797,7 @@ export function TournamentTeamPortal({
 
   const handleIncomingHubState = useCallback((incoming: SavedTournamentState) => {
     if (!incoming || !Array.isArray(incoming.seedRooms)) return;
+    lastHubStateAtRef.current = Date.now();
 
     const isCurrentlyJoined =
       stepRef.current === 'duel1v1' ||
@@ -2240,6 +2244,160 @@ export function TournamentTeamPortal({
     tournamentState.eventMeta?.eventName,
   ]);
 
+  // Ready gate for autonomous Failover Host: starts Soccer/Sumo kickoff countdown ONLY after required human slots tap READY
+  // and the tournament 3..2..1 countdown has finished!
+  const checkFailoverReadyGate = useCallback(
+    (st: WirelessHostStatus | null) => {
+      if (!st || !failoverActiveRef.current || !failoverHostRef.current) return;
+      const cur = duelMatchRef.current;
+      const fMeta = failoverMetaRef.current;
+      if (!cur || !fMeta) return;
+      const curState = latestTournamentStateRef.current;
+      if (curState.tournamentCountdown !== null && curState.tournamentCountdown !== undefined) {
+        return;
+      }
+
+      const sumoMatch = isSumoPortal ? failoverSumoRef.current : null;
+      const isReadyPhase = isSumoPortal
+        ? Boolean(sumoMatch && sumoMatch.phase === 'READY')
+        : cur.phase === 'READY';
+      if (!isReadyPhase) return;
+
+      const homeSlots: PlayerSlot[] =
+        fMeta.mode === '3v3-cpu'
+          ? ['p1', 'p2', 'p3']
+          : fMeta.mode === '2v2-cpu'
+            ? ['p1', 'p2']
+            : ['p1'];
+      const awaySlots: PlayerSlot[] =
+        fMeta.mode === '3v3-cpu'
+          ? ['p4', 'p5', 'p6']
+          : fMeta.mode === '2v2-cpu'
+            ? ['p3', 'p4']
+            : fMeta.mode === '2p-1v1'
+              ? ['p2']
+              : [];
+
+      let allReady = false;
+      if (fMeta.homeIsCpu && !fMeta.awayIsCpu) {
+        allReady =
+          awaySlots.length > 0 &&
+          awaySlots.every((s) => Boolean(st.connectedSlots[s] && st.readySlots[s]));
+      } else if (!fMeta.homeIsCpu && fMeta.awayIsCpu) {
+        allReady =
+          homeSlots.length > 0 &&
+          homeSlots.every((s) => Boolean(st.connectedSlots[s] && st.readySlots[s]));
+      } else if (!fMeta.homeIsCpu && !fMeta.awayIsCpu) {
+        const homeConn = homeSlots.filter((s) => Boolean(st.connectedSlots[s]));
+        const awayConn = awaySlots.filter((s) => Boolean(st.connectedSlots[s]));
+        allReady =
+          homeConn.length > 0 &&
+          awayConn.length > 0 &&
+          homeConn.every((s) => Boolean(st.readySlots[s])) &&
+          awayConn.every((s) => Boolean(st.readySlots[s]));
+      }
+
+      if (!allReady) return;
+
+      if (isSumoPortal && sumoMatch) {
+        sumoMatch.phase = 'COUNTDOWN';
+        sumoMatch.countdownTimer = 3.0;
+        cur.phase = 'COUNTDOWN';
+        cur.countdownTimer = 3.0;
+        setLiveSumoState({
+          phase: 'COUNTDOWN',
+          p1Ready: sumoMatch.p1Ready,
+          p2Ready: sumoMatch.p2Ready,
+          roundNumber: sumoMatch.roundNumber,
+        });
+      } else {
+        startCountdownInPlace(cur);
+      }
+      setLiveDuelPhase(cur.phase);
+      setLiveDuelCountdown(Math.ceil(cur.countdownTimer || 0));
+      failoverHostRef.current.updateLobbyMeta(cur.mode, failoverTeamNamesRef.current, cur.phase, {
+        allowPlayerPause: true,
+        tournamentStarted: true,
+        tournamentCountdown: null,
+      });
+    },
+    [isSumoPortal],
+  );
+
+  // Auto-finish stuck TOURNAMENT STARTING 3..2..1 countdown if Management stops sending updates (>1.1s) or failover activates
+  useEffect(() => {
+    const cd = tournamentState.tournamentCountdown;
+    if (cd === null || cd === undefined) return;
+
+    const silentMs = Date.now() - lastHubStateAtRef.current;
+    const isStaleOrFailover = failoverActiveRef.current || failoverHosting || silentMs >= 1100;
+    const delayMs =
+      cd > 0
+        ? isStaleOrFailover
+          ? 1000
+          : Math.max(100, 1100 - silentMs)
+        : isStaleOrFailover
+          ? 700
+          : Math.max(700, 1100 - silentMs);
+
+    const timer = window.setTimeout(() => {
+      const nowSilentMs = Date.now() - lastHubStateAtRef.current;
+      if (!failoverActiveRef.current && nowSilentMs < 1050) return;
+
+      const nextCd: 0 | 1 | 2 | 3 | null =
+        cd === 3 ? 2 : cd === 2 ? 1 : cd === 1 ? 0 : null;
+      setTournamentState((prev) => {
+        if (prev.tournamentCountdown !== cd) return prev;
+        return {
+          ...prev,
+          tournamentStatus: 'STARTED',
+          tournamentCountdown: nextCd,
+        };
+      });
+
+      const cur = duelMatchRef.current;
+      const mode = cur?.mode ?? selectedModeRef.current;
+      const phase = cur?.phase ?? 'READY';
+      failoverHostRef.current?.updateLobbyMeta(mode, failoverTeamNamesRef.current, phase, {
+        allowPlayerPause: true,
+        tournamentStarted: true,
+        tournamentCountdown: nextCd,
+      });
+
+      if (nextCd === null) {
+        latestTournamentStateRef.current = {
+          ...latestTournamentStateRef.current,
+          tournamentStatus: 'STARTED',
+          tournamentCountdown: null,
+        };
+        checkFailoverReadyGate(failoverHostStatusRef.current);
+      }
+    }, delayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [tournamentState.tournamentCountdown, failoverHosting, checkFailoverReadyGate]);
+
+  // Keep Failover Host lobby meta synced with tournamentStarted & tournamentCountdown so Phone Controllers unlock READY cleanly
+  useEffect(() => {
+    const fHost = failoverHostRef.current;
+    if (!failoverHosting || !fHost) return;
+    const cur = duelMatchRef.current;
+    const mode = cur?.mode ?? progress?.currentMatch?.mode ?? selectedMode;
+    const phase = cur?.phase ?? liveDuelPhase;
+    fHost.updateLobbyMeta(mode, failoverTeamNamesRef.current, phase, {
+      allowPlayerPause: true,
+      tournamentStarted: true,
+      tournamentCountdown: tournamentState.tournamentCountdown ?? null,
+    });
+  }, [
+    failoverHosting,
+    tournamentState.tournamentCountdown,
+    tournamentState.tournamentStatus,
+    liveDuelPhase,
+    progress?.currentMatch?.mode,
+    selectedMode,
+  ]);
+
   // Subscribe to Management's live match stream immediately once Management creates this room so PC renders authoritative 30Hz->60fps 3D!
   useEffect(() => {
     mgmtSpecClientRef.current?.disconnect();
@@ -2283,6 +2441,8 @@ export function TournamentTeamPortal({
       failoverPrePausePhaseRef.current = null;
       failoverSumoRef.current = null;
       failoverMetaRef.current = null;
+      failoverHostStatusRef.current = null;
+      setFailoverHostStatus(null);
       setFailoverHosting(false);
     };
 
@@ -2383,9 +2543,10 @@ export function TournamentTeamPortal({
           sm.roundTimeLeft = snap.matchTimeRemaining || sm.roundTimeLeft;
           sm.roundNumber = snap.sumoRoundNumber ?? 1;
           sm.countdownTimer = snap.countdownTimer ?? 0;
-          sm.phase =
-            snap.sumoPhase && snap.sumoPhase !== 'READY'
-              ? snap.sumoPhase
+          sm.phase = snap.sumoPhase
+            ? snap.sumoPhase
+            : snap.phase === 'READY'
+              ? 'READY'
               : snap.phase === 'COUNTDOWN'
                 ? 'COUNTDOWN'
                 : 'PLAYING';
@@ -2408,7 +2569,7 @@ export function TournamentTeamPortal({
             sm.bots[1].name = sr2.playerName || teamNames.away;
           }
         } else {
-          resetSumoRound(sm, 'POSITIONING');
+          resetSumoRound(sm, 'READY');
           sm.p1Ready = homeIsCpu;
           sm.p2Ready = awayIsCpu;
         }
@@ -2422,14 +2583,16 @@ export function TournamentTeamPortal({
             ? 'GAME_OVER'
             : sm.phase === 'COUNTDOWN'
               ? 'COUNTDOWN'
-              : 'PLAYING';
+              : sm.phase === 'READY'
+                ? 'READY'
+                : 'PLAYING';
         for (const r of m.robots) r.hidden = false;
       } else {
         failoverSumoRef.current = null;
         if (snap) {
           mgmtInterpRef.current.applyToMatch(m, performance.now(), { hideMissingSlots: false });
           m.mode = snap.mode;
-          m.phase = snap.phase === 'READY' ? 'PLAYING' : snap.phase;
+          m.phase = snap.phase;
           m.scoreHome = snap.scoreHome;
           m.scoreAway = snap.scoreAway;
           m.matchTimeRemaining = snap.matchTimeRemaining;
@@ -2455,7 +2618,7 @@ export function TournamentTeamPortal({
           }
         } else {
           for (const r of m.robots) r.hidden = false;
-          startCountdownInPlace(m);
+          m.phase = 'READY';
         }
       }
 
@@ -2486,6 +2649,7 @@ export function TournamentTeamPortal({
         failoverHostRef.current?.updateLobbyMeta(cur.mode, failoverTeamNamesRef.current, cur.phase, {
           allowPlayerPause: true,
           tournamentStarted: true,
+          tournamentCountdown: latestTournamentStateRef.current.tournamentCountdown ?? null,
         });
       };
 
@@ -2493,8 +2657,28 @@ export function TournamentTeamPortal({
         roomCode: managementRoomCode,
         initialMode: resolvedMode,
         initialTeamNames: teamNames,
+        initialMatchPhase: m.phase,
         onStatus: (st) => {
+          failoverHostStatusRef.current = st;
+          setFailoverHostStatus(st);
           failoverReadySlotsRef.current = { ...st.readySlots };
+          const cur = duelMatchRef.current;
+          if (cur) {
+            const slots: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+            for (const s of slots) {
+              const prof = st.profiles[s];
+              if (st.connectedSlots[s] && prof) {
+                setRobotColors(
+                  cur,
+                  s,
+                  prof.bodyColor as RobotColor,
+                  prof.armColor as RobotColor,
+                  prof.playerName || s.toUpperCase(),
+                );
+              }
+            }
+          }
+          checkFailoverReadyGate(st);
         },
         onDrive: (pkt) => {
           failoverDrivesRef.current[pkt.slot] = {
@@ -2526,12 +2710,14 @@ export function TournamentTeamPortal({
           }
         },
       });
-      fHost.updateLobbyMeta(resolvedMode, teamNames, m?.phase ?? 'PLAYING', {
+      fHost.updateLobbyMeta(resolvedMode, teamNames, m.phase, {
         allowPlayerPause: true,
         tournamentStarted: true,
+        tournamentCountdown: curState.tournamentCountdown ?? null,
       });
       failoverHostRef.current = fHost;
       failoverActiveRef.current = true;
+      setLiveDuelPhase(m.phase);
       setFailoverHosting(true);
       setVerifiedMgmtRoomCode(managementRoomCode);
     };
@@ -2570,6 +2756,7 @@ export function TournamentTeamPortal({
       const matchIsStarted =
         failoverForceAutoRef.current ||
         curState.tournamentStatus === 'STARTED' ||
+        (curState.tournamentCountdown !== null && curState.tournamentCountdown !== undefined) ||
         curState.bracket.some(
           (bm) =>
             curState.roomCodesByMatchId?.[bm.id] === managementRoomCode &&
@@ -2720,7 +2907,8 @@ export function TournamentTeamPortal({
             const matchIsLive =
               Boolean(lastSnap && lastSnap.phase !== 'GAME_OVER') ||
               failoverForceAutoRef.current ||
-              curState.tournamentStatus === 'STARTED';
+              curState.tournamentStatus === 'STARTED' ||
+              (curState.tournamentCountdown !== null && curState.tournamentCountdown !== undefined);
             if (matchIsLive && !cancelled) {
               scheduleFailoverPromotion();
             }
@@ -2750,7 +2938,377 @@ export function TournamentTeamPortal({
       setVerifiedMgmtRoomCode('');
       setMgmtLobby(null);
     };
-  }, [step, duelArenaOpen, managementRoomCode, isSumoPortal]);
+  }, [step, duelArenaOpen, managementRoomCode, isSumoPortal, checkFailoverReadyGate]);
+
+  // Background-safe 60Hz Failover Physics Loop:
+  // Runs on a lightweight Blob Web Worker interval (falling back to setInterval(16)) whenever failoverHosting is active,
+  // so live matches continue smoothly even when the browser tab is in the background while rAF only renders the 3D scene.
+  // During 'READY', 'PAUSED', or while tournamentCountdown !== null, NEVER runs CPU AI or advances match clock!
+  useEffect(() => {
+    if (!failoverHosting) return;
+
+    let lastStepAt = performance.now();
+    let lastPhoneFrameAt = 0;
+
+    const runFailoverStep = () => {
+      if (!failoverActiveRef.current || !failoverHostRef.current) return;
+      const m = duelMatchRef.current;
+      if (!m) return;
+
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastStepAt) / 1000));
+      lastStepAt = now;
+
+      const fDrives = failoverDrivesRef.current;
+      const fMeta = failoverMetaRef.current;
+      const curCd = latestTournamentStateRef.current.tournamentCountdown;
+      const countdownActive = curCd !== null && curCd !== undefined;
+      const neutralDrive: DriveInput = {
+        throttle: 0,
+        turn: 0,
+        speedLevel: DEFAULT_SPEED_LEVEL,
+        controlMode: 'car',
+      };
+
+      if (isSumoPortal && failoverSumoRef.current) {
+        const sm = failoverSumoRef.current;
+        const p1IsCpu = Boolean(fMeta?.homeIsCpu);
+        const p2IsCpu = Boolean(fMeta?.awayIsCpu);
+        if (
+          !countdownActive &&
+          m.phase !== 'PAUSED' &&
+          m.phase !== 'GAME_OVER' &&
+          m.phase !== 'READY' &&
+          sm.phase !== 'READY'
+        ) {
+          const nowSec = now / 1000;
+          if (sm.phase === 'POSITIONING') {
+            if (p1IsCpu) sm.p1Ready = true;
+            else if (failoverReadySlotsRef.current.p1) sm.p1Ready = true;
+            if (p2IsCpu) sm.p2Ready = true;
+            else if (failoverReadySlotsRef.current.p2) sm.p2Ready = true;
+          }
+          const p1Dr = fDrives.p1 ?? neutralDrive;
+          const p2Dr = fDrives.p2 ?? neutralDrive;
+          const p1In: SumoInput = p1IsCpu
+            ? computeSumoCpuInput(sm.bots[0], sm.bots[1], fMeta?.homeCpuDiff ?? 'hard', nowSec)
+            : {
+                throttle: p1Dr.throttle,
+                steer: -p1Dr.turn,
+                boost: p1Dr.speedLevel >= 10,
+                speedLevel: 9,
+                controlMode: p1Dr.controlMode === 'car' ? 'car' : 'arcade',
+              };
+          const p2In: SumoInput = p2IsCpu
+            ? computeSumoCpuInput(sm.bots[1], sm.bots[0], fMeta?.awayCpuDiff ?? 'hard', nowSec)
+            : {
+                throttle: p2Dr.throttle,
+                steer: -p2Dr.turn,
+                boost: p2Dr.speedLevel >= 10,
+                speedLevel: 9,
+                controlMode: p2Dr.controlMode === 'car' ? 'car' : 'arcade',
+              };
+          const prevSumoPhase = sm.phase;
+          stepSumoPhysics(sm, p1In, p2In, dt, nowSec);
+          if (prevSumoPhase === 'ROUND_OVER' && sm.phase === 'POSITIONING') {
+            sm.p1Ready = p1IsCpu;
+            sm.p2Ready = p2IsCpu;
+            failoverReadySlotsRef.current = {};
+            failoverHostRef.current.resetReadyStates();
+          }
+          m.scoreHome = sm.scoreP1;
+          m.scoreAway = sm.scoreP2;
+          m.matchTimeRemaining = sm.roundTimeLeft;
+          m.countdownTimer = sm.countdownTimer;
+          m.phase =
+            sm.phase === 'MATCH_OVER'
+              ? 'GAME_OVER'
+              : sm.phase === 'COUNTDOWN'
+                ? 'COUNTDOWN'
+                : 'PLAYING';
+          if (m.robots[0]) {
+            m.robots[0].x = sm.bots[0].x;
+            m.robots[0].z = sm.bots[0].z;
+            m.robots[0].heading = sm.bots[0].yaw;
+            m.robots[0].vx = sm.bots[0].vx;
+            m.robots[0].vz = sm.bots[0].vz;
+            m.robots[0].isReady = sm.p1Ready;
+            m.robots[0].wheelAngleLeft = sm.bots[0].wheelDist * 8;
+            m.robots[0].wheelAngleRight = sm.bots[0].wheelDist * 8;
+          }
+          if (m.robots[1]) {
+            m.robots[1].x = sm.bots[1].x;
+            m.robots[1].z = sm.bots[1].z;
+            m.robots[1].heading = sm.bots[1].yaw;
+            m.robots[1].vx = sm.bots[1].vx;
+            m.robots[1].vz = sm.bots[1].vz;
+            m.robots[1].isReady = sm.p2Ready;
+            m.robots[1].wheelAngleLeft = sm.bots[1].wheelDist * 8;
+            m.robots[1].wheelAngleRight = sm.bots[1].wheelDist * 8;
+          }
+        }
+        const sumoExt = m as MatchState & {
+          sumoPhase?: SpectatorStateSnapshot['sumoPhase'];
+          hideOpponentSide?: 'left' | 'right' | null;
+          sumoP1Ready?: boolean;
+          sumoP2Ready?: boolean;
+          sumoRoundNumber?: number;
+        };
+        const myTeamUpperNow = (activeTeamNameRef.current || '').trim().toUpperCase();
+        const isAwayNow =
+          Boolean(myTeamUpperNow) &&
+          (failoverTeamNamesRef.current.away || '').trim().toUpperCase() === myTeamUpperNow;
+        sumoExt.sumoPhase = sm.phase;
+        sumoExt.sumoP1Ready = sm.p1Ready;
+        sumoExt.sumoP2Ready = sm.p2Ready;
+        sumoExt.sumoRoundNumber = sm.roundNumber;
+        sumoExt.hideOpponentSide =
+          sm.phase === 'POSITIONING' ? (isAwayNow ? 'left' : 'right') : null;
+        setLiveSumoState((prev) =>
+          prev &&
+          prev.phase === sm.phase &&
+          prev.p1Ready === sm.p1Ready &&
+          prev.p2Ready === sm.p2Ready &&
+          prev.roundNumber === sm.roundNumber
+            ? prev
+            : {
+                phase: sm.phase,
+                p1Ready: sm.p1Ready,
+                p2Ready: sm.p2Ready,
+                roundNumber: sm.roundNumber,
+              },
+        );
+      } else if (
+        !countdownActive &&
+        (m.phase === 'PLAYING' || m.phase === 'COUNTDOWN')
+      ) {
+        const cpuControlledSlots: Partial<Record<PlayerSlot, boolean>> = {};
+        if (m.phase === 'PLAYING') {
+          if (fMeta?.homeIsCpu) {
+            for (const r of m.robots) {
+              if (r.team === 'home') cpuControlledSlots[r.slot] = true;
+            }
+          }
+          if (fMeta?.awayIsCpu) {
+            for (const r of m.robots) {
+              if (r.team === 'away') cpuControlledSlots[r.slot] = true;
+            }
+          }
+        }
+        stepMatchPhysics(
+          m,
+          fDrives.p1 ?? neutralDrive,
+          fDrives.p2 ?? null,
+          dt,
+          fDrives,
+          {
+            allowUnconnectedCpuFallback: false,
+            manualCpuOnly: true,
+            cpuControlledSlots,
+            cpuDifficultyBySide: {
+              home: fMeta?.homeCpuDiff ?? 'hard',
+              away: fMeta?.awayCpuDiff ?? 'hard',
+            },
+          },
+        );
+      }
+
+      const fPhase = m.phase;
+      const fCd = Math.ceil(m.countdownTimer || 0);
+      const fSec = Math.floor(m.matchTimeRemaining || 0);
+      setLiveDuelPhase((prev) => (prev === fPhase ? prev : fPhase));
+      setLiveDuelCountdown((prev) => (prev === fCd ? prev : fCd));
+      setLiveDuelHud((prev) =>
+        prev &&
+        prev.scoreHome === m.scoreHome &&
+        prev.scoreAway === m.scoreAway &&
+        prev.timeRemaining === fSec &&
+        prev.overtime === Boolean(m.overtime)
+          ? prev
+          : {
+              scoreHome: m.scoreHome,
+              scoreAway: m.scoreAway,
+              timeRemaining: fSec,
+              overtime: Boolean(m.overtime),
+              teamHome: failoverTeamNamesRef.current.home,
+              teamAway: failoverTeamNamesRef.current.away,
+              spectatorCount: prev?.spectatorCount ?? 0,
+              matchTitle: prev?.matchTitle,
+              matchStakes: prev?.matchStakes,
+              matchTone: prev?.matchTone,
+            },
+      );
+
+      const smForSnap = isSumoPortal ? failoverSumoRef.current : null;
+      if (now - lastPhoneFrameAt >= 33 || fPhase === 'GAME_OVER') {
+        lastPhoneFrameAt = now;
+        const snap: SpectatorStateSnapshot = {
+          roomCode: failoverHostRef.current.roomCode,
+          gameType: isSumoPortal ? 'sumo' : 'soccer',
+          mode: m.mode,
+          phase: m.phase,
+          scoreHome: m.scoreHome,
+          scoreAway: m.scoreAway,
+          matchTimeRemaining: m.matchTimeRemaining,
+          overtime: Boolean(m.overtime),
+          targetScore: m.targetScore,
+          arenaBackdrop: m.arenaBackdrop ?? pickArenaBackdropFromSeed(failoverHostRef.current.roomCode),
+          lastScorer: m.lastScorer,
+          goalBannerTimer: m.goalBannerTimer,
+          countdownTimer: m.countdownTimer,
+          startFlashTimer: m.startFlashTimer,
+          deadlockCount: m.deadlockCount,
+          idleCountdown: m.idleCountdown,
+          teamNames: failoverTeamNamesRef.current,
+          ...(smForSnap
+            ? {
+                sumoPhase: smForSnap.phase,
+                sumoP1Ready: smForSnap.p1Ready,
+                sumoP2Ready: smForSnap.p2Ready,
+                sumoRoundNumber: smForSnap.roundNumber,
+              }
+            : {}),
+          ball: { x: m.ball.x, z: m.ball.z, vx: m.ball.vx, vz: m.ball.vz, radius: m.ball.radius },
+          robots: m.robots
+            .filter((r) => !r.hidden)
+            .map((r) => ({
+              id: r.id,
+              slot: r.slot,
+              team: r.team,
+              x: r.x,
+              z: r.z,
+              heading: r.heading,
+              wheelAngleLeft: r.wheelAngleLeft,
+              wheelAngleRight: r.wheelAngleRight,
+              color: r.color,
+              armColor: r.armColor,
+              playerName: r.playerName,
+              broken: r.broken,
+              repairProgress: r.repairProgress,
+            })),
+        };
+        failoverHostRef.current.broadcastSpectatorFrame(snap);
+      }
+
+      // Full Bracket Progression to Finals when autonomous Failover Match hits GAME_OVER!
+      if (fPhase === 'GAME_OVER' && fMeta && !fMeta.finishedHandled) {
+        fMeta.finishedHandled = true;
+        failoverHostRef.current.updateLobbyMeta(m.mode, failoverTeamNamesRef.current, 'GAME_OVER', {
+          allowPlayerPause: true,
+          tournamentStarted: true,
+          tournamentCountdown: null,
+        });
+        const curState = latestTournamentStateRef.current;
+        const res = applyMatchResultToBracket(
+          curState,
+          fMeta.matchId,
+          m.scoreHome,
+          m.scoreAway,
+        );
+        if (res.changed) {
+          saveAndBroadcastTournamentState(res.nextState, tournamentId);
+          setTournamentState(res.nextState);
+          const myNextProgress = resolveTeamBracketProgress(
+            res.nextState.bracket,
+            activeTeamNameRef.current,
+            portalClientIdRef.current,
+          );
+          const nextMatch = myNextProgress.currentMatch;
+          if (
+            nextMatch &&
+            nextMatch.id !== fMeta.matchId &&
+            nextMatch.status !== 'FINISHED' &&
+            !myNextProgress.isChampion &&
+            !myNextProgress.isEliminated
+          ) {
+            const nextRoomCode =
+              res.nextState.roomCodesByMatchId?.[nextMatch.id] ||
+              deriveFailoverRoomCode(
+                nextMatch.id,
+                res.nextState.activeSlotId || res.nextState.tournamentId || 'EIRA',
+              );
+            const activeFHost = failoverHostRef.current;
+            const nextMode = nextMatch.mode;
+            const nextSide = myNextProgress.mySide ?? 'home';
+            failoverAdvanceTimerRef.current = window.setTimeout(() => {
+              failoverAdvanceTimerRef.current = null;
+              if (activeFHost && nextRoomCode) {
+                const allSlots: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+                for (const s of allSlots) {
+                  let dstSlot: PlayerSlot = s;
+                  if (nextSide === 'away') {
+                    if (nextMode === '2p-1v1' && s === 'p1') dstSlot = 'p2';
+                    else if (nextMode === '2v2-cpu' && s === 'p1') dstSlot = 'p3';
+                    else if (nextMode === '2v2-cpu' && s === 'p2') dstSlot = 'p4';
+                    else if (nextMode === '3v3-cpu' && s === 'p1') dstSlot = 'p4';
+                    else if (nextMode === '3v3-cpu' && s === 'p2') dstSlot = 'p5';
+                    else if (nextMode === '3v3-cpu' && s === 'p3') dstSlot = 'p6';
+                  }
+                  activeFHost.transferSlot(s, nextRoomCode, dstSlot, nextMode, nextMatch.label, {
+                    silentDirectSwitch: true,
+                  });
+                }
+              }
+              failoverForceAutoRef.current = true;
+              prevMatchIdRef.current = nextMatch.id;
+              setPcOutcomeModal(null);
+              setTransferBanner(`Advancing to ${nextMatch.label} (${nextMatch.roundTitle})…`);
+            }, 3200);
+          }
+        }
+      }
+    };
+
+    let worker: Worker | null = null;
+    let blobUrl: string | null = null;
+    let fallbackInterval: number | null = null;
+
+    try {
+      if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined') {
+        const workerSrc = `
+          let t = null;
+          self.onmessage = (e) => {
+            if (e.data === 'start') {
+              if (t !== null) clearInterval(t);
+              t = setInterval(() => self.postMessage(1), 16);
+            } else if (e.data === 'stop') {
+              if (t !== null) { clearInterval(t); t = null; }
+            }
+          };
+        `;
+        const blob = new Blob([workerSrc], { type: 'application/javascript' });
+        blobUrl = URL.createObjectURL(blob);
+        worker = new Worker(blobUrl);
+        worker.onmessage = runFailoverStep;
+        worker.postMessage('start');
+      } else {
+        fallbackInterval = window.setInterval(runFailoverStep, 16);
+      }
+    } catch {
+      fallbackInterval = window.setInterval(runFailoverStep, 16);
+    }
+
+    return () => {
+      if (worker) {
+        try {
+          worker.postMessage('stop');
+          worker.terminate();
+        } catch {
+          // ignore
+        }
+      }
+      if (blobUrl) {
+        try {
+          URL.revokeObjectURL(blobUrl);
+        } catch {
+          // ignore
+        }
+      }
+      if (fallbackInterval !== null) {
+        window.clearInterval(fallbackInterval);
+      }
+    };
+  }, [failoverHosting, isSumoPortal, tournamentId]);
 
   // Keep volatile duel metadata in a ref so the Three.js 3D scene mounts ONCE (never disposes/reloads the GLB robot!)
   const duelMetaRef = useRef({
@@ -2825,298 +3383,8 @@ export function TournamentTeamPortal({
 
       if (m) {
         if (failoverActiveRef.current && failoverHostRef.current) {
-          // Autonomous Failover Host mode (Management closed mid-match — keep stepping 60Hz Soccer/Sumo physics + CPU AI!)
-          const fDrives = failoverDrivesRef.current;
-          const fMeta = failoverMetaRef.current;
-          const neutralDrive: DriveInput = {
-            throttle: 0,
-            turn: 0,
-            speedLevel: DEFAULT_SPEED_LEVEL,
-            controlMode: 'car',
-          };
-
-          if (isSumoPortal && failoverSumoRef.current) {
-            const sm = failoverSumoRef.current;
-            const p1IsCpu = Boolean(fMeta?.homeIsCpu);
-            const p2IsCpu = Boolean(fMeta?.awayIsCpu);
-            if (m.phase !== 'PAUSED' && m.phase !== 'GAME_OVER') {
-              const nowSec = now / 1000;
-              if (sm.phase === 'POSITIONING') {
-                if (p1IsCpu) sm.p1Ready = true;
-                else if (failoverReadySlotsRef.current.p1) sm.p1Ready = true;
-                if (p2IsCpu) sm.p2Ready = true;
-                else if (failoverReadySlotsRef.current.p2) sm.p2Ready = true;
-              }
-              const p1Dr = fDrives.p1 ?? neutralDrive;
-              const p2Dr = fDrives.p2 ?? neutralDrive;
-              const p1In: SumoInput = p1IsCpu
-                ? sm.phase === 'READY'
-                  ? { throttle: 0, steer: 0, boost: false, speedLevel: 9, controlMode: 'arcade' }
-                  : computeSumoCpuInput(sm.bots[0], sm.bots[1], fMeta?.homeCpuDiff ?? 'hard', nowSec)
-                : {
-                    throttle: p1Dr.throttle,
-                    steer: -p1Dr.turn,
-                    boost: p1Dr.speedLevel >= 10,
-                    speedLevel: 9,
-                    controlMode: p1Dr.controlMode === 'car' ? 'car' : 'arcade',
-                  };
-              const p2In: SumoInput = p2IsCpu
-                ? sm.phase === 'READY'
-                  ? { throttle: 0, steer: 0, boost: false, speedLevel: 9, controlMode: 'arcade' }
-                  : computeSumoCpuInput(sm.bots[1], sm.bots[0], fMeta?.awayCpuDiff ?? 'hard', nowSec)
-                : {
-                    throttle: p2Dr.throttle,
-                    steer: -p2Dr.turn,
-                    boost: p2Dr.speedLevel >= 10,
-                    speedLevel: 9,
-                    controlMode: p2Dr.controlMode === 'car' ? 'car' : 'arcade',
-                  };
-              const prevSumoPhase = sm.phase;
-              stepSumoPhysics(sm, p1In, p2In, dt, nowSec);
-              if (prevSumoPhase === 'ROUND_OVER' && sm.phase === 'POSITIONING') {
-                sm.p1Ready = p1IsCpu;
-                sm.p2Ready = p2IsCpu;
-                failoverReadySlotsRef.current = {};
-                failoverHostRef.current.resetReadyStates();
-              }
-              m.scoreHome = sm.scoreP1;
-              m.scoreAway = sm.scoreP2;
-              m.matchTimeRemaining = sm.roundTimeLeft;
-              m.countdownTimer = sm.countdownTimer;
-              m.phase =
-                sm.phase === 'MATCH_OVER'
-                  ? 'GAME_OVER'
-                  : sm.phase === 'COUNTDOWN'
-                    ? 'COUNTDOWN'
-                    : sm.phase === 'READY'
-                      ? 'READY'
-                      : 'PLAYING';
-              if (m.robots[0]) {
-                m.robots[0].x = sm.bots[0].x;
-                m.robots[0].z = sm.bots[0].z;
-                m.robots[0].heading = sm.bots[0].yaw;
-                m.robots[0].vx = sm.bots[0].vx;
-                m.robots[0].vz = sm.bots[0].vz;
-                m.robots[0].isReady = sm.p1Ready;
-                m.robots[0].wheelAngleLeft = sm.bots[0].wheelDist * 8;
-                m.robots[0].wheelAngleRight = sm.bots[0].wheelDist * 8;
-              }
-              if (m.robots[1]) {
-                m.robots[1].x = sm.bots[1].x;
-                m.robots[1].z = sm.bots[1].z;
-                m.robots[1].heading = sm.bots[1].yaw;
-                m.robots[1].vx = sm.bots[1].vx;
-                m.robots[1].vz = sm.bots[1].vz;
-                m.robots[1].isReady = sm.p2Ready;
-                m.robots[1].wheelAngleLeft = sm.bots[1].wheelDist * 8;
-                m.robots[1].wheelAngleRight = sm.bots[1].wheelDist * 8;
-              }
-            }
-            const sumoExt = m as MatchState & {
-              sumoPhase?: SpectatorStateSnapshot['sumoPhase'];
-              hideOpponentSide?: 'left' | 'right' | null;
-              sumoP1Ready?: boolean;
-              sumoP2Ready?: boolean;
-              sumoRoundNumber?: number;
-            };
-            const myTeamUpperNow = (activeTeamNameRef.current || '').trim().toUpperCase();
-            const isAwayNow =
-              Boolean(myTeamUpperNow) &&
-              (failoverTeamNamesRef.current.away || '').trim().toUpperCase() === myTeamUpperNow;
-            sumoExt.sumoPhase = sm.phase;
-            sumoExt.sumoP1Ready = sm.p1Ready;
-            sumoExt.sumoP2Ready = sm.p2Ready;
-            sumoExt.sumoRoundNumber = sm.roundNumber;
-            sumoExt.hideOpponentSide =
-              sm.phase === 'POSITIONING' ? (isAwayNow ? 'left' : 'right') : null;
-            setLiveSumoState((prev) =>
-              prev &&
-              prev.phase === sm.phase &&
-              prev.p1Ready === sm.p1Ready &&
-              prev.p2Ready === sm.p2Ready &&
-              prev.roundNumber === sm.roundNumber
-                ? prev
-                : {
-                    phase: sm.phase,
-                    p1Ready: sm.p1Ready,
-                    p2Ready: sm.p2Ready,
-                    roundNumber: sm.roundNumber,
-                  },
-            );
-          } else if (m.phase !== 'PAUSED' && m.phase !== 'GAME_OVER') {
-            const cpuControlledSlots: Partial<Record<PlayerSlot, boolean>> = {};
-            if (fMeta?.homeIsCpu) {
-              for (const r of m.robots) {
-                if (r.team === 'home') cpuControlledSlots[r.slot] = true;
-              }
-            }
-            if (fMeta?.awayIsCpu) {
-              for (const r of m.robots) {
-                if (r.team === 'away') cpuControlledSlots[r.slot] = true;
-              }
-            }
-            stepMatchPhysics(
-              m,
-              fDrives.p1 ?? neutralDrive,
-              fDrives.p2 ?? null,
-              dt,
-              fDrives,
-              {
-                allowUnconnectedCpuFallback: false,
-                manualCpuOnly: true,
-                cpuControlledSlots,
-                cpuDifficultyBySide: {
-                  home: fMeta?.homeCpuDiff ?? 'hard',
-                  away: fMeta?.awayCpuDiff ?? 'hard',
-                },
-              },
-            );
-          }
+          // Failover physics runs on the background-safe 60Hz Blob Web Worker; rAF only renders the 3D scene!
           controller.syncState(m, dt);
-
-          const fPhase = m.phase;
-          const fCd = Math.ceil(m.countdownTimer || 0);
-          const fSec = Math.floor(m.matchTimeRemaining || 0);
-          setLiveDuelPhase((prev) => (prev === fPhase ? prev : fPhase));
-          setLiveDuelCountdown((prev) => (prev === fCd ? prev : fCd));
-          setLiveDuelHud((prev) =>
-            prev &&
-            prev.scoreHome === m.scoreHome &&
-            prev.scoreAway === m.scoreAway &&
-            prev.timeRemaining === fSec &&
-            prev.overtime === Boolean(m.overtime)
-              ? prev
-              : {
-                  scoreHome: m.scoreHome,
-                  scoreAway: m.scoreAway,
-                  timeRemaining: fSec,
-                  overtime: Boolean(m.overtime),
-                  teamHome: failoverTeamNamesRef.current.home,
-                  teamAway: failoverTeamNamesRef.current.away,
-                  spectatorCount: prev?.spectatorCount ?? 0,
-                  matchTitle: prev?.matchTitle,
-                  matchStakes: prev?.matchStakes,
-                  matchTone: prev?.matchTone,
-                },
-          );
-
-          const smForSnap = isSumoPortal ? failoverSumoRef.current : null;
-          if (now - lastPhoneFrameAt >= 33 || fPhase === 'GAME_OVER') {
-            lastPhoneFrameAt = now;
-            const snap: SpectatorStateSnapshot = {
-              roomCode: failoverHostRef.current.roomCode,
-              gameType: isSumoPortal ? 'sumo' : 'soccer',
-              mode: m.mode,
-              phase: m.phase,
-              scoreHome: m.scoreHome,
-              scoreAway: m.scoreAway,
-              matchTimeRemaining: m.matchTimeRemaining,
-              overtime: Boolean(m.overtime),
-              targetScore: m.targetScore,
-              arenaBackdrop: m.arenaBackdrop ?? pickArenaBackdropFromSeed(failoverHostRef.current.roomCode),
-              lastScorer: m.lastScorer,
-              goalBannerTimer: m.goalBannerTimer,
-              countdownTimer: m.countdownTimer,
-              startFlashTimer: m.startFlashTimer,
-              deadlockCount: m.deadlockCount,
-              idleCountdown: m.idleCountdown,
-              teamNames: failoverTeamNamesRef.current,
-              ...(smForSnap
-                ? {
-                    sumoPhase: smForSnap.phase,
-                    sumoP1Ready: smForSnap.p1Ready,
-                    sumoP2Ready: smForSnap.p2Ready,
-                    sumoRoundNumber: smForSnap.roundNumber,
-                  }
-                : {}),
-              ball: { x: m.ball.x, z: m.ball.z, vx: m.ball.vx, vz: m.ball.vz, radius: m.ball.radius },
-              robots: m.robots
-                .filter((r) => !r.hidden)
-                .map((r) => ({
-                  id: r.id,
-                  slot: r.slot,
-                  team: r.team,
-                  x: r.x,
-                  z: r.z,
-                  heading: r.heading,
-                  wheelAngleLeft: r.wheelAngleLeft,
-                  wheelAngleRight: r.wheelAngleRight,
-                  color: r.color,
-                  armColor: r.armColor,
-                  playerName: r.playerName,
-                  broken: r.broken,
-                  repairProgress: r.repairProgress,
-                })),
-            };
-            failoverHostRef.current.broadcastSpectatorFrame(snap);
-          }
-
-          // Full Bracket Progression to Finals when autonomous Failover Match hits GAME_OVER!
-          if (fPhase === 'GAME_OVER' && fMeta && !fMeta.finishedHandled) {
-            fMeta.finishedHandled = true;
-            failoverHostRef.current.updateLobbyMeta(m.mode, failoverTeamNamesRef.current, 'GAME_OVER', {
-              allowPlayerPause: true,
-              tournamentStarted: true,
-            });
-            const curState = latestTournamentStateRef.current;
-            const res = applyMatchResultToBracket(
-              curState,
-              fMeta.matchId,
-              m.scoreHome,
-              m.scoreAway,
-            );
-            if (res.changed) {
-              saveAndBroadcastTournamentState(res.nextState, tournamentId);
-              setTournamentState(res.nextState);
-              const myNextProgress = resolveTeamBracketProgress(
-                res.nextState.bracket,
-                activeTeamNameRef.current,
-                portalClientIdRef.current,
-              );
-              const nextMatch = myNextProgress.currentMatch;
-              if (
-                nextMatch &&
-                nextMatch.id !== fMeta.matchId &&
-                nextMatch.status !== 'FINISHED' &&
-                !myNextProgress.isChampion &&
-                !myNextProgress.isEliminated
-              ) {
-                const nextRoomCode =
-                  res.nextState.roomCodesByMatchId?.[nextMatch.id] ||
-                  deriveFailoverRoomCode(
-                    nextMatch.id,
-                    res.nextState.activeSlotId || res.nextState.tournamentId || 'EIRA',
-                  );
-                const activeFHost = failoverHostRef.current;
-                const nextMode = nextMatch.mode;
-                const nextSide = myNextProgress.mySide ?? 'home';
-                failoverAdvanceTimerRef.current = window.setTimeout(() => {
-                  failoverAdvanceTimerRef.current = null;
-                  if (activeFHost && nextRoomCode) {
-                    const allSlots: PlayerSlot[] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
-                    for (const s of allSlots) {
-                      let dstSlot: PlayerSlot = s;
-                      if (nextSide === 'away') {
-                        if (nextMode === '2p-1v1' && s === 'p1') dstSlot = 'p2';
-                        else if (nextMode === '2v2-cpu' && s === 'p1') dstSlot = 'p3';
-                        else if (nextMode === '2v2-cpu' && s === 'p2') dstSlot = 'p4';
-                        else if (nextMode === '3v3-cpu' && s === 'p1') dstSlot = 'p4';
-                        else if (nextMode === '3v3-cpu' && s === 'p2') dstSlot = 'p5';
-                        else if (nextMode === '3v3-cpu' && s === 'p3') dstSlot = 'p6';
-                      }
-                      activeFHost.transferSlot(s, nextRoomCode, dstSlot, nextMode, nextMatch.label, {
-                        silentDirectSwitch: true,
-                      });
-                    }
-                  }
-                  failoverForceAutoRef.current = true;
-                  prevMatchIdRef.current = nextMatch.id;
-                  setPcOutcomeModal(null);
-                  setTransferBanner(`Advancing to ${nextMatch.label} (${nextMatch.roundTitle})…`);
-                }, 3200);
-              }
-            }
-          }
         } else if (liveMgmt) {
           // Adaptive jitter-buffered interpolation + damped velocity coasting (silky smooth across 1v1, 2v2, and 3v3!)
           mgmtInterpRef.current.applyToMatch(m, now, { hideMissingSlots: true });
@@ -4136,35 +4404,41 @@ export function TournamentTeamPortal({
     (slot: PlayerSlot): boolean => {
       const localSlot = localFallbackSlotFor(slot, activeModeForSlots, activeSideForSlots);
       return Boolean(
-        mgmtLobby?.slots[slot]?.connected ||
+        failoverHostStatus?.connectedSlots[slot] ||
+          (localSlot !== slot && failoverHostStatus?.connectedSlots[localSlot]) ||
+          mgmtLobby?.slots[slot]?.connected ||
           hostStatus?.connectedSlots[slot] ||
           (localSlot !== slot && hostStatus?.connectedSlots[localSlot]),
       );
     },
-    [mgmtLobby, hostStatus, activeModeForSlots, activeSideForSlots],
+    [failoverHostStatus, mgmtLobby, hostStatus, activeModeForSlots, activeSideForSlots],
   );
   const isSlotReady = useCallback(
     (slot: PlayerSlot): boolean => {
       const localSlot = localFallbackSlotFor(slot, activeModeForSlots, activeSideForSlots);
       return Boolean(
-        mgmtLobby?.slots[slot]?.ready ||
+        failoverHostStatus?.readySlots[slot] ||
+          (localSlot !== slot && failoverHostStatus?.readySlots[localSlot]) ||
+          mgmtLobby?.slots[slot]?.ready ||
           hostStatus?.readySlots[slot] ||
           (localSlot !== slot && hostStatus?.readySlots[localSlot]),
       );
     },
-    [mgmtLobby, hostStatus, activeModeForSlots, activeSideForSlots],
+    [failoverHostStatus, mgmtLobby, hostStatus, activeModeForSlots, activeSideForSlots],
   );
   const getSlotPlayerName = useCallback(
     (slot: PlayerSlot): string => {
       const localSlot = localFallbackSlotFor(slot, activeModeForSlots, activeSideForSlots);
       return (
+        failoverHostStatus?.profiles[slot]?.playerName?.trim() ||
+        (localSlot !== slot ? failoverHostStatus?.profiles[localSlot]?.playerName?.trim() : '') ||
         mgmtLobby?.slots[slot]?.playerName?.trim() ||
         hostStatus?.profiles[slot]?.playerName?.trim() ||
         (localSlot !== slot ? hostStatus?.profiles[localSlot]?.playerName?.trim() : '') ||
         ''
       );
     },
-    [mgmtLobby, hostStatus, activeModeForSlots, activeSideForSlots],
+    [failoverHostStatus, mgmtLobby, hostStatus, activeModeForSlots, activeSideForSlots],
   );
 
   const controllerSlotStatuses = useMemo(
@@ -5338,7 +5612,7 @@ export function TournamentTeamPortal({
                     />
                     <span>{s.label}</span>
                     <span className="max-w-[78px] truncate text-[9.5px] opacity-90">
-                      {s.connected ? s.playerName || 'CONNECTED' : 'NOT CONNECTED'}
+                      {s.connected ? (s.ready ? 'READY' : s.playerName || 'CONNECTED') : 'NOT CONNECTED'}
                     </span>
                   </span>
                 ))}
