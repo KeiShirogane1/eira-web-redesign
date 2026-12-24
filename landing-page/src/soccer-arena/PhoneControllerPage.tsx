@@ -2591,13 +2591,11 @@ export function PhoneControllerPage({
             return;
           }
 
-          connStateRef.current = state;
-          setConnState(state);
-          if (msg) setStatusMsg(msg);
-
           if (state === 'connecting') {
+            if (msg) setStatusMsg(msg);
             if (joinedOnceRef.current && !manualDisconnectRef.current) {
-              setReconnectStatus(msg || `Connecting / Waiting for Room ${code} Host…`);
+              // Keep connState === 'connected' while already joined so controller pads NEVER unmount or disconnect on Management close!
+              setReconnectStatus(msg || `Reconnecting to Room ${code}…`);
               setReconnectExhausted(false);
               if (
                 !silentBracketBgRef.current &&
@@ -2606,9 +2604,16 @@ export function PhoneControllerPage({
               ) {
                 setIsReconnecting(true);
               }
+              return;
             }
+            connStateRef.current = state;
+            setConnState(state);
             return;
           }
+
+          connStateRef.current = state;
+          setConnState(state);
+          if (msg) setStatusMsg(msg);
 
           if (state === 'lobby') {
             setConnectedRoomCode(code);

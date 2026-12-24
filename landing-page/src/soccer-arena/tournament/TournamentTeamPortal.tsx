@@ -2734,11 +2734,11 @@ export function TournamentTeamPortal({
       const myTeamUpper = (activeTeamNameRef.current || '').trim().toUpperCase();
       const isAwaySide =
         Boolean(myTeamUpper) && awayTeamName.trim().toUpperCase() === myTeamUpper;
-      // HOME promotes after 300ms, AWAY after 1400ms so HOME always wins cleanly without collision!
+      // HOME promotes after 150ms, AWAY after 1200ms so HOME always wins cleanly BEFORE Phone Controller even notices Management closed!
       failoverTimer = window.setTimeout(() => {
         failoverTimer = null;
         promoteToFailoverHost();
-      }, isAwaySide ? 1400 : 300);
+      }, isAwaySide ? 1200 : 150);
     };
 
     // 500ms watchdog: if Management stops sending frames for > 1.8s while match is live/started (or after offline Rejoin),
@@ -3080,7 +3080,7 @@ export function TournamentTeamPortal({
         );
       } else if (
         !countdownActive &&
-        (m.phase === 'PLAYING' || m.phase === 'COUNTDOWN')
+        (m.phase === 'READY' || m.phase === 'PLAYING' || m.phase === 'COUNTDOWN')
       ) {
         const cpuControlledSlots: Partial<Record<PlayerSlot, boolean>> = {};
         if (m.phase === 'PLAYING') {

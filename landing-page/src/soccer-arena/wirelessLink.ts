@@ -1892,6 +1892,7 @@ export function connectPhoneController(options: {
   let reconnectTimer: number | null = null;
   let connectTimeout: number | null = null;
   let hostOfflineGraceTimer: number | null = null;
+  let hostOfflineUiDebounceTimer: number | null = null;
   let wakeProbeTimer: number | null = null;
 
   const RETRY_DELAYS_MS = [500, 900, 1500, 2200, 3000, 4000];
@@ -1908,6 +1909,10 @@ export function connectPhoneController(options: {
     if (hostOfflineGraceTimer !== null) {
       window.clearTimeout(hostOfflineGraceTimer);
       hostOfflineGraceTimer = null;
+    }
+    if (hostOfflineUiDebounceTimer !== null) {
+      window.clearTimeout(hostOfflineUiDebounceTimer);
+      hostOfflineUiDebounceTimer = null;
     }
     if (wakeProbeTimer !== null) {
       window.clearTimeout(wakeProbeTimer);
@@ -2031,6 +2036,10 @@ export function connectPhoneController(options: {
       window.clearTimeout(hostOfflineGraceTimer);
       hostOfflineGraceTimer = null;
     }
+    if (hostOfflineUiDebounceTimer !== null) {
+      window.clearTimeout(hostOfflineUiDebounceTimer);
+      hostOfflineUiDebounceTimer = null;
+    }
     if (wakeProbeTimer !== null) {
       window.clearTimeout(wakeProbeTimer);
       wakeProbeTimer = null;
@@ -2076,6 +2085,10 @@ export function connectPhoneController(options: {
       if (hostOfflineGraceTimer !== null) {
         window.clearTimeout(hostOfflineGraceTimer);
         hostOfflineGraceTimer = null;
+      }
+      if (hostOfflineUiDebounceTimer !== null) {
+        window.clearTimeout(hostOfflineUiDebounceTimer);
+        hostOfflineUiDebounceTimer = null;
       }
       hostOnline = true;
       retryAttempt = 0;
@@ -2128,10 +2141,17 @@ export function connectPhoneController(options: {
           return;
         }
         // Generous 12s host failover/reconnect grace window so promoted Failover Host takes over
-        // the exact same roomCode and triggers host_online -> silent re-join in < 0.5s!
-        // Keep lastJoinedProfile and joinedSlot intact — NEVER kick phone back to lobby/setup.
+        // the exact same roomCode and triggers host_online -> silent re-join in < 0.3s!
+        // Debounce 'connecting' UI by 1.5s so fast failover is 100% invisible (zero disconnect flicker!).
         hostOnline = false;
-        options.onStateChange('connecting', 'Reconnecting to room…');
+        if (hostOfflineUiDebounceTimer !== null) {
+          window.clearTimeout(hostOfflineUiDebounceTimer);
+        }
+        hostOfflineUiDebounceTimer = window.setTimeout(() => {
+          hostOfflineUiDebounceTimer = null;
+          if (closed || ws !== sock || hostOnline) return;
+          options.onStateChange('connecting', 'Reconnecting to room…');
+        }, 1500);
         if (hostOfflineGraceTimer !== null) {
           window.clearTimeout(hostOfflineGraceTimer);
         }
