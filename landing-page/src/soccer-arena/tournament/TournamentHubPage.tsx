@@ -242,6 +242,7 @@ interface RoomRuntime {
   >;
   lastLobbyPhase: MatchPhase;
   autoStartTimer: number | null;
+  autoStartAt: number | null;
   countdownHomeHadPlayers: boolean;
   countdownAwayHadPlayers: boolean;
   awaitingNewSideFirstConnect: 'home' | 'away' | null;
@@ -971,6 +972,11 @@ function createInitialMazeSnapshot(
     ? getMazeTournamentShortCode(existing)
     : generateMazeShortCode(tid);
   if (existing) {
+    // If Management reloaded during COUNTDOWN or LIVE, keep the heat running live (never stuck in COUNTDOWN or forced paused)
+    const restoredPhase =
+      existing.phase === 'COUNTDOWN' ? 'LIVE' : existing.phase;
+    const restoredPaused =
+      restoredPhase === 'LIVE' ? false : Boolean(existing.paused);
     return {
       ...existing,
       tournamentId: tid,
@@ -984,6 +990,10 @@ function createInitialMazeSnapshot(
       visionMode: resolveMazeVisionMode({ visionMode: cfg.visionMode ?? existing.visionMode }),
       controlPolicy,
       targetPlayers,
+      phase: restoredPhase,
+      countdown: restoredPhase === 'LIVE' ? null : existing.countdown,
+      startedAt: restoredPhase === 'LIVE' ? (existing.startedAt ?? Date.now()) : existing.startedAt,
+      paused: restoredPaused,
     };
   }
   return {
@@ -5474,11 +5484,15 @@ export function TournamentHubPage({
   const controlPolicyRef = useRef<TournamentControlPolicy>(controlPolicy);
   controlPolicyRef.current = controlPolicy;
   const lastModeForBreakdownRef = useRef<GameMode>(initialPrimaryMode);
+  const initialRestoredStatus: TournamentStartStatus =
+    initialSaved.current.tournamentStatus === 'COUNTDOWN'
+      ? 'STARTED'
+      : (initialSaved.current.tournamentStatus ?? 'STANDBY');
   const [tournamentStatus, setTournamentStatus] = useState<TournamentStartStatus>(
-    initialSaved.current.tournamentStatus ?? 'STANDBY',
+    initialRestoredStatus,
   );
   const [tournamentCountdown, setTournamentCountdown] = useState<3 | 2 | 1 | 0 | null>(
-    initialSaved.current.tournamentCountdown ?? null,
+    initialRestoredStatus === 'STARTED' ? null : (initialSaved.current.tournamentCountdown ?? null),
   );
   const [archivedTournaments, setArchivedTournaments] = useState<ArchivedTournamentRecord[]>(
     initialSaved.current.archivedTournaments ?? [],
@@ -5809,6 +5823,8 @@ export function TournamentHubPage({
   const tournamentCountdownRef = useRef<3 | 2 | 1 | 0 | null>(tournamentCountdown);
   tournamentCountdownRef.current = tournamentCountdown;
   const tournamentCountdownTimersRef = useRef<number[]>([]);
+  const tournamentCountdownEndAtRef = useRef<number | null>(null);
+  const tournamentCountdownFinishFnRef = useRef<(() => void) | null>(null);
 
   const skipNextBroadcastRef = useRef(false);
   const lastSelfBroadcastAtRef = useRef(0);
@@ -6250,7 +6266,10 @@ export function TournamentHubPage({
       setClickMoveSource(null);
       setPickSwitchTarget(null);
 
-      const nextStatus = nextState.tournamentStatus ?? 'STANDBY';
+      const nextStatus: TournamentStartStatus =
+        nextState.tournamentStatus === 'COUNTDOWN'
+          ? 'STARTED'
+          : (nextState.tournamentStatus ?? 'STANDBY');
       const nextMeta = nextState.eventMeta ?? getDefaultTournamentEventMeta();
       const nextVis = nextState.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY };
       const nextLocked = Boolean(nextState.tournamentLocked);
@@ -6605,6 +6624,8 @@ export function TournamentHubPage({
       window.clearTimeout(id);
     }
     tournamentCountdownTimersRef.current = [];
+    tournamentCountdownEndAtRef.current = null;
+    tournamentCountdownFinishFnRef.current = null;
   }, []);
 
   const handlePauseTournament = useCallback(() => {
@@ -6619,6 +6640,7 @@ export function TournamentHubPage({
         window.clearTimeout(rt.autoStartTimer);
         rt.autoStartTimer = null;
       }
+      rt.autoStartAt = null;
       if (rt.match.phase !== 'GAME_OVER') {
         if (rt.match.phase !== 'PAUSED') {
           rt.prePausePhase = rt.match.phase;
@@ -6716,6 +6738,7 @@ export function TournamentHubPage({
         window.clearTimeout(rt.autoStartTimer);
         rt.autoStartTimer = null;
       }
+      rt.autoStartAt = null;
       rt.finishedReported = false;
       rt.byeAiActive = false;
       rt.prePausePhase = null;
@@ -6866,27 +6889,45 @@ export function TournamentHubPage({
       saveAndBroadcastTournamentState(st, tournamentId);
     };
 
+    const completeCountdown = () => {
+      if (tournamentCountdownEndAtRef.current === null) return;
+      tournamentCountdownEndAtRef.current = null;
+      tournamentCountdownFinishFnRef.current = null;
+      pushTick('STARTED', 0);
+      playWhistleStart();
+      for (const rt of roomsRef.current.values()) {
+        scheduleAutoStartIfReadyRef.current(rt);
+      }
+      tournamentCountdownTimersRef.current.push(
+        window.setTimeout(() => {
+          if (tournamentStatusRef.current === 'STARTED' && tournamentCountdownRef.current === 0) {
+            pushTick('STARTED', null);
+          }
+        }, 1800),
+      );
+    };
+
+    tournamentCountdownEndAtRef.current = performance.now() + 3000;
+    tournamentCountdownFinishFnRef.current = completeCountdown;
+
     pushTick('COUNTDOWN', 3);
     playCountdownTick(3);
     tournamentCountdownTimersRef.current.push(
       window.setTimeout(() => {
-        pushTick('COUNTDOWN', 2);
-        playCountdownTick(2);
+        if (tournamentStatusRef.current === 'COUNTDOWN') {
+          pushTick('COUNTDOWN', 2);
+          playCountdownTick(2);
+        }
       }, 1000),
       window.setTimeout(() => {
-        pushTick('COUNTDOWN', 1);
-        playCountdownTick(1);
+        if (tournamentStatusRef.current === 'COUNTDOWN') {
+          pushTick('COUNTDOWN', 1);
+          playCountdownTick(1);
+        }
       }, 2000),
       window.setTimeout(() => {
-        pushTick('STARTED', 0);
-        playWhistleStart();
-        for (const rt of roomsRef.current.values()) {
-          scheduleAutoStartIfReadyRef.current(rt);
-        }
+        completeCountdown();
       }, 3000),
-      window.setTimeout(() => {
-        pushTick('STARTED', null);
-      }, 4800),
     );
   }, [
     buildCurrentSavedState,
@@ -6923,6 +6964,7 @@ export function TournamentHubPage({
         window.clearTimeout(rt.autoStartTimer);
         rt.autoStartTimer = null;
       }
+      rt.autoStartAt = null;
       if (rt.match.phase === 'PLAYING' || rt.match.phase === 'COUNTDOWN') {
         rt.match.phase = 'PAUSED';
         rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
@@ -7280,8 +7322,14 @@ export function TournamentHubPage({
             setTournamentLocked(Boolean(incoming.tournamentLocked));
           }
           if (incoming.tournamentStatus) {
-            tournamentStatusRef.current = incoming.tournamentStatus;
-            setTournamentStatus(incoming.tournamentStatus);
+            const restoredIncomingStatus: TournamentStartStatus =
+              incoming.tournamentStatus === 'COUNTDOWN' ? 'STARTED' : incoming.tournamentStatus;
+            tournamentStatusRef.current = restoredIncomingStatus;
+            setTournamentStatus(restoredIncomingStatus);
+            if (restoredIncomingStatus === 'STARTED') {
+              tournamentCountdownRef.current = null;
+              setTournamentCountdown(null);
+            }
           }
           if (incoming.targetScore !== undefined) {
             targetScoreRef.current = incoming.targetScore;
@@ -8041,6 +8089,7 @@ export function TournamentHubPage({
       window.clearTimeout(rt.autoStartTimer);
       rt.autoStartTimer = null;
     }
+    rt.autoStartAt = null;
     const homeSlots = teamSlotsForSide(rt.match.mode, 'home');
     const awaySlots = teamSlotsForSide(rt.match.mode, 'away');
     rt.countdownHomeHadPlayers = homeSlots.some(
@@ -8128,6 +8177,7 @@ export function TournamentHubPage({
         window.clearTimeout(rt.autoStartTimer);
         rt.autoStartTimer = null;
       }
+      rt.autoStartAt = null;
       rt.finishedReported = false;
       rt.countdownHomeHadPlayers = false;
       rt.countdownAwayHadPlayers = false;
@@ -8175,7 +8225,7 @@ export function TournamentHubPage({
       ) {
         const eff = getEffectiveSlotFlags(rt);
         if (areBothSidesReady(rt.match.mode, eff.connectedSlots, eff.readySlots)) {
-          if (rt.autoStartTimer === null) {
+          if (rt.autoStartTimer === null && rt.autoStartAt === null) {
             const avail = activeSlotsForMode(rt.match.mode);
             const allCpu = avail.every((s) => {
               const isHuman = Boolean(rt.status?.connectedSlots[s] || rt.relayedConnectedSlots[s]);
@@ -8183,8 +8233,10 @@ export function TournamentHubPage({
             });
             const delayMs = allCpu ? 450 : AUTO_START_DELAY_MS;
             const rid = rt.roomId;
+            rt.autoStartAt = performance.now() + delayMs;
             rt.autoStartTimer = window.setTimeout(() => {
               rt.autoStartTimer = null;
+              rt.autoStartAt = null;
               const effNow = getEffectiveSlotFlags(rt);
               if (
                 tournamentStatusRef.current === 'STARTED' &&
@@ -8300,6 +8352,7 @@ export function TournamentHubPage({
             window.clearTimeout(existing.autoStartTimer);
             existing.autoStartTimer = null;
           }
+          existing.autoStartAt = null;
           resetPositionsForKickoff(existing.match);
           existing.match.phase = 'READY';
           existing.lastLobbyPhase = 'READY';
@@ -8391,7 +8444,18 @@ export function TournamentHubPage({
           }
         }
       }
-      match.phase = 'READY';
+      match.scoreHome = m.scoreHome ?? 0;
+      match.scoreAway = m.scoreAway ?? 0;
+      const shouldRestoreFinished = m.status === 'FINISHED';
+      const shouldAutoResumeLive =
+        !shouldRestoreFinished &&
+        tournamentStatusRef.current === 'STARTED' &&
+        !waitingForOpponent;
+      match.phase = shouldRestoreFinished
+        ? 'GAME_OVER'
+        : shouldAutoResumeLive
+          ? 'PLAYING'
+          : 'READY';
       // Empty any TBD side on initial Waiting Room creation
       for (const r of match.robots) {
         r.hidden =
@@ -8446,15 +8510,16 @@ export function TournamentHubPage({
           p9: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
           p10: { throttle: 0, turn: 0, speedLevel: DEFAULT_SPEED_LEVEL, active: false, connected: false, controlMode: 'car' },
         },
-        lastLobbyPhase: 'READY',
+        lastLobbyPhase: match.phase,
         autoStartTimer: null,
+        autoStartAt: null,
         countdownHomeHadPlayers: false,
         countdownAwayHadPlayers: false,
         awaitingNewSideFirstConnect: null,
         lastBroadcastAt: 0,
         lastMetaBroadcastAt: 0,
         lastMetaVersion: 0,
-        finishedReported: false,
+        finishedReported: shouldRestoreFinished,
         byeAiActive: false,
         prePausePhase: null,
         cpuFilledSlots: sfAiCpuSlots,
@@ -8612,13 +8677,19 @@ export function TournamentHubPage({
                   }
                 }, AUTO_START_DELAY_MS);
               }
-            } else if (rt.autoStartTimer !== null) {
+            } else if (rt.autoStartTimer !== null || rt.autoStartAt !== null) {
+              if (rt.autoStartTimer !== null) {
+                window.clearTimeout(rt.autoStartTimer);
+                rt.autoStartTimer = null;
+              }
+              rt.autoStartAt = null;
+            }
+          } else if (rt.autoStartTimer !== null || rt.autoStartAt !== null) {
+            if (rt.autoStartTimer !== null) {
               window.clearTimeout(rt.autoStartTimer);
               rt.autoStartTimer = null;
             }
-          } else if (rt.autoStartTimer !== null) {
-            window.clearTimeout(rt.autoStartTimer);
-            rt.autoStartTimer = null;
+            rt.autoStartAt = null;
           }
         },
         onProfileChange: (profile) => {
@@ -8879,7 +8950,7 @@ export function TournamentHubPage({
       });
 
       const initStakes = describeMatchStakes(m, bracketRef.current);
-      rt.host.updateLobbyMeta(m.mode, initTeams, 'READY', {
+      rt.host.updateLobbyMeta(m.mode, initTeams, match.phase, {
         waitingForOpponent,
         roomLabel: m.label,
         matchTitle: initStakes.title,
@@ -8887,11 +8958,15 @@ export function TournamentHubPage({
         matchTone: initStakes.tone,
         allowPlayerPause: true,
         controlPolicy: controlPolicyRef.current,
+        tournamentStarted: tournamentStatusRef.current === 'STARTED',
+        tournamentCountdown: tournamentCountdownRef.current,
       });
 
       roomsRef.current.set(roomId, rt);
       metaVersionRef.current += 1;
-      scheduleAutoStartIfReady(rt);
+      if (match.phase === 'READY') {
+        scheduleAutoStartIfReady(rt);
+      }
       return rt;
     },
     [scheduleAutoStartIfReady, startRoomMatch],
@@ -9461,9 +9536,9 @@ export function TournamentHubPage({
               byeRt.byeAiActive = false;
               byeRt.match.cpuDifficulty = 'medium';
             }
-            window.setTimeout(() => {
+            queueMicrotask(() => {
               handleMatchComplete(byeRoomId, 0, 0, byeWinnerSide);
-            }, 150);
+            });
           }
         }
       } else {
@@ -9544,6 +9619,43 @@ export function TournamentHubPage({
           }
         }
       }
+
+      // Automatically mark tournament FINISHED once every non-BYE match (including Grand Final & Placement matches) is complete!
+      const allMatchesDone =
+        nextBracket.length > 0 &&
+        nextBracket.every((bm) => bm.isBye || bm.status === 'FINISHED');
+      if (allMatchesDone && tournamentStatusRef.current !== 'FINISHED') {
+        tournamentStatusRef.current = 'FINISHED';
+        tournamentCountdownRef.current = null;
+        tournamentLockedRef.current = true;
+        setTournamentStatus('FINISHED');
+        setTournamentCountdown(null);
+        setTournamentLocked(true);
+
+        const doneState = buildCurrentSavedState();
+        doneState.bracket = bracketRef.current;
+        doneState.tournamentStatus = 'FINISHED';
+        doneState.tournamentCountdown = null;
+        doneState.tournamentLocked = true;
+        const archivedDone = archiveCurrentTournament(doneState);
+        if (
+          archivedDone.archivedTournaments &&
+          archivedDone.archivedTournaments.length !== archivedTournamentsRef.current.length
+        ) {
+          archivedTournamentsRef.current = archivedDone.archivedTournaments;
+          setArchivedTournaments(archivedDone.archivedTournaments);
+        }
+        const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, archivedDone);
+        tournamentSlotsRef.current = updatedBundle.slots;
+        setTournamentSlots(updatedBundle.slots);
+        archivedDone.availableTournaments = buildPublicTournamentSummaries(
+          updatedBundle.slots,
+          activeSlotIdRef.current,
+        );
+        lastSelfBroadcastAtRef.current = Date.now();
+        mgmtHubServerRef.current?.broadcastState(archivedDone);
+        saveAndBroadcastTournamentState(archivedDone, tournamentId);
+      }
     },
     [buildCurrentSavedState, clearTransferTimer, ensureRoomRuntime, tournamentId],
   );
@@ -9589,6 +9701,44 @@ export function TournamentHubPage({
       }
     }
   }, [bracket, buildCurrentSavedState, clearTransferTimer, ensureRoomRuntime, qrModalRoomId, spotlightRoomId, targetScoreState, tournamentId]);
+
+  // Synchronous beforeunload/pagehide flush so mid-match scores & live status survive sudden page reloads
+  useEffect(() => {
+    const flushLiveScores = () => {
+      let scoreChanged = false;
+      const nextBracket = bracketRef.current.map((bm) => {
+        if (bm.roomId === null || bm.status === 'FINISHED') return bm;
+        const rt = roomsRef.current.get(bm.roomId);
+        if (!rt || rt.byeAiActive) return bm;
+        if (bm.scoreHome !== rt.match.scoreHome || bm.scoreAway !== rt.match.scoreAway) {
+          scoreChanged = true;
+          return { ...bm, scoreHome: rt.match.scoreHome, scoreAway: rt.match.scoreAway };
+        }
+        return bm;
+      });
+      if (scoreChanged) {
+        bracketRef.current = nextBracket;
+      }
+      const st = buildCurrentSavedState();
+      st.bracket = bracketRef.current;
+      if (st.tournamentStatus === 'COUNTDOWN') {
+        st.tournamentStatus = 'STARTED';
+        st.tournamentCountdown = null;
+      }
+      try {
+        upsertTournamentSlot(activeSlotIdRef.current, st);
+        localStorage.setItem(getTournamentStorageKey(tournamentId), JSON.stringify(st));
+      } catch {
+        // ignore storage errors on unload
+      }
+    };
+    window.addEventListener('beforeunload', flushLiveScores);
+    window.addEventListener('pagehide', flushLiveScores);
+    return () => {
+      window.removeEventListener('beforeunload', flushLiveScores);
+      window.removeEventListener('pagehide', flushLiveScores);
+    };
+  }, [buildCurrentSavedState, tournamentId]);
 
   // Cleanup all rooms & pending transfer timers on unmount
   useEffect(() => {
@@ -9671,6 +9821,15 @@ export function TournamentHubPage({
     let cachedBracketById = new Map(cachedBracketRef.map((bm) => [bm.id, bm]));
 
     const stepAllRooms = (now: number, render3D: boolean) => {
+      // Unthrottled wall-clock completion for Tournament Start countdown when Management tab is hidden!
+      if (
+        tournamentStatusRef.current === 'COUNTDOWN' &&
+        tournamentCountdownEndAtRef.current !== null &&
+        now >= tournamentCountdownEndAtRef.current
+      ) {
+        tournamentCountdownFinishFnRef.current?.();
+      }
+
       // Catch-up sub-stepping up to 0.45s so even if a browser tab throttles briefly, robots NEVER move in slow motion!
       const rawDt = Math.min(Math.max((now - lastTime) / 1000, 0.001), 0.45);
       lastTime = now;
@@ -9699,6 +9858,35 @@ export function TournamentHubPage({
       for (const rt of roomsRef.current.values()) {
         if (rt.match.phase === 'GAME_OVER' && rt.finishedReported && !rt.byeAiActive) {
           continue;
+        }
+        // Unthrottled background-tab auto-start check for READY rooms once paired & ready (never stalled by throttled setTimeout!)
+        if (
+          tournamentStatusRef.current === 'STARTED' &&
+          rt.match.phase === 'READY' &&
+          !rt.waitingForOpponent
+        ) {
+          const curBmForAuto = bracketById.get(rt.matchId);
+          if (!curBmForAuto || curBmForAuto.status !== 'FINISHED') {
+            const effAuto = getEffectiveSlotFlags(rt);
+            if (areBothSidesReady(rt.match.mode, effAuto.connectedSlots, effAuto.readySlots)) {
+              if (rt.autoStartAt === null) {
+                const avail = activeSlotsForMode(rt.match.mode);
+                const allCpu = avail.every((s) => {
+                  const isHuman = Boolean(rt.status?.connectedSlots[s] || rt.relayedConnectedSlots[s]);
+                  return !isHuman && Boolean(rt.cpuFilledSlots[s]);
+                });
+                rt.autoStartAt = now + (allCpu ? 450 : AUTO_START_DELAY_MS);
+              }
+              if (now >= rt.autoStartAt) {
+                rt.autoStartAt = null;
+                if (rt.autoStartTimer !== null) {
+                  window.clearTimeout(rt.autoStartTimer);
+                  rt.autoStartTimer = null;
+                }
+                startRoomMatch(rt.roomId);
+              }
+            }
+          }
         }
         const totalConns = rt.host.getTotalConnectionCount();
         const hasAnyConnectedPlayer =
@@ -9778,6 +9966,9 @@ export function TournamentHubPage({
               difficulty: rt.cpuDifficultyBySide.away ?? 'medium',
               targetWins,
             });
+            rt.sumoMatch.scoreP1 = rt.match.scoreHome;
+            rt.sumoMatch.scoreP2 = rt.match.scoreAway;
+            rt.sumoMatch.roundNumber = Math.max(1, rt.match.scoreHome + rt.match.scoreAway + 1);
           }
           const sm = rt.sumoMatch;
           sm.targetWins = targetWins;
@@ -9807,9 +9998,12 @@ export function TournamentHubPage({
               tournamentLiveAndPaired) &&
             (sm.phase === 'READY' || sm.phase === 'MATCH_OVER')
           ) {
-            sm.scoreP1 = 0;
-            sm.scoreP2 = 0;
-            sm.roundNumber = 1;
+            const isFreshAfterMatchOver = sm.phase === 'MATCH_OVER';
+            sm.scoreP1 = isFreshAfterMatchOver ? 0 : rt.match.scoreHome;
+            sm.scoreP2 = isFreshAfterMatchOver ? 0 : rt.match.scoreAway;
+            sm.roundNumber = isFreshAfterMatchOver
+              ? 1
+              : Math.max(1, sm.scoreP1 + sm.scoreP2 + 1);
             sm.matchWinner = null;
             resetSumoRound(sm, 'POSITIONING');
             sm.p1Ready = p1IsCpu;
@@ -9976,6 +10170,33 @@ export function TournamentHubPage({
           });
         }
 
+        // Live mid-match score persistence into bracketRef + localStorage so reloading mid-match restores exact scores!
+        if (!rt.byeAiActive && rt.match.phase !== 'GAME_OVER') {
+          const liveBm = bracketById.get(rt.matchId);
+          if (
+            liveBm &&
+            liveBm.status !== 'FINISHED' &&
+            (liveBm.scoreHome !== rt.match.scoreHome || liveBm.scoreAway !== rt.match.scoreAway)
+          ) {
+            const nextBracket = bracketRef.current.map((bm) =>
+              bm.id === rt.matchId
+                ? { ...bm, scoreHome: rt.match.scoreHome, scoreAway: rt.match.scoreAway }
+                : bm,
+            );
+            bracketRef.current = nextBracket;
+            cachedBracketRef = nextBracket;
+            cachedBracketById = new Map(nextBracket.map((bm) => [bm.id, bm]));
+            bracketById = cachedBracketById;
+            setBracket(nextBracket);
+            const liveState = buildCurrentSavedState();
+            liveState.bracket = nextBracket;
+            upsertTournamentSlot(activeSlotIdRef.current, liveState);
+            lastSelfBroadcastAtRef.current = Date.now();
+            mgmtHubServerRef.current?.broadcastState(liveState);
+            saveAndBroadcastTournamentState(liveState, tournamentId);
+          }
+        }
+
         if (rt.match.phase === 'GAME_OVER' && !rt.byeAiActive) {
           const currentMatchNode = bracketById.get(rt.matchId);
           const needsCompletionSync =
@@ -10134,7 +10355,7 @@ export function TournamentHubPage({
             scoreAway: rt.match.scoreAway,
             timeRemaining: rt.match.matchTimeRemaining,
             overtime: rt.match.overtime,
-            autoStartPending: rt.autoStartTimer !== null,
+            autoStartPending: rt.autoStartTimer !== null || rt.autoStartAt !== null,
             connectedCount,
             readyCount,
             maxSlots: avail.length,
@@ -10193,7 +10414,7 @@ export function TournamentHubPage({
       bgWorker?.terminate();
       if (bgWorkerUrl) URL.revokeObjectURL(bgWorkerUrl);
     };
-  }, [handleMatchComplete]);
+  }, [buildCurrentSavedState, handleMatchComplete, startRoomMatch, tournamentId]);
 
   useEffect(() => {
     sceneRef.current?.setCameraMode(cameraMode);
@@ -10282,6 +10503,7 @@ export function TournamentHubPage({
         window.clearTimeout(rt.autoStartTimer);
         rt.autoStartTimer = null;
       }
+      rt.autoStartAt = null;
       rt.finishedReported = false;
       rt.countdownHomeHadPlayers = false;
       rt.countdownAwayHadPlayers = false;
