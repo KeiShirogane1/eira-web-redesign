@@ -447,6 +447,7 @@ function buildSlotFromState(
     controlPolicy: state.controlPolicy,
     tournamentStatus: state.tournamentStatus ?? 'STANDBY',
     tournamentLocked: Boolean(state.tournamentLocked),
+    playerActive: prevSlot?.playerActive !== undefined ? prevSlot.playerActive : true,
     visibility: state.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
     championName:
       (championOverride && championOverride !== '—' ? championOverride : null) ??
@@ -533,8 +534,24 @@ export function buildPublicTournamentSummaries(
     tournamentStatus: slot.tournamentStatus,
     roomCount: slot.seedRooms.length,
     championName: slot.championName,
-    isActive: slot.id === activeSlotId,
+    isActive: slot.playerActive !== undefined ? Boolean(slot.playerActive) : slot.id === activeSlotId,
   }));
+}
+
+export function setTournamentSlotPlayerActive(
+  slotId: string,
+  playerActive: boolean,
+): StoredTournamentsBundle {
+  const bundle = loadAllTournaments();
+  const nextSlots = bundle.slots.map((s) =>
+    s.id === slotId ? { ...s, playerActive, updatedAt: Date.now() } : s,
+  );
+  const nextBundle: StoredTournamentsBundle = {
+    activeTournamentId: bundle.activeTournamentId,
+    slots: nextSlots,
+  };
+  persistTournamentsBundle(nextBundle);
+  return nextBundle;
 }
 
 export function setTournamentSlotLocked(

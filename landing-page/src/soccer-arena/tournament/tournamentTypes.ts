@@ -1276,6 +1276,8 @@ export interface SavedTournamentSlot {
   controlPolicy?: TournamentControlPolicy;
   tournamentStatus: TournamentStartStatus;
   tournamentLocked: boolean;
+  /** Whether players can actively join this tournament (multiple tournaments can be Active at once; false = Standby / Pre-Register only) */
+  playerActive?: boolean;
   visibility: TournamentVisibilitySettings;
   championName: string | null;
   updatedAt: number;

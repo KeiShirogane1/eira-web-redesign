@@ -82,7 +82,7 @@ export interface ERobotSoccerPageProps {
 }
 
 type PublicChoice = 'choose' | 'queue' | 'tournament' | 'spectator' | 'player' | 'quick';
-type ManagerTab = 'tournament' | 'quick';
+type ManagerTab = 'tournament' | 'spectator';
 
 const PUBLIC_CHOICE_STORAGE_KEY = 'eira_soccer_public_choice_v1';
 const PORTAL_ACTIVE_TEAM_STORAGE_KEY = 'eira_portal_active_team_v1';
@@ -1655,16 +1655,16 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
             </button>
             <button
               type="button"
-              onClick={() => setManagerTab('quick')}
+              onClick={() => setManagerTab('spectator')}
               className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 font-bold transition-colors sm:px-3 ${
-                managerTab === 'quick'
+                managerTab === 'spectator'
                   ? 'bg-[#D94A10] text-white shadow'
                   : 'text-slate-300 hover:text-white'
               }`}
+              title="Spectate active game rooms in this tournament"
             >
-              <Gamepad2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Quick Match</span>
-              <span className="sm:hidden">Quick</span>
+              <Eye className="h-3.5 w-3.5" />
+              <span>Spectator</span>
             </button>
           </div>
 
@@ -1681,16 +1681,19 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
         </div>
       </header>
 
-      {/* Keep TournamentHubPage always mounted so switching to Quick Match never destroys live rooms */}
+      {/* Keep TournamentHubPage always mounted so switching to Spectator never destroys live rooms */}
       <div className={managerTab === 'tournament' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
         <TournamentHubPage onActiveTournamentChange={setActiveMgmtTournament} />
       </div>
-      {managerTab === 'quick' && (
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
+      {managerTab === 'spectator' && (
+        <div className="flex min-h-0 flex-1 flex-col">
           <Suspense fallback={<div className="h-[540px] w-full animate-pulse rounded-2xl bg-slate-900" />}>
-            <SoccerBotArena darkMode />
+            <SpectatorPage
+              gameFilter={activeMgmtTournament?.gameType === 'sumo' ? 'sumo' : 'soccer'}
+              onBack={() => setManagerTab('tournament')}
+            />
           </Suspense>
-        </main>
+        </div>
       )}
 
       {mgmtQrOpen && (

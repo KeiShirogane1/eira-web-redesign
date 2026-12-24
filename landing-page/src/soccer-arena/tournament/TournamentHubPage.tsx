@@ -169,6 +169,7 @@ import {
   getDefaultTournamentEventMeta,
   loadAllTournaments,
   setTournamentSlotLocked,
+  setTournamentSlotPlayerActive,
   switchActiveTournament,
   upsertTournamentSlot,
   type ArchivedTournamentRecord,
@@ -5411,10 +5412,9 @@ export function TournamentHubPage({
     }
     return null;
   });
-  const [hubOnline, setHubOnline] = useState(false);
+  const [, setHubOnline] = useState(false);
   const [hubReplaced, setHubReplaced] = useState(false);
   const [hubReconnectEpoch, setHubReconnectEpoch] = useState(0);
-  const [copiedTournamentLink, setCopiedTournamentLink] = useState(false);
 
   const initialSaved = useRef(loadSavedTournamentState(DEFAULT_TARGET_SCORE, tournamentId));
   const [seedRooms, setSeedRooms] = useState<SeedRoomConfig[]>(initialSaved.current.seedRooms);
@@ -5819,18 +5819,6 @@ export function TournamentHubPage({
   const seedRoomsRef = useRef<SeedRoomConfig[]>(seedRooms);
   seedRoomsRef.current = seedRooms;
 
-  const onlineTournamentJoinUrl = (() => {
-    if (typeof window === 'undefined') return '';
-    const base = new URL(import.meta.env.BASE_URL || './', window.location.href);
-    const gt = eventMeta.gameType ?? tournamentSlots.find((s) => s.id === activeSlotId)?.gameType ?? 'soccer';
-    const pageFile = gt === 'sumo' ? 'sumo.html' : gt === 'mazebot' ? 'maze.html' : 'soccer.html';
-    const u = new URL(pageFile, base);
-    if (tournamentId) {
-      u.searchParams.set('tid', tournamentId);
-    }
-    return u.toString();
-  })();
-
   const buildCurrentSavedState = useCallback((): SavedTournamentState => {
     const roomCodesByMatchId: Record<string, string> = {};
     for (const rt of roomsRef.current.values()) {
@@ -5870,6 +5858,30 @@ export function TournamentHubPage({
       updatedAt: Date.now(),
     };
   }, [tournamentId]);
+
+  const activeSlotRecord = tournamentSlots.find((s) => s.id === activeSlotId);
+  const isCurrentPlayerActive =
+    activeSlotRecord?.playerActive !== undefined ? Boolean(activeSlotRecord.playerActive) : true;
+
+  const toggleCurrentPlayerActive = useCallback(() => {
+    const slotId = activeSlotIdRef.current;
+    if (!slotId) return;
+    const cur = tournamentSlotsRef.current.find((s) => s.id === slotId);
+    const curActive = cur?.playerActive !== undefined ? Boolean(cur.playerActive) : true;
+    const nextActive = !curActive;
+    const updatedBundle = setTournamentSlotPlayerActive(slotId, nextActive);
+    tournamentSlotsRef.current = updatedBundle.slots;
+    setTournamentSlots(updatedBundle.slots);
+    const st = buildCurrentSavedState();
+    st.availableTournaments = buildPublicTournamentSummaries(
+      updatedBundle.slots,
+      activeSlotIdRef.current,
+    );
+    st.syncedSlots = updatedBundle.slots;
+    lastSelfBroadcastAtRef.current = Date.now();
+    mgmtHubServerRef.current?.broadcastState(st);
+    saveAndBroadcastTournamentState(st, tournamentId);
+  }, [buildCurrentSavedState, tournamentId]);
 
   const toggleTournamentLock = useCallback(() => {
     const next = !tournamentLockedRef.current;
@@ -12307,22 +12319,29 @@ export function TournamentHubPage({
                 <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
                 Take Over Hub
               </button>
-            ) : (
+            ) : null}
+
+            <button
+              type="button"
+              onClick={toggleCurrentPlayerActive}
+              className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 font-mono text-[10.5px] font-bold transition-colors ${
+                isCurrentPlayerActive
+                  ? 'border-[#10B981]/50 bg-[#10B981]/14 text-[#6ee7b7] hover:bg-[#10B981]/24'
+                  : 'border-amber-500/50 bg-amber-500/14 text-amber-200 hover:bg-amber-500/24'
+              }`}
+              title={
+                isCurrentPlayerActive
+                  ? 'Active on players side — click to set Inactive (Standby / Pre-Register only)'
+                  : 'Inactive on players side — click to set Active so players can join'
+              }
+            >
               <span
-                className={`hidden h-8 items-center gap-1.5 rounded-lg border px-2.5 font-mono text-[10.5px] font-bold sm:inline-flex ${
-                  hubOnline
-                    ? 'border-[#10B981]/35 bg-[#10B981]/10 text-[#6ee7b7]'
-                    : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                className={`h-1.5 w-1.5 rounded-full ${
+                  isCurrentPlayerActive ? 'bg-[#10B981]' : 'bg-amber-400'
                 }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    hubOnline ? 'bg-[#10B981]' : 'animate-pulse bg-amber-400'
-                  }`}
-                />
-                {hubOnline ? 'Hub Online' : 'Connecting…'}
-              </span>
-            )}
+              />
+              <span>{isCurrentPlayerActive ? 'Active' : 'Inactive'}</span>
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -12330,55 +12349,24 @@ export function TournamentHubPage({
               <>
             <button
               type="button"
-              onClick={() => {
-                navigator.clipboard?.writeText(onlineTournamentJoinUrl);
-                setCopiedTournamentLink(true);
-                window.setTimeout(() => setCopiedTournamentLink(false), 1800);
-              }}
-              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#0EA5E9]/45 bg-[#0EA5E9]/12 px-3 font-mono text-[10.5px] font-bold text-[#bae6fd] transition-colors hover:bg-[#0EA5E9]/22"
-              title={onlineTournamentJoinUrl}
-            >
-              {copiedTournamentLink ? (
-                <Check className="h-3.5 w-3.5 text-[#6ee7b7]" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-              {copiedTournamentLink ? 'Copied!' : 'Copy Link'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setLiveCameraOpen((o) => {
-                  const nextOpen = !o;
-                  if (
-                    nextOpen &&
-                    liveInGameRooms.length > 0 &&
-                    !liveInGameRooms.some((r) => r.roomId === spotlightRoomId)
-                  ) {
-                    setSpotlightRoomId(liveInGameRooms[0].roomId);
-                  }
-                  return nextOpen;
-                });
-              }}
+              onClick={toggleTournamentLock}
               className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 font-mono text-[10.5px] font-bold transition-colors ${
-                liveCameraOpen
-                  ? 'border-sky-400 bg-sky-500 text-slate-950 shadow-sm'
-                  : 'border-sky-400/45 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+                tournamentLocked
+                  ? 'border-rose-500/55 bg-rose-500/18 text-rose-200 hover:bg-rose-500/28'
+                  : 'border-[#10B981]/45 bg-[#10B981]/12 text-[#6ee7b7] hover:bg-[#10B981]/22'
               }`}
-              title="Open floating 3D Live Camera viewer on screen"
+              title={
+                tournamentLocked
+                  ? 'Registration is LOCKED — click to unlock new team registration'
+                  : 'Registration is OPEN — click to lock new team registration'
+              }
             >
-              <Camera className="h-3.5 w-3.5" />
-              <span>Live Camera</span>
-              {spotSummary && (
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    spotSummary.phase === 'PLAYING'
-                      ? 'animate-pulse bg-emerald-400'
-                      : 'bg-sky-300/80'
-                  }`}
-                />
+              {tournamentLocked ? (
+                <Unlock className="h-3.5 w-3.5" />
+              ) : (
+                <Lock className="h-3.5 w-3.5" />
               )}
+              <span>{tournamentLocked ? 'Unlock Registration' : 'Lock Registration'}</span>
             </button>
 
             <button
@@ -12472,6 +12460,24 @@ export function TournamentHubPage({
         </div>
 
       </div>
+
+      {/* Inactive on Players' Side Notice Banner */}
+      {tournamentCreated && tournamentStatus !== 'FINISHED' && !isCurrentPlayerActive && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/50 bg-amber-500/12 px-3.5 py-2 font-mono text-xs text-amber-100">
+          <span>
+            <strong className="text-amber-300">Not yet active on players&apos; side</strong> —
+            Players can still see this tournament and pre-register their team, but cannot join until
+            you set it Active.
+          </span>
+          <button
+            type="button"
+            onClick={toggleCurrentPlayerActive}
+            className="cursor-pointer rounded-lg border border-[#10B981]/50 bg-[#10B981]/18 px-3 py-1 text-[11px] font-bold text-[#6ee7b7] transition-colors hover:bg-[#10B981]/30"
+          >
+            Set Active
+          </button>
+        </div>
+      )}
 
       {/* Duplicate Team / Swap Error Banner */}
       {swapErrorBanner && (
