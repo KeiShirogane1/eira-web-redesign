@@ -1459,7 +1459,9 @@ export function SumoBotGame({
               onPointerLeave={() => handleMobileAnchor(false)}
               aria-label="Anchor Lock Grip"
               className={`absolute z-30 flex h-12 w-12 cursor-pointer select-none flex-col items-center justify-center rounded-full border-2 font-mono text-[10px] font-extrabold tracking-wider shadow-lg transition-transform active:scale-95 ${
-                erovoutikaDockVisible ? 'bottom-3 right-3' : 'bottom-6 right-24'
+                erovoutikaDockVisible
+                  ? 'bottom-3 right-3'
+                  : 'bottom-[106px] right-2.5 sm:bottom-[114px] sm:right-4'
               } ${
                 mobileAnchorP1
                   ? 'border-amber-300 bg-amber-500/90 text-slate-950 shadow-[0_0_18px_rgba(245,158,11,0.7)]'
