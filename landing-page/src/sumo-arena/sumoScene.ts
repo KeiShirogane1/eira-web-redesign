@@ -767,8 +767,8 @@ export function createSumoArenaScene(
     rig.idRing.visible = !bot.ringOut;
     rig.idRing.position.y = 0.008 - scoopLiftY - anchorSquat;
 
-    // Diegetic on-bot capacitor ring: reflects boostEnergy, amber-gold on Anchor-Lock, pulses red on Overheat
-    const overheated = (bot.overheatTimer ?? 0) > 0;
+    // Diegetic on-bot capacitor ring: reflects boostEnergy, amber-gold on Anchor-Lock, pulses red while recharging to 15%
+    const overheated = Boolean(bot.boostLockedOut) || (bot.overheatTimer ?? 0) > 0;
     if (overheated) {
       const pulse = 0.5 + 0.5 * Math.sin(elapsedVisualSec * 18);
       rig.ringMat.color.copy(overheatRedColor);

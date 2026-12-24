@@ -66,6 +66,8 @@ export interface SumoBotState {
   scoopedTimer?: number;
   staggerTimer?: number;
   overheatTimer?: number;
+  boostLockedOut?: boolean;
+  boostCooldownTimer?: number;
   boostCommitTimer?: number;
   snapPivotTimer?: number;
   snapPivotCooldown?: number;

@@ -101,6 +101,8 @@ interface HudSnapshot {
   p2Boost: number;
   p1BoostActive: boolean;
   p2BoostActive: boolean;
+  p1BoostLocked: boolean;
+  p2BoostLocked: boolean;
   p1Ready: boolean;
   p2Ready: boolean;
   lastRoundWinner: 'p1' | 'p2' | 'draw' | null;
@@ -123,6 +125,8 @@ function makeHudSnapshot(s: SumoMatchState): HudSnapshot {
     p2Boost: s.bots[1].boostEnergy,
     p1BoostActive: s.bots[0].boostActive,
     p2BoostActive: s.bots[1].boostActive,
+    p1BoostLocked: Boolean(s.bots[0].boostLockedOut),
+    p2BoostLocked: Boolean(s.bots[1].boostLockedOut),
     p1Ready: s.p1Ready,
     p2Ready: s.p2Ready,
     lastRoundWinner: s.lastRoundWinner,
@@ -2067,30 +2071,64 @@ export function SumoBotGame({
             <div className="flex items-center gap-2">
               <Zap
                 className={`h-3.5 w-3.5 shrink-0 ${
-                  hud.p1BoostActive ? 'text-amber-300' : 'text-amber-400'
+                  hud.p1BoostLocked
+                    ? 'text-rose-400'
+                    : hud.p1BoostActive
+                      ? 'text-amber-300'
+                      : 'text-amber-400'
                 }`}
               />
-              <div className="h-2 w-24 overflow-hidden rounded-full bg-white/10">
+              <div className="relative h-2 w-24 overflow-hidden rounded-full bg-white/10">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-[width] duration-75"
+                  className={`h-full rounded-full transition-[width] duration-75 ${
+                    hud.p1BoostLocked
+                      ? 'bg-rose-500'
+                      : 'bg-gradient-to-r from-amber-400 to-emerald-400'
+                  }`}
                   style={{ width: `${Math.round(hud.p1Boost * 100)}%` }}
                 />
+                {hud.p1BoostLocked && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 bottom-0 left-[15%] w-[1.5px] bg-white/80"
+                  />
+                )}
               </div>
-              <span className="w-9 font-bold text-amber-300 tabular-nums">
+              <span
+                className={`w-9 font-bold tabular-nums ${
+                  hud.p1BoostLocked ? 'text-rose-400' : 'text-amber-300'
+                }`}
+              >
                 {Math.round(hud.p1Boost * 100)}%
               </span>
             </div>
 
             {playMode === '1v1-local' && (
               <div className="flex items-center gap-2 border-l border-white/10 pl-3">
-                <Zap className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                <div className="h-2 w-20 overflow-hidden rounded-full bg-white/10">
+                <Zap
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    hud.p2BoostLocked ? 'text-rose-400' : 'text-sky-400'
+                  }`}
+                />
+                <div className="relative h-2 w-20 overflow-hidden rounded-full bg-white/10">
                   <div
-                    className="h-full rounded-full bg-sky-400 transition-[width] duration-75"
+                    className={`h-full rounded-full transition-[width] duration-75 ${
+                      hud.p2BoostLocked ? 'bg-rose-500' : 'bg-sky-400'
+                    }`}
                     style={{ width: `${Math.round(hud.p2Boost * 100)}%` }}
                   />
+                  {hud.p2BoostLocked && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-0 bottom-0 left-[15%] w-[1.5px] bg-white/80"
+                    />
+                  )}
                 </div>
-                <span className="w-9 font-bold text-sky-300 tabular-nums">
+                <span
+                  className={`w-9 font-bold tabular-nums ${
+                    hud.p2BoostLocked ? 'text-rose-400' : 'text-sky-300'
+                  }`}
+                >
                   {Math.round(hud.p2Boost * 100)}%
                 </span>
               </div>

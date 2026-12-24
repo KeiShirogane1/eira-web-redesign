@@ -122,6 +122,8 @@ function createBot(
     scoopedTimer: 0,
     staggerTimer: 0,
     overheatTimer: 0,
+    boostLockedOut: false,
+    boostCooldownTimer: 0,
     boostCommitTimer: 0,
     snapPivotTimer: 0,
     snapPivotCooldown: 0,
@@ -225,6 +227,8 @@ export function resetSumoRound(
     bot.scoopedTimer = 0;
     bot.staggerTimer = 0;
     bot.overheatTimer = 0;
+    bot.boostLockedOut = false;
+    bot.boostCooldownTimer = 0;
     bot.boostCommitTimer = 0;
     bot.snapPivotTimer = 0;
     bot.snapPivotCooldown = 0;
@@ -542,6 +546,7 @@ function stepBot(
 
   // Decrement combat state timers
   bot.overheatTimer = Math.max(0, (bot.overheatTimer ?? 0) - dt);
+  bot.boostCooldownTimer = Math.max(0, (bot.boostCooldownTimer ?? 0) - dt);
   bot.boostCommitTimer = Math.max(0, (bot.boostCommitTimer ?? 0) - dt);
   bot.scoopedTimer = Math.max(0, (bot.scoopedTimer ?? 0) - dt);
   bot.staggerTimer = Math.max(0, (bot.staggerTimer ?? 0) - dt);
@@ -550,12 +555,20 @@ function stepBot(
   bot.launchSurgeTimer = Math.max(0, (bot.launchSurgeTimer ?? 0) - dt);
   bot.launchPenaltyTimer = Math.max(0, (bot.launchPenaltyTimer ?? 0) - dt);
 
+  // Unlock 0%-depleted boost once energy recharges to 15%
+  const BOOST_RECHARGE_MIN = 0.15;
+  const BOOST_SPAM_COOLDOWN_S = 0.45;
+  if (bot.boostLockedOut && bot.boostEnergy >= BOOST_RECHARGE_MIN) {
+    bot.boostLockedOut = false;
+  }
+
   const prevBoost = bot.boostActive;
   const resolved = resolveControlAxes(bot, input);
   let throttle = resolved.throttle;
   let steer = resolved.steer;
 
   const isOverheated = bot.overheatTimer > 0;
+  const isBoostLocked = Boolean(bot.boostLockedOut) || isOverheated;
   const isStaggered = bot.staggerTimer > 0;
   const isScooped = bot.scoopedTimer > 0;
 
@@ -564,13 +577,17 @@ function stepBot(
   if (
     reqPivot !== 0 &&
     bot.snapPivotCooldown <= 0 &&
-    !isOverheated &&
+    !isBoostLocked &&
     !isStaggered &&
     !isScooped &&
     !input.anchor &&
     bot.boostEnergy >= 0.25
   ) {
     bot.boostEnergy = Math.max(0, bot.boostEnergy - 0.25);
+    if (bot.boostEnergy <= 0) {
+      bot.boostEnergy = 0;
+      bot.boostLockedOut = true;
+    }
     bot.snapPivotTimer = 0.22;
     bot.snapPivotCooldown = 0.85;
     bot.snapPivotDir = reqPivot;
@@ -590,7 +607,7 @@ function stepBot(
   // Magnetic Anchor-Lock (max 1.4s hold, drains shared boostEnergy at 0.35/s)
   const wantsAnchor =
     Boolean(input.anchor) &&
-    !isOverheated &&
+    !isBoostLocked &&
     !isStaggered &&
     !isScooped &&
     !inSnapPivot &&
@@ -604,7 +621,8 @@ function stepBot(
     bot.boostActive = false;
     bot.boostCommitTimer = 0;
     if (bot.boostEnergy <= 0) {
-      bot.overheatTimer = 1.2;
+      bot.boostEnergy = 0;
+      bot.boostLockedOut = true;
       bot.anchorActive = false;
     }
   } else {
@@ -614,15 +632,26 @@ function stepBot(
     }
   }
 
-  // Turbo Overcommit (min 0.25s burst) & Overheat (1.2s lockout on draining to 0%)
+  // Anti-spam Turbo Boost: 0.45s cooldown after release + hitting 0% locks boost until 15% recharged
   const canStartBoost =
     !bot.anchorActive &&
-    !isOverheated &&
+    !isBoostLocked &&
+    !isStaggered &&
+    !inSnapPivot &&
+    (bot.boostCooldownTimer ?? 0) <= 0 &&
+    Boolean(input.boost) &&
+    Math.abs(throttle) > 0.12 &&
+    bot.boostEnergy > 0.04;
+
+  const canContinueBoost =
+    prevBoost &&
+    !bot.anchorActive &&
+    !isBoostLocked &&
     !isStaggered &&
     !inSnapPivot &&
     Boolean(input.boost) &&
     Math.abs(throttle) > 0.12 &&
-    bot.boostEnergy > 0.04;
+    bot.boostEnergy > 0;
 
   if (!prevBoost && canStartBoost) {
     bot.boostCommitTimer = 0.25;
@@ -631,12 +660,12 @@ function stepBot(
   const committedBoost =
     bot.boostCommitTimer > 0 &&
     !bot.anchorActive &&
-    !isOverheated &&
+    !isBoostLocked &&
     !isStaggered &&
     !inSnapPivot &&
     bot.boostEnergy > 0;
 
-  const wantsBoost = committedBoost || (prevBoost && canStartBoost) || canStartBoost;
+  const wantsBoost = committedBoost || canContinueBoost || canStartBoost;
   if (committedBoost && Math.abs(throttle) < 0.25) {
     throttle = throttle < 0 ? -0.75 : 0.85;
   }
@@ -648,10 +677,19 @@ function stepBot(
       bot.boostEnergy = 0;
       bot.boostActive = false;
       bot.boostCommitTimer = 0;
-      bot.overheatTimer = 1.2;
+      bot.boostLockedOut = true;
+      bot.boostCooldownTimer = BOOST_SPAM_COOLDOWN_S;
     }
-  } else if (!bot.anchorActive) {
-    bot.boostEnergy = Math.min(1, bot.boostEnergy + 0.24 * dt);
+  } else {
+    if (prevBoost) {
+      bot.boostCooldownTimer = Math.max(bot.boostCooldownTimer ?? 0, BOOST_SPAM_COOLDOWN_S);
+    }
+    if (!bot.anchorActive) {
+      bot.boostEnergy = Math.min(1, bot.boostEnergy + 0.24 * dt);
+      if (bot.boostLockedOut && bot.boostEnergy >= BOOST_RECHARGE_MIN) {
+        bot.boostLockedOut = false;
+      }
+    }
   }
 
   // Base competition kinematics + fair-play combat modifiers
@@ -808,6 +846,8 @@ export function stepSumoPhysics(
     bot.boostActive = false;
     bot.anchorActive = false;
     bot.overheatTimer = 0;
+    bot.boostLockedOut = false;
+    bot.boostCooldownTimer = 0;
     bot.edgeDanger = 0;
   };
 
