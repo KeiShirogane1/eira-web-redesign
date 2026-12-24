@@ -6008,6 +6008,15 @@ export function MazeBotGame() {
                 </div>
               </div>
 
+              {!isMobileTouch && (
+                <div className="rounded-xl border border-white/10 bg-[#040914] p-2.5">
+                  <span className="mb-2 block font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    PC Keyboard Controls
+                  </span>
+                  <PcKeyMountPanel showAnchor={false} showP2={false} showCameraPause />
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={() => setShowControlsModal(false)}

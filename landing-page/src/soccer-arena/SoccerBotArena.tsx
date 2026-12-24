@@ -35,6 +35,7 @@ import {
   type PcKeybinds,
 } from '../shared/pcKeybinds';
 import { PcKeyMountPanel } from '../shared/PcKeyMountPanel';
+import { GameSettingsMenuModal } from '../shared/GameSettingsMenuModal';
 import { AllyRepairPipCamera, preloadRepairRobotGlb, RobotRepairPuzzle } from './RobotRepairPuzzle';
 import { FinalTenCountdown } from './tournament/ChampionConfetti';
 import { ErovoutikaSteerWing, ErovoutikaThrottleWing } from './ErovoutikaSideDock';
@@ -361,6 +362,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const [phoneColorModalOpen, setPhoneColorModalOpen] = useState(false);
   const [phoneColorPart, setPhoneColorPart] = useState<'body' | 'arm'>('body');
   const pausedByPhoneSettingsRef = useRef(false);
+  const [gameMenuOpen, setGameMenuOpen] = useState(false);
+  const pausedByGameMenuRef = useRef(false);
+  const pausedByKbControlsRef = useRef(false);
 
   const touchControlStyleRef = useRef<TouchControlStyle>(touchControlStyle);
   touchControlStyleRef.current = touchControlStyle;
@@ -1746,6 +1750,51 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     }
   }, [syncHudFromState]);
 
+  const handleCloseKbControls = useCallback(() => {
+    setKbControlsOpen(false);
+    if (pausedByKbControlsRef.current) {
+      pausedByKbControlsRef.current = false;
+      const s = matchRef.current;
+      if (s.phase === 'PAUSED') {
+        s.phase = s.countdownTimer > 0 ? 'COUNTDOWN' : 'PLAYING';
+        setArenaFocused(true);
+        syncHudFromState();
+      }
+    }
+  }, [syncHudFromState]);
+
+  const handleOpenGameMenu = useCallback(() => {
+    const s = matchRef.current;
+    if (s.phase === 'PLAYING' || s.phase === 'COUNTDOWN') {
+      s.phase = 'PAUSED';
+      pausedByGameMenuRef.current = true;
+      syncHudFromState();
+    } else {
+      pausedByGameMenuRef.current = false;
+    }
+    keysRef.current.clear();
+    clearTouchDriveInputs();
+    setGameMenuOpen(true);
+  }, [clearTouchDriveInputs, syncHudFromState]);
+
+  const handleCloseGameMenu = useCallback(
+    (resumeIfPaused = true) => {
+      setGameMenuOpen(false);
+      if (resumeIfPaused && pausedByGameMenuRef.current) {
+        pausedByGameMenuRef.current = false;
+        const s = matchRef.current;
+        if (s.phase === 'PAUSED') {
+          s.phase = s.countdownTimer > 0 ? 'COUNTDOWN' : 'PLAYING';
+          setArenaFocused(true);
+          syncHudFromState();
+        }
+      } else if (!resumeIfPaused) {
+        pausedByGameMenuRef.current = false;
+      }
+    },
+    [syncHudFromState],
+  );
+
   const handleStartGameFromHub = useCallback(() => {
     setStartPromptOpen(false);
     setActiveColorWheel(null);
@@ -2812,25 +2861,23 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               </button>
             )}
 
-            {isMobileDevice && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleOpenPhoneSettings();
-                }}
-                title="Phone Touch Controls & Settings"
-                aria-label="Phone Touch Controls & Settings"
-                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] font-bold transition-colors sm:px-2 sm:text-[11px] ${
-                  phoneSettingsOpen
-                    ? 'border-sky-400/60 bg-sky-500/20 text-sky-300'
-                    : 'border-current/15 opacity-90 hover:bg-current/10 hover:opacity-100'
-                }`}
-              >
-                <Settings className="h-3.5 w-3.5" />
-                {effectiveW >= 520 && <span>Settings</span>}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleOpenGameMenu();
+              }}
+              title="Game Menu & Settings"
+              aria-label="Game Menu & Settings"
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] font-bold transition-colors sm:px-2 sm:text-[11px] ${
+                gameMenuOpen
+                  ? 'border-[#F05A1A]/70 bg-[#F05A1A]/20 text-[#F05A1A]'
+                  : 'border-current/15 opacity-90 hover:bg-current/10 hover:opacity-100'
+              }`}
+            >
+              <Settings className="h-3.5 w-3.5" />
+              {effectiveW >= 520 && <span>Settings</span>}
+            </button>
 
             <button
               type="button"
@@ -3608,7 +3655,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           )}
 
           {/* Paused Overlay — Continue or Start Over */}
-          {hud.phase === 'PAUSED' && (
+          {hud.phase === 'PAUSED' && !gameMenuOpen && (
             <div
               className={`pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/45 p-4 ${
                 fullscreen ? '' : 'backdrop-blur-[2px]'
@@ -4291,8 +4338,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             );
           })()}
 
-          {/* Dedicated Mobile Car Color Customizer Modal (Available BEFORE & AFTER starting Practice game!) */}
-          {isMobileDevice && phoneColorModalOpen && (() => {
+          {/* Car Color Customizer Modal (Available BEFORE & AFTER starting Practice game on both Mobile & Desktop!) */}
+          {phoneColorModalOpen && (() => {
             const p1Raw = getSlotsForMode(hud.mode)[0];
             if (!p1Raw) return null;
             const p1Desc = getEffectiveSlot(p1Raw);
@@ -4695,7 +4742,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             <div
               onClick={(e) => {
                 e.stopPropagation();
-                setKbControlsOpen(false);
+                handleCloseKbControls();
               }}
               className={`pointer-events-auto absolute inset-0 z-40 flex items-center justify-center p-3 ${
                 fullscreen ? 'bg-slate-950/90' : 'bg-slate-950/80 backdrop-blur-md'
@@ -4715,7 +4762,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   <button
                     type="button"
                     title="Close PC Controls & Settings"
-                    onClick={() => setKbControlsOpen(false)}
+                    onClick={handleCloseKbControls}
                     className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-300 hover:bg-slate-800"
                   >
                     <X className="h-4 w-4" />
@@ -4836,7 +4883,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 <button
                   type="button"
                   title="Save and close PC Controls & Settings"
-                  onClick={() => setKbControlsOpen(false)}
+                  onClick={handleCloseKbControls}
                   className="w-full cursor-pointer rounded-xl bg-emerald-500 py-2 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
                 >
                   Done
@@ -4844,6 +4891,53 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               </div>
             </div>
           )}
+
+          <GameSettingsMenuModal
+            open={gameMenuOpen}
+            isPaused={hud.phase === 'PAUSED'}
+            cameraLabel={cameraModeLabel(cameraMode)}
+            soundOn={!muted}
+            isFullscreen={fullscreen}
+            showPhoneQr={!isMobileDevice}
+            showCarColor={true}
+            showRestart={hud.phase !== 'MODE_SELECT'}
+            restartLabel="Restart Match"
+            onResume={() => handleCloseGameMenu(true)}
+            onControllers={() => {
+              const wasPausedByMenu = pausedByGameMenuRef.current;
+              handleCloseGameMenu(false);
+              if (isMobileDevice) {
+                if (wasPausedByMenu) pausedByPhoneSettingsRef.current = true;
+                setPhoneSettingsOpen(true);
+              } else {
+                if (wasPausedByMenu) pausedByKbControlsRef.current = true;
+                setKbControlsOpen(true);
+              }
+            }}
+            onCycleCamera={() => setCameraMode((m) => nextCameraMode(m))}
+            onToggleSound={handleToggleMute}
+            onToggleFullscreen={() => {
+              void handleToggleFullscreen();
+            }}
+            onPhoneQr={() => {
+              handleCloseGameMenu(false);
+              handleOpenPhoneHub();
+            }}
+            onCarColor={() => {
+              const wasPausedByMenu = pausedByGameMenuRef.current;
+              handleCloseGameMenu(false);
+              if (wasPausedByMenu) pausedByPhoneSettingsRef.current = true;
+              setPhoneColorModalOpen(true);
+            }}
+            onRestart={() => {
+              handleCloseGameMenu(false);
+              handleStartOver();
+            }}
+            onExit={() => {
+              handleCloseGameMenu(false);
+              handleReset();
+            }}
+          />
 
           {/* Idle-Ball Auto-Reset Countdown */}
           {hud.deadlockCount === null && hud.idleCountdown !== null && hud.phase === 'PLAYING' && (

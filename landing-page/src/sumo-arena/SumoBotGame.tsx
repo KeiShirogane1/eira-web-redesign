@@ -15,6 +15,7 @@ import {
   Play,
   QrCode,
   RotateCcw,
+  Settings,
   SlidersHorizontal,
   Swords,
   Trophy,
@@ -42,6 +43,7 @@ import {
   type PcKeybinds,
 } from '../shared/pcKeybinds';
 import { PcKeyMountPanel } from '../shared/PcKeyMountPanel';
+import { GameSettingsMenuModal } from '../shared/GameSettingsMenuModal';
 import {
   computeSumoCpuInput,
   createInitialSumoMatch,
@@ -169,7 +171,10 @@ export function SumoBotGame({
   const [fightFlash, setFightFlash] = useState<boolean>(false);
   const [mobileBoostP1, setMobileBoostP1] = useState<boolean>(false);
   const [mobileAnchorP1, setMobileAnchorP1] = useState<boolean>(false);
+  const [gameMenuOpen, setGameMenuOpen] = useState<boolean>(false);
+  const [phoneSettingsOpen, setPhoneSettingsOpen] = useState<boolean>(false);
   const [kbControlsOpen, setKbControlsOpen] = useState<boolean>(false);
+  const pausedByMenuRef = useRef<boolean>(false);
   const [pcKeybinds, setPcKeybinds] = useState<PcKeybinds>(() => loadPcKeybinds());
   const pcKeybindsRef = useRef<PcKeybinds>(pcKeybinds);
   pcKeybindsRef.current = pcKeybinds;
@@ -494,6 +499,7 @@ export function SumoBotGame({
       setPlayMode(nextMode);
       setDifficulty(nextDiff);
       setTargetWins(nextTarget);
+      pausedByMenuRef.current = false;
       setPaused(false);
       setMobileBoostP1(false);
       mobileBoostP1Ref.current = false;
@@ -544,6 +550,7 @@ export function SumoBotGame({
   );
 
   const handleRestartRound = useCallback(() => {
+    pausedByMenuRef.current = false;
     setPaused(false);
     setMobileBoostP1(false);
     mobileBoostP1Ref.current = false;
@@ -578,6 +585,37 @@ export function SumoBotGame({
     const inReady = matchRef.current.phase === 'READY';
     configureMatch(next, difficulty, targetWins, !inReady);
   }, [configureMatch, difficulty, playMode, targetWins]);
+
+  const handleOpenGameMenu = useCallback(() => {
+    const st = matchRef.current;
+    if (
+      (playMode === '1vcpu' || playMode === '1v1-local') &&
+      (st.phase === 'PLAYING' || st.phase === 'COUNTDOWN') &&
+      !pausedRef.current
+    ) {
+      pausedByMenuRef.current = true;
+      setPaused(true);
+    }
+    setGameMenuOpen(true);
+  }, [playMode]);
+
+  const handleCloseGameMenu = useCallback(() => {
+    setGameMenuOpen(false);
+    if (pausedByMenuRef.current) {
+      pausedByMenuRef.current = false;
+      setPaused(false);
+    }
+  }, []);
+
+  const handleExitFromMenu = useCallback(() => {
+    setGameMenuOpen(false);
+    pausedByMenuRef.current = false;
+    if (onBackToRoles) {
+      onBackToRoles();
+    } else {
+      window.location.href = `${base}?entered=1`;
+    }
+  }, [base, onBackToRoles]);
 
   const handleToggleFullscreen = useCallback(async () => {
     if (!isFullscreen) {
@@ -1351,6 +1389,21 @@ export function SumoBotGame({
 
           <button
             type="button"
+            onClick={handleOpenGameMenu}
+            aria-label="Game Settings Menu"
+            title="Game Settings Menu"
+            className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] font-semibold transition-colors sm:px-2 sm:text-[11px] ${
+              gameMenuOpen
+                ? 'border-[#F05A1A]/70 bg-[#F05A1A]/20 text-[#F05A1A]'
+                : 'border-white/20 bg-white/5 text-slate-100 hover:bg-white/10'
+            }`}
+          >
+            <Settings className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden sm:inline">Settings</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setMuted((m) => !m)}
             aria-label={muted ? 'Unmute sound' : 'Mute sound'}
             title={muted ? 'Unmute' : 'Mute'}
@@ -1806,7 +1859,7 @@ export function SumoBotGame({
         )}
 
         {/* PAUSED Overlay */}
-        {paused && hud.phase === 'PLAYING' && (
+        {paused && !gameMenuOpen && hud.phase === 'PLAYING' && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#02050B]/70 p-4">
             <div className="w-full max-w-[320px] rounded-2xl border border-white/15 bg-[#060D19] p-5 text-center shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-amber-300">
@@ -2048,6 +2101,115 @@ export function SumoBotGame({
             </span>
           </div>
         </footer>
+      )}
+
+      {/* Game Settings Menu Modal */}
+      <GameSettingsMenuModal
+        open={gameMenuOpen}
+        isPaused={paused}
+        cameraLabel={CAMERA_LABELS[cameraMode]}
+        soundOn={!muted}
+        isFullscreen={isFullscreen}
+        showPhoneQr
+        showCarColor
+        showRestart
+        restartLabel="Restart Round"
+        onResume={handleCloseGameMenu}
+        onControllers={() => {
+          setGameMenuOpen(false);
+          if (isTouchDevice) setPhoneSettingsOpen(true);
+          else setKbControlsOpen(true);
+        }}
+        onCycleCamera={handleCycleCamera}
+        onToggleSound={() => setMuted((m) => !m)}
+        onToggleFullscreen={() => void handleToggleFullscreen()}
+        onPhoneQr={() => {
+          setGameMenuOpen(false);
+          handleOpenPhoneQr();
+        }}
+        onCarColor={() => {
+          setGameMenuOpen(false);
+          setColorModalOpen(true);
+        }}
+        onRestart={() => {
+          setGameMenuOpen(false);
+          pausedByMenuRef.current = false;
+          handleRestartRound();
+        }}
+        onExit={handleExitFromMenu}
+      />
+
+      {/* Mobile Touch Controller Settings Modal */}
+      {phoneSettingsOpen && (
+        <div
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-[#02050B]/80 p-4"
+          onClick={() => setPhoneSettingsOpen(false)}
+        >
+          <div
+            className="w-full max-w-[360px] rounded-2xl border border-white/15 bg-[#060D19] p-5 text-slate-100 shadow-[0_28px_80px_rgba(0,0,0,0.9)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2">
+                <Gamepad2 className="h-4 w-4 text-[#F05A1A]" />
+                <h2 className="font-display text-sm font-extrabold text-white">
+                  Phone Controller Style
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPhoneSettingsOpen(false)}
+                aria-label="Close Phone Controller Settings"
+                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0B1526] text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setTouchControlStyle('erovoutika')}
+                className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border px-3 py-3 font-mono transition-colors ${
+                  touchControlStyle === 'erovoutika'
+                    ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-white'
+                    : 'border-white/12 bg-[#0B1526] text-slate-300 hover:border-white/25'
+                }`}
+              >
+                <SlidersHorizontal className="h-5 w-5 text-[#F05A1A]" />
+                <span className="text-xs font-extrabold">Erovoutika Pad</span>
+                <span className="text-[10px] text-slate-400">Throttle · Steer</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTouchControlStyle('joystick')}
+                className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border px-3 py-3 font-mono transition-colors ${
+                  touchControlStyle === 'joystick'
+                    ? 'border-sky-400 bg-sky-500/20 text-white'
+                    : 'border-white/12 bg-[#0B1526] text-slate-300 hover:border-white/25'
+                }`}
+              >
+                <Gamepad2 className="h-5 w-5 text-sky-400" />
+                <span className="text-xs font-extrabold">Joystick</span>
+                <span className="text-[10px] text-slate-400">360° Stick · Boost</span>
+              </button>
+            </div>
+
+            {playMode === '1v1-local' && (
+              <p className="mt-3 font-mono text-[10px] text-slate-400">
+                1v1 Local uses dual touch joysticks automatically. Your choice applies in 1vCPU mode.
+              </p>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setPhoneSettingsOpen(false)}
+              className="mt-4 h-10 w-full cursor-pointer rounded-xl bg-[#F05A1A] font-mono text-xs font-bold uppercase tracking-wider text-white transition-colors hover:bg-[#ff6a2b]"
+            >
+              Done
+            </button>
+          </div>
+        </div>
       )}
 
       {/* PC Controls & Keybindings Modal (Exact SoccerBotArena PC Controls modal) */}
