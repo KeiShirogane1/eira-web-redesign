@@ -60,6 +60,7 @@ import {
   setMatchMode,
   setRobotColors,
   setTargetScore,
+  resumeCountdownFromPause,
   startCountdownInPlace,
   stepMatchPhysics,
   updateRobotRepairProgress,
@@ -8419,8 +8420,8 @@ export function TournamentHubPage({
       if (rt.prePausePhase === 'READY') {
         rt.match.phase = 'READY';
       } else {
-        // Resume with an in-place 3 · 2 · 1 countdown before unlocking PLAYING!
-        startCountdownInPlace(rt.match);
+        // Resume with an in-place 3 · 2 · 1 countdown WITHOUT resetting score or clock!
+        resumeCountdownFromPause(rt.match);
       }
       rt.prePausePhase = null;
     }
@@ -9252,7 +9253,7 @@ export function TournamentHubPage({
               rt.match.phase = 'READY';
               rt.lastLobbyPhase = 'READY';
             } else {
-              startCountdownInPlace(rt.match);
+              resumeCountdownFromPause(rt.match);
               rt.lastLobbyPhase = 'COUNTDOWN';
             }
             rt.prePausePhase = null;

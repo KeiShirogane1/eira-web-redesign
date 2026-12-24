@@ -443,6 +443,24 @@ export function startCountdownInPlace(state: MatchState): void {
   state.phase = 'COUNTDOWN';
 }
 
+/**
+ * Resumes a paused match with a 3-2-1 countdown WITHOUT resetting scores, clock, overtime, or robot/ball positions.
+ */
+export function resumeCountdownFromPause(state: MatchState): void {
+  for (const r of state.robots) {
+    r.vx = 0;
+    r.vz = 0;
+    r.omega = 0;
+    r.pwmLeft = 0;
+    r.pwmRight = 0;
+  }
+  state.ball.vx = 0;
+  state.ball.vz = 0;
+  state.countdownTimer = COUNTDOWN_SECONDS;
+  state.startFlashTimer = 0;
+  state.phase = 'COUNTDOWN';
+}
+
 /** Switch game mode, reset score to 0:0, and spawn mode-specific robots */
 export function setMatchMode(state: MatchState, mode: GameMode): void {
   state.mode = mode;

@@ -40,6 +40,7 @@ import {
   createInitialMatchState,
   DEFAULT_SPEED_LEVEL,
   setRobotColors,
+  resumeCountdownFromPause,
   startCountdownInPlace,
   stepMatchPhysics,
 } from '../physics';
@@ -2477,7 +2478,7 @@ export function TournamentTeamPortal({
           if (failoverPrePausePhaseRef.current === 'READY') {
             cur.phase = 'READY';
           } else {
-            startCountdownInPlace(cur);
+            resumeCountdownFromPause(cur);
           }
           failoverPrePausePhaseRef.current = null;
         }
@@ -3054,7 +3055,7 @@ export function TournamentTeamPortal({
           if (fPhase === 'GAME_OVER' && fMeta && !fMeta.finishedHandled) {
             fMeta.finishedHandled = true;
             failoverHostRef.current.updateLobbyMeta(m.mode, failoverTeamNamesRef.current, 'GAME_OVER', {
-              allowPlayerPause: false,
+              allowPlayerPause: true,
               tournamentStarted: true,
             });
             const curState = latestTournamentStateRef.current;
@@ -5441,7 +5442,7 @@ export function TournamentTeamPortal({
                       if (failoverPrePausePhaseRef.current === 'READY') {
                         cur.phase = 'READY';
                       } else {
-                        startCountdownInPlace(cur);
+                        resumeCountdownFromPause(cur);
                       }
                       failoverPrePausePhaseRef.current = null;
                     }
@@ -5855,7 +5856,7 @@ export function TournamentTeamPortal({
                           if (failoverPrePausePhaseRef.current === 'READY') {
                             cur.phase = 'READY';
                           } else {
-                            startCountdownInPlace(cur);
+                            resumeCountdownFromPause(cur);
                           }
                           failoverPrePausePhaseRef.current = null;
                           setLiveDuelPhase(cur.phase);
