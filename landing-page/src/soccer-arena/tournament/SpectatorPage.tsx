@@ -100,6 +100,9 @@ import {
 export interface SpectatorPageProps {
   onBack?: () => void;
   gameFilter?: 'soccer' | 'sumo';
+  embeddedModal?: boolean;
+  autoWatchLive?: boolean;
+  liveOnly?: boolean;
 }
 
 type HubCategory = 'tournament' | 'pvp' | 'practice';
@@ -345,6 +348,11 @@ function formatPhaseLabel(phase: MatchPhase): { label: string; tone: 'live' | 'p
   return { label: 'WARMUP', tone: 'ready' };
 }
 
+function isFinishedRoomPhase(phase?: string | null): boolean {
+  const upper = (phase ?? '').toUpperCase();
+  return upper === 'GAME_OVER' || upper === 'FINISHED';
+}
+
 function normalizeAngleDelta(delta: number): number {
   let d = delta;
   while (d > Math.PI) d -= Math.PI * 2;
@@ -555,12 +563,19 @@ function StaticPitchPreviewSvg({
   );
 }
 
-export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPageProps = {}) {
+export function SpectatorPage({
+  onBack,
+  gameFilter = 'soccer',
+  embeddedModal = false,
+  autoWatchLive = false,
+  liveOnly = false,
+}: SpectatorPageProps = {}) {
   const isSumoSpectator = gameFilter === 'sumo';
   const gameDisplayName = isSumoSpectator ? 'E-Sumo' : 'E-Robot Soccer';
-  const initialCode = getInitialRoomCode();
+  // When autoWatchLive is enabled, ignore any stale/finished ?room=XXXX URL param on initial mount
+  const initialCode = autoWatchLive ? '' : getInitialRoomCode();
   const [viewMode, setViewMode] = useState<'hub' | 'live'>(() =>
-    initialCode.length >= 4 ? 'live' : 'hub',
+    autoWatchLive || initialCode.length >= 4 ? 'live' : 'hub',
   );
 
   // Hub state
@@ -648,6 +663,7 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
 
   const availableRoomsRef = useRef<SpectatorRoomDirectoryItem[]>([]);
   availableRoomsRef.current = availableRooms;
+  const liveSwitchableRoomsRef = useRef<SpectatorRoomDirectoryItem[]>([]);
   const followTargetRef = useRef<PlayerSlot | 'all'>('all');
   followTargetRef.current = followTarget;
   const cameraModeRef = useRef<CameraMode>(cameraMode);
@@ -881,6 +897,14 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
 
     const ro = new ResizeObserver(() => scene.resize());
     ro.observe(container);
+    const onWindowResize = () => scene.resize();
+    const onFsResize = () => {
+      window.requestAnimationFrame(() => scene.resize());
+    };
+    window.addEventListener('resize', onWindowResize);
+    window.addEventListener('orientationchange', onWindowResize);
+    window.visualViewport?.addEventListener('resize', onWindowResize);
+    document.addEventListener('fullscreenchange', onFsResize);
 
     let rafId = 0;
     let lastTime = performance.now();
@@ -1083,6 +1107,10 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
     return () => {
       window.cancelAnimationFrame(rafId);
       ro.disconnect();
+      window.removeEventListener('resize', onWindowResize);
+      window.removeEventListener('orientationchange', onWindowResize);
+      window.visualViewport?.removeEventListener('resize', onWindowResize);
+      document.removeEventListener('fullscreenchange', onFsResize);
       scene.dispose();
       sceneRef.current = null;
     };
@@ -1222,7 +1250,9 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
       setActiveRoomCode(code);
       activeRoomCodeRef.current = code;
       setHardDisconnected(false);
-      syncRoomUrlParam(code);
+      if (!embeddedModal) {
+        syncRoomUrlParam(code);
+      }
 
       if (!isReconnect) {
         setRoomInput(code);
@@ -1297,8 +1327,8 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
               setDismissedChampion(false);
             } else if (transferTimerRef.current === null) {
               // Backup auto-advance: if the watched room just finished and Management already opened
-              // the winning team's next room (or another active match), follow automatically so spectators never hang!
-              const rooms = availableRoomsRef.current;
+              // the winning team's next room (or another active match), follow automatically after a 2.5s beat!
+              const rooms = liveSwitchableRoomsRef.current;
               const curCode = activeRoomCodeRef.current;
               const winnerTeam =
                 frame.scoreHome >= frame.scoreAway
@@ -1310,7 +1340,7 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
                   ? rooms.find(
                       (r) =>
                         r.roomCode !== curCode &&
-                        r.phase !== 'GAME_OVER' &&
+                        !isFinishedRoomPhase(r.phase) &&
                         (r.teamHome.trim().toUpperCase() === winnerNorm ||
                           r.teamAway.trim().toUpperCase() === winnerNorm),
                     )
@@ -1319,7 +1349,7 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
                 ? rooms.find(
                     (r) =>
                       r.roomCode !== curCode &&
-                      r.phase !== 'GAME_OVER' &&
+                      !isFinishedRoomPhase(r.phase) &&
                       (r.teamHome !== 'TBD' || r.teamAway !== 'TBD'),
                   )
                 : undefined;
@@ -1332,7 +1362,7 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
                 transferTimerRef.current = window.setTimeout(() => {
                   transferTimerRef.current = null;
                   connectToRoomRef.current(autoTarget.roomCode, { label: autoTarget.label });
-                }, 2600);
+                }, 2500);
               }
             }
             setFrameHud(frame);
@@ -1407,7 +1437,7 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
       });
       clientRef.current = client;
     },
-    [applyMetaIfChanged, clearPendingTimers, handleAudioAndEvents, roomInput],
+    [applyMetaIfChanged, clearPendingTimers, embeddedModal, handleAudioAndEvents, roomInput],
   );
 
   connectToRoomRef.current = connectToRoom;
@@ -1417,7 +1447,9 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
     connectSeqRef.current += 1;
     clientRef.current?.disconnect();
     clientRef.current = null;
-    syncRoomUrlParam(null);
+    if (!embeddedModal) {
+      syncRoomUrlParam(null);
+    }
     activeRoomCodeRef.current = '';
     hasConnectedOnceRef.current = false;
     setActiveRoomCode('');
@@ -1432,12 +1464,14 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
     interpRef.current = { snapshots: [], needsSnap: true };
     audioStateRef.current = null;
     setViewMode('hub');
-  }, [clearPendingTimers]);
+  }, [clearPendingTimers, embeddedModal]);
 
   useEffect(() => {
-    const initial = getInitialRoomCode();
-    if (initial.length >= 4) {
-      connectToRoomRef.current(initial);
+    if (!autoWatchLive) {
+      const initial = getInitialRoomCode();
+      if (initial.length >= 4) {
+        connectToRoomRef.current(initial);
+      }
     }
     return () => {
       clearPendingTimers();
@@ -1447,28 +1481,155 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
       clientRef.current?.disconnect();
       clientRef.current = null;
     };
-  }, [clearPendingTimers]);
+  }, [autoWatchLive, clearPendingTimers]);
 
-  // Prioritize live IN-GAME rooms when stepping with Prev / Next arrows; exclude finished rooms while others are live
-  const watchableRooms = availableRooms.filter(
-    (r) =>
-      r.roomCode === activeRoomCode || !(isTbdTeam(r.teamHome) && isTbdTeam(r.teamAway)),
-  );
-  const rankRoom = (phase: string) =>
-    phase === 'PLAYING' || phase === 'COUNTDOWN' ? 0 : phase === 'PAUSED' ? 1 : phase === 'READY' ? 2 : 3;
-  const prioritizedWatchable = [...watchableRooms].sort((a, b) => rankRoom(a.phase) - rankRoom(b.phase));
-  const liveInGame = prioritizedWatchable.filter(
-    (r) => r.phase === 'PLAYING' || r.phase === 'COUNTDOWN',
-  );
-  const nonFinishedWatchable = prioritizedWatchable.filter((r) => r.phase !== 'GAME_OVER');
-  const stepRooms =
-    liveInGame.length > 0
-      ? liveInGame
-      : nonFinishedWatchable.length > 0
-        ? nonFinishedWatchable
-        : prioritizedWatchable.length > 0
-          ? prioritizedWatchable
-          : availableRooms;
+  // Build strict set of finished room codes (GAME_OVER / FINISHED / bracket status === 'FINISHED')
+  const finishedRoomCodes = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of bracketItems) {
+      if (m.status === 'FINISHED' && m.roomCode) {
+        const c = sanitizeRoomCode(m.roomCode);
+        if (c.length >= 4) set.add(c);
+      }
+    }
+    if (
+      syncedSoccerState &&
+      isMatchingGameTournament(syncedSoccerState.eventMeta, undefined, gameFilter)
+    ) {
+      const codesMap = syncedSoccerState.roomCodesByMatchId ?? {};
+      for (const m of syncedSoccerState.bracket ?? []) {
+        if (m.status === 'FINISHED') {
+          const c = sanitizeRoomCode(codesMap[m.id] || '');
+          if (c.length >= 4) set.add(c);
+        }
+      }
+    }
+    for (const r of availableRooms) {
+      if (isFinishedRoomPhase(r.phase)) {
+        const c = sanitizeRoomCode(r.roomCode);
+        if (c.length >= 4) set.add(c);
+      }
+    }
+    for (const r of liveRooms) {
+      if (isFinishedRoomPhase(r.phase)) {
+        const c = sanitizeRoomCode(r.roomCode);
+        if (c.length >= 4) set.add(c);
+      }
+    }
+    if (frameHud?.roomCode && isFinishedRoomPhase(frameHud.phase)) {
+      const c = sanitizeRoomCode(frameHud.roomCode);
+      if (c.length >= 4) set.add(c);
+    }
+    return set;
+  }, [
+    availableRooms,
+    bracketItems,
+    frameHud?.phase,
+    frameHud?.roomCode,
+    gameFilter,
+    liveRooms,
+    syncedSoccerState,
+  ]);
+
+  // Strictly LIVE-ONLY switchable tournament rooms (never includes GAME_OVER, FINISHED, or bracket FINISHED matches)
+  const liveSwitchableRooms = useMemo<SpectatorRoomDirectoryItem[]>(() => {
+    const byCode = new Map<string, SpectatorRoomDirectoryItem>();
+
+    const tryAdd = (item: SpectatorRoomDirectoryItem) => {
+      const code = sanitizeRoomCode(item.roomCode);
+      if (code.length < 4) return;
+      if (isFinishedRoomPhase(item.phase) || finishedRoomCodes.has(code)) return;
+      if (isTbdTeam(item.teamHome) && isTbdTeam(item.teamAway)) return;
+      const existing = byCode.get(code);
+      if (!existing) {
+        byCode.set(code, { ...item, roomCode: code });
+      } else {
+        const existingRank =
+          existing.phase === 'PLAYING' || existing.phase === 'COUNTDOWN' ? 0 : 1;
+        const nextRank = item.phase === 'PLAYING' || item.phase === 'COUNTDOWN' ? 0 : 1;
+        if (nextRank < existingRank) {
+          byCode.set(code, { ...item, roomCode: code });
+        }
+      }
+    };
+
+    // 1. Live WebSocket tournament room directory
+    for (const r of availableRooms) {
+      tryAdd(r);
+    }
+
+    // 2. Live WebSocket bracket items
+    bracketItems.forEach((m, idx) => {
+      if (m.isBye || m.status === 'FINISHED' || !m.roomCode) return;
+      tryAdd({
+        roomId: idx + 1,
+        roomCode: m.roomCode,
+        label: m.label,
+        teamHome: m.homeTeam,
+        teamAway: m.awayTeam,
+        scoreHome: m.scoreHome,
+        scoreAway: m.scoreAway,
+        phase: m.status === 'LIVE' ? 'PLAYING' : 'READY',
+      });
+    });
+
+    // 3. Management Hub / localStorage synced tournament state (instant before WS connects)
+    if (
+      syncedSoccerState &&
+      isMatchingGameTournament(syncedSoccerState.eventMeta, undefined, gameFilter) &&
+      !isStateFinished(syncedSoccerState)
+    ) {
+      const codesMap = syncedSoccerState.roomCodesByMatchId ?? {};
+      (syncedSoccerState.bracket ?? []).forEach((m, idx) => {
+        if (m.isBye || m.status === 'FINISHED') return;
+        const code = sanitizeRoomCode(codesMap[m.id] || '');
+        if (code.length < 4) return;
+        tryAdd({
+          roomId: idx + 1,
+          roomCode: code,
+          label: m.label,
+          teamHome: m.homeTeam,
+          teamAway: m.awayTeam,
+          scoreHome: m.scoreHome,
+          scoreAway: m.scoreAway,
+          phase: m.status === 'LIVE' ? 'PLAYING' : 'READY',
+        });
+      });
+    }
+
+    const rankRoom = (phase: string) =>
+      phase === 'PLAYING' || phase === 'COUNTDOWN' ? 0 : phase === 'PAUSED' ? 1 : 2;
+    return Array.from(byCode.values()).sort((a, b) => rankRoom(a.phase) - rankRoom(b.phase));
+  }, [availableRooms, bracketItems, finishedRoomCodes, gameFilter, syncedSoccerState]);
+
+  liveSwitchableRoomsRef.current = liveSwitchableRooms;
+
+  // Auto-connect to the first LIVE tournament room when autoWatchLive is enabled
+  useEffect(() => {
+    if (!autoWatchLive || viewMode !== 'live') return;
+    if (activeRoomCode) return;
+    const firstLive = liveSwitchableRooms[0];
+    if (firstLive) {
+      connectToRoomRef.current(firstLive.roomCode, { label: firstLive.label });
+    }
+  }, [activeRoomCode, autoWatchLive, liveSwitchableRooms, viewMode]);
+
+  // If the currently spectated room finishes (GAME_OVER), auto-switch to the next LIVE room after a 2.5s winner banner beat
+  useEffect(() => {
+    if (viewMode !== 'live' || !frameHud || frameHud.phase !== 'GAME_OVER') return;
+    if (transferTimerRef.current !== null) return;
+    const nextLive = liveSwitchableRooms.find((r) => r.roomCode !== activeRoomCode);
+    if (!nextLive) return;
+    const note = `Match complete → Switching to ${nextLive.label}…`;
+    setTransferToast(note);
+    transferTimerRef.current = window.setTimeout(() => {
+      transferTimerRef.current = null;
+      connectToRoomRef.current(nextLive.roomCode, { label: nextLive.label });
+    }, 2500);
+  }, [activeRoomCode, frameHud, liveSwitchableRooms, viewMode]);
+
+  // Left/Right arrow carousel strictly cycles through LIVE non-finished rooms only
+  const stepRooms = liveSwitchableRooms;
   const currentRoomIdx = stepRooms.findIndex((r) => r.roomCode === activeRoomCode);
 
   const handleStepRoom = useCallback(
@@ -1508,7 +1669,16 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
     });
   }, []);
 
-  const showJoinModal = viewMode === 'live' && (!hasConnectedOnce || hardDisconnected || switchModalOpen);
+  const showNoLiveEmptyState =
+    viewMode === 'live' &&
+    (autoWatchLive || liveOnly) &&
+    !activeRoomCode &&
+    liveSwitchableRooms.length === 0 &&
+    !switchModalOpen;
+  const showJoinModal =
+    viewMode === 'live' &&
+    !showNoLiveEmptyState &&
+    (!hasConnectedOnce || hardDisconnected || switchModalOpen);
 
   // Broadcast keyboard shortcuts (active only in Live 3D view)
   useEffect(() => {
@@ -2088,12 +2258,18 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
           : '#10B981';
 
     return (
-      <div className="flex min-h-[100dvh] flex-col bg-[#070d19] text-[#f1f5fb]">
+      <div
+        className={
+          embeddedModal
+            ? 'flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-[#070d19] text-[#f1f5fb]'
+            : 'flex min-h-[100dvh] flex-col bg-[#070d19] text-[#f1f5fb]'
+        }
+      >
         {/* Top Navigation & Quick Room Code Bar */}
         <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#070d19]/95 px-4 py-3 backdrop-blur-md sm:px-6">
           <div className="mx-auto flex w-full max-w-[1240px] flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              {onBack && (
+              {onBack && !embeddedModal && (
                 <button
                   type="button"
                   onClick={onBack}
@@ -2102,6 +2278,21 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                   <span>Roles</span>
+                </button>
+              )}
+
+              {embeddedModal && liveSwitchableRooms.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const first = liveSwitchableRooms[0];
+                    if (first) connectToRoom(first.roomCode, { label: first.label });
+                  }}
+                  title="Return to Live 3D Match"
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-3 text-[13px] font-semibold text-emerald-200 transition-colors hover:border-emerald-400 hover:bg-emerald-500/25 hover:text-white"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>Watch Live ({liveSwitchableRooms.length})</span>
                 </button>
               )}
 
@@ -3877,56 +4068,76 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
     }
   }
 
-  const activeRoomDirectoryMatch = availableRooms.find((r) => r.roomCode === activeRoomCode);
+  const activeRoomDirectoryMatch =
+    liveSwitchableRooms.find((r) => r.roomCode === activeRoomCode) ??
+    availableRooms.find((r) => r.roomCode === activeRoomCode);
   const displayRoomLabel =
     frameHud?.roomLabel ||
     activeRoomDirectoryMatch?.label ||
-    `Room ${activeRoomCode || roomInput || '----'}`;
+    (activeRoomCode || roomInput ? `Room ${activeRoomCode || roomInput}` : 'No Live Match');
 
   const isConnectingModal = showJoinModal && connState === 'connecting';
 
   return (
-    <div className="fixed inset-0 flex h-[100dvh] w-[100dvw] flex-col bg-[#060d19] text-slate-100">
+    <div
+      className={
+        embeddedModal
+          ? 'relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#060d19] text-slate-100'
+          : 'fixed inset-0 flex h-[100dvh] w-[100dvw] flex-col bg-[#060d19] text-slate-100'
+      }
+    >
       {/* Watch-Only Spectator Top Bar */}
       <div
-        className={`flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2 ${
-          isFullscreen ? 'bg-slate-950' : 'bg-slate-950/90 backdrop-blur-md'
+        className={`flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-white/10 px-2.5 py-1.5 sm:gap-2 sm:px-3 sm:py-2 ${
+          isFullscreen || embeddedModal ? 'bg-slate-950' : 'bg-slate-950/95'
         }`}
       >
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={returnToHub}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/12 px-2.5 py-1.5 font-mono text-[11px] font-bold text-sky-200 transition-colors hover:border-sky-400 hover:bg-sky-500/20 hover:text-white"
-            title="Return to Spectator Hub (disposes 3D scene)"
+            className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/12 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-200 transition-colors hover:border-sky-400 hover:bg-sky-500/20 hover:text-white"
+            title="Return to Spectator Hub (Bracket & Standings)"
           >
             <LayoutGrid className="h-3.5 w-3.5" />
-            <span>Browse Games</span>
+            <span className="hidden sm:inline">
+              {embeddedModal ? 'Bracket & Hub' : 'Browse Games'}
+            </span>
+            <span className="sm:hidden">Hub</span>
           </button>
 
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/20 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-sky-300">
-            <Eye className="h-3.5 w-3.5" />
-            SPECTATOR
-          </span>
+          {!embeddedModal && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/20 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-sky-300">
+              <Eye className="h-3.5 w-3.5" />
+              SPECTATOR
+            </span>
+          )}
 
-          {/* Left / Right Arrows + Current Room Switcher */}
-          <div className="flex items-center gap-1 rounded-xl border border-slate-700/90 bg-slate-900 p-0.5 font-mono text-[11px]">
+          {/* Left / Right Arrows + Current Live Room Switcher */}
+          <div className="flex items-center gap-0.5 rounded-xl border border-slate-700/90 bg-slate-900 p-0.5 font-mono text-[11px]">
             <button
               type="button"
               disabled={stepRooms.length <= 1}
               onClick={() => handleStepRoom(-1)}
-              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-35"
-              title="Previous Room (←)"
+              aria-label="Previous Live Match"
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-35"
+              title="Previous Live Match (←)"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
-            <span className="px-2 font-bold whitespace-nowrap text-white">{displayRoomLabel}</span>
+            <span className="max-w-[140px] truncate px-1.5 font-bold whitespace-nowrap text-white sm:max-w-none sm:px-2">
+              {displayRoomLabel}
+              {stepRooms.length > 1 && currentRoomIdx >= 0
+                ? ` (${currentRoomIdx + 1}/${stepRooms.length})`
+                : ''}
+            </span>
             <button
               type="button"
               disabled={stepRooms.length <= 1}
               onClick={() => handleStepRoom(1)}
-              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-35"
-              title="Next Room (→)"
+              aria-label="Next Live Match"
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-35"
+              title="Next Live Match (→)"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
@@ -4046,15 +4257,17 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
             {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
           </button>
 
-          <button
-            type="button"
-            onClick={() => void toggleFullscreen()}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800"
-            title="Toggle Fullscreen (F)"
-          >
-            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-            <span className="hidden sm:inline">{isFullscreen ? 'Exit FS' : 'Fullscreen'}</span>
-          </button>
+          {!embeddedModal && (
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800"
+              title="Toggle Fullscreen (F)"
+            >
+              {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">{isFullscreen ? 'Exit FS' : 'Fullscreen'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -4096,24 +4309,24 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
           </div>
         )}
 
-        {/* Side Floating Left / Right Room Switcher Arrows */}
-        {stepRooms.length > 1 && hasConnectedOnce && !showJoinModal && bracketView === 'hidden' && (
+        {/* Side Floating Left / Right Live Room Switcher Arrows (touch-friendly >= 44x44, no backdrop-blur over WebGL) */}
+        {stepRooms.length > 1 && hasConnectedOnce && !showJoinModal && !showNoLiveEmptyState && bracketView === 'hidden' && (
           <>
             <button
               type="button"
               onClick={() => handleStepRoom(-1)}
-              aria-label="Previous Room"
-              title="Previous Room (←)"
-              className="absolute left-3 top-1/2 z-20 flex h-12 w-10 -translate-y-1/2 cursor-pointer items-center justify-center rounded-2xl border border-white/15 bg-slate-950/75 text-white shadow-xl backdrop-blur-md transition-all hover:scale-105 hover:border-sky-400 hover:bg-slate-900"
+              aria-label="Previous Live Match"
+              title="Previous Live Match (←)"
+              className="absolute left-2 top-1/2 z-20 flex h-12 w-11 min-h-[44px] min-w-[44px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-2xl border border-white/20 bg-slate-950/85 text-white shadow-xl transition-transform hover:scale-105 hover:border-sky-400 hover:bg-slate-900 active:scale-95 sm:left-3 sm:h-14 sm:w-12"
             >
               <ChevronLeft className="h-6 w-6" />
             </button>
             <button
               type="button"
               onClick={() => handleStepRoom(1)}
-              aria-label="Next Room"
-              title="Next Room (→)"
-              className="absolute right-3 top-1/2 z-20 flex h-12 w-10 -translate-y-1/2 cursor-pointer items-center justify-center rounded-2xl border border-white/15 bg-slate-950/75 text-white shadow-xl backdrop-blur-md transition-all hover:scale-105 hover:border-sky-400 hover:bg-slate-900"
+              aria-label="Next Live Match"
+              title="Next Live Match (→)"
+              className="absolute right-2 top-1/2 z-20 flex h-12 w-11 min-h-[44px] min-w-[44px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-2xl border border-white/20 bg-slate-950/85 text-white shadow-xl transition-transform hover:scale-105 hover:border-sky-400 hover:bg-slate-900 active:scale-95 sm:right-3 sm:h-14 sm:w-12"
             >
               <ChevronRight className="h-6 w-6" />
             </button>
@@ -4123,7 +4336,7 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
         {/* Auto-Transfer Toast */}
         {transferToast && (
           <div className="pointer-events-none absolute inset-x-0 bottom-16 z-30 flex justify-center px-4">
-            <div className="rounded-full border border-emerald-400/60 bg-emerald-500/20 px-4 py-1.5 font-mono text-xs font-extrabold text-emerald-200 shadow-xl backdrop-blur-md">
+            <div className="rounded-full border border-emerald-400/60 bg-slate-950/90 px-4 py-1.5 font-mono text-xs font-extrabold text-emerald-200 shadow-xl">
               {transferToast}
             </div>
           </div>
@@ -4131,32 +4344,30 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
 
         {/* Broadcast Scoreboard */}
         {frameHud && (
-          <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex items-start justify-between px-4 sm:px-6">
+          <div className="pointer-events-none absolute inset-x-0 top-2 z-20 flex items-start justify-between gap-1.5 px-2 sm:top-3 sm:px-6">
             <div
-              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-1.5 font-mono text-sm font-extrabold shadow-lg sm:text-lg ${
-                isFullscreen ? '' : 'backdrop-blur-md'
-              } ${
+              className={`inline-flex max-w-[34vw] items-center gap-1.5 rounded-xl border px-2.5 py-1 font-mono text-xs font-extrabold shadow-lg sm:max-w-[30vw] sm:gap-2 sm:px-3.5 sm:py-1.5 sm:text-base lg:text-lg ${
                 leftIsBlue
-                  ? 'border-sky-400/40 bg-sky-950/90 text-sky-300'
-                  : 'border-[#F05A1A]/45 bg-[#26120b]/90 text-[#F05A1A]'
+                  ? 'border-sky-400/40 bg-sky-950/92 text-sky-300'
+                  : 'border-[#F05A1A]/45 bg-[#26120b]/92 text-[#F05A1A]'
               }`}
             >
               <span
-                className={`h-2.5 w-2.5 rounded-full ${leftIsBlue ? 'bg-sky-400' : 'bg-[#F05A1A]'}`}
+                className={`h-2 w-2 shrink-0 rounded-full sm:h-2.5 sm:w-2.5 ${leftIsBlue ? 'bg-sky-400' : 'bg-[#F05A1A]'}`}
               />
-              <span>{leftTeamName}</span>
-              <span className="text-white">{leftScore}</span>
+              <span className="truncate">{leftTeamName}</span>
+              <span className="shrink-0 text-white">{leftScore}</span>
             </div>
 
-            <div className="flex flex-col items-center gap-1">
-              <div className="flex items-center gap-2">
+            <div className="flex shrink-0 flex-col items-center gap-1">
+              <div className="flex items-center gap-1.5 sm:gap-2">
                 <div
-                  className={`rounded-xl border px-4 py-1.5 font-mono text-base font-extrabold tracking-widest shadow-lg backdrop-blur-md transition-colors sm:text-xl ${
+                  className={`rounded-xl border px-2.5 py-1 font-mono text-sm font-extrabold tracking-widest shadow-lg transition-colors sm:px-4 sm:py-1.5 sm:text-xl ${
                     isOvertimePlaying
-                      ? 'animate-pulse border-amber-400 bg-amber-950/90 text-amber-300 shadow-[0_0_24px_rgba(245,158,11,0.45)]'
+                      ? 'animate-pulse border-amber-400 bg-amber-950/92 text-amber-300 shadow-[0_0_24px_rgba(245,158,11,0.45)]'
                       : isFinalTen
-                        ? 'animate-pulse border-red-500/85 bg-red-950/90 text-red-200 shadow-[0_0_24px_rgba(239,68,68,0.55)]'
-                        : 'border-white/15 bg-slate-950/90 text-white'
+                        ? 'animate-pulse border-red-500/85 bg-red-950/92 text-red-200 shadow-[0_0_24px_rgba(239,68,68,0.55)]'
+                        : 'border-white/15 bg-slate-950/92 text-white'
                   }`}
                 >
                   {isOvertimePlaying ? 'OT' : formatClock(frameHud.matchTimeRemaining)}
@@ -4164,7 +4375,7 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
 
                 {/* Live Viewers count beside the match timer */}
                 <div
-                  className="inline-flex items-center gap-1 rounded-xl border border-sky-400/40 bg-slate-950/88 px-2.5 py-1.5 font-mono text-[11px] font-extrabold text-sky-300 shadow-lg backdrop-blur-md"
+                  className="inline-flex items-center gap-1 rounded-xl border border-sky-400/40 bg-slate-950/92 px-2 py-1 font-mono text-[10px] font-extrabold text-sky-300 shadow-lg sm:px-2.5 sm:py-1.5 sm:text-[11px]"
                   title="Live Spectators Watching"
                 >
                   <Eye className="h-3.5 w-3.5 shrink-0" />
@@ -4177,7 +4388,7 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
                 </div>
 
                 {isOvertimePlaying && (
-                  <span className="inline-flex animate-pulse items-center gap-1 rounded-full border border-amber-400/80 bg-amber-500/25 px-3 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider text-amber-200 shadow-lg backdrop-blur-md sm:text-xs">
+                  <span className="hidden animate-pulse items-center gap-1 rounded-full border border-amber-400/80 bg-amber-950/90 px-3 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider text-amber-200 shadow-lg sm:inline-flex sm:text-xs">
                     <Zap className="h-3.5 w-3.5 text-amber-300" />
                     OVERTIME · GOLDEN GOAL
                   </span>
@@ -4186,28 +4397,28 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
 
               {frameHud.matchTitle && (
                 <div
-                  className={`flex max-w-[440px] flex-col items-center rounded-lg border px-2.5 py-0.5 text-center shadow-lg backdrop-blur-md ${
+                  className={`flex max-w-[200px] flex-col items-center rounded-lg border px-2 py-0.5 text-center shadow-lg sm:max-w-[440px] sm:px-2.5 ${
                     frameHud.matchTone === 'gold'
-                      ? 'border-amber-400/55 bg-slate-950/88 text-amber-200'
+                      ? 'border-amber-400/55 bg-slate-950/92 text-amber-200'
                       : frameHud.matchTone === 'bronze'
-                        ? 'border-orange-400/55 bg-slate-950/88 text-orange-200'
+                        ? 'border-orange-400/55 bg-slate-950/92 text-orange-200'
                         : frameHud.matchTone === 'emerald'
-                          ? 'border-emerald-400/55 bg-slate-950/88 text-emerald-200'
-                          : 'border-sky-400/45 bg-slate-950/88 text-sky-200'
+                          ? 'border-emerald-400/55 bg-slate-950/92 text-emerald-200'
+                          : 'border-sky-400/45 bg-slate-950/92 text-sky-200'
                   }`}
                 >
-                  <span className="font-mono text-[9.5px] font-extrabold uppercase tracking-[0.14em]">
+                  <span className="truncate font-mono text-[9px] font-extrabold uppercase tracking-[0.14em] sm:text-[9.5px]">
                     {frameHud.matchTitle}
                   </span>
                   {frameHud.matchStakes && (
-                    <span className="font-mono text-[8.5px] font-semibold text-slate-300">
+                    <span className="hidden font-mono text-[8.5px] font-semibold text-slate-300 sm:inline">
                       {frameHud.matchStakes}
                     </span>
                   )}
                 </div>
               )}
 
-              <span className="rounded-full border border-white/10 bg-slate-950/80 px-2.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-amber-300">
+              <span className="rounded-full border border-white/10 bg-slate-950/85 px-2 py-0.5 font-mono text-[8.5px] font-bold uppercase tracking-wider text-amber-300 sm:px-2.5 sm:text-[9px]">
                 {isOvertimePlaying
                   ? 'Sudden Death · Next Goal Wins'
                   : frameHud.targetScore !== null
@@ -4219,16 +4430,16 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
             </div>
 
             <div
-              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-1.5 font-mono text-sm font-extrabold shadow-lg backdrop-blur-md sm:text-lg ${
+              className={`inline-flex max-w-[34vw] items-center gap-1.5 rounded-xl border px-2.5 py-1 font-mono text-xs font-extrabold shadow-lg sm:max-w-[30vw] sm:gap-2 sm:px-3.5 sm:py-1.5 sm:text-base lg:text-lg ${
                 leftIsBlue
-                  ? 'border-[#F05A1A]/45 bg-[#26120b]/85 text-[#F05A1A]'
-                  : 'border-sky-400/40 bg-sky-950/85 text-sky-300'
+                  ? 'border-[#F05A1A]/45 bg-[#26120b]/92 text-[#F05A1A]'
+                  : 'border-sky-400/40 bg-sky-950/92 text-sky-300'
               }`}
             >
-              <span className="text-white">{rightScore}</span>
-              <span>{rightTeamName}</span>
+              <span className="shrink-0 text-white">{rightScore}</span>
+              <span className="truncate">{rightTeamName}</span>
               <span
-                className={`h-2.5 w-2.5 rounded-full ${leftIsBlue ? 'bg-[#F05A1A]' : 'bg-sky-400'}`}
+                className={`h-2 w-2 shrink-0 rounded-full sm:h-2.5 sm:w-2.5 ${leftIsBlue ? 'bg-[#F05A1A]' : 'bg-sky-400'}`}
               />
             </div>
           </div>
@@ -4694,9 +4905,48 @@ export function SpectatorPage({ onBack, gameFilter = 'soccer' }: SpectatorPagePr
           </div>
         )}
 
+        {/* Clean Responsive Empty State when 0 Live Matches are running */}
+        {showNoLiveEmptyState && (
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#060d19]/95 p-4">
+            <div className="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-white/[0.12] bg-[#0b1324] p-6 text-center shadow-2xl sm:p-8">
+              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-sky-400/35 bg-sky-500/12 text-sky-300">
+                <Eye className="h-6 w-6" aria-hidden="true" />
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="font-display text-lg font-extrabold text-white sm:text-xl">
+                  No live matches running right now
+                </h2>
+                <p className="text-xs leading-relaxed text-slate-400 sm:text-sm">
+                  Active tournament rooms will connect automatically as soon as a live match starts.
+                </p>
+              </div>
+              <div className="flex w-full flex-col gap-2 pt-1 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={returnToHub}
+                  className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border border-amber-400/45 bg-amber-500/15 px-4 font-mono text-xs font-bold text-amber-200 transition-colors hover:border-amber-400 hover:bg-amber-500/25 hover:text-white"
+                >
+                  <Trophy className="h-4 w-4" aria-hidden="true" />
+                  <span>View Bracket / Standings</span>
+                </button>
+                {onBack && (
+                  <button
+                    type="button"
+                    onClick={onBack}
+                    className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/[0.14] bg-white/[0.04] px-5 font-mono text-xs font-bold text-slate-200 transition-colors hover:border-white/[0.28] hover:bg-white/[0.08] hover:text-white"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                    <span>Close</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Room Code Join / Change Room / Hard-Disconnect Overlay */}
         {showJoinModal && (
-          <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm">
+          <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-4">
             <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border border-slate-700 bg-slate-900 p-6 text-center shadow-2xl">
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-400">
                 {isConnectingModal ? (

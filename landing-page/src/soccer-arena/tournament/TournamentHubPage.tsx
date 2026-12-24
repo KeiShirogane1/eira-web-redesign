@@ -13709,6 +13709,35 @@ export function TournamentHubPage({
                 const cardBracketNode = bracket.find((bm) => bm.id === summary.matchId);
                 const isMatchFinished =
                   cardBracketNode?.status === 'FINISHED' || summary.phase === 'GAME_OVER';
+                const finalScoreHome =
+                  cardBracketNode?.status === 'FINISHED'
+                    ? cardBracketNode.scoreHome
+                    : summary.scoreHome;
+                const finalScoreAway =
+                  cardBracketNode?.status === 'FINISHED'
+                    ? cardBracketNode.scoreAway
+                    : summary.scoreAway;
+                const winnerSide: 'home' | 'away' | null = isMatchFinished
+                  ? cardBracketNode?.winner ??
+                    (finalScoreHome > finalScoreAway
+                      ? 'home'
+                      : finalScoreAway > finalScoreHome
+                        ? 'away'
+                        : null)
+                  : null;
+                const winnerName =
+                  winnerSide === 'home'
+                    ? cardBracketNode?.homeTeam && !isPlaceholderTeamName(cardBracketNode.homeTeam)
+                      ? cardBracketNode.homeTeam
+                      : summary.teamHome
+                    : winnerSide === 'away'
+                      ? cardBracketNode?.awayTeam && !isPlaceholderTeamName(cardBracketNode.awayTeam)
+                        ? cardBracketNode.awayTeam
+                        : summary.teamAway
+                      : null;
+                const isGrandFinalCard = Boolean(
+                  cardBracketNode && cardBracketNode.nextMatchId === null,
+                );
                 const canWalkover =
                   !summary.waitingForOpponent &&
                   !isMatchFinished &&
@@ -13823,6 +13852,48 @@ export function TournamentHubPage({
                       )}
                     </div>
 
+                    {isMatchFinished && (
+                      <div
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 font-mono text-[10px] ${
+                          isGrandFinalCard
+                            ? 'border-amber-400/50 bg-amber-500/15 text-amber-100'
+                            : 'border-emerald-400/45 bg-emerald-500/15 text-emerald-100'
+                        }`}
+                        title={
+                          winnerName
+                            ? `Winner: ${winnerName} (${finalScoreHome} - ${finalScoreAway})`
+                            : `Final Score: ${finalScoreHome} - ${finalScoreAway}`
+                        }
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          {isGrandFinalCard ? (
+                            <Crown className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                          ) : (
+                            <Trophy className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                          )}
+                          <span
+                            className={`shrink-0 text-[9px] font-extrabold uppercase tracking-wider ${
+                              isGrandFinalCard ? 'text-amber-300' : 'text-emerald-300'
+                            }`}
+                          >
+                            {winnerName ? 'WINNER:' : 'FINAL:'}
+                          </span>
+                          <span className="truncate font-sans text-[11px] font-extrabold text-white">
+                            {winnerName ?? 'Draw'}
+                          </span>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
+                            isGrandFinalCard
+                              ? 'bg-amber-400/20 text-amber-200'
+                              : 'bg-emerald-400/20 text-emerald-200'
+                          }`}
+                        >
+                          {finalScoreHome} - {finalScoreAway}
+                        </span>
+                      </div>
+                    )}
+
                     <div className="flex items-center justify-between rounded-lg bg-slate-950 px-2 py-1 font-mono text-[10px]">
                       <span className="text-slate-400">
                         CODE:{' '}
@@ -13837,7 +13908,7 @@ export function TournamentHubPage({
                           </span>
                         )}
                         <span>
-                          {summary.scoreHome} - {summary.scoreAway}
+                          {finalScoreHome} - {finalScoreAway}
                         </span>
                       </span>
                     </div>

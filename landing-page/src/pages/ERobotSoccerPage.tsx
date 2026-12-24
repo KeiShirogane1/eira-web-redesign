@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -11,6 +11,8 @@ import {
   Gamepad2,
   History,
   Lock,
+  Maximize2,
+  Minimize2,
   QrCode,
   RotateCcw,
   Swords,
@@ -82,7 +84,6 @@ export interface ERobotSoccerPageProps {
 }
 
 type PublicChoice = 'choose' | 'queue' | 'tournament' | 'spectator' | 'player' | 'quick';
-type ManagerTab = 'tournament' | 'spectator';
 
 const PUBLIC_CHOICE_STORAGE_KEY = 'eira_soccer_public_choice_v1';
 const PORTAL_ACTIVE_TEAM_STORAGE_KEY = 'eira_portal_active_team_v1';
@@ -163,7 +164,10 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
     }
   };
   const [joinRoomCode, setJoinRoomCode] = useState<string>('');
-  const [managerTab, setManagerTab] = useState<ManagerTab>('tournament');
+  const [spectatorModalOpen, setSpectatorModalOpen] = useState(false);
+  const [spectatorFullscreen, setSpectatorFullscreen] = useState(false);
+  const spectatorModalRef = useRef<HTMLDivElement | null>(null);
+  const nativeFsActiveRef = useRef(false);
   const [mgmtQrOpen, setMgmtQrOpen] = useState(false);
   const [mgmtQrBlurred, setMgmtQrBlurred] = useState(false);
   const [mgmtQrDataUrl, setMgmtQrDataUrl] = useState('');
@@ -293,6 +297,80 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
       color: { dark: '#0f172a', light: '#ffffff' },
     }).then(setMgmtQrDataUrl);
   }, [mgmtQrOpen]);
+
+  const closeSpectatorModal = useCallback(() => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+    nativeFsActiveRef.current = false;
+    setSpectatorFullscreen(false);
+    setSpectatorModalOpen(false);
+  }, []);
+
+  const toggleSpectatorFullscreen = useCallback(() => {
+    setSpectatorFullscreen((prev) => {
+      const next = !prev;
+      if (next) {
+        const el = spectatorModalRef.current;
+        if (el?.requestFullscreen) {
+          void el
+            .requestFullscreen()
+            .then(() => {
+              nativeFsActiveRef.current = true;
+            })
+            .catch(() => {
+              // Fallback to CSS fullscreen on iOS Safari / restricted browsers
+              nativeFsActiveRef.current = false;
+            });
+        }
+      } else {
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        }
+        nativeFsActiveRef.current = false;
+      }
+      return next;
+    });
+  }, []);
+
+  // Sync native browser fullscreen exit (e.g. Esc from browser fullscreen) + trigger Three.js resize
+  useEffect(() => {
+    if (!spectatorModalOpen) return;
+    const onFsChange = () => {
+      const isNativeFs = Boolean(document.fullscreenElement);
+      if (nativeFsActiveRef.current && !isNativeFs) {
+        nativeFsActiveRef.current = false;
+        setSpectatorFullscreen(false);
+      }
+      window.requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.fullscreenElement) {
+        closeSpectatorModal();
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [closeSpectatorModal, spectatorModalOpen]);
+
+  // Trigger Three.js viewport resize whenever modal toggles between 80% and 100% fullscreen
+  useEffect(() => {
+    if (!spectatorModalOpen) return;
+    const raf = window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    const t = window.setTimeout(() => {
+      window.dispatchEvent(new Event('resize'));
+    }, 120);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
+  }, [spectatorFullscreen, spectatorModalOpen]);
 
   // ============================================================================
   // PUBLIC WEB ENTRY (Clicking "E-Robot Soccer" in Navbar -> Choose Spectator or Player ONLY!)
@@ -1585,13 +1663,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   // PRIVATE ORGANIZER / ROOM MANAGEMENT PAGE (?view=management)
   // ============================================================================
   return (
-    <div
-      className={`flex flex-col bg-[#060d19] text-slate-100 ${
-        managerTab === 'tournament'
-          ? 'min-h-[100dvh] xl:h-[100dvh] xl:overflow-hidden'
-          : 'min-h-screen'
-      }`}
-    >
+    <div className="flex min-h-[100dvh] flex-col bg-[#060d19] text-slate-100 xl:h-[100dvh] xl:overflow-hidden">
       <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.09] bg-[#070d19]/95 px-3 py-2 backdrop-blur-md sm:px-4">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <a
@@ -1615,7 +1687,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
           </div>
         </div>
 
-        {managerTab === 'tournament' && activeMgmtTournament && (
+        {activeMgmtTournament && (
           <div className="pointer-events-none hidden max-w-[36vw] items-center gap-2 rounded-xl border border-white/[0.11] bg-[#0b1324]/95 px-3 py-1 md:flex xl:absolute xl:left-1/2 xl:-translate-x-1/2">
             <span className="truncate font-display text-sm font-extrabold tracking-tight text-white">
               {activeMgmtTournament.name}
@@ -1642,9 +1714,9 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
           <div className="flex rounded-lg border border-white/[0.12] bg-[#0b1324] p-0.5 font-mono text-[11px] sm:text-xs">
             <button
               type="button"
-              onClick={() => setManagerTab('tournament')}
+              onClick={closeSpectatorModal}
               className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 font-bold transition-colors sm:px-3 ${
-                managerTab === 'tournament'
+                !spectatorModalOpen
                   ? 'bg-[#D94A10] text-white shadow'
                   : 'text-slate-300 hover:text-white'
               }`}
@@ -1655,13 +1727,13 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
             </button>
             <button
               type="button"
-              onClick={() => setManagerTab('spectator')}
+              onClick={() => setSpectatorModalOpen(true)}
               className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 font-bold transition-colors sm:px-3 ${
-                managerTab === 'spectator'
+                spectatorModalOpen
                   ? 'bg-[#D94A10] text-white shadow'
                   : 'text-slate-300 hover:text-white'
               }`}
-              title="Spectate active game rooms in this tournament"
+              title="Open Live Tournament Spectator Modal"
             >
               <Eye className="h-3.5 w-3.5" />
               <span>Spectator</span>
@@ -1681,18 +1753,97 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
         </div>
       </header>
 
-      {/* Keep TournamentHubPage always mounted so switching to Spectator never destroys live rooms */}
-      <div className={managerTab === 'tournament' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+      {/* Keep TournamentHubPage always mounted underneath so live rooms never stop */}
+      <div className="flex min-h-0 flex-1 flex-col">
         <TournamentHubPage onActiveTournamentChange={setActiveMgmtTournament} />
       </div>
-      {managerTab === 'spectator' && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <Suspense fallback={<div className="h-[540px] w-full animate-pulse rounded-2xl bg-slate-900" />}>
-            <SpectatorPage
-              gameFilter={activeMgmtTournament?.gameType === 'sumo' ? 'sumo' : 'soccer'}
-              onBack={() => setManagerTab('tournament')}
-            />
-          </Suspense>
+
+      {/* 80% Responsive Live Tournament Spectator Modal (with 100vw x 100dvh Fullscreen Toggle) */}
+      {spectatorModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Live Tournament Spectator"
+          onClick={() => {
+            if (!spectatorFullscreen) closeSpectatorModal();
+          }}
+          className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 ${
+            spectatorFullscreen ? 'p-0' : 'p-2 sm:p-4'
+          }`}
+        >
+          <div
+            ref={spectatorModalRef}
+            onClick={(e) => e.stopPropagation()}
+            className={`relative flex flex-col overflow-hidden bg-[#060d19] text-slate-100 ${
+              spectatorFullscreen
+                ? 'h-[100dvh] w-[100vw] rounded-none border-0'
+                : 'h-[90dvh] w-[96vw] rounded-2xl border border-white/[0.15] shadow-[0_28px_80px_-16px_rgba(0,0,0,0.92)] sm:h-[84dvh] sm:w-[88vw] lg:h-[80dvh] lg:w-[80vw]'
+            }`}
+          >
+            {/* Modal Header Bar */}
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.1] bg-[#070d19] px-3 py-2 sm:px-4">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#0EA5E9]/40 bg-[#0EA5E9]/15 text-[#38bdf8]">
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <h2 className="truncate font-display text-sm font-extrabold tracking-tight text-white sm:text-base">
+                  Live Tournament Spectator
+                </h2>
+                {activeMgmtTournament && (
+                  <span className="hidden truncate rounded-md border border-white/[0.1] bg-[#0c1629] px-2 py-0.5 font-mono text-[10px] font-bold text-slate-300 md:inline">
+                    {activeMgmtTournament.name}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={toggleSpectatorFullscreen}
+                  aria-label={spectatorFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+                  title={spectatorFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                  className="inline-flex min-h-[36px] min-w-[36px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-white/[0.14] bg-[#0c1629] px-2.5 font-mono text-[11px] font-bold text-slate-200 transition-colors hover:border-[#0EA5E9]/70 hover:bg-[#111f38] hover:text-white"
+                >
+                  {spectatorFullscreen ? (
+                    <Minimize2 className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Maximize2 className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {spectatorFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={closeSpectatorModal}
+                  aria-label="Close Live Tournament Spectator"
+                  title="Close (Esc)"
+                  className="inline-flex min-h-[36px] min-w-[36px] cursor-pointer items-center justify-center rounded-lg border border-white/[0.14] bg-[#0c1629] text-slate-300 transition-colors hover:border-rose-400/60 hover:bg-rose-500/15 hover:text-white"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            {/* Embedded Live Spectator Content */}
+            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+              <Suspense
+                fallback={
+                  <div className="flex flex-1 items-center justify-center bg-[#060d19] font-mono text-xs text-slate-400">
+                    Loading Live Spectator…
+                  </div>
+                }
+              >
+                <SpectatorPage
+                  gameFilter={activeMgmtTournament?.gameType === 'sumo' ? 'sumo' : 'soccer'}
+                  embeddedModal
+                  autoWatchLive
+                  liveOnly
+                  onBack={closeSpectatorModal}
+                />
+              </Suspense>
+            </div>
+          </div>
         </div>
       )}
 
