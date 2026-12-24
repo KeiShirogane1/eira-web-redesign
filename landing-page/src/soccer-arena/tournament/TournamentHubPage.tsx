@@ -12033,6 +12033,175 @@ export function TournamentHubPage({
     [buildCurrentSavedState, tournamentId],
   );
 
+  // Randomly shuffle all occupied Round-1 teams (real players + AI) across rooms using Fisher-Yates
+  const handleRandomizeBracketRooms = useCallback(() => {
+    if (tournamentStatusRef.current === 'STARTED' || tournamentStatusRef.current === 'FINISHED') {
+      return;
+    }
+    const r0Matches = bracketRef.current.filter(
+      (bm) => bm.roundIndex === 0 && !bm.isBye && bm.status !== 'FINISHED',
+    );
+    if (r0Matches.length === 0) return;
+
+    type SlotRef = { matchId: string; roomId: number | null; side: 'home' | 'away' };
+    type TeamEntry = {
+      teamName: string;
+      clientId?: string;
+      players?: string[];
+      cpuDifficulty?: CpuDifficulty;
+      isCpu: boolean;
+    };
+
+    const targets: SlotRef[] = [];
+    const entries: TeamEntry[] = [];
+
+    for (const bm of r0Matches) {
+      const rt = bm.roomId !== null ? roomsRef.current.get(bm.roomId) : undefined;
+      const sides: Array<'home' | 'away'> = ['home', 'away'];
+      for (const side of sides) {
+        const rawName = (side === 'home' ? bm.homeTeam : bm.awayTeam) || '';
+        const norm = rawName.trim().toUpperCase();
+        if (!norm || norm === 'TBD' || isPlaceholderTeamName(rawName)) continue;
+        const slots = rt ? teamSlotsForSide(rt.match.mode, side) : [];
+        const isCpu =
+          isAiOpponentName(rawName) ||
+          Boolean(rt && slots.length > 0 && slots.every((s) => Boolean(rt.cpuFilledSlots[s])));
+        targets.push({ matchId: bm.id, roomId: bm.roomId, side });
+        entries.push({
+          teamName: rawName,
+          clientId: side === 'home' ? bm.homeClientId : bm.awayClientId,
+          players: side === 'home' ? bm.homePlayers : bm.awayPlayers,
+          cpuDifficulty: side === 'home' ? bm.homeCpuDifficulty : bm.awayCpuDifficulty,
+          isCpu,
+        });
+      }
+    }
+
+    if (entries.length < 2) return;
+
+    // Fisher-Yates shuffle (ensure at least one team moves if >= 2 distinct teams)
+    const shuffled = [...entries];
+    for (let attempt = 0; attempt < 4; attempt++) {
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = shuffled[i];
+        shuffled[i] = shuffled[j];
+        shuffled[j] = tmp;
+      }
+      if (shuffled.some((e, idx) => e.teamName !== entries[idx].teamName)) break;
+    }
+
+    const assignedByKey = new Map<string, TeamEntry>();
+    targets.forEach((t, idx) => {
+      assignedByKey.set(`${t.matchId}:${t.side}`, shuffled[idx]);
+    });
+
+    const nextBracket = bracketRef.current.map((bm) => {
+      if (bm.roundIndex !== 0) return bm;
+      const h = assignedByKey.get(`${bm.id}:home`);
+      const a = assignedByKey.get(`${bm.id}:away`);
+      if (!h && !a) return bm;
+      return {
+        ...bm,
+        ...(h
+          ? {
+              homeTeam: h.teamName,
+              homeClientId: h.clientId,
+              homePlayers: h.players,
+              homeCpuDifficulty: h.cpuDifficulty,
+            }
+          : {}),
+        ...(a
+          ? {
+              awayTeam: a.teamName,
+              awayClientId: a.clientId,
+              awayPlayers: a.players,
+              awayCpuDifficulty: a.cpuDifficulty,
+            }
+          : {}),
+      };
+    });
+
+    const r0ByRoomId = new Map<number, BracketMatch>();
+    for (const bm of nextBracket) {
+      if (bm.roundIndex === 0 && bm.roomId !== null) {
+        r0ByRoomId.set(bm.roomId, bm);
+      }
+    }
+
+    const nextSeeds = seedRoomsRef.current.map((sr) => {
+      const bm = r0ByRoomId.get(sr.roomId);
+      if (!bm) return sr;
+      return {
+        ...sr,
+        homeTeam: bm.homeTeam,
+        awayTeam: bm.awayTeam,
+        homeClientId: bm.homeClientId,
+        awayClientId: bm.awayClientId,
+        homePlayers: bm.homePlayers,
+        awayPlayers: bm.awayPlayers,
+      };
+    });
+
+    bracketRef.current = nextBracket;
+    seedRoomsRef.current = nextSeeds;
+    setBracket(nextBracket);
+    setSeedRooms(nextSeeds);
+
+    // Sync live room runtimes (team names, CPU flags, robot names, and lobby metadata)
+    for (const [roomId, bm] of r0ByRoomId.entries()) {
+      const rt = roomsRef.current.get(roomId);
+      if (!rt) continue;
+      rt.teamNames = { home: bm.homeTeam, away: bm.awayTeam };
+      const hEntry = assignedByKey.get(`${bm.id}:home`);
+      const aEntry = assignedByKey.get(`${bm.id}:away`);
+      const nextCpu: Partial<Record<PlayerSlot, boolean>> = { ...rt.cpuFilledSlots };
+      if (hEntry) {
+        for (const s of teamSlotsForSide(rt.match.mode, 'home')) {
+          nextCpu[s] = hEntry.isCpu;
+        }
+        rt.cpuDifficultyBySide.home = hEntry.cpuDifficulty ?? 'hard';
+      }
+      if (aEntry) {
+        for (const s of teamSlotsForSide(rt.match.mode, 'away')) {
+          nextCpu[s] = aEntry.isCpu;
+        }
+        rt.cpuDifficultyBySide.away = aEntry.cpuDifficulty ?? 'hard';
+      }
+      rt.cpuFilledSlots = nextCpu;
+      for (const r of rt.match.robots) {
+        if (nextCpu[r.slot]) {
+          r.hidden = false;
+          r.playerName =
+            r.team === 'home'
+              ? rt.teamNames.home || SF_AI_HARD_NAME
+              : rt.teamNames.away || SF_AI_HARD_NAME;
+          r.isReady = true;
+        }
+      }
+      rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+        roomLabel: rt.label,
+        allowPlayerPause: true,
+        controlPolicy: controlPolicyRef.current,
+      });
+    }
+
+    const st = buildCurrentSavedState();
+    st.bracket = nextBracket;
+    st.seedRooms = nextSeeds;
+    metaVersionRef.current += 1;
+    lastSelfBroadcastAtRef.current = Date.now();
+    const updatedBundle = upsertTournamentSlot(activeSlotIdRef.current, st);
+    tournamentSlotsRef.current = updatedBundle.slots;
+    setTournamentSlots(updatedBundle.slots);
+    st.availableTournaments = buildPublicTournamentSummaries(
+      updatedBundle.slots,
+      activeSlotIdRef.current,
+    );
+    mgmtHubServerRef.current?.broadcastState(st);
+    saveAndBroadcastTournamentState(st, tournamentId);
+  }, [buildCurrentSavedState, tournamentId]);
+
   const handleAddCpuToSlot = useCallback(
     (m: BracketMatch, side: 'home' | 'away', difficulty: CpuDifficulty = 'hard') => {
       const restoringSingleFeederBye = m.isBye && isSingleFeederMatch(m, bracketRef.current);
@@ -13505,6 +13674,28 @@ export function TournamentHubPage({
                     </div>
                   );
                 })()}
+              </div>
+
+              {/* Top-Left Randomize / Shuffle Players Button inside Bracket Border */}
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="pointer-events-auto absolute left-2.5 top-2.5 z-20"
+              >
+                <button
+                  type="button"
+                  onClick={handleRandomizeBracketRooms}
+                  disabled={tournamentStatus === 'STARTED' || tournamentStatus === 'FINISHED'}
+                  title={
+                    tournamentStatus === 'STARTED' || tournamentStatus === 'FINISHED'
+                      ? 'Randomize is available before starting the tournament'
+                      : 'Randomize players & AI across rooms'
+                  }
+                  aria-label="Randomize players across rooms"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-sky-400/35 bg-[#0b1324]/95 px-2.5 py-1.5 font-mono text-[10px] font-bold text-sky-300 shadow-lg transition-colors hover:border-sky-400/75 hover:bg-sky-500/15 hover:text-white active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Shuffle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline">Randomize</span>
+                </button>
               </div>
 
               {/* Top-Right Status Color Legend Pill inside Bracket Border */}
