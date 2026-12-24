@@ -5,10 +5,12 @@ import {
   DEFAULT_TOURNAMENT_VISIBILITY,
   SF_AI_HARD_NAME,
   TOURNAMENTS_LIST_STORAGE_KEY,
+  applyMatchResultToBracket,
   buildDynamicBracket,
   computeAutoTopPlacers,
   countJoinedTournamentTeams,
   defaultRaceTargetForMode,
+  deriveFailoverRoomCode,
   describeMatchStakes,
   formatNamedCpuTeam,
   formatOrdinalPlacement,
@@ -43,9 +45,11 @@ export {
   DEFAULT_TOURNAMENT_VISIBILITY,
   SF_AI_HARD_NAME,
   TOURNAMENTS_LIST_STORAGE_KEY,
+  applyMatchResultToBracket,
   computeAutoTopPlacers,
   countJoinedTournamentTeams,
   defaultRaceTargetForMode,
+  deriveFailoverRoomCode,
   describeMatchStakes,
   formatNamedCpuTeam,
   formatOrdinalPlacement,
@@ -777,6 +781,7 @@ export function deleteTournamentSlot(
       availableTournaments: [],
       disconnectAllEpoch: Date.now(),
       disconnectAllReason: `Tournament "${deletedSlot.eventMeta.eventName}" was deleted by Management. All players have been disconnected — waiting for Management to create the next tournament.`,
+      deletedSlotId: targetSlotId,
       updatedAt: Date.now(),
     };
     const freshBundle: StoredTournamentsBundle = {
@@ -826,6 +831,7 @@ export function deleteTournamentSlot(
     availableTournaments: buildPublicTournamentSummaries(remaining, nextActive.id),
     disconnectAllEpoch: Date.now(),
     disconnectAllReason: `Tournament "${deletedSlot.eventMeta.eventName}" was deleted by Management. All players have been disconnected — rejoin when ready.`,
+    deletedSlotId: targetSlotId,
     updatedAt: Date.now(),
   };
 

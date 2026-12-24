@@ -101,19 +101,27 @@ type ControlStyle = 'erovoutika' | 'joystick' | 'keyboard';
 type SpeedPreset = 'low' | 'med' | 'high';
 
 const CONTROLLER_PREFS_KEY = 'erovoutika-controller-prefs-v1';
-const LAST_CONTROLLER_SESSION_KEY = 'eira_last_controller_session_v1';
+const ACTIVE_CONTROLLER_SESSION_KEY = 'eira_phone_active_session_v1';
+const LEGACY_CONTROLLER_SESSION_KEY = 'eira_last_controller_session_v1';
 
 interface StoredActiveSession {
   roomCode: string;
   slot: PlayerSlot;
   mode: GameMode;
+  playerName?: string;
+  teamName?: string;
+  bodyColor?: RobotColor;
+  armColor?: RobotColor;
+  gameType?: 'soccer' | 'sumo';
   ts: number;
 }
 
 function loadActiveSession(): StoredActiveSession | null {
   try {
-    if (typeof window === 'undefined' || !window.sessionStorage) return null;
-    const raw = window.sessionStorage.getItem(LAST_CONTROLLER_SESSION_KEY);
+    if (typeof window === 'undefined') return null;
+    const raw =
+      window.localStorage?.getItem(ACTIVE_CONTROLLER_SESSION_KEY) ??
+      window.sessionStorage?.getItem(LEGACY_CONTROLLER_SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredActiveSession>;
     if (
@@ -121,7 +129,7 @@ function loadActiveSession(): StoredActiveSession | null {
       parsed.roomCode.length >= 4 &&
       typeof parsed.slot === 'string' &&
       typeof parsed.ts === 'number' &&
-      Date.now() - parsed.ts < 15 * 60 * 1000
+      Date.now() - parsed.ts < 2 * 60 * 60 * 1000
     ) {
       return parsed as StoredActiveSession;
     }
@@ -133,11 +141,14 @@ function loadActiveSession(): StoredActiveSession | null {
 
 function saveActiveSession(session: StoredActiveSession | null): void {
   try {
-    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    if (typeof window === 'undefined') return;
     if (!session) {
-      window.sessionStorage.removeItem(LAST_CONTROLLER_SESSION_KEY);
+      window.localStorage?.removeItem(ACTIVE_CONTROLLER_SESSION_KEY);
+      window.sessionStorage?.removeItem(LEGACY_CONTROLLER_SESSION_KEY);
     } else {
-      window.sessionStorage.setItem(LAST_CONTROLLER_SESSION_KEY, JSON.stringify(session));
+      const payload = JSON.stringify(session);
+      window.localStorage?.setItem(ACTIVE_CONTROLLER_SESSION_KEY, payload);
+      window.sessionStorage?.setItem(LEGACY_CONTROLLER_SESSION_KEY, payload);
     }
   } catch {
     // ignore
@@ -986,7 +997,12 @@ export function PhoneControllerPage({
 } = {}) {
   const initial = useRef(getInitialQueryParams());
   const savedSession = useRef<StoredActiveSession | null>(loadActiveSession());
-  const startRoom = (initialRoomCode || initial.current.room || '').trim().toUpperCase();
+  const explicitStartRoom = (initialRoomCode || initial.current.room || '').trim().toUpperCase();
+  const restoredSessionMatches = Boolean(
+    savedSession.current &&
+      (!explicitStartRoom || savedSession.current.roomCode === explicitStartRoom),
+  );
+  const startRoom = explicitStartRoom || (restoredSessionMatches ? savedSession.current!.roomCode : '');
   const savedPrefs = useRef<StoredControllerPrefs>(loadStoredPrefs());
   const clientReconnectIdRef = useRef<string>(getOrCreateClientReconnectId());
 
@@ -1074,7 +1090,7 @@ export function PhoneControllerPage({
 
   // Player selection & customization persisted via localStorage
   const [selectedSlot, setSelectedSlot] = useState<PlayerSlot>(() => {
-    if (savedSession.current && startRoom && savedSession.current.roomCode === startRoom) {
+    if (restoredSessionMatches && savedSession.current) {
       return savedSession.current.slot;
     }
     if (initial.current.lockedTeam === 'away') {
@@ -1085,11 +1101,14 @@ export function PhoneControllerPage({
     }
     return 'p1';
   });
-  const [playerName, setPlayerName] = useState<string>(() =>
-    typeof savedPrefs.current.playerName === 'string'
+  const [playerName, setPlayerName] = useState<string>(() => {
+    if (restoredSessionMatches && typeof savedSession.current?.playerName === 'string' && savedSession.current.playerName.trim()) {
+      return savedSession.current.playerName.slice(0, 12);
+    }
+    return typeof savedPrefs.current.playerName === 'string'
       ? savedPrefs.current.playerName.slice(0, 12)
-      : '',
-  );
+      : '';
+  });
   const isSlotBrokenRemote = Boolean(lobby?.brokenSlots?.[selectedSlot]);
   useEffect(() => {
     void preloadRepairRobotGlb();
@@ -1106,21 +1125,27 @@ export function PhoneControllerPage({
   const [groupName, setGroupName] = useState<string>(() =>
     initial.current.qrTeamName
       ? initial.current.qrTeamName
-      : typeof savedPrefs.current.teamName === 'string'
-        ? savedPrefs.current.teamName.slice(0, 14)
-        : '',
+      : restoredSessionMatches && typeof savedSession.current?.teamName === 'string' && savedSession.current.teamName.trim()
+        ? savedSession.current.teamName.slice(0, 14)
+        : typeof savedPrefs.current.teamName === 'string'
+          ? savedPrefs.current.teamName.slice(0, 14)
+          : '',
   );
 
   const initialDefaults = getSlotDefaultColors('p1', initial.current.mode);
   const [bodyColor, setBodyColor] = useState<RobotColor>(() =>
-    savedPrefs.current.hasCustomColor !== false && typeof savedPrefs.current.bodyColor === 'string'
-      ? resolveRobotHex(savedPrefs.current.bodyColor)
-      : initialDefaults.bodyColor,
+    restoredSessionMatches && typeof savedSession.current?.bodyColor === 'string'
+      ? resolveRobotHex(savedSession.current.bodyColor)
+      : savedPrefs.current.hasCustomColor !== false && typeof savedPrefs.current.bodyColor === 'string'
+        ? resolveRobotHex(savedPrefs.current.bodyColor)
+        : initialDefaults.bodyColor,
   );
   const [armColor, setArmColor] = useState<RobotColor>(() =>
-    savedPrefs.current.hasCustomColor !== false && typeof savedPrefs.current.armColor === 'string'
-      ? resolveRobotHex(savedPrefs.current.armColor)
-      : initialDefaults.armColor,
+    restoredSessionMatches && typeof savedSession.current?.armColor === 'string'
+      ? resolveRobotHex(savedSession.current.armColor)
+      : savedPrefs.current.hasCustomColor !== false && typeof savedPrefs.current.armColor === 'string'
+        ? resolveRobotHex(savedPrefs.current.armColor)
+        : initialDefaults.armColor,
   );
   const [hasCustomColor, setHasCustomColor] = useState<boolean>(() =>
     Boolean(savedPrefs.current.hasCustomColor),
@@ -1220,7 +1245,11 @@ export function PhoneControllerPage({
   controlStyleRef.current = controlStyle;
   const speedPresetRef = useRef<SpeedPreset>(speedPreset);
   speedPresetRef.current = speedPreset;
-  const activeModeRef = useRef<GameMode>(initial.current.mode);
+  const activeModeRef = useRef<GameMode>(
+    restoredSessionMatches && savedSession.current?.mode
+      ? savedSession.current.mode
+      : initial.current.mode,
+  );
   const lastLobbyModeRef = useRef<GameMode | null>(null);
   const prevWaitingForOpponentRef = useRef<boolean>(false);
 
@@ -2613,6 +2642,11 @@ export function PhoneControllerPage({
               roomCode: code,
               slot: finalSlot,
               mode: activeModeRef.current,
+              playerName: profileRef.current.playerName,
+              teamName: profileRef.current.teamName,
+              bodyColor: profileRef.current.bodyColor,
+              armColor: profileRef.current.armColor,
+              gameType: liveFrameRef.current?.gameType,
               ts: Date.now(),
             });
             const wasSilentBg = silentBracketBgRef.current;
@@ -2699,6 +2733,22 @@ export function PhoneControllerPage({
     },
     [clearBracketTimers, clearPendingTimers, fireHaptic, resetAllPads, resetEventTrackers],
   );
+
+  // Keep active controller session in localStorage up-to-date when profile or gameType updates while connected
+  useEffect(() => {
+    if (connState !== 'connected' || !connectedRoomCode || manualDisconnectRef.current) return;
+    saveActiveSession({
+      roomCode: connectedRoomCode,
+      slot: selectedSlot,
+      mode: activeModeRef.current,
+      playerName: playerName.trim() || `PLAYER ${selectedSlot.slice(1)}`,
+      teamName: groupName.trim().toUpperCase().slice(0, 14) || undefined,
+      bodyColor,
+      armColor,
+      gameType: frameHud?.gameType,
+      ts: Date.now(),
+    });
+  }, [connState, connectedRoomCode, selectedSlot, playerName, groupName, bodyColor, armColor, frameHud?.gameType]);
 
   // Auto-connect to room lobby on load + automatic wake-from-sleep / network-switch recovery
   useEffect(() => {
@@ -4636,7 +4686,7 @@ export function PhoneControllerPage({
               ) : connState === 'connecting' || (isReconnecting && !reconnectExhausted) ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/55 bg-amber-500/15 px-2 py-0.5 font-mono text-[8px] font-extrabold text-amber-200 sm:text-[9px]">
                   <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
-                  <span>CONNECTING…</span>
+                  <span>RECONNECTING…</span>
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/60 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[8px] font-extrabold text-rose-200 sm:text-[9px]">
@@ -5703,21 +5753,27 @@ export function PhoneControllerPage({
       )}
 
       {/* ===================================================================== */}
-      {/* IN-PLACE RECONNECTING OVERLAY (Phone sleep/wake or transient drop)    */}
+      {/* NON-BLOCKING RECONNECT PILL (Brief host failover / transient drop)    */}
+      {/* Keeps controller pads visible & ready; only blocks if retries exhaust */}
       {/* ===================================================================== */}
-      {isReconnecting && !transferringInfo && (
+      {isReconnecting && !transferringInfo && !reconnectExhausted && (
+        <div className="pointer-events-none fixed inset-x-0 top-12 z-50 flex justify-center px-3">
+          <div className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-amber-400/60 bg-slate-950/92 px-3.5 py-1.5 font-mono text-[11px] font-bold text-amber-200 shadow-lg">
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-amber-300" />
+            <span>Reconnecting to room…</span>
+          </div>
+        </div>
+      )}
+
+      {isReconnecting && !transferringInfo && reconnectExhausted && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/88 p-4 backdrop-blur-md">
           <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border-2 border-amber-400/55 bg-slate-900 p-6 text-center shadow-2xl">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300">
-              {reconnectExhausted ? (
-                <WifiOff className="h-6 w-6" />
-              ) : (
-                <Loader2 className="h-6 w-6 animate-spin" />
-              )}
+              <WifiOff className="h-6 w-6" />
             </div>
             <div>
               <h2 className="font-display text-lg font-extrabold text-white">
-                {reconnectExhausted ? 'Connection Lost' : `Reconnecting to Room ${roomInput}…`}
+                Connection Lost
               </h2>
               <p className="mt-1 font-mono text-xs text-amber-200">{reconnectStatus}</p>
             </div>

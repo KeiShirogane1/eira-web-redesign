@@ -1152,7 +1152,7 @@ export function createArenaWirelessHost(callbacks: {
   };
 
   const STALE_SLOT_TIMEOUT_MS = 8000;
-  const STALE_SAME_NAME_TIMEOUT_MS = 4000;
+  const STALE_SAME_NAME_TIMEOUT_MS = 1500;
 
   const claimSlot = (clientId: string, pkt: ControllerJoinPacket): boolean => {
     const requested = pkt.slot;
@@ -1182,10 +1182,10 @@ export function createArenaWirelessHost(callbacks: {
     }
 
     // STRICT 1-DEVICE-PER-SLOT RULE with smart ghost-slot reclamation:
-    // Reap immediately if:
+    // Always allow immediate reclaim if:
     //  1) previous client socket is already gone from allClients
-    //  2) same device/session clientReconnectId is reconnecting after reload or sleep/wake
-    //  3) same playerName is reconnecting to a stale (>4s idle) slot
+    //  2) same device/session clientReconnectId is reconnecting after failover/reload/sleep
+    //  3) same normalized playerName is reconnecting to a disconnected/stale slot (never SLOT_TAKEN!)
     //  4) any slot is silent for >8s (dead phone / dropped Wi-Fi without TCP FIN)
     const existing = slotClients[requested];
     if (existing && existing !== clientId) {
@@ -1197,17 +1197,19 @@ export function createArenaWirelessHost(callbacks: {
           slotReconnectIds[requested] &&
           incomingReconnectId === slotReconnectIds[requested],
       );
-      const incomingName = pkt.playerName.trim().toUpperCase();
-      const existingName = profiles[requested].playerName.trim().toUpperCase();
-      const sameNameStale = Boolean(
+      const incomingName = pkt.playerName.trim().replace(/\s+/g, ' ').toUpperCase();
+      const existingName = profiles[requested].playerName.trim().replace(/\s+/g, ' ').toUpperCase();
+      const sameNameReclaim = Boolean(
         incomingName &&
           existingName &&
           incomingName === existingName &&
-          idleMs > STALE_SAME_NAME_TIMEOUT_MS,
+          (existingDisconnected ||
+            idleMs > STALE_SAME_NAME_TIMEOUT_MS ||
+            !slotReconnectIds[requested]),
       );
       const existingIsStale = idleMs > STALE_SLOT_TIMEOUT_MS;
 
-      if (existingDisconnected || sameReconnectId || sameNameStale || existingIsStale) {
+      if (existingDisconnected || sameReconnectId || sameNameReclaim || existingIsStale) {
         if (!existingDisconnected) {
           closeClient(existing);
         }
@@ -2116,14 +2118,20 @@ export function connectPhoneController(options: {
         return;
       }
       if (evt._event === 'host_offline') {
+        closeRtcFastPath();
         if (!hostOnline) {
           // Host is still spinning up — stay in 'connecting' smoothly instead of failing immediately
-          options.onStateChange('connecting', `Waiting for Room ${cleanCode} host…`);
+          options.onStateChange(
+            'connecting',
+            lastJoinedProfile ? 'Reconnecting to room…' : `Waiting for Room ${cleanCode} host…`,
+          );
           return;
         }
-        // Generous 8s host failover/reconnect grace window so Management-close failover completes with ZERO disconnect!
+        // Generous 12s host failover/reconnect grace window so promoted Failover Host takes over
+        // the exact same roomCode and triggers host_online -> silent re-join in < 0.5s!
+        // Keep lastJoinedProfile and joinedSlot intact — NEVER kick phone back to lobby/setup.
         hostOnline = false;
-        options.onStateChange('connecting', 'Reconnecting to room host…');
+        options.onStateChange('connecting', 'Reconnecting to room…');
         if (hostOfflineGraceTimer !== null) {
           window.clearTimeout(hostOfflineGraceTimer);
         }
@@ -2137,8 +2145,8 @@ export function connectPhoneController(options: {
           } catch {
             // ignore
           }
-          scheduleSocketRetry(`Waiting for Room ${cleanCode} host…`);
-        }, 8000);
+          scheduleSocketRetry(`Reconnecting to Room ${cleanCode}…`);
+        }, 12000);
         return;
       }
 
@@ -2504,9 +2512,24 @@ export function connectSpectatorClient(options: {
   let ws: WebSocket | null = null;
   let closed = false;
   let hostOnline = false;
+  let hadDataOrHost = false;
   let lastDataAt = 0;
+  let lastFrameTemplate: SpectatorStateSnapshot | null = null;
+  let connectTimeout: number | null = null;
+  let reconnectTimer: number | null = null;
+  let retryAttempt = 0;
+  const RETRY_DELAYS_MS = [500, 1000, 1800, 3000];
 
-  options.onStateChange('connecting', `Connecting to Room ${cleanCode}…`);
+  const clearTimers = () => {
+    if (connectTimeout !== null) {
+      window.clearTimeout(connectTimeout);
+      connectTimeout = null;
+    }
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  };
 
   const sendPkt = (pkt: PhonePacket) => {
     if (closed || !ws || ws.readyState !== WebSocket.OPEN) return;
@@ -2517,111 +2540,181 @@ export function connectSpectatorClient(options: {
     }
   };
 
+  const scheduleReconnect = () => {
+    if (closed || reconnectTimer !== null) return;
+    const delayMs =
+      retryAttempt < RETRY_DELAYS_MS.length ? RETRY_DELAYS_MS[retryAttempt] : 3000;
+    retryAttempt += 1;
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      openSocket();
+    }, delayMs);
+  };
+
+  const markHostConnected = () => {
+    hostOnline = true;
+    hadDataOrHost = true;
+    retryAttempt = 0;
+    lastDataAt = Date.now();
+    if (connectTimeout !== null) {
+      window.clearTimeout(connectTimeout);
+      connectTimeout = null;
+    }
+    options.onStateChange('connected', `Spectating Room ${cleanCode}`);
+  };
+
+  const openSocket = () => {
+    if (closed) return;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+
+    if (connectTimeout !== null) {
+      window.clearTimeout(connectTimeout);
+      connectTimeout = null;
+    }
+    hostOnline = false;
+    lastFrameTemplate = null;
+
+    if (retryAttempt === 0) {
+      options.onStateChange('connecting', `Connecting to Room ${cleanCode}…`);
+    }
+
+    let sock: WebSocket;
+    try {
+      sock = new WebSocket(
+        `${getActiveRelayWsBase()}/ws/room/${cleanCode}?role=client&spectator=1`,
+      );
+    } catch {
+      scheduleReconnect();
+      return;
+    }
+    sock.binaryType = 'arraybuffer';
+    ws = sock;
+    let handledDrop = false;
+
+    connectTimeout = window.setTimeout(() => {
+      connectTimeout = null;
+      if (!closed && ws === sock && !hostOnline) {
+        options.onStateChange('disconnected', `Could not reach Room ${cleanCode}.`);
+      }
+    }, 9000);
+
+    sock.onmessage = (ev) => {
+      if (closed || ws !== sock) return;
+      if (ev.data instanceof ArrayBuffer) {
+        lastDataAt = Date.now();
+        hadDataOrHost = true;
+        if (!hostOnline) {
+          markHostConnected();
+        }
+        const decoded = decodeBinarySpectatorFrame(ev.data, lastFrameTemplate);
+        if (decoded) {
+          options.onFrame(decoded);
+        }
+        return;
+      }
+      if (typeof ev.data !== 'string') return;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+
+      const evt = raw as { _event?: string };
+      if (evt._event === 'host_online') {
+        sendPkt({ kind: 'spectate' });
+        markHostConnected();
+        return;
+      }
+      if (evt._event === 'host_offline') {
+        // Always report host_offline cleanly even if frames were flowing, while keeping the
+        // WebSocket open so a promoted Failover Host on the same roomCode auto-resumes!
+        const wasActive = hostOnline || hadDataOrHost;
+        hostOnline = false;
+        if (wasActive) {
+          options.onStateChange('disconnected', 'host_offline');
+        }
+        return;
+      }
+
+      if (!isHostPacket(raw)) return;
+      lastDataAt = Date.now();
+      if (!hostOnline) {
+        markHostConnected();
+      }
+      if (raw.kind === 'spectator_frame') {
+        lastFrameTemplate = raw.frame;
+        options.onFrame(raw.frame);
+      } else if (raw.kind === 'lobby_state') {
+        options.onLobbyUpdate?.(raw.lobby);
+      } else if (raw.kind === 'tournament_meta') {
+        options.onTournamentMeta?.({
+          availableRooms: raw.availableRooms,
+          bracket: raw.bracket,
+        });
+      } else if (raw.kind === 'spectator_transfer') {
+        options.onTransfer?.(raw);
+      } else if (raw.kind === 'room_deleted') {
+        closed = true;
+        clearTimers();
+        window.clearInterval(heartbeatTimer);
+        options.onRoomDeleted?.(raw.reason);
+        try {
+          sock.close(1000, 'room_deleted');
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    const handleDrop = (reason: string) => {
+      if (handledDrop || closed || ws !== sock) return;
+      handledDrop = true;
+      ws = null;
+      hostOnline = false;
+      if (connectTimeout !== null) {
+        window.clearTimeout(connectTimeout);
+        connectTimeout = null;
+      }
+      options.onStateChange('disconnected', reason);
+      scheduleReconnect();
+    };
+
+    sock.onclose = () => {
+      handleDrop('host_offline');
+    };
+
+    sock.onerror = () => {
+      handleDrop('Spectator stream error');
+      try {
+        sock.close();
+      } catch {
+        // ignore
+      }
+    };
+  };
+
   const heartbeatTimer = window.setInterval(() => {
     if (closed) return;
     if (ws && ws.readyState === WebSocket.OPEN && hostOnline) {
       if (lastDataAt > 0 && Date.now() - lastDataAt > 12000) {
-        options.onStateChange('disconnected', 'Spectator stream timed out — tap Reconnect.');
+        const staleSock = ws;
+        ws = null;
+        hostOnline = false;
+        options.onStateChange('disconnected', 'host_offline');
         try {
-          ws.close();
+          staleSock.close();
         } catch {
           // ignore
         }
+        scheduleReconnect();
         return;
       }
       sendPkt({ kind: 'ping', slot: null });
     }
   }, 4500);
 
-  const connectTimeout = window.setTimeout(() => {
-    if (!closed && !hostOnline) {
-      options.onStateChange('disconnected', `Could not reach Room ${cleanCode}.`);
-    }
-  }, 9000);
-
-  const sock = new WebSocket(
-    `${getActiveRelayWsBase()}/ws/room/${cleanCode}?role=client&spectator=1`,
-  );
-  sock.binaryType = 'arraybuffer';
-  ws = sock;
-  let lastFrameTemplate: SpectatorStateSnapshot | null = null;
-
-  sock.onmessage = (ev) => {
-    if (closed) return;
-    if (ev.data instanceof ArrayBuffer) {
-      lastDataAt = Date.now();
-      const decoded = decodeBinarySpectatorFrame(ev.data, lastFrameTemplate);
-      if (decoded) {
-        options.onFrame(decoded);
-      }
-      return;
-    }
-    if (typeof ev.data !== 'string') return;
-    let raw: unknown;
-    try {
-      raw = JSON.parse(ev.data);
-    } catch {
-      return;
-    }
-
-    const evt = raw as { _event?: string };
-    if (evt._event === 'host_online') {
-      hostOnline = true;
-      lastDataAt = Date.now();
-      window.clearTimeout(connectTimeout);
-      sendPkt({ kind: 'spectate' });
-      options.onStateChange('connected', `Spectating Room ${cleanCode}`);
-      return;
-    }
-    if (evt._event === 'host_offline') {
-      if (hostOnline) {
-        hostOnline = false;
-        options.onStateChange('disconnected', 'Room host closed the spectator stream.');
-      }
-      return;
-    }
-
-    if (!isHostPacket(raw)) return;
-    lastDataAt = Date.now();
-    if (!hostOnline) {
-      hostOnline = true;
-      window.clearTimeout(connectTimeout);
-      options.onStateChange('connected', `Spectating Room ${cleanCode}`);
-    }
-    if (raw.kind === 'spectator_frame') {
-      lastFrameTemplate = raw.frame;
-      options.onFrame(raw.frame);
-    } else if (raw.kind === 'lobby_state') {
-      options.onLobbyUpdate?.(raw.lobby);
-    } else if (raw.kind === 'tournament_meta') {
-      options.onTournamentMeta?.({
-        availableRooms: raw.availableRooms,
-        bracket: raw.bracket,
-      });
-    } else if (raw.kind === 'spectator_transfer') {
-      options.onTransfer?.(raw);
-    } else if (raw.kind === 'room_deleted') {
-      closed = true;
-      options.onRoomDeleted?.(raw.reason);
-      try {
-        sock.close(1000, 'room_deleted');
-      } catch {
-        // ignore
-      }
-    }
-  };
-
-  sock.onclose = () => {
-    if (!closed) {
-      options.onStateChange('disconnected', 'Room host closed the spectator stream.');
-    }
-  };
-
-  sock.onerror = () => {
-    if (!closed) {
-      options.onStateChange('disconnected', 'Spectator stream error');
-    }
-  };
+  openSocket();
 
   return {
     updateSlotProfile(profile) {
@@ -2645,7 +2738,7 @@ export function connectSpectatorClient(options: {
     disconnect() {
       closed = true;
       window.clearInterval(heartbeatTimer);
-      window.clearTimeout(connectTimeout);
+      clearTimers();
       try {
         ws?.close(1000, 'spectator_disconnect');
       } catch {

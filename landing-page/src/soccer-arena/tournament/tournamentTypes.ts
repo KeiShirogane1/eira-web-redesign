@@ -1355,6 +1355,8 @@ export interface SavedTournamentState {
   disconnectAllEpoch?: number;
   /** Human-readable reason shown to disconnected players when disconnectAllEpoch advances */
   disconnectAllReason?: string;
+  /** Specific tournament slot ID that was explicitly deleted by Management */
+  deletedSlotId?: string;
   /** Targeted notice broadcast when Management deletes a specific room */
   deletedRoomNotice?: DeletedRoomNotice;
   /** Full multi-tournament slots bundle for cross-device Management hydration & co-host sync */
@@ -2519,5 +2521,209 @@ export function swapOrTransferBracketTeams(opts: {
     toTeam: dstSlot.team,
     affectedRoomIds,
     state: nextState,
+  };
+}
+
+/**
+ * Deterministic 6-char room code generator for autonomous failover next-round rooms
+ * so both advancing teams independently derive the exact same room code when Management is offline.
+ */
+export function deriveFailoverRoomCode(matchId: string, seedTag?: string): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const input = `${seedTag || 'EIRA'}::${matchId}`;
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let code = '';
+  for (let i = 0; i < 6; i++) {
+    h ^= h >>> 13;
+    h = Math.imul(h, 16777619);
+    code += alphabet[Math.abs(h) % alphabet.length];
+  }
+  return code;
+}
+
+/**
+ * Records a finished match result into the bracket, advances the winner (and loser into placement
+ * matches if wired), handles BYE pass-throughs & SF-AI-BYE rules, and assigns deterministic room codes
+ * for next-round rooms so autonomous Failover Hosts can progress all the way to the Grand Final.
+ */
+export function applyMatchResultToBracket(
+  currentState: SavedTournamentState,
+  matchId: string,
+  scoreHome: number,
+  scoreAway: number,
+  forcedWinner?: 'home' | 'away',
+): {
+  changed: boolean;
+  winner: 'home' | 'away' | null;
+  destMatch: BracketMatch | null;
+  loserDestMatch: BracketMatch | null;
+  nextState: SavedTournamentState;
+} {
+  const finishedMatch = currentState.bracket.find((m) => m.id === matchId);
+  if (!finishedMatch || finishedMatch.status === 'FINISHED') {
+    return {
+      changed: false,
+      winner: finishedMatch?.winner ?? null,
+      destMatch: null,
+      loserDestMatch: null,
+      nextState: currentState,
+    };
+  }
+
+  const winner: 'home' | 'away' = forcedWinner ?? (scoreHome >= scoreAway ? 'home' : 'away');
+  const loser: 'home' | 'away' = winner === 'home' ? 'away' : 'home';
+  const winnerName = winner === 'home' ? finishedMatch.homeTeam : finishedMatch.awayTeam;
+  const winnerClientId = winner === 'home' ? finishedMatch.homeClientId : finishedMatch.awayClientId;
+  const winnerPlayers = winner === 'home' ? finishedMatch.homePlayers : finishedMatch.awayPlayers;
+  const loserName = loser === 'home' ? finishedMatch.homeTeam : finishedMatch.awayTeam;
+  const loserClientId = loser === 'home' ? finishedMatch.homeClientId : finishedMatch.awayClientId;
+  const loserPlayers = loser === 'home' ? finishedMatch.homePlayers : finishedMatch.awayPlayers;
+
+  const { passedByeIds, destMatch, destSide } = resolveDestinationAfterWin(
+    currentState.bracket,
+    finishedMatch.id,
+  );
+  const {
+    passedByeIds: loserPassedByeIds,
+    destMatch: loserDestMatch,
+    destSide: loserDestSide,
+  } = resolveDestinationAfterLoss(currentState.bracket, finishedMatch.id);
+
+  const isSfAiMatch = Boolean(finishedMatch.isSfAiBye);
+  const aiSide: 'home' | 'away' | null = isSfAiMatch
+    ? isSfAutoByeAiName(finishedMatch.awayTeam)
+      ? 'away'
+      : isSfAutoByeAiName(finishedMatch.homeTeam)
+        ? 'home'
+        : null
+    : null;
+  const aiWonSemifinal = Boolean(isSfAiMatch && aiSide && winner === aiSide);
+  const humanBeatSfAi = Boolean(isSfAiMatch && aiSide && winner !== aiSide);
+  const winnerCpuDiff = isNamedAddedCpu(winnerName)
+    ? (winner === 'home' ? finishedMatch.homeCpuDifficulty : finishedMatch.awayCpuDifficulty) ??
+      parseNamedCpuTeam(winnerName)?.difficulty
+    : undefined;
+  const loserCpuDiff = isNamedAddedCpu(loserName)
+    ? (loser === 'home' ? finishedMatch.homeCpuDifficulty : finishedMatch.awayCpuDifficulty) ??
+      parseNamedCpuTeam(loserName)?.difficulty
+    : undefined;
+
+  const nextBracket: BracketMatch[] = currentState.bracket.map((m) => {
+    if (m.id === finishedMatch.id) {
+      return { ...m, scoreHome, scoreAway, status: 'FINISHED', winner };
+    }
+    if (!aiWonSemifinal && passedByeIds.includes(m.id)) {
+      return {
+        ...m,
+        homeTeam: winnerName,
+        homeClientId: winnerClientId,
+        homePlayers: winnerPlayers,
+        status: 'FINISHED',
+        winner: 'home',
+      };
+    }
+    if (!humanBeatSfAi && loserPassedByeIds.includes(m.id)) {
+      return {
+        ...m,
+        homeTeam: loserName,
+        homeClientId: loserClientId,
+        homePlayers: loserPlayers,
+        status: 'FINISHED',
+        winner: 'home',
+      };
+    }
+    if (destMatch && destSide && m.id === destMatch.id) {
+      if (aiWonSemifinal) {
+        const updatedGf =
+          destSide === 'home'
+            ? { ...m, homeTeam: 'BYE', homeClientId: undefined, homePlayers: undefined }
+            : { ...m, awayTeam: 'BYE', awayClientId: undefined, awayPlayers: undefined };
+        const otherSide: 'home' | 'away' = destSide === 'home' ? 'away' : 'home';
+        const otherTeam = otherSide === 'home' ? updatedGf.homeTeam : updatedGf.awayTeam;
+        if (!isPlaceholderTeamName(otherTeam) && otherTeam !== 'BYE' && !isSfAutoByeAiName(otherTeam)) {
+          return { ...updatedGf, status: 'FINISHED', winner: otherSide };
+        }
+        return updatedGf;
+      }
+      const updatedDest =
+        destSide === 'home'
+          ? {
+              ...m,
+              homeTeam: winnerName,
+              homeClientId: winnerClientId,
+              homePlayers: winnerPlayers,
+              homeCpuDifficulty: winnerCpuDiff,
+            }
+          : {
+              ...m,
+              awayTeam: winnerName,
+              awayClientId: winnerClientId,
+              awayPlayers: winnerPlayers,
+              awayCpuDifficulty: winnerCpuDiff,
+            };
+      const oppTeam = destSide === 'home' ? updatedDest.awayTeam : updatedDest.homeTeam;
+      if (oppTeam === 'BYE') {
+        return { ...updatedDest, status: 'FINISHED', winner: destSide };
+      }
+      return updatedDest;
+    }
+    if (!humanBeatSfAi && loserDestMatch && loserDestSide && m.id === loserDestMatch.id) {
+      return loserDestSide === 'home'
+        ? {
+            ...m,
+            homeTeam: loserName,
+            homeClientId: loserClientId,
+            homePlayers: loserPlayers,
+            homeCpuDifficulty: loserCpuDiff,
+          }
+        : {
+            ...m,
+            awayTeam: loserName,
+            awayClientId: loserClientId,
+            awayPlayers: loserPlayers,
+            awayCpuDifficulty: loserCpuDiff,
+          };
+    }
+    return m;
+  });
+
+  const syncedBracket = syncPlacementMatchesLive(
+    nextBracket,
+    currentState.seedRooms,
+    currentState.topPlacersCount ?? DEFAULT_TOP_PLACERS,
+  );
+  const nextRoomCodes: Record<string, string> = { ...(currentState.roomCodesByMatchId ?? {}) };
+  const seedTag = currentState.activeSlotId || currentState.tournamentId || 'EIRA';
+  if (destMatch && !nextRoomCodes[destMatch.id]) {
+    nextRoomCodes[destMatch.id] = deriveFailoverRoomCode(destMatch.id, seedTag);
+  }
+  if (loserDestMatch && !nextRoomCodes[loserDestMatch.id]) {
+    nextRoomCodes[loserDestMatch.id] = deriveFailoverRoomCode(loserDestMatch.id, seedTag);
+  }
+
+  const allDone = syncedBracket
+    .filter((m) => !m.isBye)
+    .every((m) => m.status === 'FINISHED');
+
+  const nextState: SavedTournamentState = {
+    ...currentState,
+    bracket: syncedBracket,
+    roomCodesByMatchId: nextRoomCodes,
+    tournamentStatus: allDone ? 'FINISHED' : currentState.tournamentStatus,
+    updatedAt: Date.now(),
+  };
+
+  return {
+    changed: true,
+    winner,
+    destMatch: destMatch ? syncedBracket.find((m) => m.id === destMatch.id) ?? destMatch : null,
+    loserDestMatch: loserDestMatch
+      ? syncedBracket.find((m) => m.id === loserDestMatch.id) ?? loserDestMatch
+      : null,
+    nextState,
   };
 }

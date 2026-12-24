@@ -182,6 +182,54 @@ const HEATS_KEY = 'mazebot_heats_v1';
 const TOUCH_MODE_KEY = 'mazebot_touch_mode_v2';
 const BOOST_MODE_KEY = 'mazebot_boost_mode_v1';
 const SPEC_UNLOCKED_MAZE_KEY = 'erovoutika_spec_unlocked_maze_v1';
+const ACTIVE_MAZE_TOURN_IDENTITY_KEY = 'eira_mazebot_active_tourn_v1';
+
+interface PersistedMazeTournIdentity {
+  playerId: string;
+  name: string;
+  activeTournId: string;
+  updatedAt: number;
+}
+
+function loadPersistedMazeTournIdentity(): PersistedMazeTournIdentity | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_MAZE_TOURN_IDENTITY_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedMazeTournIdentity>;
+    if (
+      typeof parsed.activeTournId === 'string' &&
+      parsed.activeTournId.trim().length > 0 &&
+      typeof parsed.playerId === 'string' &&
+      parsed.playerId.trim().length > 0 &&
+      typeof parsed.updatedAt === 'number' &&
+      Date.now() - parsed.updatedAt < 4 * 60 * 60 * 1000
+    ) {
+      return {
+        playerId: parsed.playerId.trim(),
+        name: typeof parsed.name === 'string' ? parsed.name : '',
+        activeTournId: sanitizeMazeTournamentId(parsed.activeTournId),
+        updatedAt: parsed.updatedAt,
+      };
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+  return null;
+}
+
+function savePersistedMazeTournIdentity(identity: PersistedMazeTournIdentity | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!identity || !identity.activeTournId) {
+      window.localStorage.removeItem(ACTIVE_MAZE_TOURN_IDENTITY_KEY);
+    } else {
+      window.localStorage.setItem(ACTIVE_MAZE_TOURN_IDENTITY_KEY, JSON.stringify(identity));
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+}
 
 function loadUnlockedMazeSpecCodes(): string[] {
   if (typeof window === 'undefined') return [];
@@ -1563,17 +1611,46 @@ export function MazeBotGame() {
     }
     return out;
   });
-  const [activeTournId, setActiveTournId] = useState<string>(() => urlInit.tourn ?? '');
+  const persistedTournIdentityRef = useRef<PersistedMazeTournIdentity | null>(
+    loadPersistedMazeTournIdentity(),
+  );
+  const initialRestoredTournId = useMemo(() => {
+    if (urlInit.tourn) return urlInit.tourn;
+    if (urlInit.menuView && urlInit.menuView !== 'tournament') return '';
+    const saved = persistedTournIdentityRef.current;
+    if (!saved?.activeTournId) return '';
+    const cachedSnap = loadMazeTournamentSnapshot(saved.activeTournId);
+    if (cachedSnap?.phase === 'FINISHED') return '';
+    return saved.activeTournId;
+  }, [urlInit.tourn, urlInit.menuView]);
+  const [activeTournId, setActiveTournId] = useState<string>(() => initialRestoredTournId);
   const [tournCodeInput, setTournCodeInput] = useState<string>(() => {
-    if (!urlInit.tourn) return '';
-    const snap = loadMazeTournamentSnapshot(urlInit.tourn);
-    return getMazeTournamentShortCode(snap ?? urlInit.tourn);
+    if (!initialRestoredTournId) return '';
+    const snap = loadMazeTournamentSnapshot(initialRestoredTournId);
+    return getMazeTournamentShortCode(snap ?? initialRestoredTournId);
   });
   const [tournCodeError, setTournCodeError] = useState<string>('');
   const [tournStatus, setTournStatus] = useState<'idle' | 'connecting' | 'online' | 'offline'>('idle');
   const [tournSnapshot, setTournSnapshot] = useState<MazeTournamentSnapshot | null>(() =>
-    urlInit.tourn ? loadMazeTournamentSnapshot(urlInit.tourn) : null,
+    initialRestoredTournId ? loadMazeTournamentSnapshot(initialRestoredTournId) : null,
   );
+  const pendingTournFinishRef = useRef<{
+    tournamentId: string;
+    playerId: string;
+    name: string;
+    mappedPct: number;
+    wallBumps: number;
+    elapsedMs: number;
+    finished: boolean;
+    timedOut: boolean;
+    clearTimeMs: number | null;
+    distanceToFinishM: number | null;
+    posX: number;
+    posZ: number;
+    yaw: number;
+    trail: Array<[number, number]>;
+    wallIds: string[];
+  } | null>(null);
   const [tournJoined, setTournJoined] = useState(false);
   const [showControlsModal, setShowControlsModal] = useState(false);
   const [showGameMenuModal, setShowGameMenuModal] = useState(false);
@@ -2606,9 +2683,8 @@ export function MazeBotGame() {
           ? computeShortestPathToFinish(mazeNowForTimer, res.state.x, res.state.z).distanceM
           : null;
         lastTournProgressAtRef.current = t;
-        if (L.run?.tournamentId && tournTransportRef.current) {
-          tournTransportRef.current.send({
-            kind: 'mz_tourn_progress',
+        if (L.run?.tournamentId) {
+          const finishPayload = {
             tournamentId: L.run.tournamentId,
             playerId,
             name: sanitizePlayerName(L.name, 'Player 1'),
@@ -2627,6 +2703,37 @@ export function MazeBotGame() {
               Number(pt.z.toFixed(2)),
             ]),
             wallIds: res.discoveredWallIds.slice(-160),
+          };
+          pendingTournFinishRef.current = finishPayload;
+          tournTransportRef.current?.send({
+            kind: 'mz_tourn_progress',
+            ...finishPayload,
+          });
+          setTournSnapshot((prev) => {
+            if (!prev) return prev;
+            const nowTs = Date.now();
+            const updated: MazeTournamentSnapshot = {
+              ...prev,
+              players: prev.players.map((pl) =>
+                pl.playerId === playerId
+                  ? {
+                      ...pl,
+                      name: pl.name || finishPayload.name,
+                      runStatus: 'FINISHED',
+                      timedOut: true,
+                      clearTimeMs: null,
+                      elapsedMs: finishPayload.elapsedMs,
+                      distanceToFinishM: finishPayload.distanceToFinishM,
+                      wallBumps: finishPayload.wallBumps,
+                      mappedPct: finishPayload.mappedPct,
+                      lastSeenAt: nowTs,
+                    }
+                  : pl,
+              ),
+              updatedAt: nowTs,
+            };
+            saveMazeTournamentSnapshot(updated);
+            return updated;
           });
         }
         hudForceRef.current = true;
@@ -2650,8 +2757,7 @@ export function MazeBotGame() {
         !L.runOutcome &&
         L.run?.kind === 'tournament' &&
         L.run.tournamentId &&
-        tournTransportRef.current &&
-        (res.stats.finished || t - lastTournProgressAtRef.current >= 500)
+        (res.stats.finished || (tournTransportRef.current && t - lastTournProgressAtRef.current >= 500))
       ) {
         lastTournProgressAtRef.current = t;
         const mazeNow = mazeRef.current;
@@ -2660,8 +2766,7 @@ export function MazeBotGame() {
           : mazeNow
             ? computeShortestPathToFinish(mazeNow, res.state.x, res.state.z).distanceM
             : null;
-        tournTransportRef.current.send({
-          kind: 'mz_tourn_progress',
+        const progressPayload = {
           tournamentId: L.run.tournamentId,
           playerId,
           name: sanitizePlayerName(L.name, 'Player 1'),
@@ -2680,6 +2785,39 @@ export function MazeBotGame() {
             Number(pt.z.toFixed(2)),
           ]),
           wallIds: res.discoveredWallIds.slice(-160),
+        };
+        if (res.stats.finished) {
+          pendingTournFinishRef.current = progressPayload;
+          setTournSnapshot((prev) => {
+            if (!prev) return prev;
+            const nowTs = Date.now();
+            const updated: MazeTournamentSnapshot = {
+              ...prev,
+              players: prev.players.map((pl) =>
+                pl.playerId === playerId
+                  ? {
+                      ...pl,
+                      name: pl.name || progressPayload.name,
+                      runStatus: 'FINISHED',
+                      timedOut: false,
+                      clearTimeMs: progressPayload.clearTimeMs,
+                      elapsedMs: progressPayload.elapsedMs,
+                      distanceToFinishM: 0,
+                      wallBumps: progressPayload.wallBumps,
+                      mappedPct: progressPayload.mappedPct,
+                      lastSeenAt: nowTs,
+                    }
+                  : pl,
+              ),
+              updatedAt: nowTs,
+            };
+            saveMazeTournamentSnapshot(updated);
+            return updated;
+          });
+        }
+        tournTransportRef.current?.send({
+          kind: 'mz_tourn_progress',
+          ...progressPayload,
         });
       }
 
@@ -3142,6 +3280,39 @@ export function MazeBotGame() {
     };
   }, [activeSpecTournId]);
 
+  /* ── persist active MazeBot tournament identity in localStorage so mid-tournament reloads rejoin cleanly ── */
+  useEffect(() => {
+    if (!activeTournId || tournSnapshot?.phase === 'FINISHED' || removedFromTourn) {
+      savePersistedMazeTournIdentity(null);
+      return;
+    }
+    savePersistedMazeTournIdentity({
+      playerId,
+      name: sanitizePlayerName(name, 'Player 1'),
+      activeTournId: sanitizeMazeTournamentId(activeTournId),
+      updatedAt: Date.now(),
+    });
+  }, [activeTournId, playerId, name, tournSnapshot?.phase, removedFromTourn]);
+
+  /* ── auto-restore tournament lobby view ONCE on reload when persisted activeTournId exists ── */
+  const didAutoRestoreTournRef = useRef(false);
+  useEffect(() => {
+    if (didAutoRestoreTournRef.current) return;
+    didAutoRestoreTournRef.current = true;
+    if (initialRestoredTournId && !urlInit.menuView && screen === 'menu' && menuView === 'roles') {
+      setMenuView('tournament');
+    }
+  }, [initialRestoredTournId, urlInit.menuView, screen, menuView]);
+
+  /* ── flush deferred finish result if Management reconnects after closing mid-run ── */
+  useEffect(() => {
+    if (tournStatus !== 'online' || !pendingTournFinishRef.current || !tournTransportRef.current) return;
+    tournTransportRef.current.send({
+      kind: 'mz_tourn_progress',
+      ...pendingTournFinishRef.current,
+    });
+  }, [tournStatus]);
+
   /* ── live MazeBot tournament transport (persists across lobby -> countdown -> live play) ── */
   const keepTournConnected =
     Boolean(activeTournId) &&
@@ -3459,6 +3630,7 @@ export function MazeBotGame() {
       }
       lastLaunchedTournRunRef.current = null;
       hostSeenMeRef.current = null;
+      pendingTournFinishRef.current = null;
       setRemovedFromTourn(null);
       setMgmtNotice(null);
       setUsingThisPhone(false);
@@ -3494,6 +3666,8 @@ export function MazeBotGame() {
       });
     }
     lastLaunchedTournRunRef.current = null;
+    pendingTournFinishRef.current = null;
+    savePersistedMazeTournIdentity(null);
     setTournJoined(false);
     setTournCodeError('');
     setTournSnapshot(null);
@@ -3709,7 +3883,10 @@ export function MazeBotGame() {
   toggleTournamentReadyRef.current = toggleTournamentReady;
 
   /* ── global phone controller link (alive in QR modal, Tournament Lobby Step 2, READY_GATE & LIVE) ── */
-  const needGlobalHost = showQr || (screen === 'menu' && menuView === 'tournament' && Boolean(activeTournId));
+  const needGlobalHost =
+    showQr ||
+    (screen === 'menu' && menuView === 'tournament' && Boolean(activeTournId)) ||
+    (screen === 'play' && run?.kind === 'tournament' && Boolean(activeTournId));
   useEffect(() => {
     if (!needGlobalHost) return;
     let cancelled = false;
