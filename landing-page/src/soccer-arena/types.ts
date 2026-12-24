@@ -161,6 +161,8 @@ export interface RobotState {
   boostSpentInBurst?: number;
   /** True when the robot suffered a wall-slam breakdown and must be repaired before driving again */
   broken?: boolean;
+  /** Deterministic sidewall pin strain gauge in [0, 100]; triggers breakdown at 100 and decays when free */
+  wallStrain?: number;
   /** Live pit-stop repair progress (synced to ally-only PiP camera) */
   repairProgress?: RepairProgress;
   /** Internal cooldown (seconds) before next breakdown roll can trigger */
@@ -180,6 +182,25 @@ export interface BallState {
   vx: number;
   vz: number;
   radius: number;
+  /** Angular spin (rad/s) imparted by C-scoop tangential contact for subtle Magnus curve */
+  spin?: number;
+}
+
+export type MatchPhysicsEventType =
+  | 'ball_kick'
+  | 'wall_hit'
+  | 'post_hit'
+  | 'robot_clash'
+  | 'boost_start'
+  | 'breakdown_strain'
+  | 'breakdown';
+
+export interface MatchPhysicsEvent {
+  type: MatchPhysicsEventType;
+  x: number;
+  z: number;
+  intensity: number;
+  slot?: PlayerSlot;
 }
 
 export interface ArenaTelemetry {
@@ -235,6 +256,8 @@ export interface MatchState {
   robots: RobotState[];
   ball: BallState;
   telemetry: ArenaTelemetry;
+  /** Per-step physics events (reused/cleared at start of stepMatchPhysics) for audio & VFX */
+  events?: MatchPhysicsEvent[];
 }
 
 export interface ArenaDimensions {

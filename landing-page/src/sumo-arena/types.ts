@@ -21,6 +21,8 @@ export interface SumoInput {
   throttle: number; // -1..1 (car: forward/rev; arcade: screen up/down)
   steer: number; // -1..1 (car: +1 right / -1 left; arcade: screen right/left)
   boost: boolean;
+  anchor?: boolean;
+  snapPivot?: -1 | 0 | 1;
   speedLevel: number; // 1..9
   /** 'arcade' = screen-relative steering (Overhead/Broadcast), 'car' = forward/reverse + steer (Chase/Erovoutika) */
   controlMode?: 'arcade' | 'car';
@@ -57,8 +59,20 @@ export interface SumoBotState {
   /** Heading in radians (0 = +Z, PI/2 = +X, -PI/2 = -X) */
   yaw: number;
   omega: number;
-  boostEnergy: number; // 0..100
+  boostEnergy: number; // 0..1
   boostActive: boolean;
+  anchorActive?: boolean;
+  anchorHoldTime?: number;
+  scoopedTimer?: number;
+  staggerTimer?: number;
+  overheatTimer?: number;
+  boostCommitTimer?: number;
+  snapPivotTimer?: number;
+  snapPivotCooldown?: number;
+  snapPivotDir?: -1 | 0 | 1;
+  edgeClingTimer?: number;
+  launchSurgeTimer?: number;
+  launchPenaltyTimer?: number;
   wheelDist: number;
   edgeDanger: number; // 0..1 proximity to white Tawara border
   ringOut: boolean;
@@ -75,6 +89,7 @@ export interface SumoCollisionFX {
   x: number;
   z: number;
   intensity: number;
+  type?: 'bump' | 'scoop' | 'brace' | 'clash' | 'clinch';
 }
 
 export interface SumoMatchState {
@@ -99,11 +114,18 @@ export interface SumoMatchState {
   bots: [SumoBotState, SumoBotState];
   lastCollision: SumoCollisionFX | null;
   shakeIntensity: number;
+  hitstopTimer?: number;
+  clinchActive?: boolean;
+  clinchAdvantage?: number;
 }
 
 export interface SumoStepEvents {
   countdownTick?: number;
   clashIntensity?: number;
+  impactType?: SumoCollisionFX['type'];
+  tireSlip?: number;
+  perfectBrace?: boolean;
+  launchCue?: 'perfect' | 'early';
   boostStarted?: boolean;
   ringOutWinner?: 'p1' | 'p2' | 'draw';
 }

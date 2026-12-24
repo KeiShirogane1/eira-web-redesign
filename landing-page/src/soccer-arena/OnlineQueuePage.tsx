@@ -44,12 +44,16 @@ import { createSumoArenaSceneCompat } from '../sumo-arena/sumoScene';
 import type { SumoInput, SumoMatchPhase, SumoMatchState } from '../sumo-arena/types';
 import {
   isSoundMuted,
+  playBallKick,
+  playBoostWhoosh,
   playChampionFanfare,
   playCountdownTick,
   playGoalHorn,
   playOpponentArrived,
   playOvertimeSiren,
   playReadyClick,
+  playRobotClash,
+  playWallHit,
   playWhistleStart,
   setSoundMuted,
   unlockAudio,
@@ -63,6 +67,7 @@ import {
   type ControlMode,
   type DriveInput,
   type MatchPhase,
+  type MatchPhysicsEvent,
   type MatchState,
   type PlayerSlot,
   type RobotColor,
@@ -1748,6 +1753,27 @@ export function OnlineQueuePage({ onBack, gameType = 'soccer' }: OnlineQueuePage
     let prevScoreHome = 0;
     let prevScoreAway = 0;
     let prevOvertime = false;
+    const framePhysicsEvents: MatchPhysicsEvent[] = [];
+
+    const playSoccerPhysicsAudio = (events?: MatchPhysicsEvent[]) => {
+      if (!events || events.length === 0) return;
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
+        if (ev.type === 'ball_kick') {
+          playBallKick(ev.intensity);
+        } else if (ev.type === 'wall_hit') {
+          playWallHit(ev.intensity, false);
+        } else if (ev.type === 'post_hit') {
+          playWallHit(ev.intensity, true);
+        } else if (ev.type === 'robot_clash') {
+          playRobotClash(ev.intensity);
+        } else if (ev.type === 'boost_start') {
+          playBoostWhoosh();
+        } else if (ev.type === 'breakdown') {
+          playRobotClash(1.0);
+        }
+      }
+    };
 
     const triggerAudio = (
       phase: MatchPhase,
@@ -1880,6 +1906,7 @@ export function OnlineQueuePage({ onBack, gameType = 'soccer' }: OnlineQueuePage
           m.robots[1].wheelAngleRight = sm.bots[1].wheelDist * 8;
         }
       } else {
+        framePhysicsEvents.length = 0;
         for (let k = 0; k < subSteps; k++) {
           stepMatchPhysics(m, p1Input, p2Input, stepDt, remotes, {
             allowUnconnectedCpuFallback: false,
@@ -1892,6 +1919,18 @@ export function OnlineQueuePage({ onBack, gameType = 'soccer' }: OnlineQueuePage
               p2: flippedOverheadBySlotRef.current.p2,
             },
           });
+          if (subSteps > 1 && m.events && m.events.length > 0) {
+            for (let ei = 0; ei < m.events.length && framePhysicsEvents.length < 24; ei++) {
+              framePhysicsEvents.push(m.events[ei]);
+            }
+          }
+        }
+        if (subSteps > 1) {
+          if (!m.events) m.events = [];
+          m.events.length = 0;
+          for (let ei = 0; ei < framePhysicsEvents.length; ei++) {
+            m.events.push(framePhysicsEvents[ei]);
+          }
         }
       }
 
@@ -1929,6 +1968,9 @@ export function OnlineQueuePage({ onBack, gameType = 'soccer' }: OnlineQueuePage
           mExt.hideOpponentSide = sm.phase === 'POSITIONING' ? 'right' : null;
         }
         controller.syncState(m, rawDt);
+        if (!isSumo) {
+          playSoccerPhysicsAudio(m.events);
+        }
         const cInt = m.phase === 'COUNTDOWN' ? Math.max(1, Math.min(3, Math.ceil(m.countdownTimer))) : 0;
         triggerAudio(m.phase, cInt, m.scoreHome, m.scoreAway, m.overtime);
         if (now - lastHudAt >= 100) {

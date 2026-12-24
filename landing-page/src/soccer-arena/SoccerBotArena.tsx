@@ -65,10 +65,14 @@ import {
 import { createSoccerArenaScene, type SoccerArenaSceneController } from './scene';
 import {
   isSoundMuted,
+  playBallKick,
+  playBoostWhoosh,
   playCountdownTick,
   playDeadlockTick,
   playGoalHorn,
   playOvertimeSiren,
+  playRobotClash,
+  playWallHit,
   playWhistleStart,
   setSoundMuted,
   unlockAudio,
@@ -1378,7 +1382,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     [syncHudFromState],
   );
 
-  // Desktop keyboard controls (WASD / Arrows / 0-9 / Space / Esc)
+  // Desktop keyboard controls (WASD / Arrows / 0-9 / Shift+Space Boost / P Pause / Esc)
   useEffect(() => {
     const DRIVE_CODES = new Set([
       'KeyW',
@@ -1393,6 +1397,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       'KeyE',
       'ShiftLeft',
       'ShiftRight',
+      'Space',
     ]);
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1421,7 +1426,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         return;
       }
 
-      if (e.code === 'Space') {
+      if (e.code === 'KeyP') {
         e.preventDefault();
         handleTogglePlay();
         return;
@@ -1430,7 +1435,13 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       if (DRIVE_CODES.has(e.code)) {
         e.preventDefault();
         keysRef.current.add(e.code);
-        if (e.code !== 'KeyQ' && e.code !== 'KeyE' && e.code !== 'ShiftLeft' && e.code !== 'ShiftRight') {
+        if (
+          e.code !== 'KeyQ' &&
+          e.code !== 'KeyE' &&
+          e.code !== 'ShiftLeft' &&
+          e.code !== 'ShiftRight' &&
+          e.code !== 'Space'
+        ) {
           const s = matchRef.current;
           if (s.phase === 'PAUSED') {
             s.phase = s.countdownTimer > 0 ? 'COUNTDOWN' : 'PLAYING';
@@ -1890,6 +1901,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     let lastTime = performance.now();
     let hudTimer = 0;
     let streamTimer = 0;
+    let hitstopTimer = 0;
 
     const tick = (now: number) => {
       rafId = window.requestAnimationFrame(tick);
@@ -1930,6 +1942,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
       const p1Boost =
         keys.has('ShiftLeft') ||
+        keys.has('Space') ||
         (!isTwoPlayer && keys.has('ShiftRight')) ||
         joystickBoostRef.current;
       const p2Boost = isTwoPlayer && keys.has('ShiftRight');
@@ -2095,60 +2108,91 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
       const isChaseNow = cameraModeRef.current === 'chase';
       const isFlippedNow = flippedOverheadRef.current;
-      stepMatchPhysics(
-        matchRef.current,
-        {
-          throttle: smoothInputRef.current.throttle,
-          turn: smoothInputRef.current.turn,
-          speedLevel: remoteSlotsRef.current.p1.connected
-            ? remoteSlotsRef.current.p1.speedLevel
-            : p1Boost
-              ? BOOST_SPEED_LEVEL
-              : speedLevelRef.current,
-          controlMode: resolvedP1ControlMode,
-        },
-        p2Input,
-        dt,
-        remoteInputs,
-        isChaseNow || isFlippedNow
-          ? {
-              ...(isChaseNow
-                ? {
-                    chaseSlots: {
-                      p1: true,
-                      p2: true,
-                      p3: true,
-                      p4: true,
-                      p5: true,
-                      p6: true,
-                      p7: true,
-                      p8: true,
-                      p9: true,
-                      p10: true,
-                    },
-                  }
-                : {}),
-              ...(isFlippedNow
-                ? {
-                    flippedOverheadSlots: {
-                      p1: true,
-                      p2: true,
-                      p3: true,
-                      p4: true,
-                      p5: true,
-                      p6: true,
-                      p7: true,
-                      p8: true,
-                      p9: true,
-                      p10: true,
-                    },
-                  }
-                : {}),
-            }
-          : undefined,
-      );
+      if (hitstopTimer > 0) {
+        hitstopTimer = Math.max(0, hitstopTimer - dt);
+        if (matchRef.current.events) matchRef.current.events.length = 0;
+      } else {
+        stepMatchPhysics(
+          matchRef.current,
+          {
+            throttle: smoothInputRef.current.throttle,
+            turn: smoothInputRef.current.turn,
+            speedLevel: remoteSlotsRef.current.p1.connected
+              ? remoteSlotsRef.current.p1.speedLevel
+              : p1Boost
+                ? BOOST_SPEED_LEVEL
+                : speedLevelRef.current,
+            controlMode: resolvedP1ControlMode,
+          },
+          p2Input,
+          dt,
+          remoteInputs,
+          isChaseNow || isFlippedNow
+            ? {
+                ...(isChaseNow
+                  ? {
+                      chaseSlots: {
+                        p1: true,
+                        p2: true,
+                        p3: true,
+                        p4: true,
+                        p5: true,
+                        p6: true,
+                        p7: true,
+                        p8: true,
+                        p9: true,
+                        p10: true,
+                      },
+                    }
+                  : {}),
+                ...(isFlippedNow
+                  ? {
+                      flippedOverheadSlots: {
+                        p1: true,
+                        p2: true,
+                        p3: true,
+                        p4: true,
+                        p5: true,
+                        p6: true,
+                        p7: true,
+                        p8: true,
+                        p9: true,
+                        p10: true,
+                      },
+                    }
+                  : {}),
+              }
+            : undefined,
+        );
+      }
 
       sceneRef.current?.syncState(matchRef.current, dt);
+
+      // Consume typed physics events for kinetic Web Audio & brief micro-hitstop on heavy impacts
+      {
+        const events = matchRef.current.events;
+        if (events && events.length > 0) {
+          for (let i = 0; i < events.length; i++) {
+            const ev = events[i];
+            if (ev.type === 'ball_kick') {
+              playBallKick(ev.intensity);
+            } else if (ev.type === 'wall_hit') {
+              playWallHit(ev.intensity, false);
+            } else if (ev.type === 'post_hit') {
+              playWallHit(ev.intensity, true);
+              if (ev.intensity > 0.65) hitstopTimer = Math.max(hitstopTimer, 0.036);
+            } else if (ev.type === 'robot_clash') {
+              playRobotClash(ev.intensity);
+              if (ev.intensity > 0.85) hitstopTimer = Math.max(hitstopTimer, 0.032);
+            } else if (ev.type === 'boost_start') {
+              playBoostWhoosh();
+            } else if (ev.type === 'breakdown') {
+              playRobotClash(1.0);
+              hitstopTimer = Math.max(hitstopTimer, 0.042);
+            }
+          }
+        }
+      }
 
       // Subtle Web Audio cues on state transitions (respects mute state)
       {
@@ -2515,7 +2559,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           >
             <button
               type="button"
-              title={isPlaying ? 'Pause match (Space)' : 'Start or resume match (Space)'}
+              title={isPlaying ? 'Pause match (P)' : 'Start or resume match (P)'}
               onClick={(e) => {
                 e.stopPropagation();
                 handleTogglePlay();
@@ -4743,7 +4787,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                         <strong className="text-white">W / A / S / D</strong> — Drive &amp; Position
                       </li>
                       <li>
-                        <strong className="text-amber-300">Left Shift</strong> — Boost (340 PWM)
+                        <strong className="text-amber-300">Left Shift / Space</strong> — Boost (340 PWM)
                       </li>
                     </ul>
                   </div>
@@ -4768,7 +4812,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     <strong className="text-white">0–9</strong> Speed
                   </span>
                   <span>
-                    <strong className="text-white">Space</strong> Pause
+                    <strong className="text-white">P</strong> Pause
                   </span>
                   <span>
                     <strong className="text-white">Q / E</strong> Chase Orbit
@@ -4870,7 +4914,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               )}
               <span className="opacity-40">·</span>
               <span>
-                <strong className="text-amber-300">Shift</strong>: Boost
+                <strong className="text-amber-300">Shift / Space</strong>: Boost
               </span>
               <span className="hidden sm:inline opacity-40">·</span>
               <span className="hidden sm:inline">
@@ -4878,7 +4922,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               </span>
               <span className="hidden md:inline opacity-40">·</span>
               <span className="hidden md:inline">
-                <strong>Space</strong>: Pause · <strong>Esc</strong>: Release keys
+                <strong>P</strong>: Pause · <strong>Esc</strong>: Release keys
               </span>
               {glbReady === true && (
                 <span className="hidden lg:inline text-emerald-400">· E-SoccerBot GLB Active</span>
@@ -4887,7 +4931,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
             <div className="flex items-center gap-3 font-mono text-[11px]">
               {/* Live Boost Energy Bar (PC HUD) */}
-              <div className="flex items-center gap-1.5" title="Boost Energy (Shift) — Drains while boosting, recharges slowly when idle">
+              <div className="flex items-center gap-1.5" title="Boost Energy (Shift / Space) — Drains while boosting, recharges slowly when idle">
                 <Zap className="h-3.5 w-3.5 text-amber-400" />
                 <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-800">
                   <div

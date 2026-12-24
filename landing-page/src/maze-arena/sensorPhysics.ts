@@ -10,11 +10,20 @@ import type {
 } from './types';
 
 export const ROBOT_RADIUS_M = 0.085;
+export const WALL_HALF_THICK_M = 0.009;
+export const EFFECTIVE_COLLISION_RADIUS_M = ROBOT_RADIUS_M + WALL_HALF_THICK_M;
 export const SWEEP_RAY_COUNT = 25;
 export const BUMP_COOLDOWN_MS = 350;
 export const TRAIL_STEP_M = 0.06;
 export const DEFAULT_SENSOR_RANGE_CM = 110;
 export const WARN_DISTANCE_CM = 22;
+
+export interface TrailPoint {
+  x: number;
+  z: number;
+  t?: number;
+  bumped?: boolean;
+}
 
 const MAZE_BOOST_DRAIN_PER_SEC = 25;
 const MAZE_BOOST_RECHARGE_PER_SEC = 18;
@@ -79,7 +88,7 @@ export interface MazeStepResult {
   discoveredWallIds: string[];
   /** wall id -> timestamp (ms, same clock as `nowMs` passed to step) of the last sensor hit */
   lastHitTimes: Record<string, number>;
-  trail: Array<{ x: number; z: number }>;
+  trail: TrailPoint[];
   finishDiscovered: boolean;
   bumpedThisStep: boolean;
 }
@@ -90,7 +99,7 @@ export class MazeSim {
   sensors: SensorReading[] = [];
   discovered = new Set<string>();
   lastHitTimes: Record<string, number> = {};
-  trail: Array<{ x: number; z: number }>;
+  trail: TrailPoint[];
   finishDiscovered = false;
   finished = false;
   wallBumps = 0;
@@ -284,32 +293,38 @@ export class MazeSim {
       const omegaRate = blindAssist ? (wantW === 0 ? 22 : 16) : 14;
       s.omega = approach(s.omega, wantW, omegaRate * dt);
       s.yaw = normAngle(s.yaw + s.omega * dt);
-      s.vx = Math.sin(s.yaw) * nextV;
-      s.vz = Math.cos(s.yaw) * nextV;
+      const hx = Math.sin(s.yaw);
+      const hz = Math.cos(s.yaw);
+      // Preserve tangential slide velocity across steps while applying heading drive
+      const prevFwd = s.vx * hx + s.vz * hz;
+      const latX = s.vx - hx * prevFwd;
+      const latZ = s.vz - hz * prevFwd;
+      const latDecay = Math.exp(-dt * 14);
+      s.vx = hx * nextV + latX * latDecay;
+      s.vz = hz * nextV + latZ * latDecay;
 
       const px = s.x;
       const pz = s.z;
       s.x += s.vx * dt;
       s.z += s.vz * dt;
       bumped = this.resolveCollisions(nowMs);
-      if (bumped) {
-        const real = Math.hypot(s.x - px, s.z - pz) / Math.max(dt, 1e-6);
-        const speed = Math.abs(nextV);
-        if (real < speed) {
-          const k = speed > 1e-6 ? real / speed : 0;
-          s.vx *= k;
-          s.vz *= k;
-        }
-      }
       this.distanceM += Math.hypot(s.x - px, s.z - pz);
     } else if (this.finished) {
       s.boosting = false;
     }
     this.scan(nowMs);
 
-    if (Math.hypot(this.lastTrail.x - s.x, this.lastTrail.z - s.z) >= TRAIL_STEP_M) {
+    const distFromLastTrail = Math.hypot(this.lastTrail.x - s.x, this.lastTrail.z - s.z);
+    if (distFromLastTrail >= TRAIL_STEP_M) {
       this.lastTrail = { x: s.x, z: s.z };
-      this.trail.push({ ...this.lastTrail });
+      this.trail.push(bumped ? { x: s.x, z: s.z, t: nowMs, bumped: true } : { x: s.x, z: s.z, t: nowMs });
+    } else if (bumped) {
+      if (distFromLastTrail >= 0.015) {
+        this.lastTrail = { x: s.x, z: s.z };
+        this.trail.push({ x: s.x, z: s.z, t: nowMs, bumped: true });
+      } else if (this.trail.length > 0) {
+        this.trail[this.trail.length - 1].bumped = true;
+      }
     }
     const f = this.maze.finish;
     if (!this.finished && Math.hypot(s.x - f.x, s.z - f.z) < f.radius + 0.04) {
@@ -335,7 +350,7 @@ export class MazeSim {
     let dx = s.x - cx;
     let dz = s.z - cz;
     const d = Math.hypot(dx, dz);
-    if (d >= ROBOT_RADIUS_M) return false;
+    if (d >= EFFECTIVE_COLLISION_RADIUS_M) return false;
     if (d < 1e-6) {
       // centre exactly on the wall: push along the wall normal
       dx = -sz;
@@ -347,10 +362,21 @@ export class MazeSim {
       dx /= d;
       dz /= d;
     }
-    const push = ROBOT_RADIUS_M - d;
+    const push = EFFECTIVE_COLLISION_RADIUS_M - d;
     s.x += dx * push;
     s.z += dz * push;
-    // remove velocity into the wall so it slides
+    // Subtle doorway corner-bevel nudge when grazing a segment endpoint
+    if (t === 0 || t === 1) {
+      const tx = -dz;
+      const tz = dx;
+      const vt = s.vx * tx + s.vz * tz;
+      if (Math.abs(vt) > 0.02) {
+        const bevel = Math.min(0.0045, push * 0.45) * Math.sign(vt);
+        s.x += tx * bevel;
+        s.z += tz * bevel;
+      }
+    }
+    // remove velocity into the wall so tangential slide velocity is preserved
     const vn = s.vx * dx + s.vz * dz;
     if (vn < 0) {
       s.vx -= vn * dx;
@@ -361,7 +387,7 @@ export class MazeSim {
 
   private resolveCollisions(nowMs: number): boolean {
     const s = this.state;
-    const pad = ROBOT_RADIUS_M + WALL_INDEX_PAD_M;
+    const pad = EFFECTIVE_COLLISION_RADIUS_M + WALL_INDEX_PAD_M;
     const walls = this.maze.walls;
     let hit = false;
     for (let iter = 0; iter < 2; iter++) {

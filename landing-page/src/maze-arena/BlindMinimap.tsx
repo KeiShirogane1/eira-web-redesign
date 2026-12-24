@@ -3,14 +3,23 @@ import { Pause, Play, RotateCcw, X } from 'lucide-react';
 import { computeShortestPathToFinish, generateMaze, type RemainingPathResult } from './mazeGenerator';
 import type { MazeAlgorithm, MazeBotState, MazeData, MazeVisionMode } from './types';
 
+export interface MinimapRival {
+  id?: string;
+  x: number;
+  z: number;
+  bodyColor?: string;
+  name?: string;
+}
+
 export interface MinimapData {
   maze: MazeData;
   state: MazeBotState;
   discoveredWallIds: string[];
-  trail: Array<{ x: number; z: number }>;
+  trail: Array<{ x: number; z: number; t?: number; bumped?: boolean }>;
   finishDiscovered: boolean;
   wallBumps: number;
   mappedPct: number;
+  rivals?: MinimapRival[];
 }
 
 const BRIGHT_RECENT = 14;
@@ -261,6 +270,41 @@ function drawMap(
     ctx.stroke();
   }
 
+  // Rival dots (Tournament / PvP live opponents)
+  if (data.rivals && data.rivals.length > 0) {
+    const dotR = circular ? 3.8 : 5.2;
+    for (let i = 0; i < data.rivals.length; i++) {
+      const rv = data.rivals[i];
+      if (!Number.isFinite(rv.x) || !Number.isFinite(rv.z)) continue;
+      const rvx = px(rv.x);
+      const rvy = py(rv.z);
+      if (circular) {
+        const dFromC = Math.hypot(rvx - cx, rvy - cy);
+        if (dFromC > radius - 4) continue;
+      }
+      const fill = rv.bodyColor && /^#[0-9a-fA-F]{6}$/.test(rv.bodyColor) ? rv.bodyColor : '#22d3ee';
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(rvx, rvy, dotR, 0, Math.PI * 2);
+      ctx.fillStyle = fill;
+      ctx.shadowColor = fill;
+      ctx.shadowBlur = circular ? 5 : 7;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#020408';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      if (!circular && rv.name) {
+        ctx.font = '600 9px ui-monospace, monospace';
+        ctx.fillStyle = '#e2e8f0';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(rv.name.slice(0, 10), rvx, rvy - dotR - 2);
+      }
+      ctx.restore();
+    }
+  }
+
   // Robot + heading arrow (crisp orange)
   const rx = px(state.x);
   const ry = py(state.z);
@@ -448,24 +492,29 @@ function fmtReplayClock(ms: number): string {
 }
 
 interface TrailPolyline {
-  pts: Array<{ x: number; z: number }>;
+  pts: Array<{ x: number; z: number; bumped?: boolean }>;
   cumDist: number[];
   totalDist: number;
+  bumps: Array<{ x: number; z: number; dist: number }>;
 }
 
 function buildTrailPolyline(data: MinimapData): TrailPolyline {
-  const pts = [
+  const pts: Array<{ x: number; z: number; bumped?: boolean }> = [
     { x: data.maze.start.x, z: data.maze.start.z },
     ...data.trail,
     { x: data.state.x, z: data.state.z },
   ];
   const cumDist: number[] = [0];
+  const bumps: Array<{ x: number; z: number; dist: number }> = [];
   let totalDist = 0;
   for (let i = 1; i < pts.length; i++) {
     totalDist += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
     cumDist.push(totalDist);
+    if (pts[i].bumped) {
+      bumps.push({ x: pts[i].x, z: pts[i].z, dist: totalDist });
+    }
   }
-  return { pts, cumDist, totalDist };
+  return { pts, cumDist, totalDist, bumps };
 }
 
 function sampleTrailAt(
@@ -583,6 +632,37 @@ function drawTrailHistory(
     ctx.strokeStyle = grad;
     ctx.lineWidth = 2.6;
     ctx.stroke();
+  }
+
+  // Subtle red '×' bump markers along the traced replay trail
+  if (poly.bumps.length > 0) {
+    const targetD = Math.max(0, Math.min(1, progress)) * poly.totalDist;
+    const arm = 3.5;
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (let i = 0; i < poly.bumps.length; i++) {
+      const bp = poly.bumps[i];
+      if (bp.dist > targetD + 1e-4) break;
+      const bx = px(bp.x);
+      const by = py(bp.z);
+      ctx.strokeStyle = 'rgba(2,4,8,0.85)';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(bx - arm, by - arm);
+      ctx.lineTo(bx + arm, by + arm);
+      ctx.moveTo(bx + arm, by - arm);
+      ctx.lineTo(bx - arm, by + arm);
+      ctx.stroke();
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(bx - arm, by - arm);
+      ctx.lineTo(bx + arm, by + arm);
+      ctx.moveTo(bx + arm, by - arm);
+      ctx.lineTo(bx - arm, by + arm);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   // Best possible wall-respecting remaining route to finish (for unfinished runs)
@@ -915,6 +995,12 @@ export function TrailHistoryMap({
             <i className={`inline-block h-2 w-2 shrink-0 rounded-full ${finished ? 'bg-[#10B981]' : 'bg-[#38bdf8]'}`} />
             Final Spot
           </span>
+          {poly.bumps.length > 0 && (
+            <span className="col-span-2 inline-flex items-center gap-1.5 text-rose-400">
+              <span className="inline-block w-2.5 text-center font-bold leading-none">×</span>
+              Wall Bumps ({poly.bumps.length})
+            </span>
+          )}
           {!finished && remainingPath && (
             <span className="col-span-2 inline-flex items-center gap-1.5 text-emerald-300">
               <i className="inline-block h-0.5 w-2.5 shrink-0 bg-[#22c55e]" />

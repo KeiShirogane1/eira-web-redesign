@@ -13,7 +13,51 @@ export type HapticPattern =
   | 'your_turn';
 
 let audioCtx: AudioContext | null = null;
+let masterBus: DynamicsCompressorNode | null = null;
+let masterGainNode: GainNode | null = null;
+let cachedNoiseBuffer: AudioBuffer | null = null;
 let cachedMuted: boolean | null = null;
+
+// Cooldown timestamps (ms) to keep rapid kinetic physics impacts crisp without audio spam
+let lastKickSoundAt = 0;
+let lastWallSoundAt = 0;
+let lastClashSoundAt = 0;
+let lastBoostSoundAt = 0;
+
+function getMasterBus(ctx: AudioContext): AudioNode {
+  if (masterBus && masterBus.context === ctx && masterGainNode) {
+    return masterBus;
+  }
+  const compressor = ctx.createDynamicsCompressor();
+  compressor.threshold.setValueAtTime(-14, ctx.currentTime);
+  compressor.knee.setValueAtTime(18, ctx.currentTime);
+  compressor.ratio.setValueAtTime(6, ctx.currentTime);
+  compressor.attack.setValueAtTime(0.004, ctx.currentTime);
+  compressor.release.setValueAtTime(0.14, ctx.currentTime);
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.88, ctx.currentTime);
+
+  compressor.connect(gain);
+  gain.connect(ctx.destination);
+  masterBus = compressor;
+  masterGainNode = gain;
+  return compressor;
+}
+
+function getNoiseBuffer(ctx: AudioContext): AudioBuffer {
+  if (cachedNoiseBuffer && cachedNoiseBuffer.sampleRate === ctx.sampleRate) {
+    return cachedNoiseBuffer;
+  }
+  const len = Math.floor(ctx.sampleRate * 1.2);
+  const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < len; i++) {
+    data[i] = Math.random() * 2 - 1;
+  }
+  cachedNoiseBuffer = buffer;
+  return buffer;
+}
 
 function readStoredMuted(): boolean {
   try {
@@ -131,7 +175,7 @@ function scheduleTone(ctx: AudioContext, opts: ToneOptions): void {
     osc.connect(gainNode);
   }
 
-  gainNode.connect(ctx.destination);
+  gainNode.connect(getMasterBus(ctx));
   osc.start(now);
   osc.stop(now + opts.duration + 0.02);
 }
@@ -184,7 +228,7 @@ export function playWhistleStart(): void {
     masterGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
     carrier.connect(masterGain);
-    masterGain.connect(ctx.destination);
+    masterGain.connect(getMasterBus(ctx));
     carrier.start(now);
     lfo.start(now);
     carrier.stop(now + duration + 0.02);
@@ -226,6 +270,216 @@ export function playGoalHorn(team: 'home' | 'away'): void {
         duration: 0.26,
         gain: 0.09,
       });
+    });
+
+    // Subtle stadium crowd swell layered underneath the horn
+    const now = ctx.currentTime;
+    const crowdSrc = ctx.createBufferSource();
+    crowdSrc.buffer = getNoiseBuffer(ctx);
+    const crowdFilter = ctx.createBiquadFilter();
+    crowdFilter.type = 'bandpass';
+    crowdFilter.frequency.setValueAtTime(420, now);
+    crowdFilter.frequency.exponentialRampToValueAtTime(1180, now + 0.32);
+    crowdFilter.frequency.exponentialRampToValueAtTime(640, now + 1.15);
+    crowdFilter.Q.setValueAtTime(0.95, now);
+
+    const crowdGain = ctx.createGain();
+    crowdGain.gain.setValueAtTime(0.0001, now);
+    crowdGain.gain.linearRampToValueAtTime(0.065, now + 0.18);
+    crowdGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.15);
+
+    crowdSrc.connect(crowdFilter);
+    crowdFilter.connect(crowdGain);
+    crowdGain.connect(getMasterBus(ctx));
+    crowdSrc.start(now);
+    crowdSrc.stop(now + 1.18);
+  } catch {
+    // ignore
+  }
+}
+
+export function playBallKick(intensity: number): void {
+  try {
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs - lastKickSoundAt < 55) return;
+    lastKickSoundAt = nowMs;
+
+    const ctx = getReadyContext();
+    if (!ctx) return;
+    const k = Math.max(0.12, Math.min(1, intensity));
+    // Velocity-scaled punchy ball thump + crisp scoop tap
+    scheduleTone(ctx, {
+      type: 'triangle',
+      freq: 155 + k * 95,
+      endFreq: 52 + k * 24,
+      duration: 0.07 + k * 0.045,
+      gain: 0.06 + k * 0.12,
+      filterFreq: 680 + k * 900,
+    });
+    scheduleTone(ctx, {
+      type: 'sine',
+      freq: 360 + k * 240,
+      endFreq: 140,
+      duration: 0.032 + k * 0.018,
+      gain: 0.025 + k * 0.055,
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export function playWallHit(intensity: number, isPost = false): void {
+  try {
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!isPost && nowMs - lastWallSoundAt < 65) return;
+    if (isPost && nowMs - lastWallSoundAt < 45) return;
+    lastWallSoundAt = nowMs;
+
+    const ctx = getReadyContext();
+    if (!ctx) return;
+    const k = Math.max(0.15, Math.min(1, intensity));
+    const now = ctx.currentTime;
+
+    if (isPost) {
+      // Bright metallic goalpost clang (inharmonic partials)
+      scheduleTone(ctx, {
+        type: 'triangle',
+        freq: 890,
+        endFreq: 845,
+        duration: 0.18 + k * 0.12,
+        gain: 0.07 + k * 0.11,
+      });
+      scheduleTone(ctx, {
+        type: 'sine',
+        freq: 1410,
+        endFreq: 1360,
+        duration: 0.14 + k * 0.09,
+        gain: 0.045 + k * 0.075,
+      });
+      scheduleTone(ctx, {
+        type: 'sine',
+        freq: 2260,
+        endFreq: 2180,
+        duration: 0.09 + k * 0.05,
+        gain: 0.02 + k * 0.045,
+      });
+      return;
+    }
+
+    // Solid polycarbonate arena-wall thud
+    scheduleTone(ctx, {
+      type: 'triangle',
+      freq: 135 + k * 45,
+      endFreq: 54,
+      duration: 0.065 + k * 0.04,
+      gain: 0.045 + k * 0.095,
+      filterFreq: 520 + k * 480,
+    });
+
+    const noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = getNoiseBuffer(ctx);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(520 + k * 640, now);
+    filter.Q.setValueAtTime(1.4, now);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.02 + k * 0.045, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.05 + k * 0.03);
+    noiseSrc.connect(filter);
+    filter.connect(g);
+    g.connect(getMasterBus(ctx));
+    noiseSrc.start(now);
+    noiseSrc.stop(now + 0.09);
+  } catch {
+    // ignore
+  }
+}
+
+export function playRobotClash(intensity: number): void {
+  try {
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs - lastClashSoundAt < 75) return;
+    lastClashSoundAt = nowMs;
+
+    const ctx = getReadyContext();
+    if (!ctx) return;
+    const k = Math.max(0.15, Math.min(1, intensity));
+    const now = ctx.currentTime;
+
+    // Crunchy PLA/chassis bumper clack
+    scheduleTone(ctx, {
+      type: 'sawtooth',
+      freq: 210 + k * 85,
+      endFreq: 78,
+      duration: 0.08 + k * 0.05,
+      gain: 0.045 + k * 0.085,
+      filterFreq: 850 + k * 750,
+    });
+    scheduleTone(ctx, {
+      type: 'square',
+      freq: 325 + k * 110,
+      endFreq: 135,
+      duration: 0.05 + k * 0.03,
+      gain: 0.025 + k * 0.05,
+      filterFreq: 1200,
+    });
+
+    const noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = getNoiseBuffer(ctx);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.setValueAtTime(900, now);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.03 + k * 0.06, now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.055 + k * 0.035);
+    noiseSrc.connect(filter);
+    filter.connect(g);
+    g.connect(getMasterBus(ctx));
+    noiseSrc.start(now);
+    noiseSrc.stop(now + 0.1);
+  } catch {
+    // ignore
+  }
+}
+
+export function playBoostWhoosh(): void {
+  try {
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs - lastBoostSoundAt < 180) return;
+    lastBoostSoundAt = nowMs;
+
+    const ctx = getReadyContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Rising filtered turbine whoosh
+    const noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = getNoiseBuffer(ctx);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(420, now);
+    filter.frequency.exponentialRampToValueAtTime(2200, now + 0.16);
+    filter.Q.setValueAtTime(2.2, now);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.065, now + 0.035);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+
+    noiseSrc.connect(filter);
+    filter.connect(g);
+    g.connect(getMasterBus(ctx));
+    noiseSrc.start(now);
+    noiseSrc.stop(now + 0.22);
+
+    scheduleTone(ctx, {
+      type: 'sine',
+      freq: 230,
+      endFreq: 510,
+      duration: 0.15,
+      gain: 0.045,
     });
   } catch {
     // ignore

@@ -55,7 +55,13 @@ import {
 } from '../soccer-arena/ErovoutikaSideDock';
 import { MobileJoystick, type JoystickOutput } from '../soccer-arena/MobileJoystick';
 import { ColorWheelPicker } from '../soccer-arena/ColorWheelPicker';
-import { BlindMinimap, FullMapModal, TrailHistoryMap, type MinimapData } from './BlindMinimap';
+import {
+  BlindMinimap,
+  FullMapModal,
+  TrailHistoryMap,
+  type MinimapData,
+  type MinimapRival,
+} from './BlindMinimap';
 import { MazeLiveCameraCard } from './MazeLiveCameraCard';
 import { computeShortestPathToFinish, generateMaze, getMazeGrid, randomSeed } from './mazeGenerator';
 import { createMazeScene, type MazeSceneController } from './mazeScene';
@@ -679,7 +685,15 @@ function createSfx() {
     boostToneGain = null;
   };
 
-  const tone = (freq: number, dur: number, type: OscillatorType, gain: number, when = 0, slideTo?: number) => {
+  const tone = (
+    freq: number,
+    dur: number,
+    type: OscillatorType,
+    gain: number,
+    when = 0,
+    slideTo?: number,
+    pan = 0,
+  ) => {
     try {
       ctx ??= new AudioContext();
       if (ctx.state === 'suspended') void ctx.resume();
@@ -691,7 +705,13 @@ function createSfx() {
       if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
       g.gain.setValueAtTime(gain, t0);
       g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      osc.connect(g).connect(ctx.destination);
+      if (typeof ctx.createStereoPanner === 'function' && Math.abs(pan) > 0.01) {
+        const panner = ctx.createStereoPanner();
+        panner.pan.setValueAtTime(Math.max(-0.95, Math.min(0.95, pan)), t0);
+        osc.connect(g).connect(panner).connect(ctx.destination);
+      } else {
+        osc.connect(g).connect(ctx.destination);
+      }
       osc.start(t0);
       osc.stop(t0 + dur + 0.02);
     } catch {
@@ -700,7 +720,8 @@ function createSfx() {
   };
 
   return {
-    ping: () => tone(1250, 0.22, 'sine', 0.032, 0, 900),
+    ping: (freqHz = 1250, pan = 0) =>
+      tone(freqHz, 0.17, 'sine', 0.036, 0, Math.max(420, freqHz * 0.8), pan),
     bump: () => tone(110, 0.16, 'square', 0.07, 0, 60),
     countdown: (final: boolean) =>
       tone(final ? 880 : 520, final ? 0.24 : 0.11, 'triangle', final ? 0.08 : 0.055),
@@ -815,10 +836,35 @@ interface MazeStatePacket {
   visionMode?: MazeVisionMode;
 }
 
+interface MazeMatchConfigPacket {
+  kind: 'maze_match_config';
+  room: string;
+  seed: string;
+  difficulty: MazeDifficulty;
+  visionMode: MazeVisionMode;
+  sensorRangeCm: number;
+  startAt: number;
+}
+
 interface MazeRelayHandle {
   sendState(pkt: MazeStatePacket): void;
+  sendMatchConfig(pkt: MazeMatchConfigPacket): void;
   getViewerCount(): number;
   close(): void;
+}
+
+function isMazeMatchConfigPacket(v: unknown): v is MazeMatchConfigPacket {
+  if (!v || typeof v !== 'object') return false;
+  const o = v as Record<string, unknown>;
+  return (
+    o.kind === 'maze_match_config' &&
+    typeof o.room === 'string' &&
+    typeof o.seed === 'string' &&
+    typeof o.difficulty === 'string' &&
+    typeof o.visionMode === 'string' &&
+    typeof o.sensorRangeCm === 'number' &&
+    typeof o.startAt === 'number'
+  );
 }
 
 function isMazeStatePacket(v: unknown): v is MazeStatePacket {
@@ -838,6 +884,7 @@ function createMazeRelayHost(
   callbacks: {
     onStatus?: (status: 'connecting' | 'online' | 'offline', viewers: number) => void;
     onRemoteState?: (pkt: MazeStatePacket) => void;
+    onMatchConfig?: (pkt: MazeMatchConfigPacket) => void;
   },
 ): MazeRelayHandle {
   const channel = mazeRelayChannel(roomCode);
@@ -846,6 +893,7 @@ function createMazeRelayHost(
   let retryTimer: number | null = null;
   let retryAttempt = 0;
   let lastPkt: MazeStatePacket | null = null;
+  let lastMatchConfig: MazeMatchConfigPacket | null = null;
   const viewers = new Set<string>();
   let bc: BroadcastChannel | null = null;
   try {
@@ -856,6 +904,8 @@ function createMazeRelayHost(
         const data = ev.data as unknown;
         if (data && typeof data === 'object' && (data as { kind?: string }).kind === 'maze_spectate') {
           if (lastPkt) bc?.postMessage({ ...lastPkt, viewers: viewers.size });
+        } else if (isMazeMatchConfigPacket(data)) {
+          callbacks.onMatchConfig?.(data);
         } else if (isMazeStatePacket(data)) {
           callbacks.onRemoteState?.(data);
         }
@@ -883,6 +933,13 @@ function createMazeRelayHost(
         }
         retryAttempt = 0;
         notify('online');
+        if (lastMatchConfig) {
+          try {
+            sock.send(JSON.stringify({ _broadcast: 'all', pkt: lastMatchConfig }));
+          } catch {
+            /* ignore */
+          }
+        }
         if (lastPkt) {
           try {
             sock.send(JSON.stringify({ _broadcast: 'all', pkt: { ...lastPkt, viewers: viewers.size } }));
@@ -901,6 +958,13 @@ function createMazeRelayHost(
           return;
         }
         if (msg._event === 'client_open' && msg.clientId) {
+          if (lastMatchConfig) {
+            try {
+              sock.send(JSON.stringify({ _to: msg.clientId, pkt: lastMatchConfig }));
+            } catch {
+              /* ignore */
+            }
+          }
           if (lastPkt) {
             try {
               sock.send(
@@ -976,6 +1040,21 @@ function createMazeRelayHost(
         /* ignore */
       }
     },
+    sendMatchConfig(pkt) {
+      lastMatchConfig = pkt;
+      if (closed) return;
+      try {
+        bc?.postMessage(pkt);
+      } catch {
+        /* ignore */
+      }
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      try {
+        ws.send(JSON.stringify({ _broadcast: 'all', pkt }));
+      } catch {
+        /* ignore */
+      }
+    },
     getViewerCount: () => viewers.size,
     close() {
       closed = true;
@@ -1005,6 +1084,7 @@ function createMazeRelayClient(
   callbacks: {
     onStatus?: (status: 'connecting' | 'online' | 'offline') => void;
     onRemoteState?: (pkt: MazeStatePacket) => void;
+    onMatchConfig?: (pkt: MazeMatchConfigPacket) => void;
   },
 ): MazeRelayHandle {
   const channel = mazeRelayChannel(roomCode);
@@ -1018,7 +1098,10 @@ function createMazeRelayClient(
       bc = new BroadcastChannel(mazeRoomBroadcastChannel(roomCode));
       bc.onmessage = (ev: MessageEvent) => {
         if (closed) return;
-        if (isMazeStatePacket(ev.data)) {
+        if (isMazeMatchConfigPacket(ev.data)) {
+          callbacks.onStatus?.('online');
+          callbacks.onMatchConfig?.(ev.data);
+        } else if (isMazeStatePacket(ev.data)) {
           callbacks.onStatus?.('online');
           callbacks.onRemoteState?.(ev.data);
         }
@@ -1077,6 +1160,11 @@ function createMazeRelayClient(
           notify('offline');
           return;
         }
+        if (isMazeMatchConfigPacket(raw)) {
+          notify('online');
+          callbacks.onMatchConfig?.(raw);
+          return;
+        }
         if (isMazeStatePacket(raw)) {
           notify('online');
           callbacks.onRemoteState?.(raw);
@@ -1115,6 +1203,20 @@ function createMazeRelayClient(
       }
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       if (ws.bufferedAmount > 16384) return;
+      try {
+        ws.send(JSON.stringify(pkt));
+      } catch {
+        /* ignore */
+      }
+    },
+    sendMatchConfig(pkt) {
+      if (closed) return;
+      try {
+        bc?.postMessage(pkt);
+      } catch {
+        /* ignore */
+      }
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
       try {
         ws.send(JSON.stringify(pkt));
       } catch {
@@ -1213,6 +1315,9 @@ interface OpponentLive {
   wallBumps: number;
   finished: boolean;
   updatedAt: number;
+  x?: number;
+  z?: number;
+  bodyColor?: string;
 }
 interface DriveRefState {
   throttle: number;
@@ -1303,6 +1408,12 @@ export function MazeBotGame() {
   const boostRef = useRef(false);
   const boostFillRef = useRef<HTMLDivElement | null>(null);
   const boostTextRef = useRef<HTMLSpanElement | null>(null);
+  const bumpFlashRef = useRef<HTMLDivElement | null>(null);
+  const bumpFlashUntilRef = useRef(0);
+  const pvpSyncKeyRef = useRef('');
+  const seenFinishedRacersRef = useRef<Set<string>>(new Set());
+  const racerToastTimerRef = useRef<number | null>(null);
+  const [racerFinishToast, setRacerFinishToast] = useState<string | null>(null);
   const hudForceRef = useRef(true);
   const lastUiBoostEnergyRef = useRef(100);
   const lastUiBoostingRef = useRef(false);
@@ -1762,6 +1873,47 @@ export function MazeBotGame() {
     step(2);
   }, [clearReadyTimer, requestLandscapeFullscreen, syncHostPhase]);
 
+  const schedulePvpCountdown = useCallback(
+    (startAt: number) => {
+      clearReadyTimer();
+      setReadyStage('countdown');
+      live.current.readyStage = 'countdown';
+      let lastShown: 3 | 2 | 1 | 0 | null = null;
+      const tickGate = () => {
+        if (live.current.screen !== 'play' || live.current.run?.kind !== 'pvp') {
+          clearReadyTimer();
+          return;
+        }
+        const remMs = startAt - Date.now();
+        if (remMs <= 0) {
+          if (lastShown !== 0) {
+            lastShown = 0;
+            setReadyCountdown(0);
+            if (live.current.opts.soundFx) sfx.current?.countdown(true);
+          }
+          readyTimerRef.current = window.setTimeout(() => {
+            readyTimerRef.current = null;
+            if (live.current.screen !== 'play' || live.current.run?.kind !== 'pvp') return;
+            setReadyCountdown(null);
+            setReadyStage('live');
+            live.current.readyStage = 'live';
+            syncHostPhase('PLAYING');
+          }, 420);
+          return;
+        }
+        const sec = Math.min(3, Math.max(1, Math.ceil(remMs / 1000))) as 3 | 2 | 1;
+        if (sec !== lastShown) {
+          lastShown = sec;
+          setReadyCountdown(sec);
+          if (live.current.opts.soundFx) sfx.current?.countdown(false);
+        }
+        readyTimerRef.current = window.setTimeout(tickGate, Math.min(120, Math.max(25, remMs % 250 || 60)));
+      };
+      tickGate();
+    },
+    [clearReadyTimer, syncHostPhase],
+  );
+
   useEffect(() => () => clearReadyTimer(), [clearReadyTimer]);
 
   const stopRelay = useCallback(() => {
@@ -1830,10 +1982,13 @@ export function MazeBotGame() {
     setStats(null);
     setHud(null);
     const nextStage: ReadyStage =
-      cfg.initialReadyStage ?? (cfg.kind === 'practice' ? 'standby' : 'live');
+      cfg.initialReadyStage ?? (cfg.kind === 'practice' ? 'standby' : cfg.kind === 'pvp' ? 'countdown' : 'live');
     setReadyStage(nextStage);
     live.current.readyStage = nextStage;
-    setReadyCountdown(null);
+    setReadyCountdown(nextStage === 'countdown' ? 3 : null);
+    pvpSyncKeyRef.current = '';
+    seenFinishedRacersRef.current.clear();
+    setRacerFinishToast(null);
     syncHostPhase(nextStage === 'live' ? 'PLAYING' : 'READY');
     setScreen('play');
 
@@ -1886,8 +2041,54 @@ export function MazeBotGame() {
           },
         });
       } else if (cfg.kind === 'pvp' && cfg.pvpRole === 'guest') {
+        const applySyncedMatchConfig = (pkt: MazeMatchConfigPacket) => {
+          const syncKey = `${pkt.room}|${pkt.seed}|${pkt.difficulty}|${pkt.visionMode}|${pkt.sensorRangeCm}|${pkt.startAt}`;
+          if (pvpSyncKeyRef.current === syncKey) return;
+          pvpSyncKeyRef.current = syncKey;
+          const syncedVision = normalizeVisionMode(pkt.visionMode);
+          const syncedDiff: MazeDifficulty = DIFFICULTIES.some((d) => d.id === pkt.difficulty)
+            ? pkt.difficulty
+            : cfg.difficulty;
+          const syncedRange = Math.min(
+            SENSOR_RANGE_MAX_CM,
+            Math.max(SENSOR_RANGE_MIN_CM, Math.round(pkt.sensorRangeCm)),
+          );
+          const syncedMaze = generateMaze({
+            seed: pkt.seed,
+            difficulty: syncedDiff,
+            algorithm: cfg.algorithm,
+            finishPlacement: cfg.finishPlacement,
+            visionMode: syncedVision,
+          });
+          const syncedSim = new MazeSim(syncedMaze, live.current.opts.speedLevel);
+          mazeRef.current = syncedMaze;
+          simRef.current = syncedSim;
+          lastRes.current = null;
+          sceneRef.current?.setOptions({
+            ...live.current.opts,
+            cameraMode: 'chase',
+            visionMode: syncedVision,
+            sensorRangeCm: syncedRange,
+          });
+          sceneRef.current?.loadMaze(syncedMaze);
+          setMazeMeta(syncedMaze);
+          setRun((r) =>
+            r
+              ? {
+                  ...r,
+                  seed: pkt.seed,
+                  difficulty: syncedDiff,
+                  visionMode: syncedVision,
+                  sensorRangeCm: syncedRange,
+                }
+              : r,
+          );
+          hudForceRef.current = true;
+          schedulePvpCountdown(pkt.startAt);
+        };
         relayRef.current = createMazeRelayClient(cfg.roomCode, false, {
           onStatus: (st) => setRelayStatus(st),
+          onMatchConfig: applySyncedMatchConfig,
           onRemoteState: (pkt) => {
             setOpponentLive({
               name: pkt.name || cfg.opponent || 'Opponent',
@@ -1896,9 +2097,13 @@ export function MazeBotGame() {
               wallBumps: pkt.wallBumps,
               finished: pkt.finished,
               updatedAt: performance.now(),
+              x: pkt.x,
+              z: pkt.z,
             });
           },
         });
+        // Fallback countdown in case host config packet is delayed
+        schedulePvpCountdown(Date.now() + 3400);
       } else {
         relayRef.current = createMazeRelayHost(cfg.roomCode, {
           onStatus: (st, viewers) => {
@@ -1914,13 +2119,28 @@ export function MazeBotGame() {
                 wallBumps: pkt.wallBumps,
                 finished: pkt.finished,
                 updatedAt: performance.now(),
+                x: pkt.x,
+                z: pkt.z,
               });
             }
           },
         });
+        if (cfg.kind === 'pvp') {
+          const startAt = Date.now() + 3300;
+          relayRef.current.sendMatchConfig({
+            kind: 'maze_match_config',
+            room: cfg.roomCode,
+            seed: maze.seed,
+            difficulty: cfg.difficulty,
+            visionMode: effectiveVision,
+            sensorRangeCm: live.current.opts.sensorRangeCm,
+            startAt,
+          });
+          schedulePvpCountdown(startAt);
+        }
       }
     }
-  }, [clearReadyTimer, stopRelay, syncHostPhase]);
+  }, [clearReadyTimer, schedulePvpCountdown, stopRelay, syncHostPhase]);
 
   const loadPreview = useCallback(() => {
     const maze = generateMaze({ difficulty: 'easy' });
@@ -2281,7 +2501,7 @@ export function MazeBotGame() {
             L.opts,
           );
       const effectiveSensorRange =
-        playing && L.run?.kind === 'tournament' && L.run.sensorRangeCm
+        playing && (L.run?.kind === 'tournament' || L.run?.kind === 'pvp') && L.run.sensorRangeCm
           ? L.run.sensorRangeCm
           : L.opts.sensorRangeCm;
       const activeStepVision: MazeVisionMode =
@@ -2304,7 +2524,18 @@ export function MazeBotGame() {
         res.finishDiscovered,
         res.trail,
         dt,
+        playing && !auto && res.bumpedThisStep,
       );
+
+      // Subtle red edge-vignette bump flash (zero React re-renders)
+      if (playing && !auto && res.bumpedThisStep) {
+        bumpFlashUntilRef.current = t + 240;
+      }
+      if (bumpFlashRef.current) {
+        const remFlash = bumpFlashUntilRef.current - t;
+        bumpFlashRef.current.style.opacity =
+          remFlash > 0 ? (0.72 * Math.min(1, remFlash / 240)).toFixed(3) : '0';
+      }
 
       // Zero-lag 60–120Hz Boost Bar DOM updates (zero React re-renders while driving/boosting)
       const energy = Math.max(0, Math.min(100, res.state.boostEnergy));
@@ -2330,9 +2561,22 @@ export function MazeBotGame() {
       if (playing && L.opts.soundFx) {
         sfx.current?.setBoost(isBoostingNow, energy);
         if (res.bumpedThisStep) sfx.current?.bump();
-        if (running && !auto && near !== null && near < 40 && t - pingAt > 1450) {
-          pingAt = t;
-          sfx.current?.ping();
+        if (running && !auto && near !== null && near <= 50) {
+          const proxT = Math.max(0, Math.min(1, (50 - near) / (50 - 12)));
+          const cadenceMs = 1100 + (180 - 1100) * proxT;
+          if (t - pingAt >= cadenceMs) {
+            pingAt = t;
+            const freqHz = 850 + (1650 - 850) * proxT;
+            const sensorWeight = (id: 'L' | 'FL' | 'FR' | 'R') => {
+              const cm = res.sensors.find((s) => s.id === id)?.distanceCm ?? null;
+              return cm !== null && cm <= 55 ? (55 - cm) / 55 : 0;
+            };
+            const leftW = sensorWeight('L') + sensorWeight('FL') * 0.65;
+            const rightW = sensorWeight('R') + sensorWeight('FR') * 0.65;
+            const sumW = leftW + rightW;
+            const pan = sumW > 0.01 ? Math.max(-0.9, Math.min(0.9, (rightW - leftW) / sumW)) : 0;
+            sfx.current?.ping(freqHz, pan);
+          }
         }
       } else {
         sfx.current?.setBoost(false);
@@ -3720,6 +3964,7 @@ export function MazeBotGame() {
           pvpRole: m.role,
           opponent,
           visionMode: live.current.opts.visionMode,
+          initialReadyStage: 'countdown',
         });
       },
       onDisconnected: (reason) => {
@@ -3937,6 +4182,106 @@ export function MazeBotGame() {
   const tournInGameCounts = getMazeTournamentReadyCounts(tournSnapshot);
   const myInGameTournRow = tournSnapshot?.players.find((pl) => pl.playerId === playerId) ?? null;
 
+  // Live Tournament rank pill + meter gap to #1
+  const liveTournRankInfo = useMemo(() => {
+    if (screen !== 'play' || run?.kind !== 'tournament' || !tournSnapshot) return null;
+    const sorted = sortMazeTournamentPlayers(tournSnapshot.players);
+    if (sorted.length === 0) return null;
+    const myIdx = sorted.findIndex((pl) => pl.playerId === playerId);
+    if (myIdx < 0) return null;
+    const leader = sorted[0];
+    const me = sorted[myIdx];
+    let gapLabel: string | null = null;
+    if (myIdx === 0) {
+      gapLabel = 'LEADER';
+    } else if (
+      typeof me.distanceToFinishM === 'number' &&
+      Number.isFinite(me.distanceToFinishM)
+    ) {
+      const leaderDist =
+        leader.runStatus === 'FINISHED' && !leader.timedOut
+          ? 0
+          : typeof leader.distanceToFinishM === 'number' && Number.isFinite(leader.distanceToFinishM)
+            ? leader.distanceToFinishM
+            : null;
+      if (leaderDist !== null) {
+        const gapM = Math.max(0, me.distanceToFinishM - leaderDist);
+        gapLabel = `+${gapM.toFixed(1)}m`;
+      }
+    }
+    return {
+      rank: myIdx + 1,
+      total: sorted.length,
+      gapLabel,
+      leaderName: leader.name,
+    };
+  }, [screen, run?.kind, tournSnapshot, playerId]);
+
+  // Subtle toast when another racer finishes during a live Tournament run
+  useEffect(() => {
+    if (screen !== 'play' || run?.kind !== 'tournament' || readyStage !== 'live' || !tournSnapshot) {
+      return;
+    }
+    for (const pl of tournSnapshot.players) {
+      if (pl.playerId === playerId) continue;
+      if (pl.runStatus === 'FINISHED' && !pl.timedOut && !seenFinishedRacersRef.current.has(pl.playerId)) {
+        seenFinishedRacersRef.current.add(pl.playerId);
+        const timeStr = pl.clearTimeMs !== null ? ` (${fmtTime(pl.clearTimeMs)})` : '';
+        setRacerFinishToast(`${pl.name} finished!${timeStr}`);
+        if (racerToastTimerRef.current !== null) {
+          window.clearTimeout(racerToastTimerRef.current);
+        }
+        racerToastTimerRef.current = window.setTimeout(() => {
+          racerToastTimerRef.current = null;
+          setRacerFinishToast(null);
+        }, 3500);
+      }
+    }
+  }, [screen, run?.kind, readyStage, tournSnapshot, playerId]);
+
+  useEffect(
+    () => () => {
+      if (racerToastTimerRef.current !== null) {
+        window.clearTimeout(racerToastTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  // Live rival positions for BlindMinimap & FullMapModal (Tournament + PvP)
+  const hudWithRivals = useMemo<MinimapData | null>(() => {
+    if (!hud) return null;
+    const rivals: MinimapRival[] = [];
+    if (run?.kind === 'tournament' && tournSnapshot) {
+      for (const pl of tournSnapshot.players) {
+        if (pl.playerId === playerId) continue;
+        if (typeof pl.posX === 'number' && typeof pl.posZ === 'number') {
+          rivals.push({
+            id: pl.playerId,
+            x: pl.posX,
+            z: pl.posZ,
+            bodyColor: pl.bodyColor || '#22d3ee',
+            name: pl.name,
+          });
+        }
+      }
+    } else if (
+      run?.kind === 'pvp' &&
+      opponentFresh &&
+      typeof opponentLive?.x === 'number' &&
+      typeof opponentLive?.z === 'number'
+    ) {
+      rivals.push({
+        id: 'opponent',
+        x: opponentLive.x,
+        z: opponentLive.z,
+        bodyColor: opponentLive.bodyColor || '#22d3ee',
+        name: opponentLive.name,
+      });
+    }
+    return rivals.length > 0 ? { ...hud, rivals } : hud;
+  }, [hud, run?.kind, tournSnapshot, playerId, opponentFresh, opponentLive]);
+
   /* ───────────────────────── render ───────────────────────── */
   return (
     <div className="fixed inset-0 h-[100dvh] overflow-hidden bg-[#020408] font-['Plus_Jakarta_Sans',sans-serif] text-slate-100">
@@ -3947,6 +4292,19 @@ export function MazeBotGame() {
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 z-10"
         style={vignetteStyle}
+      />
+
+      {/* Subtle red edge-vignette bump flash (driven directly by RAF ref, zero re-renders) */}
+      <div
+        ref={bumpFlashRef}
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-20"
+        style={{
+          opacity: 0,
+          background:
+            'radial-gradient(ellipse at center, transparent 54%, rgba(239, 68, 68, 0.52) 100%)',
+          boxShadow: 'inset 0 0 46px rgba(239, 68, 68, 0.65)',
+        }}
       />
 
       {screen === 'menu' && (
@@ -4172,7 +4530,7 @@ export function MazeBotGame() {
                     >
                       <span className="font-display text-xl font-black leading-none">!</span>
                     </div>
-                    {isTotalBlackout && (
+                    {(isTotalBlackout || cm < 40) && (
                       <span
                         className={`rounded-md border bg-[#020408]/95 px-1.5 py-0.5 font-mono text-[10px] font-extrabold leading-none tracking-wide tabular-nums shadow-md ${
                           pulse ? 'animate-pulse' : ''
@@ -4182,7 +4540,7 @@ export function MazeBotGame() {
                           color,
                         }}
                       >
-                        {id} · {Math.round(cm)}cm
+                        {isTotalBlackout ? `${id} · ${Math.round(cm)}cm` : `${Math.round(cm)}cm`}
                       </span>
                     )}
                   </div>
@@ -4327,21 +4685,71 @@ export function MazeBotGame() {
             </div>
           )}
 
-          {run.kind === 'practice' && readyStage === 'countdown' && readyCountdown !== null && !paused && !runOutcome && (
-            <div
-              className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center pb-10"
-              role="status"
-              aria-live="assertive"
-            >
+          {(run.kind === 'practice' || run.kind === 'pvp') &&
+            readyStage === 'countdown' &&
+            readyCountdown !== null &&
+            !paused &&
+            !runOutcome && (
               <div
-                className={`font-display text-[92px] font-bold leading-none tracking-[-0.04em] drop-shadow-[0_10px_28px_rgba(0,0,0,0.95)] sm:text-[120px] ${
-                  readyCountdown === 0 ? 'text-[#10B981]' : 'text-[#f1f5fb]'
+                className="pointer-events-none fixed inset-0 z-30 flex flex-col items-center justify-center pb-10"
+                role="status"
+                aria-live="assertive"
+              >
+                {run.kind === 'pvp' && (
+                  <span className="mb-2 rounded-full border border-cyan-400/40 bg-[#040914]/90 px-3 py-0.5 font-mono text-[11px] font-bold uppercase tracking-widest text-cyan-300">
+                    PvP · vs {opponentFresh ? opponentLive.name : run.opponent || 'Opponent'}
+                  </span>
+                )}
+                <div
+                  className={`font-display text-[92px] font-bold leading-none tracking-[-0.04em] drop-shadow-[0_10px_28px_rgba(0,0,0,0.95)] sm:text-[120px] ${
+                    readyCountdown === 0 ? 'text-[#10B981]' : 'text-[#f1f5fb]'
+                  }`}
+                >
+                  {readyCountdown === 0 ? 'GO!' : readyCountdown}
+                </div>
+              </div>
+            )}
+
+          {/* Live Tournament In-Arena Rank Pill (#Rank / N + gap to #1) & Racer Finish Toast */}
+          {run.kind === 'tournament' &&
+            readyStage === 'live' &&
+            !paused &&
+            !runOutcome &&
+            liveTournRankInfo && (
+              <div
+                className={`pointer-events-none fixed left-[max(0.5rem,env(safe-area-inset-left))] z-20 flex flex-col items-start gap-1.5 sm:left-4 ${
+                  isCompactMobileHud ? 'top-[48px]' : 'top-[96px]'
                 }`}
               >
-                {readyCountdown === 0 ? 'GO!' : readyCountdown}
+                <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/45 bg-[#040914]/92 px-3 py-1 font-mono text-[11px] font-bold shadow-[0_8px_24px_rgba(0,0,0,0.75)]">
+                  <Trophy className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" aria-hidden="true" />
+                  <span className="tabular-nums text-white">
+                    #{liveTournRankInfo.rank}
+                    <span className="text-slate-400"> / {liveTournRankInfo.total}</span>
+                  </span>
+                  {liveTournRankInfo.gapLabel && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
+                        liveTournRankInfo.rank === 1
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-cyan-500/15 text-cyan-200'
+                      }`}
+                    >
+                      {liveTournRankInfo.gapLabel}
+                    </span>
+                  )}
+                </div>
+                {racerFinishToast && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="rounded-lg border border-emerald-400/45 bg-[#040914]/95 px-2.5 py-1 font-mono text-[10px] font-semibold text-emerald-200 shadow-lg"
+                  >
+                    {racerFinishToast}
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            )}
 
           {/* In-Game Tournament Ready Gate Overlay */}
           {run.kind === 'tournament' && readyStage === 'standby' && !paused && !runOutcome && (
@@ -4966,9 +5374,9 @@ export function MazeBotGame() {
                 : 'right-[max(0.5rem,env(safe-area-inset-right))] sm:right-4'
             }`}
           >
-            {hud && (
+            {hudWithRivals && (
               <BlindMinimap
-                data={hud}
+                data={hudWithRivals}
                 revealAll={revealAllNow}
                 visionMode={activeVisionMode}
                 onOpen={() => setShowMap(true)}
@@ -4981,7 +5389,9 @@ export function MazeBotGame() {
             className={`pointer-events-none fixed z-20 flex justify-center [@media(pointer:fine)]:inset-x-4 [@media(pointer:fine)]:bottom-3 ${
               touchMode === 'erovoutika' && run.kind !== 'spectator' && !paused && !runOutcome
                 ? 'inset-x-[108px] bottom-[calc(env(safe-area-inset-bottom)+0.35rem)] sm:inset-x-[142px] sm:bottom-[calc(env(safe-area-inset-bottom)+0.5rem)]'
-                : 'inset-x-2 bottom-[calc(env(safe-area-inset-bottom)+10rem)] sm:inset-x-[168px] sm:bottom-[calc(env(safe-area-inset-bottom)+0.5rem)]'
+                : run.kind !== 'spectator' && !paused && !runOutcome
+                  ? 'inset-x-[136px] bottom-1 sm:inset-x-[168px] sm:bottom-[calc(env(safe-area-inset-bottom)+0.5rem)]'
+                  : 'inset-x-2 bottom-[calc(env(safe-area-inset-bottom)+0.5rem)] sm:inset-x-[168px]'
             }`}
           >
             <div
@@ -5190,9 +5600,9 @@ export function MazeBotGame() {
         </>
       )}
 
-      {hud && (
+      {hudWithRivals && (
         <FullMapModal
-          data={hud}
+          data={hudWithRivals}
           revealAll={revealAllNow}
           visionMode={activeVisionMode}
           open={showMap && screen === 'play'}

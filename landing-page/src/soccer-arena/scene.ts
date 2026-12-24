@@ -1930,6 +1930,207 @@ export function createSoccerArenaScene(
   ballWarningRing.visible = false;
   scene.add(ballWarningRing);
 
+  // 2a. Instanced Spark Pool (1 draw call, 24 sparks) for goals, clashes, post hits & wall-strain warnings
+  const MAX_SPARKS = 24;
+  interface SparkSlot {
+    active: boolean;
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    life: number;
+    maxLife: number;
+    scale: number;
+  }
+  const sparkPool: SparkSlot[] = Array.from({ length: MAX_SPARKS }, () => ({
+    active: false,
+    x: 0,
+    y: -10,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    life: 0,
+    maxLife: 0.35,
+    scale: 1,
+  }));
+  let sparkCursor = 0;
+  const sparkGeo = new THREE.OctahedronGeometry(0.038, 0);
+  const sparkMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.92,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const sparkMesh = new THREE.InstancedMesh(sparkGeo, sparkMat, MAX_SPARKS);
+  sparkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  sparkMesh.frustumCulled = false;
+  sparkMesh.visible = false;
+  const vfxDummy = new THREE.Object3D();
+  const vfxColor = new THREE.Color(0xffffff);
+  vfxDummy.scale.setScalar(0);
+  vfxDummy.updateMatrix();
+  for (let i = 0; i < MAX_SPARKS; i++) {
+    sparkMesh.setMatrixAt(i, vfxDummy.matrix);
+    sparkMesh.setColorAt(i, vfxColor);
+  }
+  sparkMesh.instanceMatrix.needsUpdate = true;
+  if (sparkMesh.instanceColor) sparkMesh.instanceColor.needsUpdate = true;
+  scene.add(sparkMesh);
+
+  const spawnSparkBurst = (
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    colorHex: number,
+    speedScale = 1,
+  ) => {
+    vfxColor.setHex(colorHex);
+    for (let i = 0; i < count; i++) {
+      const slot = sparkPool[sparkCursor];
+      sparkCursor = (sparkCursor + 1) % MAX_SPARKS;
+      const angle = (Math.PI * 2 * i) / Math.max(count, 1) + (Math.random() - 0.5) * 0.65;
+      const spd = (1.1 + Math.random() * 1.9) * speedScale;
+      slot.active = true;
+      slot.x = x;
+      slot.y = y;
+      slot.z = z;
+      slot.vx = Math.cos(angle) * spd;
+      slot.vy = (1.1 + Math.random() * 1.5) * speedScale;
+      slot.vz = Math.sin(angle) * spd;
+      slot.maxLife = 0.24 + Math.random() * 0.22;
+      slot.life = slot.maxLife;
+      slot.scale = 0.75 + Math.random() * 0.75;
+      sparkMesh.setColorAt(sparkCursor === 0 ? MAX_SPARKS - 1 : sparkCursor - 1, vfxColor);
+    }
+    if (sparkMesh.instanceColor) sparkMesh.instanceColor.needsUpdate = true;
+    sparkMesh.visible = true;
+  };
+
+  const updateSparks = (dt: number) => {
+    if (!sparkMesh.visible) return;
+    let aliveCount = 0;
+    for (let i = 0; i < MAX_SPARKS; i++) {
+      const s = sparkPool[i];
+      if (!s.active) {
+        vfxDummy.position.set(0, -10, 0);
+        vfxDummy.scale.setScalar(0);
+        vfxDummy.updateMatrix();
+        sparkMesh.setMatrixAt(i, vfxDummy.matrix);
+        continue;
+      }
+      s.life -= dt;
+      if (s.life <= 0) {
+        s.active = false;
+        vfxDummy.position.set(0, -10, 0);
+        vfxDummy.scale.setScalar(0);
+        vfxDummy.updateMatrix();
+        sparkMesh.setMatrixAt(i, vfxDummy.matrix);
+        continue;
+      }
+      aliveCount += 1;
+      s.vy -= 7.2 * dt;
+      s.x += s.vx * dt;
+      s.y = Math.max(0.02, s.y + s.vy * dt);
+      s.z += s.vz * dt;
+      const ratio = s.life / s.maxLife;
+      vfxDummy.position.set(s.x, s.y, s.z);
+      vfxDummy.rotation.set(s.life * 12, s.life * 9, 0);
+      vfxDummy.scale.setScalar(s.scale * ratio);
+      vfxDummy.updateMatrix();
+      sparkMesh.setMatrixAt(i, vfxDummy.matrix);
+    }
+    sparkMesh.instanceMatrix.needsUpdate = true;
+    sparkMesh.visible = aliveCount > 0;
+  };
+
+  // 2a-ii. Lightweight 10-segment high-speed ball trail (1 draw call, active when ballSpeed > 2.8 m/s)
+  const TRAIL_SEGMENTS = 10;
+  const trailPts = Array.from({ length: TRAIL_SEGMENTS }, () => ({
+    x: 0,
+    y: ARENA_DIM.ballRadius,
+    z: 0,
+    alpha: 0,
+  }));
+  let trailHead = 0;
+  let trailSampleAccum = 0;
+  const trailGeo = new THREE.SphereGeometry(ARENA_DIM.ballRadius * 0.72, 8, 6);
+  const trailMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.34,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const trailMesh = new THREE.InstancedMesh(trailGeo, trailMat, TRAIL_SEGMENTS);
+  trailMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  trailMesh.frustumCulled = false;
+  trailMesh.visible = false;
+  for (let i = 0; i < TRAIL_SEGMENTS; i++) {
+    vfxDummy.scale.setScalar(0);
+    vfxDummy.updateMatrix();
+    trailMesh.setMatrixAt(i, vfxDummy.matrix);
+  }
+  trailMesh.instanceMatrix.needsUpdate = true;
+  scene.add(trailMesh);
+
+  const updateBallTrail = (bx: number, by: number, bz: number, speed: number, dt: number, jumped: boolean) => {
+    if (jumped) {
+      for (let i = 0; i < TRAIL_SEGMENTS; i++) trailPts[i].alpha = 0;
+      trailMesh.visible = false;
+      return;
+    }
+    const isFast = speed > 2.8;
+    trailSampleAccum += dt;
+    if (isFast && trailSampleAccum >= 0.015) {
+      trailSampleAccum = 0;
+      const pt = trailPts[trailHead];
+      pt.x = bx;
+      pt.y = by;
+      pt.z = bz;
+      pt.alpha = clamp((speed - 2.6) / 1.8, 0.35, 1);
+      trailHead = (trailHead + 1) % TRAIL_SEGMENTS;
+    }
+    let anyVisible = false;
+    for (let i = 0; i < TRAIL_SEGMENTS; i++) {
+      const idx = (trailHead - 1 - i + TRAIL_SEGMENTS) % TRAIL_SEGMENTS;
+      const pt = trailPts[idx];
+      if (pt.alpha > 0) {
+        pt.alpha = Math.max(0, pt.alpha - dt * (isFast ? 4.2 : 7.5));
+      }
+      if (pt.alpha > 0.03) {
+        anyVisible = true;
+        const ageScale = 1 - i / TRAIL_SEGMENTS;
+        vfxDummy.position.set(pt.x, pt.y, pt.z);
+        vfxDummy.rotation.set(0, 0, 0);
+        vfxDummy.scale.setScalar(Math.max(0.12, ageScale * pt.alpha * 0.92));
+        vfxDummy.updateMatrix();
+        trailMesh.setMatrixAt(i, vfxDummy.matrix);
+      } else {
+        vfxDummy.position.set(0, -10, 0);
+        vfxDummy.scale.setScalar(0);
+        vfxDummy.updateMatrix();
+        trailMesh.setMatrixAt(i, vfxDummy.matrix);
+      }
+    }
+    trailMesh.visible = anyVisible;
+    if (anyVisible) {
+      trailMesh.instanceMatrix.needsUpdate = true;
+    }
+  };
+
+  // Camera trauma & +4° Chase boost FOV punch state
+  const BASE_CAM_FOV = 42;
+  const CHASE_BOOST_FOV_BONUS = 4;
+  let cameraTrauma = 0;
+  let prevGoalBannerTimer = 0;
+  let smoothChaseFov = BASE_CAM_FOV;
+  let smoothChaseFovP2 = BASE_CAM_FOV;
+
   // 2b. Pre-Match Center Energy Barrier along x = 0 (blocks teams from entering opposing half until READY + 3-2-1 finishes!)
   const centerBarrierGroup = new THREE.Group();
   const barrierWidthZ = ARENA_DIM.pitchWidth - 0.08;
@@ -2267,9 +2468,33 @@ export function createSoccerArenaScene(
       const posAlpha = 1 - Math.exp(-10.5 * clampedDt);
       camPos.lerp(desiredCamPos, posAlpha);
       camTarget.lerp(desiredCamTarget, posAlpha);
+
+      // +4° Chase boost FOV punch
+      const pBoosting =
+        (state.phase === 'PLAYING' || state.phase === 'READY') &&
+        (Math.max(Math.abs(p.pwmLeft), Math.abs(p.pwmRight)) > 255 ||
+          Math.hypot(p.vx, p.vz) > 2.75);
+      const targetFov = BASE_CAM_FOV + (pBoosting ? CHASE_BOOST_FOV_BONUS : 0);
+      smoothChaseFov += (targetFov - smoothChaseFov) * (1 - Math.exp(-10 * clampedDt));
+      if (Math.abs(camera.fov - smoothChaseFov) > 0.02) {
+        camera.fov = smoothChaseFov;
+        camera.updateProjectionMatrix();
+      }
+    }
+
+    if (cameraMode !== 'chase' && Math.abs(camera.fov - BASE_CAM_FOV) > 0.02) {
+      smoothChaseFov = BASE_CAM_FOV;
+      camera.fov = BASE_CAM_FOV;
+      camera.updateProjectionMatrix();
     }
 
     camera.position.copy(camPos);
+    if (cameraTrauma > 0.005) {
+      const shake = cameraTrauma * cameraTrauma * (cameraMode === 'chase' ? 0.065 : 0.12);
+      camera.position.x += Math.sin(animClock * 47.3) * shake;
+      camera.position.y += Math.cos(animClock * 61.7) * shake * 0.6;
+      camera.position.z += Math.sin(animClock * 53.1 + 1.4) * shake;
+    }
     camera.lookAt(camTarget);
   };
 
@@ -2329,11 +2554,57 @@ export function createSoccerArenaScene(
       desiredCamP2Target.set(p2.x + fx2 * 0.85, 0.15, p2.z + fz2 * 0.85);
       camP2Pos.lerp(desiredCamP2Pos, posAlpha);
       camP2Target.lerp(desiredCamP2Target, posAlpha);
+
+      // +4° Chase boost FOV punch for both P1 and P2 split-screen cameras
+      const p1Boost =
+        (state.phase === 'PLAYING' || state.phase === 'READY') &&
+        (Math.max(Math.abs(p1.pwmLeft), Math.abs(p1.pwmRight)) > 255 ||
+          Math.hypot(p1.vx, p1.vz) > 2.75);
+      const p2Boost =
+        (state.phase === 'PLAYING' || state.phase === 'READY') &&
+        (Math.max(Math.abs(p2.pwmLeft), Math.abs(p2.pwmRight)) > 255 ||
+          Math.hypot(p2.vx, p2.vz) > 2.75);
+      const fovAlpha = 1 - Math.exp(-10 * clampedDt);
+      smoothChaseFov += (BASE_CAM_FOV + (p1Boost ? CHASE_BOOST_FOV_BONUS : 0) - smoothChaseFov) * fovAlpha;
+      smoothChaseFovP2 += (BASE_CAM_FOV + (p2Boost ? CHASE_BOOST_FOV_BONUS : 0) - smoothChaseFovP2) * fovAlpha;
+      if (Math.abs(camera.fov - smoothChaseFov) > 0.02) {
+        camera.fov = smoothChaseFov;
+        camera.updateProjectionMatrix();
+      }
+      if (Math.abs(cameraP2.fov - smoothChaseFovP2) > 0.02) {
+        cameraP2.fov = smoothChaseFovP2;
+        cameraP2.updateProjectionMatrix();
+      }
+    }
+
+    if (cameraMode !== 'chase') {
+      if (Math.abs(camera.fov - BASE_CAM_FOV) > 0.02) {
+        smoothChaseFov = BASE_CAM_FOV;
+        camera.fov = BASE_CAM_FOV;
+        camera.updateProjectionMatrix();
+      }
+      if (Math.abs(cameraP2.fov - BASE_CAM_FOV) > 0.02) {
+        smoothChaseFovP2 = BASE_CAM_FOV;
+        cameraP2.fov = BASE_CAM_FOV;
+        cameraP2.updateProjectionMatrix();
+      }
     }
 
     camera.position.copy(camPos);
-    camera.lookAt(camTarget);
     cameraP2.position.copy(camP2Pos);
+    if (cameraTrauma > 0.005) {
+      const shake = cameraTrauma * cameraTrauma * (cameraMode === 'chase' ? 0.06 : 0.11);
+      const sx = Math.sin(animClock * 47.3) * shake;
+      const sy = Math.cos(animClock * 61.7) * shake * 0.6;
+      const sz = Math.sin(animClock * 53.1 + 1.4) * shake;
+      camera.position.x += sx;
+      camera.position.y += sy;
+      camera.position.z += sz;
+      cameraP2.position.x += sx;
+      cameraP2.position.y += sy;
+      cameraP2.position.z += sz;
+    }
+    camera.lookAt(camTarget);
     cameraP2.lookAt(camP2Target);
   };
 
@@ -2437,6 +2708,37 @@ export function createSoccerArenaScene(
         centerBarrierGroup.scale.set(1, 1, nextDim.pitchWidth / ARENA_DIM.pitchWidth);
       }
 
+      // Consume typed physics events for camera trauma shake & 1-draw-call instanced sparks
+      if (state.events && state.events.length > 0) {
+        for (let i = 0; i < state.events.length; i++) {
+          const ev = state.events[i];
+          if (ev.type === 'post_hit') {
+            cameraTrauma = Math.min(1, cameraTrauma + 0.24 + ev.intensity * 0.34);
+            spawnSparkBurst(ev.x, 0.16, ev.z, 6, 0xfef08a, 0.8 + ev.intensity * 0.6);
+          } else if (ev.type === 'robot_clash') {
+            if (ev.intensity > 0.32) {
+              cameraTrauma = Math.min(1, cameraTrauma + ev.intensity * 0.34);
+              spawnSparkBurst(ev.x, 0.14, ev.z, 6, 0xfdba74, 0.7 + ev.intensity * 0.6);
+            }
+          } else if (ev.type === 'breakdown_strain') {
+            spawnSparkBurst(ev.x, 0.16, ev.z, 4, 0xf59e0b, 0.75);
+          } else if (ev.type === 'breakdown') {
+            cameraTrauma = Math.min(1, cameraTrauma + 0.56);
+            spawnSparkBurst(ev.x, 0.18, ev.z, 12, 0xef4444, 1.25);
+          } else if (ev.type === 'ball_kick' && ev.intensity > 0.72) {
+            cameraTrauma = Math.min(1, cameraTrauma + 0.1);
+            spawnSparkBurst(ev.x, 0.12, ev.z, 3, 0x38bdf8, 0.65);
+          }
+        }
+      }
+      if (state.goalBannerTimer > 1.2 && state.goalBannerTimer > prevGoalBannerTimer + 0.35) {
+        cameraTrauma = Math.min(1, cameraTrauma + 0.65);
+        const goalSparkColor = state.lastScorer === 'home' ? 0xf97316 : 0x38bdf8;
+        spawnSparkBurst(state.ball.x, 0.22, state.ball.z, 14, goalSparkColor, 1.35);
+      }
+      prevGoalBannerTimer = state.goalBannerTimer ?? 0;
+      cameraTrauma = Math.max(0, cameraTrauma - clampedDt * 2.1);
+
       // Sync active robots and hide any unused robot visuals from previous modes (zero-GC pre-allocated Set)
       activeIds.clear();
       for (let i = 0; i < state.robots.length; i++) {
@@ -2480,6 +2782,15 @@ export function createSoccerArenaScene(
       ballShadow.scale.setScalar(ballScale);
       ballMesh.position.set(state.ball.x, state.ball.radius * ballScale, state.ball.z);
       ballShadow.position.set(state.ball.x, 0.005, state.ball.z);
+      updateSparks(clampedDt);
+      updateBallTrail(
+        state.ball.x,
+        state.ball.radius * ballScale,
+        state.ball.z,
+        Math.hypot(state.ball.vx, state.ball.vz),
+        clampedDt,
+        respawnFinished || jumpedToCenter,
+      );
 
       // Pulsing amber/red warning ring around ball on deadlock or idle countdown
       if (state.phase === 'PLAYING' && (state.deadlockCount !== null || state.idleCountdown !== null)) {
@@ -2791,6 +3102,10 @@ export function createSoccerArenaScene(
       disposeObject3D(ballShadow);
       disposeObject3D(ballWarningRing);
       disposeObject3D(centerBarrierGroup);
+      sparkGeo.dispose();
+      sparkMat.dispose();
+      trailGeo.dispose();
+      trailMat.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);

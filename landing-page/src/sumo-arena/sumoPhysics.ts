@@ -8,6 +8,7 @@ import {
   type SumoAiBrain,
   type SumoAiTactic,
   type SumoBotState,
+  type SumoCollisionFX,
   type SumoDifficulty,
   type SumoInput,
   type SumoMatchPhase,
@@ -116,6 +117,18 @@ function createBot(
     omega: 0,
     boostEnergy: 1.0,
     boostActive: false,
+    anchorActive: false,
+    anchorHoldTime: 0,
+    scoopedTimer: 0,
+    staggerTimer: 0,
+    overheatTimer: 0,
+    boostCommitTimer: 0,
+    snapPivotTimer: 0,
+    snapPivotCooldown: 0,
+    snapPivotDir: 0,
+    edgeClingTimer: 0,
+    launchSurgeTimer: 0,
+    launchPenaltyTimer: 0,
     wheelDist: 0,
     edgeDanger: 0,
     ringOut: false,
@@ -157,7 +170,39 @@ export function createInitialSumoMatch(opts: {
     ],
     lastCollision: null,
     shakeIntensity: 0,
+    hitstopTimer: 0,
+    clinchActive: false,
+    clinchAdvantage: 0,
   };
+}
+
+interface SumoInternalMeta {
+  lastTurboClashTime: number;
+  lastImpactEmitTime: number;
+  countdownEarlyBoostP1: boolean;
+  countdownEarlyBoostP2: boolean;
+  playingStartTime: number;
+  p1LaunchChecked: boolean;
+  p2LaunchChecked: boolean;
+}
+
+const matchMetaMap = new WeakMap<SumoMatchState, SumoInternalMeta>();
+
+function getMatchMeta(state: SumoMatchState): SumoInternalMeta {
+  let meta = matchMetaMap.get(state);
+  if (!meta) {
+    meta = {
+      lastTurboClashTime: -10,
+      lastImpactEmitTime: -10,
+      countdownEarlyBoostP1: false,
+      countdownEarlyBoostP2: false,
+      playingStartTime: -10,
+      p1LaunchChecked: true,
+      p2LaunchChecked: true,
+    };
+    matchMetaMap.set(state, meta);
+  }
+  return meta;
 }
 
 export function resetSumoRound(
@@ -173,6 +218,18 @@ export function resetSumoRound(
     bot.omega = 0;
     bot.boostEnergy = 1.0;
     bot.boostActive = false;
+    bot.anchorActive = false;
+    bot.anchorHoldTime = 0;
+    bot.scoopedTimer = 0;
+    bot.staggerTimer = 0;
+    bot.overheatTimer = 0;
+    bot.boostCommitTimer = 0;
+    bot.snapPivotTimer = 0;
+    bot.snapPivotCooldown = 0;
+    bot.snapPivotDir = 0;
+    bot.edgeClingTimer = 0;
+    bot.launchSurgeTimer = 0;
+    bot.launchPenaltyTimer = 0;
     bot.edgeDanger = 0;
     bot.ringOut = false;
     bot.fallY = 0;
@@ -191,6 +248,17 @@ export function resetSumoRound(
   state.p2Ready = state.playMode === '1vcpu';
   state.lastCollision = null;
   state.shakeIntensity = 0;
+  state.hitstopTimer = 0;
+  state.clinchActive = false;
+  state.clinchAdvantage = 0;
+  const meta = getMatchMeta(state);
+  meta.lastTurboClashTime = -10;
+  meta.lastImpactEmitTime = -10;
+  meta.countdownEarlyBoostP1 = false;
+  meta.countdownEarlyBoostP2 = false;
+  meta.playingStartTime = -10;
+  meta.p1LaunchChecked = true;
+  meta.p2LaunchChecked = true;
 
   // Randomize starting position & opening brain tactic on each CPU bot's own half
   // so every round and every tournament room plays out differently!
@@ -362,11 +430,56 @@ export function computeSumoCpuInput(
       (edgeFinish || (alignedCharge && tacticalWindow));
   }
 
-  return { throttle, steer, boost, speedLevel: 9 };
+  // Fair-play Anchor-Lock & Snap-Pivot decisions with human-like reaction windows
+  const cpuFacingOpp = Math.sin(cpu.yaw) * ux + Math.cos(cpu.yaw) * uz;
+  const incomingCharge = opp.boostActive && oppAimDot > 0.78 && distOpp < 0.78 && distOpp > 0.34;
+  const braceArchetype =
+    brain.archetype === 'tactician' || brain.archetype === 'bull' || brain.archetype === 'wildcard';
+  const braceThreshold = difficulty === 'easy' ? 0.18 : difficulty === 'medium' ? 0.52 : 0.82;
+  const wantsBraceCharge =
+    incomingCharge &&
+    braceArchetype &&
+    cpuFacingOpp > 0.65 &&
+    cpu.boostEnergy > 0.25 &&
+    (cpu.overheatTimer ?? 0) <= 0 &&
+    (cpu.anchorActive || Math.sin(nowSec * 6.0 + brain.phaseOffset) < braceThreshold * 2 - 1);
+  const wantsEdgeBrace =
+    distCenter > 1.16 &&
+    distOpp < 0.58 &&
+    oppAimDot > 0.72 &&
+    cpuFacingOpp > 0.62 &&
+    cpu.boostEnergy > 0.22 &&
+    (cpu.overheatTimer ?? 0) <= 0;
+  const anchor = (wantsBraceCharge || wantsEdgeBrace) && (cpu.anchorHoldTime ?? 0) < 1.05;
+  if (anchor) {
+    boost = false;
+  }
+
+  let snapPivot: -1 | 0 | 1 = 0;
+  const dodgeArchetype =
+    brain.archetype === 'matador' || brain.archetype === 'flanker' || brain.archetype === 'wildcard';
+  if (
+    !anchor &&
+    dodgeArchetype &&
+    opp.boostActive &&
+    oppAimDot > 0.84 &&
+    distOpp < 0.86 &&
+    distOpp > 0.38 &&
+    (cpu.snapPivotCooldown ?? 0) <= 0 &&
+    (cpu.overheatTimer ?? 0) <= 0 &&
+    cpu.boostEnergy >= 0.35 &&
+    nowSec < brain.sidestepUntil
+  ) {
+    snapPivot = brain.sidestepDir;
+    boost = false;
+  }
+
+  return { throttle, steer, boost, anchor, snapPivot, speedLevel: 9 };
 }
 
 const BLADE_FWD = 0.24;
 const BLADE_HALF_W = 0.185;
+const CLINCH_BREAK_RAD = (32 * Math.PI) / 180;
 
 function getFrontBladeEdges(bot: SumoBotState) {
   const fx = Math.sin(bot.yaw);
@@ -381,28 +494,9 @@ function getFrontBladeEdges(bot: SumoBotState) {
   };
 }
 
-function stepBot(bot: SumoBotState, input: SumoInput, dt: number): boolean {
-  if (bot.ringOut) {
-    // Gravity tumble off the raised circular Dohyo
-    bot.fallVy -= 13.5 * dt;
-    bot.fallY += bot.fallVy * dt;
-    bot.x += bot.vx * dt;
-    bot.z += bot.vz * dt;
-    bot.vx *= Math.exp(-dt * 1.1);
-    bot.vz *= Math.exp(-dt * 1.1);
-    const outYaw = Math.atan2(bot.x, bot.z);
-    const rel = wrapAngle(outYaw - bot.yaw);
-    bot.fallPitch = clamp(bot.fallPitch + Math.cos(rel) * 3.2 * dt, -1.2, 1.2);
-    bot.fallRoll = clamp(bot.fallRoll + Math.sin(rel) * 3.2 * dt, -1.2, 1.2);
-    bot.boostActive = false;
-    return false;
-  }
-
-  const prevBoost = bot.boostActive;
+function resolveControlAxes(bot: SumoBotState, input: SumoInput): { throttle: number; steer: number } {
   let throttle = clamp(input.throttle, -1, 1);
   let steer = clamp(input.steer, -1, 1);
-
-  // Soccer-identical screen-relative arcade steering for Overhead / Broadcast views
   if (input.controlMode === 'arcade') {
     const sx = steer; // +1 = screen right (+X)
     const sz = -throttle; // +1 throttle = screen up (-Z)
@@ -417,23 +511,198 @@ function stepBot(bot: SumoBotState, input: SumoInput, dt: number): boolean {
       steer = 0;
     }
   }
+  return { throttle, steer };
+}
 
-  const wantsBoost = Boolean(input.boost) && Math.abs(throttle) > 0.12 && bot.boostEnergy > 0.04;
+function stepBot(
+  bot: SumoBotState,
+  input: SumoInput,
+  dt: number,
+): { boostStarted: boolean; tireSlip: number } {
+  if (bot.ringOut) {
+    // Gravity tumble off the raised circular Dohyo
+    bot.fallVy -= 13.5 * dt;
+    bot.fallY += bot.fallVy * dt;
+    bot.x += bot.vx * dt;
+    bot.z += bot.vz * dt;
+    bot.vx *= Math.exp(-dt * 1.1);
+    bot.vz *= Math.exp(-dt * 1.1);
+    const outYaw = Math.atan2(bot.x, bot.z);
+    const rel = wrapAngle(outYaw - bot.yaw);
+    bot.fallPitch = clamp(bot.fallPitch + Math.cos(rel) * 3.2 * dt, -1.2, 1.2);
+    bot.fallRoll = clamp(bot.fallRoll + Math.sin(rel) * 3.2 * dt, -1.2, 1.2);
+    bot.boostActive = false;
+    bot.anchorActive = false;
+    return { boostStarted: false, tireSlip: 0 };
+  }
+
+  // Decrement combat state timers
+  bot.overheatTimer = Math.max(0, (bot.overheatTimer ?? 0) - dt);
+  bot.boostCommitTimer = Math.max(0, (bot.boostCommitTimer ?? 0) - dt);
+  bot.scoopedTimer = Math.max(0, (bot.scoopedTimer ?? 0) - dt);
+  bot.staggerTimer = Math.max(0, (bot.staggerTimer ?? 0) - dt);
+  bot.snapPivotTimer = Math.max(0, (bot.snapPivotTimer ?? 0) - dt);
+  bot.snapPivotCooldown = Math.max(0, (bot.snapPivotCooldown ?? 0) - dt);
+  bot.launchSurgeTimer = Math.max(0, (bot.launchSurgeTimer ?? 0) - dt);
+  bot.launchPenaltyTimer = Math.max(0, (bot.launchPenaltyTimer ?? 0) - dt);
+
+  const prevBoost = bot.boostActive;
+  const resolved = resolveControlAxes(bot, input);
+  let throttle = resolved.throttle;
+  let steer = resolved.steer;
+
+  const isOverheated = bot.overheatTimer > 0;
+  const isStaggered = bot.staggerTimer > 0;
+  const isScooped = bot.scoopedTimer > 0;
+
+  // Snap-Pivot / Matador Sidestep trigger (costs 0.25 energy, 0.85s cooldown -> 0.22s yaw whip + 0.22m lateral juke)
+  const reqPivot = input.snapPivot ?? 0;
+  if (
+    reqPivot !== 0 &&
+    bot.snapPivotCooldown <= 0 &&
+    !isOverheated &&
+    !isStaggered &&
+    !isScooped &&
+    !input.anchor &&
+    bot.boostEnergy >= 0.25
+  ) {
+    bot.boostEnergy = Math.max(0, bot.boostEnergy - 0.25);
+    bot.snapPivotTimer = 0.22;
+    bot.snapPivotCooldown = 0.85;
+    bot.snapPivotDir = reqPivot;
+    bot.boostCommitTimer = 0;
+    bot.boostActive = false;
+    const fx0 = Math.sin(bot.yaw);
+    const fz0 = Math.cos(bot.yaw);
+    const rx0 = fz0;
+    const rz0 = -fx0;
+    // Initial lateral juke burst calibrated with latDamp during pivot to travel ~0.22m over 0.22s
+    bot.vx += rx0 * reqPivot * 1.25;
+    bot.vz += rz0 * reqPivot * 1.25;
+  }
+
+  const inSnapPivot = bot.snapPivotTimer > 0;
+
+  // Magnetic Anchor-Lock (max 1.4s hold, drains shared boostEnergy at 0.35/s)
+  const wantsAnchor =
+    Boolean(input.anchor) &&
+    !isOverheated &&
+    !isStaggered &&
+    !isScooped &&
+    !inSnapPivot &&
+    bot.boostEnergy > 0.01 &&
+    (bot.anchorHoldTime ?? 0) < 1.4;
+
+  if (wantsAnchor) {
+    bot.anchorActive = true;
+    bot.anchorHoldTime = (bot.anchorHoldTime ?? 0) + dt;
+    bot.boostEnergy = Math.max(0, bot.boostEnergy - 0.35 * dt);
+    bot.boostActive = false;
+    bot.boostCommitTimer = 0;
+    if (bot.boostEnergy <= 0) {
+      bot.overheatTimer = 1.2;
+      bot.anchorActive = false;
+    }
+  } else {
+    bot.anchorActive = false;
+    if (!input.anchor) {
+      bot.anchorHoldTime = 0;
+    }
+  }
+
+  // Turbo Overcommit (min 0.25s burst) & Overheat (1.2s lockout on draining to 0%)
+  const canStartBoost =
+    !bot.anchorActive &&
+    !isOverheated &&
+    !isStaggered &&
+    !inSnapPivot &&
+    Boolean(input.boost) &&
+    Math.abs(throttle) > 0.12 &&
+    bot.boostEnergy > 0.04;
+
+  if (!prevBoost && canStartBoost) {
+    bot.boostCommitTimer = 0.25;
+  }
+
+  const committedBoost =
+    bot.boostCommitTimer > 0 &&
+    !bot.anchorActive &&
+    !isOverheated &&
+    !isStaggered &&
+    !inSnapPivot &&
+    bot.boostEnergy > 0;
+
+  const wantsBoost = committedBoost || (prevBoost && canStartBoost) || canStartBoost;
+  if (committedBoost && Math.abs(throttle) < 0.25) {
+    throttle = throttle < 0 ? -0.75 : 0.85;
+  }
+
   bot.boostActive = wantsBoost;
   if (wantsBoost) {
     bot.boostEnergy = Math.max(0, bot.boostEnergy - 0.40 * dt);
-  } else {
+    if (bot.boostEnergy <= 0) {
+      bot.boostEnergy = 0;
+      bot.boostActive = false;
+      bot.boostCommitTimer = 0;
+      bot.overheatTimer = 1.2;
+    }
+  } else if (!bot.anchorActive) {
     bot.boostEnergy = Math.min(1, bot.boostEnergy + 0.24 * dt);
   }
 
-  // Single fixed high competition speed (no low/mid/high speed gears)
-  const maxAccel = wantsBoost ? 6.8 : 4.8;
-  const maxSpeed = wantsBoost ? 2.45 : 1.85;
-  const turnRate = wantsBoost ? 4.4 : 5.6;
+  // Base competition kinematics + fair-play combat modifiers
+  let maxAccel = bot.boostActive ? 6.8 : 4.8;
+  let maxSpeed = bot.boostActive ? 2.45 : 1.85;
+  let turnRate = bot.boostActive ? 3.4 : 5.6;
+  let latDamp = bot.boostActive ? 5.4 : 7.8;
+
+  // Tachiai Launch Timing modifiers
+  if (bot.launchSurgeTimer > 0) {
+    maxAccel *= 1.15;
+    maxSpeed *= 1.15;
+  } else if (bot.launchPenaltyTimer > 0) {
+    maxAccel *= 0.85;
+    maxSpeed *= 0.85;
+  }
+
+  // Anchor-Lock traction & speed lock
+  if (bot.anchorActive) {
+    maxSpeed = 0.35;
+    turnRate *= 0.5;
+    latDamp = 15.0;
+  }
+
+  // Scooped lift penalty (wheels partially off Dohyo)
+  if (isScooped) {
+    maxAccel *= 0.35;
+    latDamp = 2.6;
+  }
+
+  // Staggered after Perfect Brace reflection
+  if (isStaggered) {
+    maxAccel *= 0.25;
+    turnRate *= 0.4;
+  }
+
+  // Snap-Pivot lateral glide freedom
+  if (inSnapPivot) {
+    latDamp = 2.0;
+  }
+
+  // Tawara white-ring friction drop (30% grip loss outside black zone)
+  const distBefore = Math.hypot(bot.x, bot.z);
+  if (distBefore > TAWARA_INNER_RADIUS) {
+    maxAccel *= 0.70;
+    latDamp *= 0.70;
+  }
 
   // Steering (steer > 0 turns right -> decreases yaw)
-  const targetOmega = -steer * turnRate;
-  bot.omega += (targetOmega - bot.omega) * Math.min(1, dt * 14);
+  if (inSnapPivot) {
+    bot.omega = -(bot.snapPivotDir ?? 0) * 11.0;
+  } else {
+    const targetOmega = -steer * turnRate;
+    bot.omega += (targetOmega - bot.omega) * Math.min(1, dt * 14);
+  }
   bot.yaw = wrapAngle(bot.yaw + bot.omega * dt);
 
   const fx = Math.sin(bot.yaw);
@@ -456,7 +725,7 @@ function stepBot(bot: SumoBotState, input: SumoInput, dt: number): boolean {
   } else {
     dampedFwd = fwdVel * Math.exp(-dt * 5.2);
   }
-  const dampedLat = latVel * Math.exp(-dt * 7.8);
+  const dampedLat = latVel * Math.exp(-dt * latDamp);
 
   bot.vx = fx * dampedFwd + rx * dampedLat;
   bot.vz = fz * dampedFwd + rz * dampedLat;
@@ -473,11 +742,15 @@ function stepBot(bot: SumoBotState, input: SumoInput, dt: number): boolean {
   );
 
   // Subtle acceleration pitch & steering lean
-  const targetPitch = wantsBoost ? -0.06 : -throttle * 0.025;
+  const targetPitch = bot.boostActive ? -0.06 : -throttle * 0.025;
   bot.fallPitch += (targetPitch - bot.fallPitch) * Math.min(1, dt * 10);
   bot.fallRoll += (steer * 0.03 - bot.fallRoll) * Math.min(1, dt * 10);
 
-  return !prevBoost && wantsBoost;
+  const tireSlip = inSnapPivot
+    ? 0.85
+    : clamp((Math.abs(latVel) - 0.65) / 1.4, 0, 1);
+
+  return { boostStarted: !prevBoost && bot.boostActive, tireSlip };
 }
 
 export function stepSumoPhysics(
@@ -489,11 +762,18 @@ export function stepSumoPhysics(
 ): SumoStepEvents {
   const dt = Math.min(0.033, Math.max(0.001, dtRaw));
   const events: SumoStepEvents = {};
+  const meta = getMatchMeta(state);
 
   state.shakeIntensity *= Math.exp(-dt * 12);
   if (state.shakeIntensity < 0.004) state.shakeIntensity = 0;
 
   if (state.phase === 'MATCH_OVER') {
+    return events;
+  }
+
+  // Hitstop freeze frame (35-55ms on heavy impacts, Perfect Braces, and Ring-Outs)
+  if ((state.hitstopTimer ?? 0) > 0) {
+    state.hitstopTimer = Math.max(0, (state.hitstopTimer ?? 0) - dt);
     return events;
   }
 
@@ -522,17 +802,19 @@ export function stepSumoPhysics(
     }
     bot.boostEnergy = 1.0;
     bot.boostActive = false;
+    bot.anchorActive = false;
+    bot.overheatTimer = 0;
     bot.edgeDanger = 0;
   };
 
   // Pre-Tournament READY Warmup: players can drive freely on their own half while waiting for Management to start!
   if (state.phase === 'READY') {
     if (!state.bots[0].hidden) {
-      stepBot(state.bots[0], { ...inP1, boost: false }, dt);
+      stepBot(state.bots[0], { ...inP1, boost: false, anchor: false, snapPivot: 0 }, dt);
       clampToHalf(state.bots[0], 'left');
     }
     if (!state.bots[1].hidden && state.playMode === '1v1-local') {
-      stepBot(state.bots[1], { ...inP2, boost: false }, dt);
+      stepBot(state.bots[1], { ...inP2, boost: false, anchor: false, snapPivot: 0 }, dt);
       clampToHalf(state.bots[1], 'right');
     }
     return events;
@@ -542,7 +824,7 @@ export function stepSumoPhysics(
   // Each player moves freely inside their half of the Dohyo (cannot cross x = 0 center divider or leave black zone)
   if (state.phase === 'POSITIONING') {
     if (!state.p1Ready) {
-      stepBot(state.bots[0], { ...inP1, boost: false }, dt);
+      stepBot(state.bots[0], { ...inP1, boost: false, anchor: false, snapPivot: 0 }, dt);
       clampToHalf(state.bots[0], 'left');
     } else {
       state.bots[0].vx = 0;
@@ -552,7 +834,7 @@ export function stepSumoPhysics(
 
     if (state.playMode === '1v1-local') {
       if (!state.p2Ready) {
-        stepBot(state.bots[1], { ...inP2, boost: false }, dt);
+        stepBot(state.bots[1], { ...inP2, boost: false, anchor: false, snapPivot: 0 }, dt);
         clampToHalf(state.bots[1], 'right');
       } else {
         state.bots[1].vx = 0;
@@ -581,6 +863,8 @@ export function stepSumoPhysics(
       state.revealTimer = 0;
       state.phase = 'COUNTDOWN';
       state.countdownTimer = 3.0;
+      meta.countdownEarlyBoostP1 = false;
+      meta.countdownEarlyBoostP2 = false;
       events.countdownTick = 3;
     }
     return events;
@@ -589,6 +873,11 @@ export function stepSumoPhysics(
   if (state.phase === 'COUNTDOWN') {
     const prevCeil = Math.ceil(state.countdownTimer);
     state.countdownTimer -= dt;
+    // Track holding boost early right before GO! for Tachiai false-start check
+    if (state.countdownTimer <= 0.22) {
+      meta.countdownEarlyBoostP1 = Boolean(inP1.boost);
+      meta.countdownEarlyBoostP2 = Boolean(inP2.boost);
+    }
     const nextCeil = Math.ceil(state.countdownTimer);
     if (nextCeil !== prevCeil && nextCeil > 0) {
       events.countdownTick = nextCeil;
@@ -597,6 +886,21 @@ export function stepSumoPhysics(
       state.countdownTimer = 0;
       state.phase = 'PLAYING';
       events.countdownTick = 0;
+      meta.playingStartTime = nowSec;
+      meta.p1LaunchChecked = false;
+      meta.p2LaunchChecked = false;
+
+      // Penalize holding boost early through the GO! signal
+      if (meta.countdownEarlyBoostP1) {
+        state.bots[0].launchPenaltyTimer = 0.25;
+        meta.p1LaunchChecked = true;
+        if (!state.bots[0].isCpu) events.launchCue = 'early';
+      }
+      if (meta.countdownEarlyBoostP2) {
+        state.bots[1].launchPenaltyTimer = 0.25;
+        meta.p2LaunchChecked = true;
+        if (!state.bots[1].isCpu && !events.launchCue) events.launchCue = 'early';
+      }
     }
     return events;
   }
@@ -605,6 +909,8 @@ export function stepSumoPhysics(
     // Keep ring-out bot tumbling off the raised Dohyo
     stepBot(state.bots[0], { throttle: 0, steer: 0, boost: false, speedLevel: 5 }, dt);
     stepBot(state.bots[1], { throttle: 0, steer: 0, boost: false, speedLevel: 5 }, dt);
+    state.clinchActive = false;
+    state.clinchAdvantage = 0;
     state.roundOverTimer -= dt;
     if (state.roundOverTimer <= 0) {
       if (state.scoreP1 >= state.targetWins || state.scoreP2 >= state.targetWins) {
@@ -619,6 +925,26 @@ export function stepSumoPhysics(
   }
 
   // PLAYING
+  // Tachiai fresh launch window (within 0.18s of GO! transition -> 0.30s +15% surge)
+  const sinceGo = nowSec - meta.playingStartTime;
+  if (sinceGo >= 0 && sinceGo <= 0.18) {
+    const checkFreshLaunch = (bot: SumoBotState, inp: SumoInput, checked: boolean): boolean => {
+      if (checked) return true;
+      const engaged = Math.abs(inp.throttle) > 0.35 || Math.abs(inp.steer) > 0.35 || Boolean(inp.boost);
+      if (engaged) {
+        bot.launchSurgeTimer = 0.30;
+        if (!bot.isCpu && !events.launchCue) events.launchCue = 'perfect';
+        return true;
+      }
+      return false;
+    };
+    meta.p1LaunchChecked = checkFreshLaunch(state.bots[0], inP1, meta.p1LaunchChecked);
+    meta.p2LaunchChecked = checkFreshLaunch(state.bots[1], inP2, meta.p2LaunchChecked);
+  } else if (sinceGo > 0.18) {
+    meta.p1LaunchChecked = true;
+    meta.p2LaunchChecked = true;
+  }
+
   state.roundTimeLeft = Math.max(0, state.roundTimeLeft - dt);
   if (state.roundTimeLeft <= 0) {
     // Time expired: closer to center wins the round!
@@ -631,34 +957,53 @@ export function stepSumoPhysics(
     state.lastRoundReason = rw === 'draw' ? 'Time Up · Draw' : 'Time Up · Center Control';
     state.phase = 'ROUND_OVER';
     state.roundOverTimer = 1.85;
+    state.clinchActive = false;
+    state.clinchAdvantage = 0;
     events.ringOutWinner = rw;
     return events;
   }
 
-  const b1 = stepBot(state.bots[0], inP1, dt);
-  const b2 = stepBot(state.bots[1], inP2, dt);
-  if (b1 || b2) events.boostStarted = true;
+  const r1 = stepBot(state.bots[0], inP1, dt);
+  const r2 = stepBot(state.bots[1], inP2, dt);
+  if (r1.boostStarted || r2.boostStarted) events.boostStarted = true;
+  const maxSlip = Math.max(r1.tireSlip, r2.tireSlip);
+  if (maxSlip > 0.15) events.tireSlip = maxSlip;
 
   // Pure rigid-body steel-plow collision physics (NO HP / NO life bar!)
   const p1 = state.bots[0];
   const p2 = state.bots[1];
+  state.clinchActive = false;
+  state.clinchAdvantage = 0;
+
   if (!p1.ringOut && !p2.ringOut) {
     const dx = p2.x - p1.x;
     const dz = p2.z - p1.z;
     const dist = Math.hypot(dx, dz) || 0.0001;
     const minDist = ROBOT_RADIUS * 2;
+    const nx = dx / dist;
+    const nz = dz / dist;
+
+    // Front steel plow wedge alignment
+    const p1FwdDot = Math.sin(p1.yaw) * nx + Math.cos(p1.yaw) * nz;
+    const p2FwdDot = Math.sin(p2.yaw) * -nx + Math.cos(p2.yaw) * -nz;
 
     if (dist < minDist) {
-      const nx = dx / dist;
-      const nz = dz / dist;
       const overlap = minDist - dist;
 
-      // Front steel plow wedge advantage: hitting opponent's side/rear gives stronger shove!
-      const p1FwdDot = Math.sin(p1.yaw) * nx + Math.cos(p1.yaw) * nz;
-      const p2FwdDot = Math.sin(p2.yaw) * -nx + Math.cos(p2.yaw) * -nz;
+      // Magnetic Anchor-Lock grants 1.85x frontal mass resistance ONLY when facing attacker (fwdDot > 0.60); zero bonus on flank/rear!
+      const p1AnchorBonus = p1.anchorActive && p1FwdDot > 0.60 ? 1.85 : 1.0;
+      const p2AnchorBonus = p2.anchorActive && p2FwdDot > 0.60 ? 1.85 : 1.0;
 
-      const p1Power = (p1.boostActive ? 1.5 : 1.0) * (p1FwdDot > 0.45 ? 1.25 : 0.85);
-      const p2Power = (p2.boostActive ? 1.5 : 1.0) * (p2FwdDot > 0.45 ? 1.25 : 0.85);
+      const p1Power =
+        (p1.boostActive ? 1.5 : 1.0) *
+        (p1FwdDot > 0.45 ? 1.25 : 0.85) *
+        p1AnchorBonus *
+        ((p1.staggerTimer ?? 0) > 0 ? 0.55 : 1.0);
+      const p2Power =
+        (p2.boostActive ? 1.5 : 1.0) *
+        (p2FwdDot > 0.45 ? 1.25 : 0.85) *
+        p2AnchorBonus *
+        ((p2.staggerTimer ?? 0) > 0 ? 0.55 : 1.0);
       const totalPower = p1Power + p2Power;
       const p1Share = p2Power / totalPower;
       const p2Share = p1Power / totalPower;
@@ -693,21 +1038,104 @@ export function stepSumoPhysics(
         }
       }
 
+      // Check Perfect Brace first: absorbing a boosting head-on ram within anchorHoldTime <= 0.28s
+      const p1PerfectBrace =
+        Boolean(p1.anchorActive) &&
+        (p1.anchorHoldTime ?? 99) <= 0.28 &&
+        p1FwdDot > 0.60 &&
+        p2.boostActive &&
+        p2FwdDot > 0.55 &&
+        relNormal > 0.5;
+      const p2PerfectBrace =
+        Boolean(p2.anchorActive) &&
+        (p2.anchorHoldTime ?? 99) <= 0.28 &&
+        p2FwdDot > 0.60 &&
+        p1.boostActive &&
+        p1FwdDot > 0.55 &&
+        relNormal > 0.5;
+
       // Check if BOTH robots are clashing on their front left/right blade edges while BOTH have >=10% turbo active
       const bothFrontEdges = p1FwdDot > 0.52 && p2FwdDot > 0.52 && bestEdgeDist < 0.24;
       const bothTurbo10 =
         p1.boostActive && p2.boostActive && p1.boostEnergy >= 0.10 && p2.boostEnergy >= 0.10;
-      // 3-second cooldown between knockback clashes
-      const clashCooldownReady =
-        !state.lastCollision || nowSec - state.lastCollision.time >= 3.0;
-      // Knockback disabled if EITHER robot is touching the 2nd layer (white Tawara ring)
+      const clashCooldownReady = nowSec - meta.lastTurboClashTime >= 3.0;
       const p1TouchingWhite = Math.hypot(p1.x, p1.z) + ROBOT_RADIUS >= TAWARA_INNER_RADIUS;
       const p2TouchingWhite = Math.hypot(p2.x, p2.z) + ROBOT_RADIUS >= TAWARA_INNER_RADIUS;
       const neitherTouchingWhite = !p1TouchingWhite && !p2TouchingWhite;
 
-      if (relNormal > 0) {
+      let handledSpecialImpact = false;
+
+      if (p1PerfectBrace || p2PerfectBrace) {
+        handledSpecialImpact = true;
+        const attacker = p1PerfectBrace ? p2 : p1;
+        const defender = p1PerfectBrace ? p1 : p2;
+        const outX = p1PerfectBrace ? nx : -nx;
+        const outZ = p1PerfectBrace ? nz : -nz;
+        const incomingSpeed = Math.hypot(attacker.vx, attacker.vz);
+        const reflectSpeed = incomingSpeed * 0.65 + 0.85;
+        attacker.vx = outX * reflectSpeed;
+        attacker.vz = outZ * reflectSpeed;
+        attacker.staggerTimer = 0.30;
+        attacker.boostActive = false;
+        attacker.boostCommitTimer = 0;
+        defender.vx *= 0.2;
+        defender.vz *= 0.2;
+
+        const intensity = clamp(0.75 + relNormal * 0.15, 0.75, 1.0);
+        state.hitstopTimer = 0.045;
+        state.shakeIntensity = Math.max(state.shakeIntensity, 0.10);
+        state.lastCollision = {
+          time: nowSec,
+          x: edgeContactX,
+          z: edgeContactZ,
+          intensity,
+          type: 'brace',
+        };
+        meta.lastImpactEmitTime = nowSec;
+        events.perfectBrace = true;
+        events.clashIntensity = intensity;
+        events.impactType = 'brace';
+      } else if (bothFrontEdges && bothTurbo10 && clashCooldownReady && neitherTouchingWhite) {
+        // Double-Turbo front-edge welding clash (3x mutual knockback + 3s CD + white ring lockout)
+        handledSpecialImpact = true;
+        meta.lastTurboClashTime = nowSec;
+        meta.lastImpactEmitTime = nowSec;
+        const intensity = clamp(0.65 + Math.max(0, relNormal) * 0.35, 0.65, 1.0);
+        const mutualKnockback = 2.46;
+        p1.vx = -nx * mutualKnockback;
+        p1.vz = -nz * mutualKnockback;
+        p2.vx = nx * mutualKnockback;
+        p2.vz = nz * mutualKnockback;
+
+        state.hitstopTimer = 0.052;
+        events.clashIntensity = intensity;
+        events.impactType = 'clash';
+        state.lastCollision = {
+          time: nowSec,
+          x: edgeContactX,
+          z: edgeContactZ,
+          intensity,
+          type: 'clash',
+        };
+        state.shakeIntensity = Math.max(state.shakeIntensity, intensity * 0.11);
+      }
+
+      if (!handledSpecialImpact && relNormal > 0) {
         const impulse = 1.25 * relNormal;
-        // Wedge lift & traction break when one robot's front blade catches the opponent's side/rear
+        // Continuous Wedge Under-Scoop when attacker front blade catches defender flank/rear
+        const p1Scoops = p1FwdDot > 0.65 && p2FwdDot < 0.35 && relNormal > 0.6;
+        const p2Scoops = p2FwdDot > 0.65 && p1FwdDot < 0.35 && relNormal > 0.6;
+        if (p1Scoops) {
+          const scoopDur = clamp(0.35 + (relNormal - 0.6) * 0.12, 0.35, 0.55);
+          p2.scoopedTimer = Math.max(p2.scoopedTimer ?? 0, scoopDur);
+          p2.anchorActive = false;
+        }
+        if (p2Scoops) {
+          const scoopDur = clamp(0.35 + (relNormal - 0.6) * 0.12, 0.35, 0.55);
+          p1.scoopedTimer = Math.max(p1.scoopedTimer ?? 0, scoopDur);
+          p1.anchorActive = false;
+        }
+
         const wedge1 = p1FwdDot > 0.55 && p2FwdDot < 0.42 ? 1.48 : 1.0;
         const wedge2 = p2FwdDot > 0.55 && p1FwdDot < 0.42 ? 1.48 : 1.0;
 
@@ -728,35 +1156,128 @@ export function stepSumoPhysics(
         p2.vz += nz * (p1Power - p2Power * 0.42) * pushForce;
         p1.vx -= nx * (p2Power - p1Power * 0.42) * pushForce;
         p1.vz -= nz * (p2Power - p1Power * 0.42) * pushForce;
+
+        // Tiered Impacts on ALL solid contacts (relNormal > 0.45)
+        if (relNormal > 0.45 && nowSec - meta.lastImpactEmitTime >= 0.12) {
+          meta.lastImpactEmitTime = nowSec;
+          const impactType: SumoCollisionFX['type'] =
+            p1Scoops || p2Scoops
+              ? 'scoop'
+              : p1FwdDot > 0.65 && p2FwdDot > 0.65
+                ? 'clinch'
+                : 'bump';
+          const intensity = clamp((relNormal - 0.30) / 2.2, 0.25, 0.92);
+          events.clashIntensity = intensity;
+          events.impactType = impactType;
+          state.lastCollision = {
+            time: nowSec,
+            x: edgeContactX,
+            z: edgeContactZ,
+            intensity,
+            type: impactType,
+          };
+          state.shakeIntensity = Math.max(state.shakeIntensity, intensity * 0.065);
+          if (relNormal > 2.2) {
+            state.hitstopTimer = Math.max(state.hitstopTimer ?? 0, 0.038);
+          }
+        }
       }
+    }
 
-      // ONLY spark & 3x mutual knockback when BOTH SumoBots are >=10% turbo clashing on front left/right blade edges,
-      // 3s cooldown is ready, AND neither robot is touching the white outer ring!
-      if (bothFrontEdges && bothTurbo10 && clashCooldownReady && neitherTouchingWhite) {
-        const intensity = clamp(0.65 + Math.max(0, relNormal) * 0.35, 0.65, 1.0);
-        const mutualKnockback = 2.46; // 3x knockback
-        p1.vx = -nx * mutualKnockback;
-        p1.vz = -nz * mutualKnockback;
-        p2.vx = nx * mutualKnockback;
-        p2.vz = nz * mutualKnockback;
+    // Blade-Lock Clinch & Rotational Pry-Off (resolves continuous front-to-front pushing even when relNormal <= 0!)
+    if (dist < minDist + 0.03 && p1FwdDot > 0.65 && p2FwdDot > 0.65) {
+      const a1 = resolveControlAxes(p1, inP1);
+      const a2 = resolveControlAxes(p2, inP2);
+      const drive1 =
+        (0.35 + Math.max(0, a1.throttle) * 0.85) *
+        (p1.boostActive ? 1.45 : 1.0) *
+        (p1.anchorActive ? 1.45 : 1.0) *
+        (0.7 + 0.3 * p1FwdDot) *
+        ((p1.staggerTimer ?? 0) > 0 ? 0.35 : 1.0);
+      const drive2 =
+        (0.35 + Math.max(0, a2.throttle) * 0.85) *
+        (p2.boostActive ? 1.45 : 1.0) *
+        (p2.anchorActive ? 1.45 : 1.0) *
+        (0.7 + 0.3 * p2FwdDot) *
+        ((p2.staggerTimer ?? 0) > 0 ? 0.35 : 1.0);
 
-        events.clashIntensity = intensity;
-        state.lastCollision = {
-          time: nowSec,
-          x: edgeContactX,
-          z: edgeContactZ,
-          intensity,
-        };
-        state.shakeIntensity = Math.max(state.shakeIntensity, intensity * 0.11);
+      const advantage = clamp((drive1 - drive2) / (drive1 + drive2 + 0.001), -1, 1);
+      state.clinchActive = true;
+      state.clinchAdvantage = advantage;
+
+      // Continuous shove along collision normal so head-to-head lock never stalls at relNormal <= 0
+      const shove = advantage * 3.4 * dt;
+      p1.vx += nx * shove;
+      p1.vz += nz * shove;
+      p2.vx += nx * shove;
+      p2.vz += nz * shove;
+
+      // Steering pry-off torque twists opponent off-axis
+      p2.omega += -a1.steer * 3.8 * dt;
+      p1.omega += -a2.steer * 3.8 * dt;
+
+      // Twisting opponent > 32° off the head-on axis breaks clinch cleanly
+      const axisMisalign = Math.abs(wrapAngle(p2.yaw - (p1.yaw + Math.PI)));
+      if (axisMisalign > CLINCH_BREAK_RAD) {
+        const px = -nz;
+        const pz = nx;
+        const prySign = wrapAngle(p2.yaw - (p1.yaw + Math.PI)) >= 0 ? 1 : -1;
+        if (p1FwdDot >= p2FwdDot) {
+          p2.vx += px * prySign * 0.95 + nx * 0.45;
+          p2.vz += pz * prySign * 0.95 + nz * 0.45;
+          p1.vx += nx * 0.35;
+          p1.vz += nz * 0.35;
+        } else {
+          p1.vx -= px * prySign * 0.95 + nx * 0.45;
+          p1.vz -= pz * prySign * 0.95 + nz * 0.45;
+          p2.vx -= nx * 0.35;
+          p2.vz -= nz * 0.35;
+        }
+        state.clinchActive = false;
+        state.clinchAdvantage = 0;
       }
     }
   }
 
-  // Ring-Out Detection (center crosses outside the white Tawara ring!)
+  // Ring-Out Detection with Edge-Cling claw-back save window (1.48-1.57m, outVel < 0.55 m/s, max 0.35s)
+  const evaluateRingOut = (bot: SumoBotState): boolean => {
+    const d = Math.hypot(bot.x, bot.z);
+    if (d < 1.48) {
+      bot.edgeClingTimer = Math.max(0, (bot.edgeClingTimer ?? 0) - dt * 1.5);
+      return false;
+    }
+    const outVel = (bot.vx * bot.x + bot.vz * bot.z) / (d || 1);
+    if (d <= DOHYO_RADIUS) {
+      // On the outer edge (1.48..1.54): track cling stress if slowly drifting out
+      if (outVel > 0.05 && outVel < 0.55) {
+        bot.edgeClingTimer = Math.min(0.35, (bot.edgeClingTimer ?? 0) + dt * 0.35);
+      }
+      return false;
+    }
+    // Beyond DOHYO_RADIUS (1.54): allow up to 0.35s claw-back save if within 1.57m and outward speed < 0.55 m/s
+    const canCling =
+      d <= 1.57 &&
+      outVel < 0.55 &&
+      (bot.edgeClingTimer ?? 0) < 0.35 &&
+      (bot.scoopedTimer ?? 0) <= 0 &&
+      (bot.staggerTimer ?? 0) <= 0;
+    if (canCling) {
+      bot.edgeClingTimer = (bot.edgeClingTimer ?? 0) + dt;
+      // Keep rim friction holding chassis lightly at 1.565m while player claws inward
+      if (d > 1.565) {
+        const s = 1.565 / d;
+        bot.x *= s;
+        bot.z *= s;
+      }
+      return false;
+    }
+    return true;
+  };
+
   const d1 = Math.hypot(p1.x, p1.z);
   const d2 = Math.hypot(p2.x, p2.z);
-  const p1Out = d1 > DOHYO_RADIUS;
-  const p2Out = d2 > DOHYO_RADIUS;
+  const p1Out = evaluateRingOut(p1);
+  const p2Out = evaluateRingOut(p2);
 
   if (p1Out || p2Out) {
     let rw: 'p1' | 'p2' = 'p1';
@@ -775,6 +1296,9 @@ export function stepSumoPhysics(
     state.lastRoundReason = 'RING OUT!';
     state.phase = 'ROUND_OVER';
     state.roundOverTimer = 1.85;
+    state.hitstopTimer = 0.050;
+    state.clinchActive = false;
+    state.clinchAdvantage = 0;
     state.shakeIntensity = Math.max(state.shakeIntensity, 0.08);
     events.ringOutWinner = rw;
   }

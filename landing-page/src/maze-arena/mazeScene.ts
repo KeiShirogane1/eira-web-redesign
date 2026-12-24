@@ -60,6 +60,9 @@ const ATMO_INTENSITY_BOOST = 3.0;
 const ATMO_DECAY = 1.75;
 const PERF_SLOW_DT_S = 0.028;
 const PERF_SLOW_HOLD_S = 2.0;
+const SHAKE_DURATION_S = 0.18;
+const SONAR_ECHO_MS = 600;
+const MAX_TRAIL_INSTANCES = 240;
 
 export interface MazeSceneController {
   loadMaze(maze: MazeData): void;
@@ -74,12 +77,13 @@ export interface MazeSceneController {
     finishDiscovered: boolean,
     trail: Array<{ x: number; z: number }>,
     dt: number,
+    bumpedThisStep?: boolean,
   ): void;
   resize(): void;
   dispose(): void;
 }
 
-type WallMatMode = 'normal' | 'godKnown' | 'godUnknown';
+type WallMatMode = 'normal' | 'godKnown' | 'godUnknown' | 'echoHot' | 'echoMid' | 'echoFade';
 
 interface WallVisual {
   idx: number;
@@ -509,12 +513,103 @@ export function createMazeScene(
     depthWrite: false,
   });
 
+  // Shared 3-tier sonar wall echo materials (cyan -> cyan-amber -> warm amber decay over 0.6s, zero cloning)
+  const echoHotFaceMat = new THREE.MeshPhongMaterial({
+    color: C.wallBase,
+    map: wallTex,
+    emissive: 0x06b6d4,
+    emissiveIntensity: 0.72,
+    shininess: 10,
+    specular: 0x22d3ee,
+  });
+  const echoHotTrimMat = new THREE.MeshPhongMaterial({
+    color: 0x22d3ee,
+    emissive: 0x22d3ee,
+    emissiveIntensity: 0.95,
+    shininess: 18,
+    specular: 0x67e8f9,
+  });
+  const echoMidFaceMat = new THREE.MeshPhongMaterial({
+    color: C.wallBase,
+    map: wallTex,
+    emissive: 0x0e7490,
+    emissiveIntensity: 0.42,
+    shininess: 6,
+    specular: 0x06b6d4,
+  });
+  const echoMidTrimMat = new THREE.MeshPhongMaterial({
+    color: 0x38bdf8,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 0.55,
+    shininess: 14,
+    specular: 0xf59e0b,
+  });
+  const echoFadeFaceMat = new THREE.MeshPhongMaterial({
+    color: C.wallBase,
+    map: wallTex,
+    emissive: 0x92400e,
+    emissiveIntensity: 0.22,
+    shininess: 4,
+    specular: 0x78350f,
+  });
+  const echoFadeTrimMat = new THREE.MeshPhongMaterial({
+    color: C.wallTrim,
+    emissive: 0xd97706,
+    emissiveIntensity: 0.28,
+    shininess: 10,
+    specular: 0x92400e,
+  });
+
   const wallRoot = new THREE.Group();
   scene.add(wallRoot);
   let wallVisuals: WallVisual[] = [];
   const activeVisibleWalls = new Set<WallVisual>();
   const faceGeo = new THREE.BoxGeometry(1, WALL_HEIGHT, WALL_THICK);
   const edgeGeo = new THREE.BoxGeometry(1, 0.012, WALL_THICK + 0.006);
+
+  // Lightweight vertical corner posts (single InstancedMesh at every grid vertex with >=1 wall)
+  const cornerPostGeo = new THREE.BoxGeometry(
+    WALL_THICK + 0.008,
+    WALL_HEIGHT + 0.014,
+    WALL_THICK + 0.008,
+  );
+  const cornerPostMat = new THREE.MeshPhongMaterial({
+    color: 0x475569,
+    emissive: 0x0c2438,
+    emissiveIntensity: 0.35,
+    shininess: 16,
+    specular: 0x38bdf8,
+  });
+  let cornerPostsMesh: THREE.InstancedMesh | null = null;
+
+  // Pooled 3D breadcrumb trail (single InstancedMesh, capped at 240 instances, fading with age)
+  const trailChevronShape = new THREE.Shape();
+  trailChevronShape.moveTo(0, 0.022);
+  trailChevronShape.lineTo(0.016, -0.012);
+  trailChevronShape.lineTo(0, -0.004);
+  trailChevronShape.lineTo(-0.016, -0.012);
+  trailChevronShape.closePath();
+  const trailGeo = new THREE.ShapeGeometry(trailChevronShape);
+  trailGeo.rotateX(-Math.PI / 2);
+  const trailMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.68,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  const trailMesh = new THREE.InstancedMesh(trailGeo, trailMat, MAX_TRAIL_INSTANCES);
+  trailMesh.count = 0;
+  trailMesh.frustumCulled = false;
+  scene.add(trailMesh);
+  const trailDummy = new THREE.Object3D();
+  const trailColorOld = new THREE.Color(0x0b3a4a);
+  const trailColorNew = new THREE.Color(0x22d3ee);
+  const trailColorTmp = new THREE.Color();
+  let lastTrailLen = -1;
+  let lastTrailEndX = NaN;
+  let lastTrailEndZ = NaN;
 
   // Uniform spatial wall grid for O(local) visibility culling and camera wall-clip checks.
   let gridCellSize = 0.4;
@@ -617,6 +712,8 @@ export function createMazeScene(
   let firstFrame = true;
   let clock = 0;
   let boostGlow = 0;
+  let shakeTimeLeft = 0;
+  const shakeOffset = new THREE.Vector3();
 
   const resize = () => {
     const w = Math.max(1, container.clientWidth);
@@ -633,6 +730,21 @@ export function createMazeScene(
     wallRoot.children.slice().forEach((c) => wallRoot.remove(c));
     wallVisuals = [];
     activeVisibleWalls.clear();
+    if (cornerPostsMesh) {
+      scene.remove(cornerPostsMesh);
+      cornerPostsMesh.dispose();
+      cornerPostsMesh = null;
+    }
+    trailMesh.count = 0;
+    lastTrailLen = -1;
+    lastTrailEndX = NaN;
+    lastTrailEndZ = NaN;
+
+    const vertexMap = new Map<string, { x: number; z: number }>();
+    const addVertex = (vx: number, vz: number) => {
+      const key = `${Math.round(vx * 1000)}_${Math.round(vz * 1000)}`;
+      if (!vertexMap.has(key)) vertexMap.set(key, { x: vx, z: vz });
+    };
 
     gridCellSize = Math.max(1e-3, m.cellSize);
     gridCols = Math.max(1, m.cols);
@@ -652,6 +764,8 @@ export function createMazeScene(
 
     for (let i = 0; i < m.walls.length; i++) {
       const w = m.walls[i];
+      addVertex(w.x1, w.z1);
+      addVertex(w.x2, w.z2);
       const dx = w.x2 - w.x1;
       const dz = w.z2 - w.z1;
       const segLen = Math.hypot(dx, dz);
@@ -705,6 +819,23 @@ export function createMazeScene(
           }
         }
       }
+    }
+
+    if (vertexMap.size > 0) {
+      const posts = new THREE.InstancedMesh(cornerPostGeo, cornerPostMat, vertexMap.size);
+      const dummy = new THREE.Object3D();
+      let idx = 0;
+      for (const v of vertexMap.values()) {
+        dummy.position.set(v.x, (WALL_HEIGHT + 0.014) * 0.5, v.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        posts.setMatrixAt(idx++, dummy.matrix);
+      }
+      posts.instanceMatrix.needsUpdate = true;
+      posts.frustumCulled = false;
+      cornerPostsMesh = posts;
+      scene.add(posts);
     }
   };
 
@@ -820,13 +951,17 @@ export function createMazeScene(
       state,
       _sensors,
       discoveredWallIds,
-      _lastHitTimes,
+      lastHitTimes,
       finishDiscovered,
-      _trail,
+      trail,
       dt,
+      bumpedThisStep,
     ) {
       if (disposed) return;
       const rawDt = Math.min(Math.max(dt, 0), 0.1);
+      if (bumpedThisStep) {
+        shakeTimeLeft = SHAKE_DURATION_S;
+      }
       if (!perfDropped && rawDt > 0) {
         smoothedDt += (rawDt - smoothedDt) * 0.08;
         if (smoothedDt > PERF_SLOW_DT_S) {
@@ -950,12 +1085,14 @@ export function createMazeScene(
           activeVisibleWalls.add(v);
         }
       } else {
+        const nowMs = performance.now();
         const queryR = isTotalBlackout
-          ? TOTAL_BLACKOUT_WALL_QUERY_R_M
+          ? Math.max(TOTAL_BLACKOUT_WALL_QUERY_R_M, 0.72)
           : isBlind
-            ? BLIND_WALL_QUERY_R_M
+            ? Math.max(BLIND_WALL_QUERY_R_M, 1.18)
             : WALL_LOCAL_QUERY_R_M;
         const darkVisRSq = isTotalBlackout ? TOTAL_BLACKOUT_WALL_VIS_R_SQ : BLIND_WALL_VIS_R_SQ;
+        const echoVisRSq = isTotalBlackout ? 0.65 * 0.65 : 1.15 * 1.15;
         const baseCullR = boosting ? 1.92 : 1.72;
         const stamp = nextStamp();
         const c0 = toCol(state.x - queryR);
@@ -966,9 +1103,18 @@ export function createMazeScene(
         const visitCandidate = (v: WallVisual) => {
           if (wallStamp[v.idx] === stamp) return;
           wallStamp[v.idx] = stamp;
+          let targetMatMode: WallMatMode = 'normal';
           if (isDarkMode) {
-            if (pointSegDistSq(state.x, state.z, v.x1, v.z1, v.x2, v.z2) >= darkVisRSq) {
+            const distSq = pointSegDistSq(state.x, state.z, v.x1, v.z1, v.x2, v.z2);
+            const hitT = lastHitTimes[v.id];
+            const ageMs = typeof hitT === 'number' ? nowMs - hitT : Infinity;
+            const hasEcho = ageMs >= 0 && ageMs <= SONAR_ECHO_MS && distSq < echoVisRSq;
+            if (!hasEcho && distSq >= darkVisRSq) {
               return;
+            }
+            if (hasEcho) {
+              targetMatMode =
+                ageMs < 200 ? 'echoHot' : ageMs < 420 ? 'echoMid' : 'echoFade';
             }
           } else {
             if (!discovered.has(v.id)) return;
@@ -983,10 +1129,21 @@ export function createMazeScene(
             if (fwd1 < -0.06 && fwd2 < -0.06) return;
           }
           visStamp[v.idx] = stamp;
-          if (v.matMode !== 'normal') {
-            v.face.material = wallFaceMat;
-            v.edge.material = wallTrimMat;
-            v.matMode = 'normal';
+          if (v.matMode !== targetMatMode) {
+            if (targetMatMode === 'echoHot') {
+              v.face.material = echoHotFaceMat;
+              v.edge.material = echoHotTrimMat;
+            } else if (targetMatMode === 'echoMid') {
+              v.face.material = echoMidFaceMat;
+              v.edge.material = echoMidTrimMat;
+            } else if (targetMatMode === 'echoFade') {
+              v.face.material = echoFadeFaceMat;
+              v.edge.material = echoFadeTrimMat;
+            } else {
+              v.face.material = wallFaceMat;
+              v.edge.material = wallTrimMat;
+            }
+            v.matMode = targetMatMode;
           }
           if (!v.group.visible) v.group.visible = true;
           activeVisibleWalls.add(v);
@@ -1007,6 +1164,44 @@ export function createMazeScene(
             activeVisibleWalls.delete(v);
           }
         }
+      }
+
+      // Corner posts visibility: crisp 90-degree doorway landmarks in all modes (slightly softer in total-blackout)
+      if (cornerPostsMesh) {
+        cornerPostMat.emissiveIntensity = revealAll ? 0.25 : isTotalBlackout ? 0.14 : isBlind ? 0.38 : 0.22;
+      }
+
+      // 3D Breadcrumb trail (pooled InstancedMesh, capped at 240 instances, fading with age)
+      const tLen = trail.length;
+      const tailPt = tLen > 0 ? trail[tLen - 1] : null;
+      if (
+        tLen !== lastTrailLen ||
+        (tailPt && (tailPt.x !== lastTrailEndX || tailPt.z !== lastTrailEndZ))
+      ) {
+        lastTrailLen = tLen;
+        lastTrailEndX = tailPt ? tailPt.x : NaN;
+        lastTrailEndZ = tailPt ? tailPt.z : NaN;
+        const startIdx = Math.max(0, tLen - MAX_TRAIL_INSTANCES);
+        const count = Math.max(0, tLen - startIdx);
+        for (let i = 0; i < count; i++) {
+          const p = trail[startIdx + i];
+          const prev = startIdx + i > 0 ? trail[startIdx + i - 1] : p;
+          const dx = p.x - prev.x;
+          const dz = p.z - prev.z;
+          const ang = dx * dx + dz * dz > 1e-8 ? Math.atan2(dx, dz) : state.yaw;
+          const ageT = count > 1 ? i / (count - 1) : 1;
+          const scale = 0.65 + 0.45 * ageT;
+          trailDummy.position.set(p.x, 0.005, p.z);
+          trailDummy.rotation.set(0, ang, 0);
+          trailDummy.scale.set(scale, 1, scale);
+          trailDummy.updateMatrix();
+          trailMesh.setMatrixAt(i, trailDummy.matrix);
+          trailColorTmp.copy(trailColorOld).lerp(trailColorNew, ageT * ageT);
+          trailMesh.setColorAt(i, trailColorTmp);
+        }
+        trailMesh.count = count;
+        trailMesh.instanceMatrix.needsUpdate = true;
+        if (trailMesh.instanceColor) trailMesh.instanceColor.needsUpdate = true;
       }
 
       // Finish zone: hidden until discovered/revealAll (or faint floor pulse when very close).
@@ -1152,7 +1347,24 @@ export function createMazeScene(
       }
 
       camera.position.copy(camPos);
-      camera.lookAt(camLook);
+      if (shakeTimeLeft > 0) {
+        shakeTimeLeft = Math.max(0, shakeTimeLeft - dt);
+        const u = shakeTimeLeft / SHAKE_DURATION_S;
+        const amp = u * u * (mode === 'chase' ? 0.022 : 0.045);
+        shakeOffset.set(
+          Math.sin(clock * 68) * amp,
+          Math.cos(clock * 54) * amp * 0.7,
+          Math.sin(clock * 61 + 1.3) * amp,
+        );
+        camera.position.add(shakeOffset);
+        camera.lookAt(
+          camLook.x + shakeOffset.x * 0.35,
+          camLook.y + shakeOffset.y * 0.35,
+          camLook.z + shakeOffset.z * 0.35,
+        );
+      } else {
+        camera.lookAt(camLook);
+      }
       firstFrame = false;
 
       renderer.render(scene, camera);
@@ -1163,7 +1375,7 @@ export function createMazeScene(
       disposed = true;
       ro.disconnect();
       dracoLoader.dispose();
-      const geos = new Set<THREE.BufferGeometry>([faceGeo, edgeGeo]);
+      const geos = new Set<THREE.BufferGeometry>([faceGeo, edgeGeo, cornerPostGeo, trailGeo]);
       const mats = new Set<THREE.Material>([
         wallFaceMat,
         wallTrimMat,
@@ -1171,6 +1383,14 @@ export function createMazeScene(
         godKnownTrimMat,
         godUnknownFaceMat,
         godUnknownTrimMat,
+        echoHotFaceMat,
+        echoHotTrimMat,
+        echoMidFaceMat,
+        echoMidTrimMat,
+        echoFadeFaceMat,
+        echoFadeTrimMat,
+        cornerPostMat,
+        trailMat,
       ]);
       scene.traverse((o) => {
         const mesh = o as THREE.Mesh;

@@ -354,7 +354,101 @@ export function createSumoArenaScene(
   const p1Rig = makeBotRig('#F05A1A', 'P1 · YOU');
   const p2Rig = makeBotRig('#0EA5E9', 'CPU');
 
-  // Pooled steel-clash shockwave & sparks
+  // Directional red-amber danger arc on the threatened sector of the Tawara rim
+  const dangerArcGroup = new THREE.Group();
+  dangerArcGroup.position.y = 0.009;
+  const dangerArcGeo = new THREE.RingGeometry(
+    TAWARA_INNER_RADIUS - 0.015,
+    DOHYO_RADIUS + 0.025,
+    24,
+    1,
+    -Math.PI / 2 - 0.45,
+    0.90,
+  );
+  const dangerArcMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const dangerArcMesh = new THREE.Mesh(dangerArcGeo, dangerArcMat);
+  dangerArcMesh.rotation.x = -Math.PI / 2;
+  dangerArcGroup.add(dangerArcMesh);
+  dangerArcGroup.visible = false;
+  scene.add(dangerArcGroup);
+
+  // Pooled 32-instance flat rubber skid mark ring buffer on the Dohyo (y = 0.004)
+  const SKID_COUNT = 32;
+  const skidGeo = new THREE.PlaneGeometry(0.06, 0.14);
+  skidGeo.rotateX(-Math.PI / 2);
+  const skidMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.48,
+    depthWrite: false,
+  });
+  const skidInstanced = new THREE.InstancedMesh(skidGeo, skidMat, SKID_COUNT);
+  skidInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  skidInstanced.frustumCulled = false;
+  scene.add(skidInstanced);
+
+  const skidDummy = new THREE.Object3D();
+  const skidDarkColor = new THREE.Color(0x05070b);
+  const skidFadeColor = new THREE.Color(0x141820);
+  const skidTmpColor = new THREE.Color();
+  const skids: Array<{
+    x: number;
+    z: number;
+    yaw: number;
+    age: number;
+    maxAge: number;
+    active: boolean;
+  }> = [];
+  let skidCursor = 0;
+  let p1SkidCooldown = 0;
+  let p2SkidCooldown = 0;
+  for (let i = 0; i < SKID_COUNT; i++) {
+    skids.push({ x: 0, z: 0, yaw: 0, age: 99, maxAge: 3.5, active: false });
+    skidDummy.position.set(0, -10, 0);
+    skidDummy.scale.set(0, 0, 0);
+    skidDummy.updateMatrix();
+    skidInstanced.setMatrixAt(i, skidDummy.matrix);
+    skidInstanced.setColorAt(i, skidDarkColor);
+  }
+  skidInstanced.instanceMatrix.needsUpdate = true;
+  if (skidInstanced.instanceColor) skidInstanced.instanceColor.needsUpdate = true;
+
+  const clearAllSkids = () => {
+    skidDummy.position.set(0, -10, 0);
+    skidDummy.scale.set(0, 0, 0);
+    skidDummy.updateMatrix();
+    for (let i = 0; i < SKID_COUNT; i++) {
+      skids[i].active = false;
+      skids[i].age = 99;
+      skidInstanced.setMatrixAt(i, skidDummy.matrix);
+    }
+    skidInstanced.instanceMatrix.needsUpdate = true;
+  };
+
+  const spawnSkidPair = (bot: SumoBotState) => {
+    const fx = Math.sin(bot.yaw);
+    const fz = Math.cos(bot.yaw);
+    const rx = fz;
+    const rz = -fx;
+    for (const side of [-1, 1] as const) {
+      const slot = skids[skidCursor];
+      skidCursor = (skidCursor + 1) % SKID_COUNT;
+      slot.x = bot.x + rx * side * 0.11 - fx * 0.04;
+      slot.z = bot.z + rz * side * 0.11 - fz * 0.04;
+      slot.yaw = bot.yaw;
+      slot.age = 0;
+      slot.maxAge = 3.2;
+      slot.active = true;
+    }
+  };
+
+  // Pooled steel-clash shockwave & instanced sparks (1 draw call for all 48 sparks)
   const clashRingMat = new THREE.MeshBasicMaterial({
     color: 0xfbbf24,
     transparent: true,
@@ -367,21 +461,34 @@ export function createSumoArenaScene(
   clashRing.visible = false;
   scene.add(clashRing);
 
-  // Realistic Metal-Welding Spark Pool (48 incandescent streaks + white-hot welding arc flash)
+  // Realistic Metal-Welding Spark Pool (48 incandescent streaks in 1 InstancedMesh + white-hot welding arc flash)
   const weldFlashLight = new THREE.PointLight(0xfff3c4, 0, 2.8);
   weldFlashLight.position.set(0, 0.16, 0);
   scene.add(weldFlashLight);
 
+  const SPARK_COUNT = 48;
   const sparkGeo = new THREE.BoxGeometry(0.007, 0.007, 0.13);
+  const sparkMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.94,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const sparkInstanced = new THREE.InstancedMesh(sparkGeo, sparkMat, SPARK_COUNT);
+  sparkInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  sparkInstanced.frustumCulled = false;
+  scene.add(sparkInstanced);
+
   const weldHotColor = new THREE.Color(0xfffce8);
   const weldGoldColor = new THREE.Color(0xfde047);
   const weldOrangeColor = new THREE.Color(0xf97316);
   const weldEmberColor = new THREE.Color(0xb91c1c);
+  const sparkTmpColor = new THREE.Color();
+  const sparkDummy = new THREE.Object3D();
   const sparkLookTarget = new THREE.Vector3();
 
   const sparks: Array<{
-    mesh: THREE.Mesh;
-    mat: THREE.MeshBasicMaterial;
     x: number;
     y: number;
     z: number;
@@ -390,21 +497,10 @@ export function createSumoArenaScene(
     vz: number;
     life: number;
     maxLife: number;
+    active: boolean;
   }> = [];
-  for (let i = 0; i < 48; i++) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xfffce8,
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const mesh = new THREE.Mesh(sparkGeo, mat);
-    mesh.visible = false;
-    scene.add(mesh);
+  for (let i = 0; i < SPARK_COUNT; i++) {
     sparks.push({
-      mesh,
-      mat,
       x: 0,
       y: 0.1,
       z: 0,
@@ -413,15 +509,43 @@ export function createSumoArenaScene(
       vz: 0,
       life: 1,
       maxLife: 0.5,
+      active: false,
     });
+    sparkDummy.position.set(0, -10, 0);
+    sparkDummy.scale.set(0, 0, 0);
+    sparkDummy.updateMatrix();
+    sparkInstanced.setMatrixAt(i, sparkDummy.matrix);
+    sparkInstanced.setColorAt(i, weldHotColor);
   }
+  sparkInstanced.instanceMatrix.needsUpdate = true;
+  if (sparkInstanced.instanceColor) sparkInstanced.instanceColor.needsUpdate = true;
 
-  const spawnWeldingBurst = (cx: number, cz: number, intensity: number) => {
+  const spawnWeldingBurst = (
+    cx: number,
+    cz: number,
+    intensity: number,
+    type: 'bump' | 'scoop' | 'brace' | 'clash' | 'clinch' = 'clash',
+  ) => {
+    const activeCount =
+      type === 'clash'
+        ? SPARK_COUNT
+        : type === 'brace'
+          ? 28
+          : type === 'scoop'
+            ? 20
+            : type === 'clinch'
+              ? 14
+              : 12;
     for (let i = 0; i < sparks.length; i++) {
       const sp = sparks[i];
+      if (i >= activeCount) {
+        sp.active = false;
+        sp.life = sp.maxLife;
+        continue;
+      }
       const ang = Math.random() * Math.PI * 2;
-      const speed = (1.6 + Math.random() * 3.4) * (0.75 + intensity * 0.45);
-      const lift = 1.2 + Math.random() * 2.8;
+      const speed = (1.4 + Math.random() * 3.2) * (0.65 + intensity * 0.5);
+      const lift = (type === 'clash' || type === 'brace' ? 1.2 : 0.7) + Math.random() * 2.4;
       sp.x = cx + (Math.random() - 0.5) * 0.04;
       sp.y = 0.09 + Math.random() * 0.05;
       sp.z = cz + (Math.random() - 0.5) * 0.04;
@@ -429,8 +553,8 @@ export function createSumoArenaScene(
       sp.vy = lift;
       sp.vz = Math.sin(ang) * speed;
       sp.life = 0;
-      sp.maxLife = 0.28 + Math.random() * 0.44;
-      sp.mesh.visible = true;
+      sp.maxLife = (type === 'clash' ? 0.28 : 0.18) + Math.random() * 0.36;
+      sp.active = true;
     }
   };
 
@@ -564,15 +688,59 @@ export function createSumoArenaScene(
   let collisionX = 0;
   let collisionZ = 0;
   let collisionIntensity = 0;
+  let lastRoundSeen = -1;
+  let elapsedVisualSec = 0;
 
-  const syncBotRig = (bot: SumoBotState, rig: ReturnType<typeof makeBotRig>) => {
-    rig.root.position.set(bot.x, bot.fallY, bot.z);
+  const anchorGoldColor = new THREE.Color(0xf59e0b);
+  const overheatRedColor = new THREE.Color(0xef4444);
+  const dangerAmberColor = new THREE.Color(0xf59e0b);
+  const dangerRedColor = new THREE.Color(0xef4444);
+  const p1BaseCol = new THREE.Color(curP1Hex);
+  const p2BaseCol = new THREE.Color(curP2Hex);
+
+  const syncBotRig = (
+    bot: SumoBotState,
+    rig: ReturnType<typeof makeBotRig>,
+    baseColor: THREE.Color,
+  ) => {
+    const scoopedAlpha = Math.min(1, (bot.scoopedTimer ?? 0) / 0.2);
+    const anchorSquat = bot.anchorActive && !bot.ringOut ? -0.018 : 0;
+    const scoopLiftY = scoopedAlpha > 0 && !bot.ringOut ? 0.035 * scoopedAlpha : 0;
+    // In Three.js right-handed coords (+Z forward), negative X pitch lifts the +Z nose UP (+0.22 rad nose-up)
+    const scoopPitch = scoopedAlpha > 0 && !bot.ringOut ? -0.22 * scoopedAlpha : 0;
+
+    rig.root.position.set(bot.x, bot.fallY + scoopLiftY + anchorSquat, bot.z);
     rig.root.rotation.order = 'YXZ';
-    rig.root.rotation.set(bot.fallPitch, bot.yaw, bot.fallRoll);
+    rig.root.rotation.set(bot.fallPitch + scoopPitch, bot.yaw, bot.fallRoll);
     rig.idRing.visible = !bot.ringOut;
-    rig.plate.sprite.position.set(bot.x, Math.max(0.03, bot.fallY + 0.03), bot.z + (flippedOverhead ? -0.34 : 0.34));
+    rig.idRing.position.y = 0.008 - scoopLiftY - anchorSquat;
+
+    // Diegetic on-bot capacitor ring: reflects boostEnergy, amber-gold on Anchor-Lock, pulses red on Overheat
+    const overheated = (bot.overheatTimer ?? 0) > 0;
+    if (overheated) {
+      const pulse = 0.5 + 0.5 * Math.sin(elapsedVisualSec * 18);
+      rig.ringMat.color.copy(overheatRedColor);
+      rig.ringMat.opacity = 0.42 + pulse * 0.55;
+      rig.idRing.scale.setScalar(0.95 + pulse * 0.12);
+    } else if (bot.anchorActive) {
+      rig.ringMat.color.copy(anchorGoldColor);
+      rig.ringMat.opacity = 0.94;
+      rig.idRing.scale.setScalar(1.12);
+    } else {
+      const e = Math.max(0, Math.min(1, bot.boostEnergy));
+      rig.ringMat.color.copy(baseColor);
+      rig.ringMat.opacity = 0.30 + e * 0.62;
+      rig.idRing.scale.setScalar(0.84 + e * 0.20);
+    }
+
+    rig.plate.sprite.position.set(
+      bot.x,
+      Math.max(0.03, bot.fallY + 0.03),
+      bot.z + (flippedOverhead ? -0.34 : 0.34),
+    );
     rig.plate.sprite.visible = !bot.ringOut && rig.root.visible;
-    rig.boostLight.intensity = bot.boostActive ? 2.4 : 0;
+    rig.boostLight.intensity = bot.boostActive ? 2.4 : bot.anchorActive ? 1.4 : 0;
+    rig.boostLight.color.copy(bot.anchorActive ? anchorGoldColor : baseColor);
     for (let i = 0; i < rig.wheels.length; i++) {
       rig.wheels[i].obj.rotation[rig.wheels[i].axis] = -bot.wheelDist * 8.5;
     }
@@ -590,6 +758,8 @@ export function createSumoArenaScene(
     setBotColors(p1Hex: string, p2Hex: string, p1ArmHex?: string, p2ArmHex?: string) {
       curP1Hex = p1Hex;
       curP2Hex = p2Hex;
+      p1BaseCol.set(p1Hex);
+      p2BaseCol.set(p2Hex);
       if (p1ArmHex) curP1ArmHex = p1ArmHex;
       if (p2ArmHex) curP2ArmHex = p2ArmHex;
       applyRigColor(p1Rig, curP1Hex, curP1ArmHex);
@@ -598,8 +768,24 @@ export function createSumoArenaScene(
 
     updateFrame(state: SumoMatchState, dt: number) {
       if (disposed) return;
+      const stepDt = Math.min(0.05, Math.max(dt, 0));
+      elapsedVisualSec += stepDt;
       const p1 = state.bots[0];
       const p2 = state.bots[1];
+
+      // Wipe pooled skid marks cleanly on round reset
+      if (
+        state.roundNumber !== lastRoundSeen ||
+        state.phase === 'POSITIONING' ||
+        state.phase === 'READY'
+      ) {
+        if (state.roundNumber !== lastRoundSeen) {
+          lastRoundSeen = state.roundNumber;
+          clearAllSkids();
+        } else if (state.phase === 'POSITIONING' || state.phase === 'READY') {
+          clearAllSkids();
+        }
+      }
 
       // Center divider line & hidden opponent veil during POSITIONING phase (supports both Home & Away blind sides!)
       const isPositioning = state.phase === 'POSITIONING';
@@ -618,37 +804,118 @@ export function createSumoArenaScene(
       opponentVeil.visible = veilSide === 'right';
       leftOpponentVeil.visible = veilSide === 'left';
 
-      syncBotRig(p1, p1Rig);
-      syncBotRig(p2, p2Rig);
+      syncBotRig(p1, p1Rig, p1BaseCol);
+      syncBotRig(p2, p2Rig, p2BaseCol);
       p1Rig.plate.sprite.visible = !hideP1 && !p1.ringOut;
       p2Rig.plate.sprite.visible = !hideOpponent && !p2.ringOut;
 
-      // Edge-danger perimeter ring glow
+      // Edge-danger perimeter ring glow + directional red-amber danger arc on threatened Tawara sector
       const maxDanger = Math.max(p1.edgeDanger, p2.edgeDanger);
       trimMat.emissiveIntensity = 0.75 + maxDanger * 1.35;
 
-      // Track latest welding-spark collision burst
+      const threatenedBot =
+        !p1.ringOut && p1.edgeDanger >= p2.edgeDanger
+          ? p1
+          : !p2.ringOut
+            ? p2
+            : null;
+      if (threatenedBot && threatenedBot.edgeDanger > 0.18 && state.phase === 'PLAYING') {
+        dangerArcGroup.visible = true;
+        // Align arc center with the bot's radial angle around the Dohyo
+        dangerArcGroup.rotation.y = Math.atan2(threatenedBot.x, threatenedBot.z);
+        const dangerT = Math.max(0, Math.min(1, (threatenedBot.edgeDanger - 0.18) / 0.82));
+        dangerArcMat.color.copy(dangerAmberColor).lerp(dangerRedColor, dangerT);
+        const clingPulse =
+          (threatenedBot.edgeClingTimer ?? 0) > 0
+            ? 0.25 * Math.sin(elapsedVisualSec * 26)
+            : 0;
+        dangerArcMat.opacity = Math.max(0, Math.min(0.95, 0.22 + dangerT * 0.65 + clingPulse));
+      } else {
+        dangerArcGroup.visible = false;
+      }
+
+      // Pooled flat rubber skid marks on Dohyo during hard lateral slip, Snap-Pivot, or Anchor drag
+      if (state.phase === 'PLAYING' && stepDt > 0) {
+        p1SkidCooldown = Math.max(0, p1SkidCooldown - stepDt);
+        p2SkidCooldown = Math.max(0, p2SkidCooldown - stepDt);
+        const checkBotSkid = (bot: SumoBotState, cd: number): number => {
+          if (bot.ringOut || cd > 0) return cd;
+          if (Math.hypot(bot.x, bot.z) > DOHYO_RADIUS - 0.05) return cd;
+          const fx = Math.sin(bot.yaw);
+          const fz = Math.cos(bot.yaw);
+          const latSpeed = Math.abs(bot.vx * fz - bot.vz * fx);
+          const speed = Math.hypot(bot.vx, bot.vz);
+          const slipping =
+            latSpeed > 0.65 ||
+            (bot.snapPivotTimer ?? 0) > 0 ||
+            (bot.anchorActive && speed > 0.22) ||
+            (bot.boostActive && speed > 1.75);
+          if (slipping) {
+            spawnSkidPair(bot);
+            return 0.055;
+          }
+          return cd;
+        };
+        p1SkidCooldown = checkBotSkid(p1, p1SkidCooldown);
+        p2SkidCooldown = checkBotSkid(p2, p2SkidCooldown);
+
+        let skidDirty = false;
+        for (let i = 0; i < SKID_COUNT; i++) {
+          const sk = skids[i];
+          if (!sk.active) continue;
+          sk.age += stepDt;
+          skidDirty = true;
+          if (sk.age >= sk.maxAge) {
+            sk.active = false;
+            skidDummy.position.set(0, -10, 0);
+            skidDummy.scale.set(0, 0, 0);
+            skidDummy.updateMatrix();
+            skidInstanced.setMatrixAt(i, skidDummy.matrix);
+          } else {
+            const p = sk.age / sk.maxAge;
+            const scaleFade = 1 - p * 0.35;
+            skidDummy.position.set(sk.x, 0.004, sk.z);
+            skidDummy.rotation.set(0, sk.yaw, 0);
+            skidDummy.scale.set(scaleFade, 1, scaleFade);
+            skidDummy.updateMatrix();
+            skidInstanced.setMatrixAt(i, skidDummy.matrix);
+            skidTmpColor.copy(skidDarkColor).lerp(skidFadeColor, p);
+            skidInstanced.setColorAt(i, skidTmpColor);
+          }
+        }
+        if (skidDirty) {
+          skidInstanced.instanceMatrix.needsUpdate = true;
+          if (skidInstanced.instanceColor) skidInstanced.instanceColor.needsUpdate = true;
+        }
+      }
+
+      // Track latest welding-spark collision burst (1 draw call via InstancedMesh)
       if (state.lastCollision && state.lastCollision.time !== lastCollisionTime) {
         lastCollisionTime = state.lastCollision.time;
         collisionAge = 0;
         collisionX = state.lastCollision.x;
         collisionZ = state.lastCollision.z;
         collisionIntensity = state.lastCollision.intensity;
-        spawnWeldingBurst(collisionX, collisionZ, collisionIntensity);
+        spawnWeldingBurst(
+          collisionX,
+          collisionZ,
+          collisionIntensity,
+          state.lastCollision.type ?? 'clash',
+        );
       }
 
       if (collisionAge < 0.78) {
-        const stepDt = Math.min(0.05, Math.max(dt, 0.001));
-        collisionAge += stepDt;
+        const sparkDt = Math.min(0.05, Math.max(dt, 0.001));
+        collisionAge += sparkDt;
 
         // Brief incandescent welding arc flash + expanding heat ring
         if (collisionAge < 0.18) {
           const ft = collisionAge / 0.18;
           weldFlashLight.position.set(collisionX, 0.16, collisionZ);
-          weldFlashLight.intensity = (1 - ft) * (6.5 + collisionIntensity * 4.5);
+          weldFlashLight.intensity = (1 - ft) * (5.0 + collisionIntensity * 5.0);
           clashRing.visible = true;
           clashRing.position.set(collisionX, 0.12, collisionZ);
-          clashRing.scale.setScalar(0.35 + ft * 1.9);
+          clashRing.scale.setScalar(0.35 + ft * (1.2 + collisionIntensity * 0.8));
           clashRingMat.opacity = (1 - ft) * 0.85;
         } else {
           weldFlashLight.intensity = 0;
@@ -656,19 +923,30 @@ export function createSumoArenaScene(
         }
 
         // Simulate realistic ballistic welding sparks with Dohyo floor bounces & blackbody cooling
-        for (let i = 0; i < sparks.length; i++) {
+        for (let i = 0; i < SPARK_COUNT; i++) {
           const sp = sparks[i];
-          sp.life += stepDt;
-          if (sp.life >= sp.maxLife) {
-            sp.mesh.visible = false;
+          if (!sp.active) {
+            sparkDummy.position.set(0, -10, 0);
+            sparkDummy.scale.set(0, 0, 0);
+            sparkDummy.updateMatrix();
+            sparkInstanced.setMatrixAt(i, sparkDummy.matrix);
             continue;
           }
-          sp.vy -= 9.8 * stepDt;
-          sp.vx *= Math.exp(-stepDt * 1.4);
-          sp.vz *= Math.exp(-stepDt * 1.4);
-          sp.x += sp.vx * stepDt;
-          sp.y += sp.vy * stepDt;
-          sp.z += sp.vz * stepDt;
+          sp.life += sparkDt;
+          if (sp.life >= sp.maxLife) {
+            sp.active = false;
+            sparkDummy.position.set(0, -10, 0);
+            sparkDummy.scale.set(0, 0, 0);
+            sparkDummy.updateMatrix();
+            sparkInstanced.setMatrixAt(i, sparkDummy.matrix);
+            continue;
+          }
+          sp.vy -= 9.8 * sparkDt;
+          sp.vx *= Math.exp(-sparkDt * 1.4);
+          sp.vz *= Math.exp(-sparkDt * 1.4);
+          sp.x += sp.vx * sparkDt;
+          sp.y += sp.vy * sparkDt;
+          sp.z += sp.vz * sparkDt;
 
           // Bounce off the Dohyo surface with micro-scatter
           if (sp.y <= 0.015) {
@@ -680,26 +958,62 @@ export function createSumoArenaScene(
 
           const p = sp.life / sp.maxLife;
           const spd = Math.hypot(sp.vx, sp.vy, sp.vz);
-          sp.mesh.visible = true;
-          sp.mesh.position.set(sp.x, sp.y, sp.z);
+          const fadeScale = Math.max(0.05, 1 - p * p);
+          sparkDummy.position.set(sp.x, sp.y, sp.z);
           sparkLookTarget.set(sp.x + sp.vx, sp.y + sp.vy, sp.z + sp.vz);
-          sp.mesh.lookAt(sparkLookTarget);
-          sp.mesh.scale.set(1, 1, Math.max(0.28, Math.min(1.65, spd * 0.42)));
+          sparkDummy.lookAt(sparkLookTarget);
+          sparkDummy.scale.set(
+            fadeScale,
+            fadeScale,
+            Math.max(0.28, Math.min(1.65, spd * 0.42)) * fadeScale,
+          );
+          sparkDummy.updateMatrix();
+          sparkInstanced.setMatrixAt(i, sparkDummy.matrix);
 
           // Incandescent cooling: white-hot -> yellow -> molten orange -> ember red
           if (p < 0.22) {
-            sp.mat.color.copy(weldHotColor).lerp(weldGoldColor, p / 0.22);
+            sparkTmpColor.copy(weldHotColor).lerp(weldGoldColor, p / 0.22);
           } else if (p < 0.58) {
-            sp.mat.color.copy(weldGoldColor).lerp(weldOrangeColor, (p - 0.22) / 0.36);
+            sparkTmpColor.copy(weldGoldColor).lerp(weldOrangeColor, (p - 0.22) / 0.36);
           } else {
-            sp.mat.color.copy(weldOrangeColor).lerp(weldEmberColor, (p - 0.58) / 0.42);
+            sparkTmpColor.copy(weldOrangeColor).lerp(weldEmberColor, (p - 0.58) / 0.42);
           }
-          sp.mat.opacity = Math.max(0, 1 - p * p);
+          sparkInstanced.setColorAt(i, sparkTmpColor);
         }
+        sparkInstanced.instanceMatrix.needsUpdate = true;
+        if (sparkInstanced.instanceColor) sparkInstanced.instanceColor.needsUpdate = true;
       } else {
         weldFlashLight.intensity = 0;
         clashRing.visible = false;
-        for (let i = 0; i < sparks.length; i++) sparks[i].mesh.visible = false;
+        let anyActive = false;
+        for (let i = 0; i < SPARK_COUNT; i++) {
+          if (sparks[i].active) {
+            sparks[i].active = false;
+            sparkDummy.position.set(0, -10, 0);
+            sparkDummy.scale.set(0, 0, 0);
+            sparkDummy.updateMatrix();
+            sparkInstanced.setMatrixAt(i, sparkDummy.matrix);
+            anyActive = true;
+          }
+        }
+        if (anyActive) sparkInstanced.instanceMatrix.needsUpdate = true;
+      }
+
+      // Smooth dynamic FOV (+2.5° Turbo, -2° heavy clash/hitstop)
+      const baseFov = 44;
+      const heavyImpactActive =
+        (state.hitstopTimer ?? 0) > 0 || (collisionAge < 0.16 && collisionIntensity >= 0.72);
+      const anyTurbo = p1.boostActive || p2.boostActive;
+      const targetFov = heavyImpactActive
+        ? baseFov - 2.0
+        : anyTurbo
+          ? baseFov + 2.5
+          : baseFov;
+      const fovDamp = stepDt > 0 ? 1 - Math.exp(-stepDt * 8.5) : 1;
+      const nextFov = camera.fov + (targetFov - camera.fov) * fovDamp;
+      if (Math.abs(nextFov - camera.fov) > 0.01) {
+        camera.fov = nextFov;
+        camera.updateProjectionMatrix();
       }
 
       // Smooth camera tracking — EXACT Soccer POV naming & angles:
@@ -757,7 +1071,11 @@ export function createSumoArenaScene(
       arenaFloor.geometry.dispose();
       (arenaFloor.material as THREE.Material).dispose();
       sparkGeo.dispose();
-      sparks.forEach((s) => s.mat.dispose());
+      sparkMat.dispose();
+      skidGeo.dispose();
+      skidMat.dispose();
+      dangerArcGeo.dispose();
+      dangerArcMat.dispose();
       clashRing.geometry.dispose();
       clashRingMat.dispose();
       renderer.dispose();

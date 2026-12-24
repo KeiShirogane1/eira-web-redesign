@@ -46,8 +46,11 @@ import { createSumoArenaScene, type SumoSceneController } from './sumoScene';
 import {
   playBoostSurge,
   playCountdownBeep,
-  playPlowClash,
+  playEdgePulse,
+  playLaunchCue,
   playRingOutSound,
+  playSumoImpact,
+  playTireChirp,
   setSumoMuted,
 } from './sumoSound';
 import type {
@@ -159,6 +162,7 @@ export function SumoBotGame({
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [fightFlash, setFightFlash] = useState<boolean>(false);
   const [mobileBoostP1, setMobileBoostP1] = useState<boolean>(false);
+  const [mobileAnchorP1, setMobileAnchorP1] = useState<boolean>(false);
   const [kbControlsOpen, setKbControlsOpen] = useState<boolean>(false);
 
   // Car Color Customizer (matches SoccerBotArena ColorWheelPicker — separate Chassis Body + Front Blade/Arm)
@@ -222,6 +226,9 @@ export function SumoBotGame({
   const eroThrottleRef = useRef<number>(0);
   const eroTurnRef = useRef<number>(0);
   const mobileBoostP1Ref = useRef<boolean>(false);
+  const mobileAnchorP1Ref = useRef<boolean>(false);
+  const pendingSnapPivotRef = useRef<{ p1: -1 | 0 | 1; p2: -1 | 0 | 1 }>({ p1: 0, p2: 0 });
+  const lastDirTapRef = useRef<Record<string, number>>({});
   const cameraModeRef = useRef<SumoCameraMode>(cameraMode);
   cameraModeRef.current = cameraMode;
   const touchControlStyleRef = useRef<SumoControlStyle>(touchControlStyle);
@@ -423,6 +430,9 @@ export function SumoBotGame({
       setPaused(false);
       setMobileBoostP1(false);
       mobileBoostP1Ref.current = false;
+      setMobileAnchorP1(false);
+      mobileAnchorP1Ref.current = false;
+      pendingSnapPivotRef.current = { p1: 0, p2: 0 };
       const fresh = createInitialSumoMatch({
         playMode: nextMode,
         difficulty: nextDiff,
@@ -470,6 +480,9 @@ export function SumoBotGame({
     setPaused(false);
     setMobileBoostP1(false);
     mobileBoostP1Ref.current = false;
+    setMobileAnchorP1(false);
+    mobileAnchorP1Ref.current = false;
+    pendingSnapPivotRef.current = { p1: 0, p2: 0 };
     const st = matchRef.current;
     if (st.phase === 'READY' || st.phase === 'MATCH_OVER') {
       configureMatch(playMode, difficulty, targetWins, true);
@@ -535,12 +548,14 @@ export function SumoBotGame({
       'KeyA',
       'KeyS',
       'KeyD',
+      'KeyE',
       'ArrowUp',
       'ArrowDown',
       'ArrowLeft',
       'ArrowRight',
       'ShiftLeft',
       'ShiftRight',
+      'Slash',
       'Space',
       'Enter',
     ]);
@@ -554,6 +569,31 @@ export function SumoBotGame({
       }
 
       if (e.repeat) return;
+
+      // Double-tap Left/Right (within 260ms) triggers Snap-Pivot / Matador Sidestep
+      if (
+        e.code === 'KeyA' ||
+        e.code === 'KeyD' ||
+        e.code === 'ArrowLeft' ||
+        e.code === 'ArrowRight'
+      ) {
+        const nowTap = performance.now();
+        const prevTap = lastDirTapRef.current[e.code] ?? 0;
+        lastDirTapRef.current[e.code] = nowTap;
+        if (nowTap - prevTap > 35 && nowTap - prevTap <= 260) {
+          lastDirTapRef.current[e.code] = 0;
+          const is1v1 = matchRef.current.playMode === '1v1-local';
+          if (e.code === 'KeyA') pendingSnapPivotRef.current.p1 = -1;
+          else if (e.code === 'KeyD') pendingSnapPivotRef.current.p1 = 1;
+          else if (e.code === 'ArrowLeft') {
+            if (is1v1) pendingSnapPivotRef.current.p2 = -1;
+            else pendingSnapPivotRef.current.p1 = -1;
+          } else if (e.code === 'ArrowRight') {
+            if (is1v1) pendingSnapPivotRef.current.p2 = 1;
+            else pendingSnapPivotRef.current.p1 = 1;
+          }
+        }
+      }
 
       if (e.code === 'KeyP') {
         if (matchRef.current.phase === 'PLAYING') {
@@ -623,18 +663,21 @@ export function SumoBotGame({
       const camIsChase = cameraModeRef.current === 'chase';
       const defaultControlMode: 'arcade' | 'car' = camIsChase ? 'car' : 'arcade';
 
-      // P1 keyboard (WASD + Arrows in 1vCPU)
+      // P1 keyboard (WASD + Arrows in 1vCPU; ShiftLeft = Turbo, Space/E = Anchor-Lock, 2x A/D = Snap-Pivot)
       let p1Throttle =
         (keys.has('KeyW') || (!is1v1 && keys.has('ArrowUp')) ? 1 : 0) -
         (keys.has('KeyS') || (!is1v1 && keys.has('ArrowDown')) ? 1 : 0);
       let p1Steer =
         (keys.has('KeyD') || (!is1v1 && keys.has('ArrowRight')) ? 1 : 0) -
         (keys.has('KeyA') || (!is1v1 && keys.has('ArrowLeft')) ? 1 : 0);
-      let p1Boost =
-        keys.has('ShiftLeft') ||
+      let p1Boost = keys.has('ShiftLeft') || mobileBoostP1Ref.current;
+      const p1Anchor =
         keys.has('Space') ||
-        (!is1v1 && keys.has('ShiftRight')) ||
-        mobileBoostP1Ref.current;
+        keys.has('KeyE') ||
+        (!is1v1 && (keys.has('ShiftRight') || keys.has('Slash'))) ||
+        mobileAnchorP1Ref.current;
+      const p1SnapPivot = pendingSnapPivotRef.current.p1;
+      pendingSnapPivotRef.current.p1 = 0;
       let p1Speed = lvl;
       let p1Mode: 'arcade' | 'car' = defaultControlMode;
 
@@ -665,6 +708,8 @@ export function SumoBotGame({
         throttle: p1Throttle,
         steer: p1Steer,
         boost: p1Boost,
+        anchor: p1Anchor,
+        snapPivot: p1SnapPivot,
         speedLevel: p1Speed,
         controlMode: p1Mode,
       };
@@ -673,7 +718,10 @@ export function SumoBotGame({
       if (is1v1) {
         let p2Throttle = (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0);
         let p2Steer = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
-        let p2Boost = keys.has('ShiftRight') || keys.has('Enter');
+        let p2Boost = keys.has('Enter');
+        const p2Anchor = keys.has('ShiftRight') || keys.has('Slash');
+        const p2SnapPivot = pendingSnapPivotRef.current.p2;
+        pendingSnapPivotRef.current.p2 = 0;
         let p2Speed = lvl;
         let p2Mode: 'arcade' | 'car' = defaultControlMode;
         if (touchP2Ref.current.active) {
@@ -692,6 +740,8 @@ export function SumoBotGame({
           throttle: p2Throttle,
           steer: p2Steer,
           boost: p2Boost,
+          anchor: p2Anchor,
+          snapPivot: p2SnapPivot,
           speedLevel: p2Speed,
           controlMode: p2Mode,
         };
@@ -730,10 +780,20 @@ export function SumoBotGame({
           stateChanged = true;
         }
         if (events.clashIntensity !== undefined) {
-          playPlowClash(events.clashIntensity);
+          playSumoImpact(events.impactType ?? 'clash', events.clashIntensity);
+        }
+        if (events.tireSlip !== undefined && events.tireSlip > 0.45) {
+          playTireChirp(events.tireSlip);
+        }
+        if (events.launchCue !== undefined) {
+          playLaunchCue(events.launchCue);
         }
         if (events.boostStarted) {
           playBoostSurge();
+        }
+        if (state.phase === 'PLAYING') {
+          const maxEdge = Math.max(state.bots[0].edgeDanger, state.bots[1].edgeDanger);
+          if (maxEdge > 0.72) playEdgePulse(maxEdge);
         }
         if (events.ringOutWinner !== undefined) {
           playRingOutSound(events.ringOutWinner === 'p1');
@@ -832,6 +892,8 @@ export function SumoBotGame({
     eroTurnRef.current = 0;
     mobileBoostP1Ref.current = false;
     setMobileBoostP1(false);
+    mobileAnchorP1Ref.current = false;
+    setMobileAnchorP1(false);
   }, []);
 
   const handleEroThrottle = useCallback((v: number) => {
@@ -845,6 +907,11 @@ export function SumoBotGame({
   const handleMobileBoost = useCallback((boosting: boolean) => {
     mobileBoostP1Ref.current = boosting;
     setMobileBoostP1(boosting);
+  }, []);
+
+  const handleMobileAnchor = useCallback((anchoring: boolean) => {
+    mobileAnchorP1Ref.current = anchoring;
+    setMobileAnchorP1(anchoring);
   }, []);
 
   const isPlayingOrCountdown =
@@ -1282,6 +1349,31 @@ export function SumoBotGame({
             />
           )}
 
+          {/* Compact Mobile GRIP (Anchor-Lock) Button next to TURBO */}
+          {showTouchControls && playMode !== '1v1-local' && (
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                handleMobileAnchor(true);
+              }}
+              onPointerUp={() => handleMobileAnchor(false)}
+              onPointerCancel={() => handleMobileAnchor(false)}
+              onPointerLeave={() => handleMobileAnchor(false)}
+              aria-label="Anchor Lock Grip"
+              className={`absolute z-30 flex h-12 w-12 cursor-pointer select-none flex-col items-center justify-center rounded-full border-2 font-mono text-[10px] font-extrabold tracking-wider shadow-lg transition-transform active:scale-95 ${
+                erovoutikaDockVisible ? 'bottom-3 right-3' : 'bottom-6 right-24'
+              } ${
+                mobileAnchorP1
+                  ? 'border-amber-300 bg-amber-500/90 text-slate-950 shadow-[0_0_18px_rgba(245,158,11,0.7)]'
+                  : 'border-amber-400/60 bg-slate-950/88 text-amber-300'
+              }`}
+            >
+              <span>GRIP</span>
+            </button>
+          )}
+
         {/* READY Overlay — Full Setup before Round 1, Compact Ready Gate before every subsequent round */}
         {hud.phase === 'READY' && (hud.roundNumber > 1 || hud.scoreP1 > 0 || hud.scoreP2 > 0) && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#02050B]/65 p-4">
@@ -1711,7 +1803,15 @@ export function SumoBotGame({
               </span>
               <span className="opacity-35">·</span>
               <span>
-                <strong className="text-amber-300">Shift</strong>: Turbo Boost
+                <strong className="text-amber-300">Shift</strong>: Turbo
+              </span>
+              <span className="opacity-35">·</span>
+              <span>
+                <strong className="text-amber-400">Space/E</strong>: Anchor
+              </span>
+              <span className="opacity-35">·</span>
+              <span>
+                <strong className="text-sky-300">2× A/D</strong>: Sidestep
               </span>
               <span className="opacity-35">·</span>
               <span>
@@ -1808,12 +1908,12 @@ export function SumoBotGame({
                 <span className="font-bold text-[#F05A1A]">W A S D (or Arrows in 1vCPU)</span>
               </div>
               <div className="flex items-center justify-between rounded-lg border border-white/10 bg-[#0B1526] px-3 py-2">
-                <span className="text-slate-300">P1 Turbo Boost</span>
-                <span className="font-bold text-amber-300">Left Shift / Space</span>
+                <span className="text-slate-300">P1 Turbo / Anchor / Sidestep</span>
+                <span className="font-bold text-amber-300">L-Shift · Space/E · 2× A/D</span>
               </div>
               <div className="flex items-center justify-between rounded-lg border border-white/10 bg-[#0B1526] px-3 py-2">
-                <span className="text-slate-300">P2 Drive & Boost (1v1)</span>
-                <span className="font-bold text-sky-300">Arrows + Right Shift / Enter</span>
+                <span className="text-slate-300">P2 Drive / Turbo / Anchor (1v1)</span>
+                <span className="font-bold text-sky-300">Arrows · Enter · R-Shift or /</span>
               </div>
               <div className="flex items-center justify-between rounded-lg border border-white/10 bg-[#0B1526] px-3 py-2">
                 <span className="text-slate-300">Camera / Pause / Reset</span>
