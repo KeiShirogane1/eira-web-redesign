@@ -342,8 +342,8 @@ function areBothSidesReady(
   }
   const homeSlots = teamSlotsForSide(mode, 'home');
   const awaySlots = teamSlotsForSide(mode, 'away');
-  const homeReady = homeSlots.some((s) => connectedSlots[s] && readySlots[s]);
-  const awayReady = awaySlots.some((s) => connectedSlots[s] && readySlots[s]);
+  const homeReady = homeSlots.every((s) => connectedSlots[s] && readySlots[s]);
+  const awayReady = awaySlots.every((s) => connectedSlots[s] && readySlots[s]);
   return homeReady && awayReady;
 }
 
@@ -10414,6 +10414,12 @@ export function TournamentHubPage({
           const eff = getEffectiveSlotFlags(rt);
           const hSlots = teamSlotsForSide(rt.match.mode, 'home');
           const aSlots = teamSlotsForSide(rt.match.mode, 'away');
+          const homeConnectedCount = isAiOpponentName(m.homeTeam)
+            ? hSlots.length
+            : hSlots.filter((s) => eff.connectedSlots[s]).length;
+          const awayConnectedCount = isAiOpponentName(m.awayTeam)
+            ? aSlots.length
+            : aSlots.filter((s) => eff.connectedSlots[s]).length;
           const homeAllConnected =
             isAiOpponentName(m.homeTeam) || hSlots.every((s) => eff.connectedSlots[s]);
           const awayAllConnected =
@@ -10422,7 +10428,7 @@ export function TournamentHubPage({
           const readyCount = avail.filter((s) => eff.connectedSlots[s] && eff.readySlots[s]).length;
           const mStakes = describeMatchStakes(m, bracketRef.current);
           const sec = Math.floor(rt.match.matchTimeRemaining);
-          sig += `${rt.roomId}:${rt.match.phase}:${rt.match.scoreHome}-${rt.match.scoreAway}:${sec}:${connectedCount}/${readyCount}:${homeAllConnected ? 1 : 0}${awayAllConnected ? 1 : 0}:${rt.teamNames.home}:${rt.teamNames.away}:${mStakes.title}:${rt.host.getSpectatorCount()}|`;
+          sig += `${rt.roomId}:${rt.match.phase}:${rt.match.scoreHome}-${rt.match.scoreAway}:${sec}:${connectedCount}/${readyCount}:${homeConnectedCount}/${hSlots.length}-${awayConnectedCount}/${aSlots.length}:${rt.teamNames.home}:${rt.teamNames.away}:${mStakes.title}:${rt.host.getSpectatorCount()}|`;
           summaries.push({
             roomId: rt.roomId,
             roomCode: rt.host.roomCode,
@@ -10445,6 +10451,10 @@ export function TournamentHubPage({
             spectatorCount: rt.host.getSpectatorCount(),
             homeAllConnected,
             awayAllConnected,
+            homeConnectedCount,
+            awayConnectedCount,
+            homeRequiredCount: hSlots.length,
+            awayRequiredCount: aSlots.length,
             matchTitle: mStakes.title,
             matchStakes: mStakes.stakesLine,
             matchTone: mStakes.tone,
@@ -12296,6 +12306,10 @@ export function TournamentHubPage({
       m.status !== 'LIVE' &&
       liveRoom?.phase !== 'PLAYING' &&
       liveRoom?.phase !== 'COUNTDOWN';
+    const homeReqCount = liveRoom?.homeRequiredCount ?? teamSlotsForSide(m.mode, 'home').length;
+    const awayReqCount = liveRoom?.awayRequiredCount ?? teamSlotsForSide(m.mode, 'away').length;
+    const homeConnCount = homeIsAi ? homeReqCount : (liveRoom?.homeConnectedCount ?? 0);
+    const awayConnCount = awayIsAi ? awayReqCount : (liveRoom?.awayConnectedCount ?? 0);
     const homeReadyForBorder =
       homeIsAi || (liveRoom?.homeAllConnected ?? false);
     const awayReadyForBorder =
@@ -12305,7 +12319,7 @@ export function TournamentHubPage({
         ? null
         : homeReadyForBorder
           ? 'ready'
-          : !isCurrentPlayerActive || (liveRoom?.connectedCount ?? 0) === 0
+          : !isCurrentPlayerActive && homeConnCount === 0
             ? 'registered'
             : 'not-ready';
     const awayStatusDot: 'ready' | 'registered' | 'not-ready' | null =
@@ -12313,7 +12327,7 @@ export function TournamentHubPage({
         ? null
         : awayReadyForBorder
           ? 'ready'
-          : !isCurrentPlayerActive || (liveRoom?.connectedCount ?? 0) === 0
+          : !isCurrentPlayerActive && awayConnCount === 0
             ? 'registered'
             : 'not-ready';
 
@@ -12435,10 +12449,10 @@ export function TournamentHubPage({
               }`}
               title={
                 homeStatusDot === 'ready'
-                  ? 'Ready'
+                  ? `Ready (${homeConnCount}/${homeReqCount} controllers connected)`
                   : homeStatusDot === 'registered'
-                    ? 'Registered'
-                    : 'Not Ready'
+                    ? `Registered (${homeConnCount}/${homeReqCount} controllers connected)`
+                    : `Not Ready (${homeConnCount}/${homeReqCount} controllers connected)`
               }
               aria-hidden="true"
             />
@@ -12524,10 +12538,10 @@ export function TournamentHubPage({
                   }`}
                   title={
                     awayStatusDot === 'ready'
-                      ? 'Ready'
+                      ? `Ready (${awayConnCount}/${awayReqCount} controllers connected)`
                       : awayStatusDot === 'registered'
-                        ? 'Registered'
-                        : 'Not Ready'
+                        ? `Registered (${awayConnCount}/${awayReqCount} controllers connected)`
+                        : `Not Ready (${awayConnCount}/${awayReqCount} controllers connected)`
                   }
                   aria-hidden="true"
                 />
@@ -13212,15 +13226,24 @@ export function TournamentHubPage({
                 onPointerDown={(e) => e.stopPropagation()}
                 className="pointer-events-auto absolute right-2.5 top-2.5 z-20 flex flex-wrap items-center gap-2.5 rounded-lg border border-white/[0.12] bg-[#0b1324]/95 px-2.5 py-1.5 font-mono text-[10px] font-bold text-[#cbd5e1] shadow-lg"
               >
-                <span className="inline-flex items-center gap-1.5">
+                <span
+                  className="inline-flex items-center gap-1.5"
+                  title="All controllers connected for that team (e.g. 2/2 in 2v2)"
+                >
                   <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
                   <span>Ready</span>
                 </span>
-                <span className="inline-flex items-center gap-1.5">
+                <span
+                  className="inline-flex items-center gap-1.5"
+                  title="Team pre-registered while tournament is Inactive"
+                >
                   <span className="h-2 w-2 rounded-full bg-amber-400" aria-hidden="true" />
                   <span>Registered</span>
                 </span>
-                <span className="inline-flex items-center gap-1.5">
+                <span
+                  className="inline-flex items-center gap-1.5"
+                  title="Not all controllers connected yet for that team"
+                >
                   <span className="h-2 w-2 rounded-full bg-rose-500" aria-hidden="true" />
                   <span>Not Ready</span>
                 </span>

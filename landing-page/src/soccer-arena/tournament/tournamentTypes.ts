@@ -154,6 +154,10 @@ export interface RoomRuntimeSummary {
   spectatorCount: number;
   homeAllConnected?: boolean;
   awayAllConnected?: boolean;
+  homeConnectedCount?: number;
+  awayConnectedCount?: number;
+  homeRequiredCount?: number;
+  awayRequiredCount?: number;
   matchTitle?: string;
   matchStakes?: string;
   matchTone?: 'gold' | 'bronze' | 'emerald' | 'sky';
