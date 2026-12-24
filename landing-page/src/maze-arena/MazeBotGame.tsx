@@ -99,6 +99,11 @@ import {
   type PersonalTournamentHistoryEntry,
 } from '../shared/playerTournamentHistory';
 import { PlayerHistoryModal } from '../shared/PlayerHistoryModal';
+import {
+  loadPcKeybinds,
+  type PcKeybinds,
+} from '../shared/pcKeybinds';
+import { PcKeyMountPanel } from '../shared/PcKeyMountPanel';
 import { DEFAULT_SENSOR_RANGE_CM, MazeSim, type MazeStepResult } from './sensorPhysics';
 import type {
   FinishPlacement,
@@ -3381,23 +3386,26 @@ export function MazeBotGame() {
           return;
         }
       }
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'Space') {
+      const kb = loadPcKeybinds();
+      if (e.code === kb.boost || e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'Space') {
         if (L.readyStage === 'live') boostCodes.current.add(e.code);
         return;
       }
       if (k === 'm') setShowMap((v) => !v);
-      else if (k === 'c') setOpts((o) => ({ ...o, cameraMode: nextCamera(o.cameraMode) }));
-      else if (k === 'p') {
+      else if (e.code === kb.camera) setOpts((o) => ({ ...o, cameraMode: nextCamera(o.cameraMode) }));
+      else if (e.code === kb.pause) {
         if (!L.runOutcome && L.run?.kind === 'practice') setPaused((p) => !p);
       } else if (k === 'r') {
         if (L.run?.kind === 'practice') setConfirmAction('restart');
-      } else keys.current.add(k);
+      } else {
+        keys.current.add(k);
+        keys.current.add(e.code);
+      }
     };
     const up = (e: KeyboardEvent) => {
       keys.current.delete(e.key.toLowerCase());
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'Space') {
-        boostCodes.current.delete(e.code);
-      }
+      keys.current.delete(e.code);
+      boostCodes.current.delete(e.code);
     };
     const blur = () => {
       keys.current.clear();
@@ -6893,10 +6901,11 @@ function readInput(
       boost: phone.boost || kbBoost,
     };
   }
+  const kb: PcKeybinds = loadPcKeybinds();
   const has = (...k: string[]) => k.some((x) => keys.has(x));
   return {
-    throttle: (has('w', 'arrowup') ? 1 : 0) - (has('s', 'arrowdown') ? 1 : 0),
-    turn: (has('a', 'arrowleft') ? 1 : 0) - (has('d', 'arrowright') ? 1 : 0),
+    throttle: (has(kb.forward, 'arrowup') ? 1 : 0) - (has(kb.backward, 'arrowdown') ? 1 : 0),
+    turn: (has(kb.left, 'arrowleft') ? 1 : 0) - (has(kb.right, 'arrowright') ? 1 : 0),
     speedLevel: o.speedLevel,
     controlMode: o.controlMode,
     boost: kbBoost || touchBoost,
@@ -7287,6 +7296,9 @@ function OptionsModal({
           className="h-4 w-4 accent-[#F05A1A]"
         />
       </label>
+      <div className="hidden border-t border-white/10 pt-3 sm:block">
+        <PcKeyMountPanel showAnchor={false} showP2={false} showCameraPause />
+      </div>
       <button type="button" className={`${btnPrimary} w-full`} onClick={onClose}>Done</button>
     </Modal>
   );

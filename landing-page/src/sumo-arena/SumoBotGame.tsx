@@ -37,6 +37,12 @@ import {
   type WirelessHostStatus,
 } from '../soccer-arena/wirelessLink';
 import {
+  loadPcKeybinds,
+  PC_KEYBINDS_UPDATED_EVENT,
+  type PcKeybinds,
+} from '../shared/pcKeybinds';
+import { PcKeyMountPanel } from '../shared/PcKeyMountPanel';
+import {
   computeSumoCpuInput,
   createInitialSumoMatch,
   resetSumoRound,
@@ -164,6 +170,18 @@ export function SumoBotGame({
   const [mobileBoostP1, setMobileBoostP1] = useState<boolean>(false);
   const [mobileAnchorP1, setMobileAnchorP1] = useState<boolean>(false);
   const [kbControlsOpen, setKbControlsOpen] = useState<boolean>(false);
+  const [pcKeybinds, setPcKeybinds] = useState<PcKeybinds>(() => loadPcKeybinds());
+  const pcKeybindsRef = useRef<PcKeybinds>(pcKeybinds);
+  pcKeybindsRef.current = pcKeybinds;
+  useEffect(() => {
+    const sync = () => setPcKeybinds(loadPcKeybinds());
+    window.addEventListener(PC_KEYBINDS_UPDATED_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(PC_KEYBINDS_UPDATED_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
 
   // Car Color Customizer (matches SoccerBotArena ColorWheelPicker — separate Chassis Body + Front Blade/Arm)
   const [p1ColorHex, setP1ColorHex] = useState<string>('#F05A1A');
@@ -620,11 +638,12 @@ export function SumoBotGame({
       if (e.repeat) return;
 
       // Double-tap Left/Right (within 260ms) triggers Snap-Pivot / Matador Sidestep
+      const kb = pcKeybindsRef.current;
       if (
-        e.code === 'KeyA' ||
-        e.code === 'KeyD' ||
-        e.code === 'ArrowLeft' ||
-        e.code === 'ArrowRight'
+        e.code === kb.left ||
+        e.code === kb.right ||
+        e.code === kb.p2Left ||
+        e.code === kb.p2Right
       ) {
         const nowTap = performance.now();
         const prevTap = lastDirTapRef.current[e.code] ?? 0;
@@ -632,19 +651,19 @@ export function SumoBotGame({
         if (nowTap - prevTap > 35 && nowTap - prevTap <= 260) {
           lastDirTapRef.current[e.code] = 0;
           const is1v1 = matchRef.current.playMode === '1v1-local';
-          if (e.code === 'KeyA') pendingSnapPivotRef.current.p1 = -1;
-          else if (e.code === 'KeyD') pendingSnapPivotRef.current.p1 = 1;
-          else if (e.code === 'ArrowLeft') {
+          if (e.code === kb.left) pendingSnapPivotRef.current.p1 = -1;
+          else if (e.code === kb.right) pendingSnapPivotRef.current.p1 = 1;
+          else if (e.code === kb.p2Left) {
             if (is1v1) pendingSnapPivotRef.current.p2 = -1;
             else pendingSnapPivotRef.current.p1 = -1;
-          } else if (e.code === 'ArrowRight') {
+          } else if (e.code === kb.p2Right) {
             if (is1v1) pendingSnapPivotRef.current.p2 = 1;
             else pendingSnapPivotRef.current.p1 = 1;
           }
         }
       }
 
-      if (e.code === 'KeyP') {
+      if (e.code === kb.pause) {
         if (matchRef.current.phase === 'PLAYING') {
           setPaused((p) => !p);
         }
@@ -654,7 +673,7 @@ export function SumoBotGame({
         handleRestartRound();
         return;
       }
-      if (e.code === 'KeyC') {
+      if (e.code === kb.camera) {
         handleCycleCamera();
       }
     };
@@ -713,18 +732,18 @@ export function SumoBotGame({
       const camIsChase = cameraModeRef.current === 'chase';
       const defaultControlMode: 'arcade' | 'car' = camIsChase ? 'car' : 'arcade';
 
-      // P1 keyboard (WASD + Arrows in 1vCPU; ShiftLeft = Turbo, Space/E = Anchor-Lock, 2x A/D = Snap-Pivot)
+      // P1 keyboard (customizable via PC Key Mount; defaults WASD + L-Shift Boost + Space Anchor)
+      const kb = pcKeybindsRef.current;
       let p1Throttle =
-        (keys.has('KeyW') || (!is1v1 && keys.has('ArrowUp')) ? 1 : 0) -
-        (keys.has('KeyS') || (!is1v1 && keys.has('ArrowDown')) ? 1 : 0);
+        (keys.has(kb.forward) || (!is1v1 && keys.has('ArrowUp')) ? 1 : 0) -
+        (keys.has(kb.backward) || (!is1v1 && keys.has('ArrowDown')) ? 1 : 0);
       let p1Steer =
-        (keys.has('KeyD') || (!is1v1 && keys.has('ArrowRight')) ? 1 : 0) -
-        (keys.has('KeyA') || (!is1v1 && keys.has('ArrowLeft')) ? 1 : 0);
-      let p1Boost = keys.has('ShiftLeft') || mobileBoostP1Ref.current;
+        (keys.has(kb.right) || (!is1v1 && keys.has('ArrowRight')) ? 1 : 0) -
+        (keys.has(kb.left) || (!is1v1 && keys.has('ArrowLeft')) ? 1 : 0);
+      let p1Boost = keys.has(kb.boost) || mobileBoostP1Ref.current;
       const p1Anchor =
-        keys.has('Space') ||
-        keys.has('KeyE') ||
-        (!is1v1 && (keys.has('ShiftRight') || keys.has('Slash'))) ||
+        keys.has(kb.anchor) ||
+        (!is1v1 && keys.has(kb.p2Anchor)) ||
         mobileAnchorP1Ref.current;
       const p1SnapPivot = pendingSnapPivotRef.current.p1;
       pendingSnapPivotRef.current.p1 = 0;
@@ -766,10 +785,10 @@ export function SumoBotGame({
 
       let inputP2: SumoInput;
       if (is1v1) {
-        let p2Throttle = (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0);
-        let p2Steer = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
-        let p2Boost = keys.has('Enter');
-        const p2Anchor = keys.has('ShiftRight') || keys.has('Slash');
+        let p2Throttle = (keys.has(kb.p2Forward) ? 1 : 0) - (keys.has(kb.p2Backward) ? 1 : 0);
+        let p2Steer = (keys.has(kb.p2Right) ? 1 : 0) - (keys.has(kb.p2Left) ? 1 : 0);
+        let p2Boost = keys.has(kb.p2Boost);
+        const p2Anchor = keys.has(kb.p2Anchor);
         const p2SnapPivot = pendingSnapPivotRef.current.p2;
         pendingSnapPivotRef.current.p2 = 0;
         let p2Speed = lvl;
@@ -2058,23 +2077,13 @@ export function SumoBotGame({
               </button>
             </div>
 
-            <div className="mt-3 space-y-2 font-mono text-xs">
-              <div className="flex items-center justify-between rounded-lg border border-white/10 bg-[#0B1526] px-3 py-2">
-                <span className="text-slate-300">P1 Drive</span>
-                <span className="font-bold text-[#F05A1A]">W A S D (or Arrows in 1vCPU)</span>
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-white/10 bg-[#0B1526] px-3 py-2">
-                <span className="text-slate-300">P1 Turbo / Anchor / Sidestep</span>
-                <span className="font-bold text-amber-300">L-Shift · Space/E · 2× A/D</span>
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-white/10 bg-[#0B1526] px-3 py-2">
-                <span className="text-slate-300">P2 Drive / Turbo / Anchor (1v1)</span>
-                <span className="font-bold text-sky-300">Arrows · Enter · R-Shift or /</span>
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-white/10 bg-[#0B1526] px-3 py-2">
-                <span className="text-slate-300">Camera / Pause / Reset</span>
-                <span className="font-bold text-slate-100">C · P · R</span>
-              </div>
+            <div className="mt-3">
+              <PcKeyMountPanel
+                showAnchor
+                showP2={playMode === '1v1-local'}
+                showCameraPause
+                onChange={setPcKeybinds}
+              />
             </div>
 
             <div className="mt-4 grid grid-cols-2 gap-2">

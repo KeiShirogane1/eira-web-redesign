@@ -29,6 +29,12 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { ColorWheelPicker } from './ColorWheelPicker';
+import {
+  loadPcKeybinds,
+  PC_KEYBINDS_UPDATED_EVENT,
+  type PcKeybinds,
+} from '../shared/pcKeybinds';
+import { PcKeyMountPanel } from '../shared/PcKeyMountPanel';
 import { AllyRepairPipCamera, preloadRepairRobotGlb, RobotRepairPuzzle } from './RobotRepairPuzzle';
 import { FinalTenCountdown } from './tournament/ChampionConfetti';
 import { ErovoutikaSteerWing, ErovoutikaThrottleWing } from './ErovoutikaSideDock';
@@ -415,6 +421,18 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const [startPromptOpen, setStartPromptOpen] = useState(false);
   const [boardMinimized, setBoardMinimized] = useState(false);
   const [kbControlsOpen, setKbControlsOpen] = useState(false);
+  const [pcKeybinds, setPcKeybinds] = useState<PcKeybinds>(() => loadPcKeybinds());
+  const pcKeybindsRef = useRef<PcKeybinds>(pcKeybinds);
+  pcKeybindsRef.current = pcKeybinds;
+  useEffect(() => {
+    const sync = () => setPcKeybinds(loadPcKeybinds());
+    window.addEventListener(PC_KEYBINDS_UPDATED_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(PC_KEYBINDS_UPDATED_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
   const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
   const audioUnlockedRef = useRef<boolean>(false);
   const audioPrevRef = useRef<{
@@ -1432,7 +1450,20 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         return;
       }
 
-      if (DRIVE_CODES.has(e.code)) {
+      const kb = pcKeybindsRef.current;
+      const isCustomBound =
+        e.code === kb.forward ||
+        e.code === kb.backward ||
+        e.code === kb.left ||
+        e.code === kb.right ||
+        e.code === kb.boost ||
+        e.code === kb.p2Forward ||
+        e.code === kb.p2Backward ||
+        e.code === kb.p2Left ||
+        e.code === kb.p2Right ||
+        e.code === kb.p2Boost;
+
+      if (DRIVE_CODES.has(e.code) || isCustomBound) {
         e.preventDefault();
         keysRef.current.add(e.code);
         if (
@@ -1917,12 +1948,13 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       const keys = keysRef.current;
       const isTwoPlayer = matchRef.current.mode === '2p-1v1';
 
+      const kb = pcKeybindsRef.current;
       let p1Throttle = 0;
       let p1Turn = 0;
-      if (keys.has('KeyW') || (!isTwoPlayer && keys.has('ArrowUp'))) p1Throttle += 1;
-      if (keys.has('KeyS') || (!isTwoPlayer && keys.has('ArrowDown'))) p1Throttle -= 1;
-      if (keys.has('KeyA') || (!isTwoPlayer && keys.has('ArrowLeft'))) p1Turn += 1;
-      if (keys.has('KeyD') || (!isTwoPlayer && keys.has('ArrowRight'))) p1Turn -= 1;
+      if (keys.has(kb.forward) || (!isTwoPlayer && keys.has('ArrowUp'))) p1Throttle += 1;
+      if (keys.has(kb.backward) || (!isTwoPlayer && keys.has('ArrowDown'))) p1Throttle -= 1;
+      if (keys.has(kb.left) || (!isTwoPlayer && keys.has('ArrowLeft'))) p1Turn += 1;
+      if (keys.has(kb.right) || (!isTwoPlayer && keys.has('ArrowRight'))) p1Turn -= 1;
 
       if (joystickRef.current.active) {
         p1Throttle = joystickRef.current.throttle;
@@ -1941,11 +1973,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       }
 
       const p1Boost =
-        keys.has('ShiftLeft') ||
-        keys.has('Space') ||
+        keys.has(kb.boost) ||
         (!isTwoPlayer && keys.has('ShiftRight')) ||
         joystickBoostRef.current;
-      const p2Boost = isTwoPlayer && keys.has('ShiftRight');
+      const p2Boost = isTwoPlayer && (keys.has(kb.p2Boost) || keys.has('ShiftRight'));
       const erovoutikaBoostOnly =
         !isTwoPlayer &&
         joystickBoostRef.current &&
@@ -1978,10 +2009,10 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       }
 
       const p1KbActive =
-        keys.has('KeyW') ||
-        keys.has('KeyS') ||
-        keys.has('KeyA') ||
-        keys.has('KeyD') ||
+        keys.has(kb.forward) ||
+        keys.has(kb.backward) ||
+        keys.has(kb.left) ||
+        keys.has(kb.right) ||
         (!isTwoPlayer &&
           (keys.has('ArrowUp') ||
             keys.has('ArrowDown') ||
@@ -2010,14 +2041,14 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         let p2Throttle = 0;
         let p2Turn = 0;
         const p2KbActive =
-          keys.has('ArrowUp') ||
-          keys.has('ArrowDown') ||
-          keys.has('ArrowLeft') ||
-          keys.has('ArrowRight');
-        if (keys.has('ArrowUp')) p2Throttle += 1;
-        if (keys.has('ArrowDown')) p2Throttle -= 1;
-        if (keys.has('ArrowLeft')) p2Turn += 1;
-        if (keys.has('ArrowRight')) p2Turn -= 1;
+          keys.has(kb.p2Forward) ||
+          keys.has(kb.p2Backward) ||
+          keys.has(kb.p2Left) ||
+          keys.has(kb.p2Right);
+        if (keys.has(kb.p2Forward)) p2Throttle += 1;
+        if (keys.has(kb.p2Backward)) p2Throttle -= 1;
+        if (keys.has(kb.p2Left)) p2Turn += 1;
+        if (keys.has(kb.p2Right)) p2Turn -= 1;
         if (p2Turn !== 0) p2Turn *= steerSign;
 
         if (joystickP2Ref.current.active) {
@@ -4776,36 +4807,13 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   </button>
                 </div>
 
-                {/* Key Bindings Map */}
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-2.5">
-                    <p className="font-mono text-[10px] font-bold uppercase text-[#F05A1A]">
-                      Player 1 (Left / Orange)
-                    </p>
-                    <ul className="mt-1 space-y-0.5 font-mono text-[10.5px] text-slate-300">
-                      <li>
-                        <strong className="text-white">W / A / S / D</strong> — Drive &amp; Position
-                      </li>
-                      <li>
-                        <strong className="text-amber-300">Left Shift / Space</strong> — Boost (340 PWM)
-                      </li>
-                    </ul>
-                  </div>
-
-                  <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-2.5">
-                    <p className="font-mono text-[10px] font-bold uppercase text-sky-400">
-                      Player 2 (2P 1v1)
-                    </p>
-                    <ul className="mt-1 space-y-0.5 font-mono text-[10.5px] text-slate-300">
-                      <li>
-                        <strong className="text-white">↑ / ↓ / ← / →</strong> — Drive &amp; Position
-                      </li>
-                      <li>
-                        <strong className="text-amber-300">Right Shift</strong> — Boost (340 PWM)
-                      </li>
-                    </ul>
-                  </div>
-                </div>
+                {/* Interactive PC Key Mount / Remap */}
+                <PcKeyMountPanel
+                  showAnchor={false}
+                  showP2={hud.mode === '2p-1v1'}
+                  showCameraPause={false}
+                  onChange={setPcKeybinds}
+                />
 
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-1.5 font-mono text-[10px] text-slate-300">
                   <span>
