@@ -1059,20 +1059,25 @@ export function stepSumoPhysics(
       const bothTurbo10 =
         p1.boostActive && p2.boostActive && p1.boostEnergy >= 0.10 && p2.boostEnergy >= 0.10;
       const clashCooldownReady = nowSec - meta.lastTurboClashTime >= 3.0;
-      const p1TouchingWhite = Math.hypot(p1.x, p1.z) + ROBOT_RADIUS >= TAWARA_INNER_RADIUS;
-      const p2TouchingWhite = Math.hypot(p2.x, p2.z) + ROBOT_RADIUS >= TAWARA_INNER_RADIUS;
-      const neitherTouchingWhite = !p1TouchingWhite && !p2TouchingWhite;
+      // Strict edge lockout: NO knockback when either robot is near the white Tawara edge
+      // so knockback can NEVER yeet a bot off the cliff into an unfair instant ring-out!
+      const knockbackSafeRadius = TAWARA_INNER_RADIUS - 0.38;
+      const p1DistCenter = Math.hypot(p1.x, p1.z);
+      const p2DistCenter = Math.hypot(p2.x, p2.z);
+      const neitherNearEdge =
+        p1DistCenter < knockbackSafeRadius && p2DistCenter < knockbackSafeRadius;
 
       let handledSpecialImpact = false;
 
-      if (p1PerfectBrace || p2PerfectBrace) {
+      if ((p1PerfectBrace || p2PerfectBrace) && neitherNearEdge) {
         handledSpecialImpact = true;
         const attacker = p1PerfectBrace ? p2 : p1;
         const defender = p1PerfectBrace ? p1 : p2;
         const outX = p1PerfectBrace ? nx : -nx;
         const outZ = p1PerfectBrace ? nz : -nz;
         const incomingSpeed = Math.hypot(attacker.vx, attacker.vz);
-        const reflectSpeed = incomingSpeed * 0.65 + 0.85;
+        // -15% knockback power & capped so deflection resets neutral without launching off the cliff
+        const reflectSpeed = Math.min(2.15, (incomingSpeed * 0.65 + 0.85) * 0.85);
         attacker.vx = outX * reflectSpeed;
         attacker.vz = outZ * reflectSpeed;
         attacker.staggerTimer = 0.30;
@@ -1095,13 +1100,13 @@ export function stepSumoPhysics(
         events.perfectBrace = true;
         events.clashIntensity = intensity;
         events.impactType = 'brace';
-      } else if (bothFrontEdges && bothTurbo10 && clashCooldownReady && neitherTouchingWhite) {
-        // Double-Turbo front-edge welding clash (3x mutual knockback + 3s CD + white ring lockout)
+      } else if (bothFrontEdges && bothTurbo10 && clashCooldownReady && neitherNearEdge) {
+        // Double-Turbo front-edge welding clash (-15% knockback power + strict near-edge lockout)
         handledSpecialImpact = true;
         meta.lastTurboClashTime = nowSec;
         meta.lastImpactEmitTime = nowSec;
         const intensity = clamp(0.65 + Math.max(0, relNormal) * 0.35, 0.65, 1.0);
-        const mutualKnockback = 2.46;
+        const mutualKnockback = 2.09; // 2.46 * 0.85 (-15% knockback)
         p1.vx = -nx * mutualKnockback;
         p1.vz = -nz * mutualKnockback;
         p2.vx = nx * mutualKnockback;
@@ -1121,7 +1126,16 @@ export function stepSumoPhysics(
       }
 
       if (!handledSpecialImpact && relNormal > 0) {
-        const impulse = 1.25 * relNormal;
+        // -15% base collision knockback + smooth edge taper so near-edge collisions push fairly without cliff-yeeting
+        const impulse = 1.06 * relNormal; // 1.25 * 0.85
+        const p1EdgeDamp =
+          p1DistCenter > knockbackSafeRadius
+            ? clamp((TAWARA_INNER_RADIUS - p1DistCenter) / 0.38, 0.28, 1.0)
+            : 1.0;
+        const p2EdgeDamp =
+          p2DistCenter > knockbackSafeRadius
+            ? clamp((TAWARA_INNER_RADIUS - p2DistCenter) / 0.38, 0.28, 1.0)
+            : 1.0;
         // Continuous Wedge Under-Scoop when attacker front blade catches defender flank/rear
         const p1Scoops = p1FwdDot > 0.65 && p2FwdDot < 0.35 && relNormal > 0.6;
         const p2Scoops = p2FwdDot > 0.65 && p1FwdDot < 0.35 && relNormal > 0.6;
@@ -1139,10 +1153,10 @@ export function stepSumoPhysics(
         const wedge1 = p1FwdDot > 0.55 && p2FwdDot < 0.42 ? 1.48 : 1.0;
         const wedge2 = p2FwdDot > 0.55 && p1FwdDot < 0.42 ? 1.48 : 1.0;
 
-        p1.vx -= nx * impulse * p1Share * wedge2;
-        p1.vz -= nz * impulse * p1Share * wedge2;
-        p2.vx += nx * impulse * p2Share * wedge1;
-        p2.vz += nz * impulse * p2Share * wedge1;
+        p1.vx -= nx * impulse * p1Share * wedge2 * p1EdgeDamp;
+        p1.vz -= nz * impulse * p1Share * wedge2 * p1EdgeDamp;
+        p2.vx += nx * impulse * p2Share * wedge1 * p2EdgeDamp;
+        p2.vz += nz * impulse * p2Share * wedge1 * p2EdgeDamp;
 
         // Corner/edge hook rotational torque (r x F from off-center blade edge contact)
         const c1 = Math.sin(p1.yaw) * nz - Math.cos(p1.yaw) * nx;
@@ -1239,33 +1253,33 @@ export function stepSumoPhysics(
     }
   }
 
-  // Ring-Out Detection with Edge-Cling claw-back save window (1.48-1.57m, outVel < 0.55 m/s, max 0.35s)
+  // Ring-Out Detection with Edge-Cling claw-back save window (scales cleanly with DOHYO_RADIUS)
+  const clingStartR = DOHYO_RADIUS - 0.06;
+  const clingMaxR = DOHYO_RADIUS + 0.03;
+  const clingHoldR = DOHYO_RADIUS + 0.025;
   const evaluateRingOut = (bot: SumoBotState): boolean => {
     const d = Math.hypot(bot.x, bot.z);
-    if (d < 1.48) {
+    if (d < clingStartR) {
       bot.edgeClingTimer = Math.max(0, (bot.edgeClingTimer ?? 0) - dt * 1.5);
       return false;
     }
     const outVel = (bot.vx * bot.x + bot.vz * bot.z) / (d || 1);
     if (d <= DOHYO_RADIUS) {
-      // On the outer edge (1.48..1.54): track cling stress if slowly drifting out
       if (outVel > 0.05 && outVel < 0.55) {
         bot.edgeClingTimer = Math.min(0.35, (bot.edgeClingTimer ?? 0) + dt * 0.35);
       }
       return false;
     }
-    // Beyond DOHYO_RADIUS (1.54): allow up to 0.35s claw-back save if within 1.57m and outward speed < 0.55 m/s
     const canCling =
-      d <= 1.57 &&
+      d <= clingMaxR &&
       outVel < 0.55 &&
       (bot.edgeClingTimer ?? 0) < 0.35 &&
       (bot.scoopedTimer ?? 0) <= 0 &&
       (bot.staggerTimer ?? 0) <= 0;
     if (canCling) {
       bot.edgeClingTimer = (bot.edgeClingTimer ?? 0) + dt;
-      // Keep rim friction holding chassis lightly at 1.565m while player claws inward
-      if (d > 1.565) {
-        const s = 1.565 / d;
+      if (d > clingHoldR) {
+        const s = clingHoldR / d;
         bot.x *= s;
         bot.z *= s;
       }

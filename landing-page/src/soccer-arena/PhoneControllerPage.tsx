@@ -450,15 +450,20 @@ function ControllerLivePitch({
       const homeAccent = getTeamAccent('home', drawMode);
       const awayAccent = getTeamAccent('away', drawMode);
 
-      // Sumo Dohyo coordinate mapping (circular 1.54m ring centered on canvas)
+      // Sumo Dohyo coordinate mapping (circular ring centered on canvas — matches DOHYO_RADIUS = 1.694m)
+      const dohyoRadiusM = 1.694;
+      const tawaraInnerM = 1.551;
+      const shikiriOffsetM = 0.462;
       const dohyoCx = w / 2;
       const dohyoCy = h / 2;
       const dohyoPxR = Math.min(w, h) * 0.44;
-      const dohyoInnerPxR = dohyoPxR * (1.41 / 1.54);
+      const dohyoInnerPxR = dohyoPxR * (tawaraInnerM / dohyoRadiusM);
       const toCanvasX = (x: number) =>
-        isSumoArena ? dohyoCx + (x * frameFlipSign / 1.54) * dohyoPxR : mapX(x);
+        isSumoArena ? dohyoCx + (x * frameFlipSign / dohyoRadiusM) * dohyoPxR : mapX(x);
       const toCanvasZ = (z: number) =>
-        isSumoArena ? dohyoCy + (z * frameFlipSign / 1.54) * dohyoPxR : mapZ(z);
+        isSumoArena ? dohyoCy + (z * frameFlipSign / dohyoRadiusM) * dohyoPxR : mapZ(z);
+      const hideSumoOpponent = isSumoArena && frame?.sumoPhase === 'POSITIONING';
+      const myOnRightCanvas = (mySlot === 'p2') !== Boolean(flippedRef.current);
 
       ctx.setTransform(dprScale, 0, 0, dprScale, 0, 0);
       ctx.clearRect(0, 0, w, h);
@@ -497,7 +502,7 @@ function ControllerLivePitch({
         ctx.lineTo(dohyoCx, dohyoCy + dohyoInnerPxR);
         ctx.stroke();
 
-        const shikiriDx = (0.42 / 1.54) * dohyoPxR;
+        const shikiriDx = (shikiriOffsetM / dohyoRadiusM) * dohyoPxR;
         const shikiriHalfH = dohyoPxR * 0.18;
         ctx.strokeStyle = 'rgba(226, 232, 240, 0.85)';
         ctx.lineWidth = 2;
@@ -595,6 +600,7 @@ function ControllerLivePitch({
       const pulse = 0.5 + 0.5 * Math.sin(now * 0.0085);
 
       for (const r of frame.robots) {
+        if (hideSumoOpponent && r.slot !== mySlot) continue;
         seenIds.add(r.id);
         let sr = smooth.robots.get(r.id);
         if (!sr) {
@@ -673,6 +679,24 @@ function ControllerLivePitch({
 
       for (const id of smooth.robots.keys()) {
         if (!seenIds.has(id)) smooth.robots.delete(id);
+      }
+
+      // Black out opponent's half of the Dohyo on the phone screen during E-Sumo POSITIONING
+      if (hideSumoOpponent) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(dohyoCx, dohyoCy, dohyoInnerPxR, 0, Math.PI * 2);
+        ctx.clip();
+        const veilX = myOnRightCanvas ? dohyoCx - dohyoInnerPxR : dohyoCx;
+        ctx.fillStyle = '#02050c';
+        ctx.fillRect(veilX, dohyoCy - dohyoInnerPxR, dohyoInnerPxR, dohyoInnerPxR * 2);
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.6)';
+        ctx.font = '700 8px ui-monospace, SFMono-Regular, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const labelX = myOnRightCanvas ? dohyoCx - dohyoInnerPxR * 0.48 : dohyoCx + dohyoInnerPxR * 0.48;
+        ctx.fillText('HIDDEN', labelX, dohyoCy);
+        ctx.restore();
       }
 
       // Soccer ball (hidden in E-Sumo Dohyo!)

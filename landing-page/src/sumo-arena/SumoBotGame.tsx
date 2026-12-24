@@ -337,6 +337,34 @@ export function SumoBotGame({
       initialMatchPhase: 'READY',
       onStatus: (status) => {
         setWirelessStatus(status);
+        // Sync Phone Controller READY button directly into E-Sumo Positioning / Ready flow!
+        const st = matchRef.current;
+        if (st.phase === 'READY' && status.readySlots.p1) {
+          resetSumoRound(st, 'POSITIONING');
+          st.p1Ready = true;
+          if (st.playMode === '1vcpu') st.p2Ready = true;
+          playCountdownBeep(false);
+          syncHudNow();
+        } else if (st.phase === 'POSITIONING') {
+          let changed = false;
+          if (status.connectedSlots.p1 && st.p1Ready !== Boolean(status.readySlots.p1)) {
+            st.p1Ready = Boolean(status.readySlots.p1);
+            changed = true;
+          }
+          if (st.playMode === '1vcpu') {
+            if (!st.p2Ready) {
+              st.p2Ready = true;
+              changed = true;
+            }
+          } else if (status.connectedSlots.p2 && st.p2Ready !== Boolean(status.readySlots.p2)) {
+            st.p2Ready = Boolean(status.readySlots.p2);
+            changed = true;
+          }
+          if (changed) {
+            playCountdownBeep(false);
+            syncHudNow();
+          }
+        }
       },
       onProfileChange: (profile) => {
         const cleanName = profile.playerName?.trim();
@@ -368,26 +396,36 @@ export function SumoBotGame({
         if (pkt.action === 'pause') {
           if (matchRef.current.phase === 'PLAYING') setPaused((p) => !p);
         } else if (pkt.action === 'start') {
-          if (matchRef.current.phase === 'POSITIONING') {
-            if (pkt.slot === 'p2') matchRef.current.p2Ready = true;
-            else matchRef.current.p1Ready = true;
+          const st = matchRef.current;
+          if (st.phase === 'POSITIONING') {
+            if (pkt.slot === 'p2' && st.playMode === '1v1-local') st.p2Ready = true;
+            else {
+              st.p1Ready = true;
+              if (st.playMode === '1vcpu') st.p2Ready = true;
+            }
             playCountdownBeep(false);
             syncHudNow();
-          } else if (matchRef.current.phase === 'READY') {
-            resetSumoRound(matchRef.current, 'POSITIONING');
+          } else if (st.phase === 'READY') {
+            resetSumoRound(st, 'POSITIONING');
+            if (st.playMode === '1vcpu') {
+              st.p1Ready = true;
+              st.p2Ready = true;
+            }
+            playCountdownBeep(false);
             syncHudNow();
-          } else if (matchRef.current.phase === 'MATCH_OVER') {
-            const st = matchRef.current;
+          } else if (st.phase === 'MATCH_OVER') {
             st.scoreP1 = 0;
             st.scoreP2 = 0;
             st.roundNumber = 1;
             st.matchWinner = null;
             resetSumoRound(st, 'POSITIONING');
+            wirelessHostRef.current?.resetReadyStates();
             syncHudNow();
           }
         } else if (pkt.action === 'restart') {
           const st = matchRef.current;
           resetSumoRound(st, 'POSITIONING');
+          wirelessHostRef.current?.resetReadyStates();
           syncHudNow();
         } else if (pkt.action === 'camera') {
           setCameraMode((prev) => CAMERA_ORDER[(CAMERA_ORDER.indexOf(prev) + 1) % CAMERA_ORDER.length]);
@@ -654,6 +692,7 @@ export function SumoBotGame({
     let lastTs = performance.now();
     let lastHudSync = 0;
     let lastPhoneFrameAt = 0;
+    let lastBroadcastSumoPhase: SumoMatchPhase | null = null;
 
     const readInputs = (state: SumoMatchState, nowSec: number): [SumoInput, SumoInput] => {
       const keys = keysRef.current;
@@ -831,9 +870,24 @@ export function SumoBotGame({
                 : pausedRef.current
                   ? 'PAUSED'
                   : 'PLAYING';
+        if (lastBroadcastSumoPhase !== state.phase) {
+          lastBroadcastSumoPhase = state.phase;
+          if (state.phase === 'POSITIONING') {
+            wirelessHostRef.current.resetReadyStates();
+          }
+          wirelessHostRef.current.updateLobbyMeta(
+            '2p-1v1',
+            { home: state.bots[0].name, away: state.bots[1].name },
+            mappedPhase,
+          );
+        }
         wirelessHostRef.current.broadcastSpectatorFrame({
           roomCode: wirelessHostRef.current.roomCode,
           gameType: 'sumo',
+          sumoPhase: state.phase,
+          sumoP1Ready: state.p1Ready,
+          sumoP2Ready: state.p2Ready,
+          sumoRoundNumber: state.roundNumber,
           mode: '2p-1v1',
           phase: mappedPhase,
           scoreHome: state.scoreP1,

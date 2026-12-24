@@ -11,10 +11,10 @@ export type SumoMatchPhase =
   | 'ROUND_OVER'
   | 'MATCH_OVER';
 
-export const DOHYO_RADIUS = 1.54;
-export const TAWARA_INNER_RADIUS = 1.41;
+export const DOHYO_RADIUS = 1.694;
+export const TAWARA_INNER_RADIUS = 1.551;
 export const ROBOT_RADIUS = 0.225;
-export const SHIKIRI_OFFSET_X = 0.42;
+export const SHIKIRI_OFFSET_X = 0.462;
 export const ROUND_DURATION_S = 180;
 
 export interface SumoInput {
