@@ -1293,7 +1293,7 @@ export function OnlineQueuePage({ onBack, gameType = 'soccer' }: OnlineQueuePage
             ) {
               setOpponentDisconnected(true);
             }
-          }, 4500);
+          }, 120_000);
         }
         if (!status.connectedSlots.p1) {
           delete hostRemoteDrivesRef.current.p1;

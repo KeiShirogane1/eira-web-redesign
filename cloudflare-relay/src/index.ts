@@ -210,17 +210,17 @@ export class GameRoomDO extends DurableObject<Env> {
       this.authLastReadyBroadcastSec = -1;
     }
 
-    // 15-second Reconnect grace period if a player disconnects mid-match (other player never freezes!)
+    // 120-second Reconnect grace period if a player disconnects mid-match (other player never freezes, and returning players are never falsely forfeited!)
     if (m.phase !== "GAME_OVER" && m.phase !== "READY") {
       for (const side of ["home", "away"] as const) {
         const discAt = this.authDisconnectedAt[side];
         if (discAt !== null) {
-          const secsLeft = Math.max(0, Math.ceil((discAt + 15_000 - now) / 1000));
+          const secsLeft = Math.max(0, Math.ceil((discAt + 120_000 - now) / 1000));
           if (secsLeft !== this.authLastReconnectBroadcastSec[side]) {
             this.authLastReconnectBroadcastSec[side] = secsLeft;
             this.broadcastAuth({ kind: "opponent_reconnecting", side, secondsLeft: secsLeft });
           }
-          if (now >= discAt + 15_000) {
+          if (now >= discAt + 120_000) {
             this.authDisconnectedAt[side] = null;
             this.broadcastAuth({ kind: "opponent_forfeit", side });
           }

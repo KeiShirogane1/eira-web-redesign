@@ -2480,7 +2480,9 @@ export function MazeBotGame() {
       const auto = !playing || (L.run?.kind === 'spectator' && !L.run.tournamentId && !L.run.roomCode);
       const mgmtFrozen = L.run?.kind === 'tournament' && L.tournSnapshot?.paused === true;
       const effectivePaused =
-        L.run?.kind === 'practice' ? L.paused || practiceModalPauseRef.current : false;
+        L.run?.kind === 'practice' || L.run?.kind === 'tournament'
+          ? L.paused || practiceModalPauseRef.current
+          : false;
       const running =
         !effectivePaused &&
         !mgmtFrozen &&
@@ -3353,7 +3355,7 @@ export function MazeBotGame() {
         else if (L.showOptions) setShowOptions(false);
         else if (L.showQr) setShowQr(false);
         else if (L.screen === 'play' && !L.runOutcome && L.run?.kind !== 'spectator') {
-          if (L.run?.kind === 'practice') setPaused((p) => !p);
+          if (L.run?.kind === 'practice' || L.run?.kind === 'tournament') setPaused((p) => !p);
           else setShowGameMenuModal((v) => !v);
         }
         return;
@@ -3394,7 +3396,7 @@ export function MazeBotGame() {
       if (k === 'm') setShowMap((v) => !v);
       else if (e.code === kb.camera) setOpts((o) => ({ ...o, cameraMode: nextCamera(o.cameraMode) }));
       else if (e.code === kb.pause) {
-        if (!L.runOutcome && L.run?.kind === 'practice') setPaused((p) => !p);
+        if (!L.runOutcome && (L.run?.kind === 'practice' || L.run?.kind === 'tournament')) setPaused((p) => !p);
       } else if (k === 'r') {
         if (L.run?.kind === 'practice') setConfirmAction('restart');
       } else {
@@ -5107,11 +5109,19 @@ export function MazeBotGame() {
 
                   {/* Right: Read-only controls for spectator; full controls for players */}
                   <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
-                    {run.kind === 'practice' && (
+                    {(run.kind === 'practice' || (run.kind === 'tournament' && !mgmtPaused)) && (
                       <button
                         type="button"
                         onClick={() => setPaused((v) => !v)}
-                        title={paused ? 'Resume (P)' : 'Pause (P)'}
+                        title={
+                          run.kind === 'tournament'
+                            ? paused
+                              ? 'Resume your maze run (P)'
+                              : 'Pause only your maze run (does not pause other players)'
+                            : paused
+                              ? 'Resume (P)'
+                              : 'Pause (P)'
+                        }
                         className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[#F05A1A] px-2.5 font-mono text-[10px] font-bold text-white transition-colors hover:bg-[#d94e12]"
                       >
                         {paused ? (
@@ -5589,13 +5599,19 @@ export function MazeBotGame() {
         />
       )}
 
-      {paused && !mgmtPaused && screen === 'play' && !runOutcome && run?.kind === 'practice' && (
-        <Overlay title="Paused">
+      {paused && !mgmtPaused && screen === 'play' && !runOutcome && (run?.kind === 'practice' || run?.kind === 'tournament') && (
+        <Overlay title={run?.kind === 'tournament' ? 'Run Paused (Only Your Room)' : 'Paused'}>
           <button type="button" className={btnPrimary} onClick={() => setPaused(false)}>Resume</button>
-          <button type="button" className={btnGhost} onClick={() => setConfirmAction('restart')}>Restart Maze</button>
-          <button type="button" className={btnGhost} onClick={newMaze}>New Random Maze</button>
+          {run?.kind === 'practice' && (
+            <>
+              <button type="button" className={btnGhost} onClick={() => setConfirmAction('restart')}>Restart Maze</button>
+              <button type="button" className={btnGhost} onClick={newMaze}>New Random Maze</button>
+            </>
+          )}
           <button type="button" className={btnGhost} onClick={() => setShowOptions(true)}>Options &amp; Car Color</button>
-          <button type="button" className={btnGhost} onClick={() => setConfirmAction('end')}>End Run &amp; View Path</button>
+          {run?.kind === 'practice' && (
+            <button type="button" className={btnGhost} onClick={() => setConfirmAction('end')}>End Run &amp; View Path</button>
+          )}
           <button type="button" className={btnGhost} onClick={() => setConfirmAction('leave')}>Exit to Menu</button>
         </Overlay>
       )}

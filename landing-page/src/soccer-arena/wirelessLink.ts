@@ -576,15 +576,6 @@ export function getOrCreateClientReconnectId(): string {
   if (memoryClientReconnectId) return memoryClientReconnectId;
   if (typeof window !== 'undefined') {
     try {
-      const fromSession = window.sessionStorage.getItem(CLIENT_RECONNECT_ID_KEY)?.trim();
-      if (fromSession && fromSession.length >= 6) {
-        memoryClientReconnectId = fromSession;
-        return fromSession;
-      }
-    } catch {
-      // ignore
-    }
-    try {
       const fromLocal = window.localStorage.getItem(CLIENT_RECONNECT_ID_KEY)?.trim();
       if (fromLocal && fromLocal.length >= 6) {
         memoryClientReconnectId = fromLocal;
@@ -594,6 +585,20 @@ export function getOrCreateClientReconnectId(): string {
           // ignore
         }
         return fromLocal;
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      const fromSession = window.sessionStorage.getItem(CLIENT_RECONNECT_ID_KEY)?.trim();
+      if (fromSession && fromSession.length >= 6) {
+        memoryClientReconnectId = fromSession;
+        try {
+          window.localStorage.setItem(CLIENT_RECONNECT_ID_KEY, fromSession);
+        } catch {
+          // ignore
+        }
+        return fromSession;
       }
     } catch {
       // ignore
@@ -1888,7 +1893,6 @@ export function connectPhoneController(options: {
   let wakeProbeTimer: number | null = null;
 
   const RETRY_DELAYS_MS = [500, 900, 1500, 2200, 3000, 4000];
-  const MAX_RETRIES = RETRY_DELAYS_MS.length;
 
   const clearAuxTimers = () => {
     if (reconnectTimer !== null) {
@@ -1997,15 +2001,15 @@ export function connectPhoneController(options: {
   const scheduleSocketRetry = (reasonMsg: string) => {
     if (closed) return;
     if (reconnectTimer !== null) return;
-    if (retryAttempt >= MAX_RETRIES) {
-      options.onStateChange('disconnected', 'Could not reach room host — tap Reconnect.');
-      return;
-    }
-    const delayMs = RETRY_DELAYS_MS[Math.min(retryAttempt, RETRY_DELAYS_MS.length - 1)];
+    // Never permanently give up while the player is still inside the room — keep retrying smoothly!
+    const delayMs =
+      retryAttempt < RETRY_DELAYS_MS.length
+        ? RETRY_DELAYS_MS[retryAttempt]
+        : 3000;
     retryAttempt += 1;
     options.onStateChange(
       'connecting',
-      `${reasonMsg} (retry ${retryAttempt}/${MAX_RETRIES})`,
+      `${reasonMsg} (reconnecting #${retryAttempt}…)`,
     );
     reconnectTimer = window.setTimeout(() => {
       reconnectTimer = null;
@@ -2117,10 +2121,9 @@ export function connectPhoneController(options: {
           options.onStateChange('connecting', `Waiting for Room ${cleanCode} host…`);
           return;
         }
-        // Brief host reconnect grace window before escalating to retry
+        // Generous 8s host failover/reconnect grace window so Management-close failover completes with ZERO disconnect!
         hostOnline = false;
-        joinedSlot = null;
-        options.onStateChange('connecting', 'Waiting for Host to reconnect…');
+        options.onStateChange('connecting', 'Reconnecting to room host…');
         if (hostOfflineGraceTimer !== null) {
           window.clearTimeout(hostOfflineGraceTimer);
         }
@@ -2135,7 +2138,7 @@ export function connectPhoneController(options: {
             // ignore
           }
           scheduleSocketRetry(`Waiting for Room ${cleanCode} host…`);
-        }, 4000);
+        }, 8000);
         return;
       }
 

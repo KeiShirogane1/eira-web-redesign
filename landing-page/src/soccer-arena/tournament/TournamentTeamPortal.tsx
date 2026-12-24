@@ -19,6 +19,7 @@ import {
   Minimize2,
   Monitor,
   Pause,
+  Play,
   Plus,
   QrCode,
   RotateCcw,
@@ -39,6 +40,7 @@ import {
   createInitialMatchState,
   DEFAULT_SPEED_LEVEL,
   setRobotColors,
+  startCountdownInPlace,
   stepMatchPhysics,
 } from '../physics';
 import { SnapshotInterpolator } from '../netInterp';
@@ -646,6 +648,12 @@ export function TournamentTeamPortal({
   const mgmtSpecFrameAtRef = useRef<number>(0);
   const mgmtInterpRef = useRef<SnapshotInterpolator>(new SnapshotInterpolator());
   const mgmtSpecClientRef = useRef<SpectatorClient | null>(null);
+  const failoverHostRef = useRef<ArenaWirelessHost | null>(null);
+  const failoverActiveRef = useRef<boolean>(false);
+  const failoverDrivesRef = useRef<Partial<Record<PlayerSlot, DriveInput>>>({});
+  const failoverPrePausePhaseRef = useRef<MatchPhase | null>(null);
+  const failoverTeamNamesRef = useRef<{ home: string; away: string }>({ home: 'HOME', away: 'AWAY' });
+  const [failoverHosting, setFailoverHosting] = useState<boolean>(false);
 
   // WebRTC Host + QR state for the Team's Screen
   const [qrDataUrl, setQrDataUrl] = useState('');
@@ -1590,7 +1598,7 @@ export function TournamentTeamPortal({
     host.updateLobbyMeta(mode, teamNames, effectivePhase, {
       waitingForOpponent: Boolean(progress?.waitingForOpponent),
       roomLabel: progress?.currentMatch?.label,
-      allowPlayerPause: false,
+      allowPlayerPause: true,
       tournamentStarted: tournamentState.tournamentStatus === 'STARTED',
       tournamentCountdown: tournamentState.tournamentCountdown ?? null,
     });
@@ -1991,9 +1999,144 @@ export function TournamentTeamPortal({
     }
     let cancelled = false;
     let retryTimer: number | null = null;
+    let failoverTimer: number | null = null;
+
+    const stopFailoverHost = () => {
+      if (failoverTimer !== null) {
+        window.clearTimeout(failoverTimer);
+        failoverTimer = null;
+      }
+      if (failoverHostRef.current) {
+        try {
+          failoverHostRef.current.destroy();
+        } catch {
+          // ignore
+        }
+        failoverHostRef.current = null;
+      }
+      failoverActiveRef.current = false;
+      failoverDrivesRef.current = {};
+      failoverPrePausePhaseRef.current = null;
+      setFailoverHosting(false);
+    };
+
+    const promoteToFailoverHost = () => {
+      if (cancelled || failoverActiveRef.current || !managementRoomCode) return;
+      const snap = mgmtSpecFrameRef.current;
+      if (!snap || snap.phase === 'GAME_OVER') return;
+      // Stop spectating before claiming role=host on the exact same roomCode!
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      mgmtSpecClientRef.current?.disconnect();
+      mgmtSpecClientRef.current = null;
+
+      // Hydrate live MatchState from the last frame received from Management
+      const m = duelMatchRef.current;
+      if (m) {
+        mgmtInterpRef.current.applyToMatch(m, performance.now(), { hideMissingSlots: false });
+        m.mode = snap.mode;
+        m.phase = snap.phase === 'READY' ? 'PLAYING' : snap.phase;
+        m.scoreHome = snap.scoreHome;
+        m.scoreAway = snap.scoreAway;
+        m.matchTimeRemaining = snap.matchTimeRemaining;
+        m.overtime = Boolean(snap.overtime);
+        m.countdownTimer = snap.countdownTimer ?? 0;
+        m.ball.x = snap.ball.x;
+        m.ball.z = snap.ball.z;
+        m.ball.vx = snap.ball.vx;
+        m.ball.vz = snap.ball.vz;
+        for (const r of m.robots) {
+          const sr = snap.robots.find((x) => x.slot === r.slot);
+          if (sr) {
+            r.x = sr.x;
+            r.z = sr.z;
+            r.heading = sr.heading;
+            r.wheelAngleLeft = sr.wheelAngleLeft;
+            r.wheelAngleRight = sr.wheelAngleRight;
+            r.color = sr.color;
+            r.armColor = sr.armColor;
+            r.playerName = sr.playerName;
+            r.hidden = false;
+          }
+        }
+      }
+
+      const teamNames = {
+        home: snap.teamNames?.home || 'HOME',
+        away: snap.teamNames?.away || 'AWAY',
+      };
+      failoverTeamNamesRef.current = teamNames;
+      failoverDrivesRef.current = {};
+
+      const toggleFailoverPause = () => {
+        const cur = duelMatchRef.current;
+        if (!cur || cur.phase === 'GAME_OVER') return;
+        if (cur.phase === 'PLAYING' || cur.phase === 'COUNTDOWN' || cur.phase === 'READY') {
+          failoverPrePausePhaseRef.current = cur.phase;
+          cur.phase = 'PAUSED';
+          for (const r of cur.robots) {
+            r.vx = 0;
+            r.vz = 0;
+            r.omega = 0;
+            r.pwmLeft = 0;
+            r.pwmRight = 0;
+          }
+          cur.ball.vx = 0;
+          cur.ball.vz = 0;
+        } else if (cur.phase === 'PAUSED') {
+          if (failoverPrePausePhaseRef.current === 'READY') {
+            cur.phase = 'READY';
+          } else {
+            startCountdownInPlace(cur);
+          }
+          failoverPrePausePhaseRef.current = null;
+        }
+        setLiveDuelPhase(cur.phase);
+        failoverHostRef.current?.updateLobbyMeta(cur.mode, failoverTeamNamesRef.current, cur.phase, {
+          allowPlayerPause: true,
+          tournamentStarted: true,
+        });
+      };
+
+      const fHost = createArenaWirelessHost({
+        roomCode: managementRoomCode,
+        initialMode: snap.mode,
+        initialTeamNames: teamNames,
+        onStatus: () => {},
+        onDrive: (pkt) => {
+          failoverDrivesRef.current[pkt.slot] = {
+            throttle: pkt.throttle,
+            turn: pkt.turn,
+            speedLevel: pkt.speedLevel,
+            controlMode: pkt.controlMode === 'arcade' ? 'arcade' : 'car',
+          };
+        },
+        onProfileChange: (prof) => {
+          const cur = duelMatchRef.current;
+          if (cur) {
+            setRobotColors(cur, prof.slot, prof.bodyColor, prof.armColor, prof.playerName);
+          }
+        },
+        onAction: (pkt) => {
+          if (pkt.action === 'pause') {
+            toggleFailoverPause();
+          }
+        },
+      });
+      fHost.updateLobbyMeta(snap.mode, teamNames, m?.phase ?? 'PLAYING', {
+        allowPlayerPause: true,
+        tournamentStarted: true,
+      });
+      failoverHostRef.current = fHost;
+      failoverActiveRef.current = true;
+      setFailoverHosting(true);
+      setVerifiedMgmtRoomCode(managementRoomCode);
+    };
 
     const connectStream = () => {
-      if (cancelled) return;
+      if (cancelled || failoverActiveRef.current) return;
       mgmtSpecClientRef.current?.disconnect();
       const client = connectSpectatorClient({
         roomCode: managementRoomCode,
@@ -2112,14 +2255,36 @@ export function TournamentTeamPortal({
           setRoomDeletedNotice(reason || 'This room has been deleted by Management.');
         },
         onStateChange: (st) => {
-          if (cancelled) return;
+          if (cancelled || failoverActiveRef.current) return;
           if (st === 'connected') {
+            if (failoverTimer !== null) {
+              window.clearTimeout(failoverTimer);
+              failoverTimer = null;
+            }
             setVerifiedMgmtRoomCode((prev) =>
               prev === managementRoomCode ? prev : managementRoomCode,
             );
           } else if (st === 'disconnected') {
             setVerifiedMgmtRoomCode('');
             setMgmtLobby(null);
+            // If Management closed mid-match, automatically promote this player screen to host the EXACT SAME roomCode
+            // so all Phone Controllers stay connected and the match plays all the way to GAME_OVER!
+            const lastSnap = mgmtSpecFrameRef.current;
+            if (
+              lastSnap &&
+              lastSnap.phase !== 'GAME_OVER' &&
+              failoverTimer === null &&
+              !cancelled
+            ) {
+              const myTeamUpper = (activeTeamNameRef.current || '').trim().toUpperCase();
+              const isAwaySide =
+                Boolean(myTeamUpper) &&
+                (lastSnap.teamNames?.away || '').trim().toUpperCase() === myTeamUpper;
+              failoverTimer = window.setTimeout(() => {
+                failoverTimer = null;
+                promoteToFailoverHost();
+              }, isAwaySide ? 1600 : 400);
+            }
             if (retryTimer === null && !cancelled) {
               retryTimer = window.setTimeout(() => {
                 retryTimer = null;
@@ -2133,9 +2298,11 @@ export function TournamentTeamPortal({
     };
 
     connectStream();
+
     return () => {
       cancelled = true;
       if (retryTimer !== null) window.clearTimeout(retryTimer);
+      stopFailoverHost();
       mgmtSpecClientRef.current?.disconnect();
       mgmtSpecClientRef.current = null;
       mgmtSpecFrameRef.current = null;
@@ -2217,7 +2384,94 @@ export function TournamentTeamPortal({
       const liveMgmt = mgmtSpecFrameRef.current;
 
       if (m) {
-        if (liveMgmt) {
+        if (failoverActiveRef.current && failoverHostRef.current) {
+          // Autonomous Failover Host mode (Management closed mid-match — keep stepping 60Hz physics & streaming!)
+          const fDrives = failoverDrivesRef.current;
+          const neutralDrive: DriveInput = {
+            throttle: 0,
+            turn: 0,
+            speedLevel: DEFAULT_SPEED_LEVEL,
+            controlMode: 'car',
+          };
+          if (m.phase !== 'PAUSED' && m.phase !== 'GAME_OVER') {
+            stepMatchPhysics(
+              m,
+              fDrives.p1 ?? neutralDrive,
+              fDrives.p2 ?? null,
+              dt,
+              fDrives,
+            );
+          }
+          controller.syncState(m, dt);
+
+          const fPhase = m.phase;
+          const fCd = Math.ceil(m.countdownTimer || 0);
+          const fSec = Math.floor(m.matchTimeRemaining || 0);
+          setLiveDuelPhase((prev) => (prev === fPhase ? prev : fPhase));
+          setLiveDuelCountdown((prev) => (prev === fCd ? prev : fCd));
+          setLiveDuelHud((prev) =>
+            prev &&
+            prev.scoreHome === m.scoreHome &&
+            prev.scoreAway === m.scoreAway &&
+            prev.timeRemaining === fSec &&
+            prev.overtime === Boolean(m.overtime)
+              ? prev
+              : {
+                  scoreHome: m.scoreHome,
+                  scoreAway: m.scoreAway,
+                  timeRemaining: fSec,
+                  overtime: Boolean(m.overtime),
+                  teamHome: failoverTeamNamesRef.current.home,
+                  teamAway: failoverTeamNamesRef.current.away,
+                  spectatorCount: prev?.spectatorCount ?? 0,
+                  matchTitle: prev?.matchTitle,
+                  matchStakes: prev?.matchStakes,
+                  matchTone: prev?.matchTone,
+                },
+          );
+
+          if (now - lastPhoneFrameAt >= 33) {
+            lastPhoneFrameAt = now;
+            const snap: SpectatorStateSnapshot = {
+              roomCode: failoverHostRef.current.roomCode,
+              gameType: isSumoPortal ? 'sumo' : 'soccer',
+              mode: m.mode,
+              phase: m.phase,
+              scoreHome: m.scoreHome,
+              scoreAway: m.scoreAway,
+              matchTimeRemaining: m.matchTimeRemaining,
+              overtime: Boolean(m.overtime),
+              targetScore: m.targetScore,
+              arenaBackdrop: m.arenaBackdrop ?? pickArenaBackdropFromSeed(failoverHostRef.current.roomCode),
+              lastScorer: m.lastScorer,
+              goalBannerTimer: m.goalBannerTimer,
+              countdownTimer: m.countdownTimer,
+              startFlashTimer: m.startFlashTimer,
+              deadlockCount: m.deadlockCount,
+              idleCountdown: m.idleCountdown,
+              teamNames: failoverTeamNamesRef.current,
+              ball: { x: m.ball.x, z: m.ball.z, vx: m.ball.vx, vz: m.ball.vz, radius: m.ball.radius },
+              robots: m.robots
+                .filter((r) => !r.hidden)
+                .map((r) => ({
+                  id: r.id,
+                  slot: r.slot,
+                  team: r.team,
+                  x: r.x,
+                  z: r.z,
+                  heading: r.heading,
+                  wheelAngleLeft: r.wheelAngleLeft,
+                  wheelAngleRight: r.wheelAngleRight,
+                  color: r.color,
+                  armColor: r.armColor,
+                  playerName: r.playerName,
+                  broken: r.broken,
+                  repairProgress: r.repairProgress,
+                })),
+            };
+            failoverHostRef.current.broadcastSpectatorFrame(snap);
+          }
+        } else if (liveMgmt) {
           // Adaptive jitter-buffered interpolation + damped velocity coasting (silky smooth across 1v1, 2v2, and 3v3!)
           mgmtInterpRef.current.applyToMatch(m, now, { hideMissingSlots: true });
           if (isSumoPortal) {
@@ -4439,6 +4693,77 @@ export function TournamentTeamPortal({
 
               <button
                 type="button"
+                onClick={() => {
+                  const cur = duelMatchRef.current;
+                  if (failoverActiveRef.current && cur && cur.phase !== 'GAME_OVER') {
+                    if (cur.phase === 'PLAYING' || cur.phase === 'COUNTDOWN' || cur.phase === 'READY') {
+                      failoverPrePausePhaseRef.current = cur.phase;
+                      cur.phase = 'PAUSED';
+                      for (const r of cur.robots) {
+                        r.vx = 0;
+                        r.vz = 0;
+                        r.omega = 0;
+                        r.pwmLeft = 0;
+                        r.pwmRight = 0;
+                      }
+                      cur.ball.vx = 0;
+                      cur.ball.vz = 0;
+                    } else if (cur.phase === 'PAUSED') {
+                      if (failoverPrePausePhaseRef.current === 'READY') {
+                        cur.phase = 'READY';
+                      } else {
+                        startCountdownInPlace(cur);
+                      }
+                      failoverPrePausePhaseRef.current = null;
+                    }
+                    setLiveDuelPhase(cur.phase);
+                    failoverHostRef.current?.updateLobbyMeta(cur.mode, failoverTeamNamesRef.current, cur.phase, {
+                      allowPlayerPause: true,
+                      tournamentStarted: true,
+                    });
+                  } else if (mgmtSpecClientRef.current && liveDuelPhase !== 'GAME_OVER') {
+                    mgmtSpecClientRef.current.sendAction(mySlots[0] ?? 'p1', 'pause');
+                  }
+                }}
+                disabled={liveDuelPhase === 'GAME_OVER' || tournamentState.tournamentStatus === 'PAUSED'}
+                title={
+                  tournamentState.tournamentStatus === 'PAUSED'
+                    ? 'Tournament is paused by Management'
+                    : liveDuelPhase === 'PAUSED'
+                      ? 'Resume your room match'
+                      : 'Pause only your room match (does not pause other rooms)'
+                }
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                  liveDuelPhase === 'PAUSED'
+                    ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                    : 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                }`}
+              >
+                {liveDuelPhase === 'PAUSED' ? (
+                  <>
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    Resume
+                  </>
+                ) : (
+                  <>
+                    <Pause className="h-3.5 w-3.5" />
+                    Pause
+                  </>
+                )}
+              </button>
+
+              {failoverHosting && (
+                <span
+                  title="Running autonomously on this screen so controls stay connected even when Management closes"
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/45 bg-emerald-500/15 px-2 py-1 text-[10px] font-bold text-emerald-300"
+                >
+                  <Wifi className="h-3 w-3" />
+                  Live Host
+                </span>
+              )}
+
+              <button
+                type="button"
                 onClick={() => setDuelSettingsOpen(true)}
                 title="Arena Settings & Phone QR"
                 className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-slate-800"
@@ -4776,18 +5101,51 @@ export function TournamentTeamPortal({
                 </div>
               </div>
             ) : liveDuelPhase === 'PAUSED' || tournamentState.tournamentStatus === 'PAUSED' ? (
-              <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
-                <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-amber-400/80 bg-slate-900/95 px-10 py-7 text-center shadow-2xl shadow-amber-500/20">
+              <div className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+                <div className="flex flex-col items-center gap-3 rounded-3xl border-2 border-amber-400/80 bg-slate-900/95 px-10 py-7 text-center shadow-2xl shadow-amber-500/20">
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-3 py-0.5 font-mono text-xs font-extrabold uppercase tracking-[0.22em] text-amber-300">
                     <Pause className="h-3.5 w-3.5" />
-                    Tournament Paused by Management
+                    {tournamentState.tournamentStatus === 'PAUSED'
+                      ? 'Tournament Paused by Management'
+                      : 'Room Paused (Only Your Match)'}
                   </span>
                   <span className="font-display text-5xl font-black tracking-widest text-white sm:text-6xl">
                     PAUSED
                   </span>
                   <span className="font-mono text-xs text-slate-300">
-                    Stand by — a 3 · 2 · 1 countdown will play when Management resumes.
+                    {tournamentState.tournamentStatus === 'PAUSED'
+                      ? 'Stand by — a 3 · 2 · 1 countdown will play when Management resumes.'
+                      : 'Only this room is paused. Click Resume Room to start a 3 · 2 · 1 countdown.'}
                   </span>
+                  {tournamentState.tournamentStatus !== 'PAUSED' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = duelMatchRef.current;
+                        if (failoverActiveRef.current && cur && cur.phase === 'PAUSED') {
+                          if (failoverPrePausePhaseRef.current === 'READY') {
+                            cur.phase = 'READY';
+                          } else {
+                            startCountdownInPlace(cur);
+                          }
+                          failoverPrePausePhaseRef.current = null;
+                          setLiveDuelPhase(cur.phase);
+                          failoverHostRef.current?.updateLobbyMeta(
+                            cur.mode,
+                            failoverTeamNamesRef.current,
+                            cur.phase,
+                            { allowPlayerPause: true, tournamentStarted: true },
+                          );
+                        } else if (mgmtSpecClientRef.current) {
+                          mgmtSpecClientRef.current.sendAction(mySlots[0] ?? 'p1', 'pause');
+                        }
+                      }}
+                      className="mt-1 inline-flex cursor-pointer items-center gap-2 rounded-xl bg-emerald-500 px-6 py-2.5 font-display text-sm font-extrabold text-slate-950 shadow-lg shadow-emerald-500/30 transition-colors hover:bg-emerald-400"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      Resume Room
+                    </button>
+                  )}
                 </div>
               </div>
             ) : liveDuelPhase === 'COUNTDOWN' && liveDuelCountdown > 0 ? (
