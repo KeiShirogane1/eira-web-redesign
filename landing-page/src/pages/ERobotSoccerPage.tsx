@@ -1479,7 +1479,26 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                         setPreRegisteredTeams(nextMap);
                         setStandbyRegEditingId(null);
                         setStandbyRegTeamInput('');
-                        // Send pre-registration directly to Management Hub so the standby bracket seeds this team
+                        // Send pre-registration immediately via BroadcastChannel (same-browser) + Management Hub WS (cross-device)
+                        try {
+                          if (typeof BroadcastChannel !== 'undefined') {
+                            const ch = new BroadcastChannel(getTournamentSyncChannel());
+                            ch.postMessage({
+                              type: 'REGISTER_STANDBY_TEAM',
+                              targetSlotId: selectedTournament.id,
+                              teamName: cleanTeam,
+                            });
+                            window.setTimeout(() => {
+                              try {
+                                ch.close();
+                              } catch {
+                                // ignore
+                              }
+                            }, 300);
+                          }
+                        } catch {
+                          // ignore BroadcastChannel errors
+                        }
                         let sent = false;
                         const hub = connectToManagementHub({
                           onState: () => {},
@@ -1494,13 +1513,13 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                             window.setTimeout(() => {
                               hub.disconnect();
                               setStandbyRegBusy(false);
-                            }, 500);
+                            }, 1200);
                           },
                         });
                         window.setTimeout(() => {
                           hub.disconnect();
                           setStandbyRegBusy(false);
-                        }, 2500);
+                        }, 3000);
                       };
                       return (
                         <div className="flex flex-col gap-3">

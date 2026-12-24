@@ -1008,6 +1008,25 @@ export function ESumoPage() {
                           }
                           setStandbyRegEditingId(null);
                           setStandbyRegTeamInput('');
+                          try {
+                            if (typeof BroadcastChannel !== 'undefined') {
+                              const ch = new BroadcastChannel(getTournamentSyncChannel());
+                              ch.postMessage({
+                                type: 'REGISTER_STANDBY_TEAM',
+                                targetSlotId: activeChoice.id,
+                                teamName: cleanTeam,
+                              });
+                              window.setTimeout(() => {
+                                try {
+                                  ch.close();
+                                } catch {
+                                  // ignore
+                                }
+                              }, 300);
+                            }
+                          } catch {
+                            // ignore BroadcastChannel errors
+                          }
                           let sent = false;
                           const hub = connectToManagementHub({
                             onState: () => {},
@@ -1022,13 +1041,13 @@ export function ESumoPage() {
                               window.setTimeout(() => {
                                 hub.disconnect();
                                 setStandbyRegBusy(false);
-                              }, 500);
+                              }, 1200);
                             },
                           });
                           window.setTimeout(() => {
                             hub.disconnect();
                             setStandbyRegBusy(false);
-                          }, 2500);
+                          }, 3000);
                         };
                         return registeredTeam && !isEditingReg ? (
                           <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/12 px-3.5 py-2.5 text-xs text-emerald-100">

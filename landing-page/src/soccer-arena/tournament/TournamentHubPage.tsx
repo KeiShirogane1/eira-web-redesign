@@ -5674,7 +5674,6 @@ export function TournamentHubPage({
   } | null>(null);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [historyModalTab, setHistoryModalTab] = useState<'leaderboard' | 'history'>('leaderboard');
-  const [historyLeaderboardFilter, setHistoryLeaderboardFilter] = useState<GameMode | 'all'>('all');
   const [historyDateFilter, setHistoryDateFilter] = useState<string>('all');
   const [selectedArchiveId, setSelectedArchiveId] = useState<string | null>(null);
   const [exportReportModalData, setExportReportModalData] = useState<TournamentReportData | null>(
@@ -6334,7 +6333,14 @@ export function TournamentHubPage({
       metaVersionRef.current += 1;
 
       lastSelfBroadcastAtRef.current = Date.now();
-      mgmtHubServerRef.current?.broadcastState(nextState);
+      const broadcastPayload: SavedTournamentState = {
+        ...nextState,
+        syncedSlots: nextSlots,
+        syncSourceId: syncSourceIdRef.current,
+        availableTournaments: buildPublicTournamentSummaries(nextSlots, nextSlotId),
+        updatedAt: Date.now(),
+      };
+      mgmtHubServerRef.current?.broadcastState(broadcastPayload);
     },
     [],
   );
@@ -6380,6 +6386,9 @@ export function TournamentHubPage({
         eventMeta: patchedMeta,
         activeSlotId: targetSlotId,
         availableTournaments: patchedSummaries,
+        syncedSlots: patchedSlots,
+        syncSourceId: syncSourceIdRef.current,
+        updatedAt: Date.now(),
       };
       try {
         localStorage.setItem(
@@ -7953,7 +7962,81 @@ export function TournamentHubPage({
       if (typeof BroadcastChannel !== 'undefined') {
         ch = new BroadcastChannel(syncChannel);
         ch.onmessage = (ev) => {
-          if (ev.data?.type === 'TOURNAMENT_STATE_SYNC' && ev.data.payload) {
+          if (ev.data?.type === 'REGISTER_STANDBY_TEAM' && ev.data.targetSlotId && ev.data.teamName) {
+          const cleanTeam = String(ev.data.teamName).trim().toUpperCase().slice(0, 22);
+          if (!cleanTeam) return;
+          const targetIdx = tournamentSlotsRef.current.findIndex(
+            (s) => s.id === ev.data.targetSlotId,
+          );
+          if (targetIdx < 0) return;
+          const targetSlot = tournamentSlotsRef.current[targetIdx];
+          if (targetSlot.tournamentLocked || targetSlot.tournamentStatus === 'FINISHED') return;
+          const slotFormat: GameMode =
+            targetSlot.eventMeta?.format ?? targetSlot.seedRooms[0]?.mode ?? '2v2-cpu';
+          const tempState: SavedTournamentState = {
+            ...buildCurrentSavedState(),
+            tournamentStatus: targetSlot.tournamentStatus,
+            seedRooms: targetSlot.seedRooms.map((r) => ({ ...r })),
+            bracket: targetSlot.bracket.map((m) => ({ ...m })),
+            targetScore: targetSlot.targetScore,
+            topPlacersCount: targetSlot.topPlacersCount,
+            eventMeta: targetSlot.eventMeta,
+            tournamentCreated: true,
+            tournamentLocked: false,
+          };
+          const regRes =
+            slotFormat === '2p-1v1'
+              ? register1v1InstantMatch({
+                  homeName: cleanTeam,
+                  targetScore: targetSlot.targetScore,
+                  clientId: ev.data.clientId,
+                  currentState: tempState,
+                  allowAutoCreateRoom: true,
+                })
+              : registerTournamentTeamToManagement({
+                  teamName: cleanTeam,
+                  mode: slotFormat,
+                  targetScore: targetSlot.targetScore,
+                  clientId: ev.data.clientId,
+                  currentState: tempState,
+                  allowAutoCreateRoom: true,
+                });
+          if (!regRes.fullOrNoRooms) {
+            const updatedSlot: SavedTournamentSlot = {
+              ...targetSlot,
+              seedRooms: regRes.state.seedRooms,
+              bracket: regRes.state.bracket,
+              updatedAt: Date.now(),
+            };
+            const nextSlots = tournamentSlotsRef.current.map((s, idx) =>
+              idx === targetIdx ? updatedSlot : s,
+            );
+            tournamentSlotsRef.current = nextSlots;
+            setTournamentSlots(nextSlots);
+            try {
+              localStorage.setItem(
+                TOURNAMENTS_LIST_STORAGE_KEY,
+                JSON.stringify({
+                  activeTournamentId: activeSlotIdRef.current,
+                  slots: nextSlots,
+                }),
+              );
+            } catch {
+              // ignore storage errors
+            }
+            if (targetSlot.id === activeSlotIdRef.current) {
+              seedRoomsRef.current = updatedSlot.seedRooms;
+              bracketRef.current = updatedSlot.bracket;
+              setSeedRooms(updatedSlot.seedRooms);
+              setBracket(updatedSlot.bracket);
+            }
+            const full = buildCurrentSavedState();
+            mgmtHubServerRef.current?.broadcastState(full);
+            saveAndBroadcastTournamentState(full, tournamentId);
+          }
+          return;
+        }
+        if (ev.data?.type === 'TOURNAMENT_STATE_SYNC' && ev.data.payload) {
             applyExternalState(ev.data.payload as SavedTournamentState);
           } else if (ev.data?.type === 'ROBOT_PROFILE_SYNC' && ev.data.payload) {
             applyRobotProfileToManagement(ev.data.payload);
@@ -14542,35 +14625,12 @@ export function TournamentHubPage({
                     <span className="font-mono text-xs font-bold text-slate-300">
                       Current Tournament Standings
                     </span>
-                    <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950 p-0.5 font-mono text-[10px]">
-                      {(
-                        [
-                          { id: 'all', label: 'All' },
-                          { id: '2p-1v1', label: '1v1' },
-                          { id: '2v2-cpu', label: '2v2' },
-                          { id: '3v3-cpu', label: '3v3' },
-                        ] as const
-                      ).map((tab) => (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => setHistoryLeaderboardFilter(tab.id)}
-                          className={`cursor-pointer rounded-lg px-2.5 py-1 font-extrabold uppercase ${
-                            historyLeaderboardFilter === tab.id
-                              ? 'bg-amber-400 text-slate-950'
-                              : 'text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          {tab.label}
-                        </button>
-                      ))}
-                    </div>
                   </div>
 
                   {(() => {
                     const board = computeTournamentLeaderboard(
                       bracket,
-                      historyLeaderboardFilter,
+                      'all',
                       topPlacersCount,
                     );
                     if (board.length === 0) {
