@@ -2829,23 +2829,12 @@ export function createManagementHubServer(callbacks: {
     };
   };
 
-  // Before claiming host on a fresh device (0 local tournaments), peek as role=client for up to 1.4s
-  // to hydrate persisted tournaments from MgmtHubDO (works even on older single-host relay deploys!).
+  // On every fresh Management mount, peek as role=client for up to 1.2s first
+  // so this device hydrates & merges any remote tournaments persisted in MgmtHubDO
+  // before claiming host (prevents a stale or 1-slot tab from overwriting the cloud!).
   const openSocket = () => {
     if (destroyed) return;
-    const initial = callbacks.getState() as {
-      seedRooms?: unknown[];
-      syncedSlots?: unknown[];
-      tournamentCreated?: boolean;
-    } | null;
-    const hasLocalData = Boolean(
-      initial &&
-        ((Array.isArray(initial.seedRooms) && initial.seedRooms.length > 0) ||
-          (Array.isArray(initial.syncedSlots) && initial.syncedSlots.length > 0) ||
-          initial.tournamentCreated),
-    );
-    if (hydratedOnce || hasLocalData) {
-      hydratedOnce = true;
+    if (hydratedOnce) {
       openHostSocket();
       return;
     }
@@ -2863,7 +2852,7 @@ export function createManagementHubServer(callbacks: {
       peekSock = null;
       openHostSocket();
     };
-    const timer = window.setTimeout(finishPeek, 1400);
+    const timer = window.setTimeout(finishPeek, 1200);
     try {
       peekSock = new WebSocket(`${getActiveRelayWsBase()}/ws/hub/${hubPeerId}?role=client`);
       peekSock.onmessage = (ev) => {

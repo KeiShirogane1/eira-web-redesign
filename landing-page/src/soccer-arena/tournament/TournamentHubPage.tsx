@@ -7160,21 +7160,75 @@ export function TournamentHubPage({
         if (!raw || typeof raw !== 'object') return;
         const incoming = raw as SavedTournamentState;
         if (incoming.syncSourceId && incoming.syncSourceId === syncSourceIdRef.current) return;
-        // Hydrate all multi-tournament slots from primary/co-host Management device
-        const hasIncomingSlots =
-          Array.isArray(incoming.syncedSlots) && incoming.syncedSlots.length > 0;
-        if (hasIncomingSlots) {
+
+        // Build incoming slots from full syncedSlots, or fall back to availableTournaments summaries
+        // (so even if the primary tab hasn't refreshed yet, all tournaments still appear!).
+        const remoteSlots: SavedTournamentSlot[] =
+          Array.isArray(incoming.syncedSlots) && incoming.syncedSlots.length > 0
+            ? incoming.syncedSlots
+            : Array.isArray(incoming.availableTournaments) && incoming.availableTournaments.length > 0
+              ? incoming.availableTournaments.map((summary) => {
+                  const isActiveSummary =
+                    summary.id === incoming.activeSlotId || Boolean(summary.isActive);
+                  return {
+                    id: summary.id,
+                    eventMeta: summary.eventMeta,
+                    tournamentStatus: summary.tournamentStatus,
+                    tournamentLocked: Boolean(summary.tournamentLocked),
+                    seedRooms: isActiveSummary && Array.isArray(incoming.seedRooms) ? incoming.seedRooms : [],
+                    bracket: isActiveSummary && Array.isArray(incoming.bracket) ? incoming.bracket : [],
+                    targetScore:
+                      summary.targetScore !== undefined
+                        ? summary.targetScore
+                        : isActiveSummary
+                          ? incoming.targetScore
+                          : 7,
+                    topPlacersCount: isActiveSummary ? (incoming.topPlacersCount ?? 3) : 3,
+                    placersAutoMode: isActiveSummary ? incoming.placersAutoMode : true,
+                    visibility: incoming.visibility ?? visibilityRef.current,
+                    championName: summary.championName ?? null,
+                    mazeConfig: summary.mazeConfig,
+                    createdAt: incoming.updatedAt ?? Date.now(),
+                    updatedAt: incoming.updatedAt ?? Date.now(),
+                  };
+                })
+              : [];
+
+        // Merge remote slots with any local slots (by id, keeping newer updatedAt so neither device loses tournaments)
+        if (remoteSlots.length > 0) {
+          const mergedMap = new Map<string, SavedTournamentSlot>();
+          for (const localSlot of tournamentSlotsRef.current) {
+            mergedMap.set(localSlot.id, localSlot);
+          }
+          for (const rSlot of remoteSlots) {
+            const existing = mergedMap.get(rSlot.id);
+            const rHasFullData = rSlot.seedRooms.length > 0 || rSlot.bracket.length > 0;
+            const eHasFullData = Boolean(
+              existing && (existing.seedRooms.length > 0 || existing.bracket.length > 0),
+            );
+            if (
+              !existing ||
+              (rHasFullData && !eHasFullData) ||
+              (rSlot.updatedAt ?? 0) >= (existing.updatedAt ?? 0)
+            ) {
+              mergedMap.set(rSlot.id, rSlot);
+            }
+          }
+          const mergedSlots = Array.from(mergedMap.values()).sort(
+            (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0),
+          );
           const nextActiveId =
-            incoming.activeSlotId &&
-            incoming.syncedSlots!.some((s) => s.id === incoming.activeSlotId)
+            incoming.activeSlotId && mergedMap.has(incoming.activeSlotId)
               ? incoming.activeSlotId
-              : incoming.syncedSlots![0].id;
+              : activeSlotIdRef.current && mergedMap.has(activeSlotIdRef.current)
+                ? activeSlotIdRef.current
+                : mergedSlots[0].id;
           try {
             localStorage.setItem(
               TOURNAMENTS_LIST_STORAGE_KEY,
               JSON.stringify({
                 activeTournamentId: nextActiveId,
-                slots: incoming.syncedSlots,
+                slots: mergedSlots,
               }),
             );
           } catch {
@@ -7182,10 +7236,14 @@ export function TournamentHubPage({
           }
           activeSlotIdRef.current = nextActiveId;
           setActiveSlotId(nextActiveId);
-          tournamentSlotsRef.current = incoming.syncedSlots!;
-          setTournamentSlots(incoming.syncedSlots!);
+          tournamentSlotsRef.current = mergedSlots;
+          setTournamentSlots(mergedSlots);
         }
-        if (Array.isArray(incoming.seedRooms)) {
+
+        // Only overwrite active workspace if we had no local tournament yet OR incoming is strictly newer
+        const localEmpty = !tournamentCreatedRef.current && seedRoomsRef.current.length === 0;
+        const incomingNewer = (incoming.updatedAt ?? 0) > lastSelfBroadcastAtRef.current;
+        if (Array.isArray(incoming.seedRooms) && (localEmpty || incomingNewer)) {
           const nextBracket = Array.isArray(incoming.bracket)
             ? incoming.bracket
             : buildDynamicBracket(
