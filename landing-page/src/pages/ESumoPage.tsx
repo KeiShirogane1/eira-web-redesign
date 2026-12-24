@@ -405,24 +405,35 @@ export function ESumoPage() {
           onClick={() => setPlayerHistoryOpen(true)}
           aria-label="Open My Tournament History"
           title="My History"
-          className="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[#06B6D4]/40 bg-[#06B6D4]/10 text-[13px] font-semibold text-[#bae6fd] transition-colors duration-150 ease-out hover:border-[#06B6D4]/75 hover:bg-[#06B6D4]/20 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:h-11 sm:w-auto sm:gap-2 sm:px-3"
+          className="hidden h-11 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#06B6D4]/40 bg-[#06B6D4]/10 px-3 text-[13px] font-semibold text-[#bae6fd] transition-colors duration-150 ease-out hover:border-[#06B6D4]/75 hover:bg-[#06B6D4]/20 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19] sm:inline-flex"
         >
           <History className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
-          <span className="hidden sm:inline">My History</span>
+          <span>My History</span>
         </button>
       </header>
 
       {/* Exact E-Robot Soccer 12-Col Role Chooser */}
       <main
         id="main-content"
-        className="relative z-10 flex flex-1 flex-col justify-center px-4 py-6 sm:px-6 lg:py-8"
+        className="relative z-10 flex flex-1 flex-col justify-center px-4 py-5 sm:px-6 sm:py-6 lg:py-8"
       >
         <div className="mx-auto grid w-full max-w-[1160px] grid-cols-1 items-center gap-6 lg:grid-cols-12 lg:gap-10">
           {/* Left column — E-Sumo identity + Dohyo diagram card */}
           <div className="lg:col-span-5">
-            <div className="inline-flex items-center gap-2 rounded-full border border-[#EF4444]/40 bg-[#EF4444]/12 px-3 py-1 text-[12px] font-semibold uppercase tracking-wider text-[#fca5a5]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#EF4444]" aria-hidden="true" />
-              <span>ARENA 03 · AUTONOMOUS DOHYO</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-2 rounded-full border border-[#EF4444]/40 bg-[#EF4444]/12 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#fca5a5] sm:text-[12px]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#EF4444]" aria-hidden="true" />
+                <span>ARENA 03 · AUTONOMOUS DOHYO</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPlayerHistoryOpen(true)}
+                aria-label="Open My Tournament History"
+                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#06B6D4]/45 bg-[#06B6D4]/12 px-2.5 text-[12px] font-semibold text-[#bae6fd] transition-colors hover:border-[#06B6D4]/75 hover:bg-[#06B6D4]/22 hover:text-white sm:hidden"
+              >
+                <History className="h-3.5 w-3.5 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+                <span>My History</span>
+              </button>
             </div>
 
             <h1 className="mt-3 font-display text-[34px] font-bold leading-[1.03] tracking-[-0.03em] text-white sm:text-[44px] lg:text-[50px]">

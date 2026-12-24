@@ -191,15 +191,19 @@ export function PlayerHistoryModal({
             </button>
           </div>
 
-          {/* Filter pills + Clear */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] bg-[#060c18] px-5 py-3">
-            <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filter tournaments by game">
+          {/* Filter pills + Clear (clean single-row on phone & desktop) */}
+          <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] bg-[#060c18] px-3.5 py-2.5 sm:px-5 sm:py-3">
+            <div
+              className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pb-0.5 sm:gap-1.5 sm:pb-0"
+              role="tablist"
+              aria-label="Filter tournaments by game"
+            >
               {(
                 [
-                  { id: 'all', label: 'All', count: counts.all },
-                  { id: 'soccer', label: 'E-Robot Soccer', count: counts.soccer },
-                  { id: 'mazebot', label: 'Ero-MazeBot', count: counts.mazebot },
-                  { id: 'sumo', label: 'E-Sumo', count: counts.sumo },
+                  { id: 'all', label: 'All', shortLabel: 'All', count: counts.all },
+                  { id: 'soccer', label: 'E-Robot Soccer', shortLabel: 'Soccer', count: counts.soccer },
+                  { id: 'mazebot', label: 'Ero-MazeBot', shortLabel: 'Maze', count: counts.mazebot },
+                  { id: 'sumo', label: 'E-Sumo', shortLabel: 'Sumo', count: counts.sumo },
                 ] as const
               ).map((tab) => {
                 const isActive = activeFilter === tab.id;
@@ -221,15 +225,16 @@ export function PlayerHistoryModal({
                       setActiveFilter(tab.id);
                       setConfirmClear(false);
                     }}
-                    className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 font-mono text-[11px] font-bold transition-colors ${
+                    className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 font-mono text-[10.5px] font-bold transition-colors sm:gap-1.5 sm:px-3 sm:text-[11px] ${
                       isActive
                         ? activeCls
                         : 'border-white/[0.1] bg-white/[0.03] text-[#9eb0c9] hover:border-white/25 hover:text-white'
                     }`}
                   >
-                    <span>{tab.label}</span>
+                    <span className="sm:hidden">{tab.shortLabel}</span>
+                    <span className="hidden sm:inline">{tab.label}</span>
                     <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] tabular-nums ${
+                      className={`rounded px-1 py-0.5 text-[9.5px] tabular-nums sm:px-1.5 sm:text-[10px] ${
                         isActive ? 'bg-black/20' : 'bg-white/[0.06] text-[#cbd5e1]'
                       }`}
                     >
@@ -241,33 +246,34 @@ export function PlayerHistoryModal({
             </div>
 
             {filteredEntries.length > 0 && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1">
                 {confirmClear ? (
                   <>
-                    <span className="font-mono text-[10.5px] text-rose-300">Clear list?</span>
                     <button
                       type="button"
                       onClick={handleClearFiltered}
-                      className="h-7 cursor-pointer rounded-md border border-rose-500/60 bg-rose-500/20 px-2.5 font-mono text-[10.5px] font-bold text-rose-200 transition-colors hover:bg-rose-500/35"
+                      className="h-8 cursor-pointer rounded-lg border border-rose-500/60 bg-rose-500/20 px-2.5 font-mono text-[10.5px] font-bold text-rose-200 transition-colors hover:bg-rose-500/35"
                     >
-                      Confirm
+                      Clear?
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmClear(false)}
-                      className="h-7 cursor-pointer rounded-md border border-white/15 bg-white/5 px-2 font-mono text-[10.5px] font-semibold text-slate-300 transition-colors hover:bg-white/10"
+                      className="h-8 cursor-pointer rounded-lg border border-white/15 bg-white/5 px-2 font-mono text-[10.5px] font-semibold text-slate-300 transition-colors hover:bg-white/10"
                     >
-                      Cancel
+                      No
                     </button>
                   </>
                 ) : (
                   <button
                     type="button"
                     onClick={() => setConfirmClear(true)}
-                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.03] px-2.5 font-mono text-[10.5px] font-semibold text-[#9eb0c9] transition-colors hover:border-rose-500/45 hover:bg-rose-500/12 hover:text-rose-200"
+                    title="Clear filtered history"
+                    aria-label="Clear filtered history"
+                    className="inline-flex h-8 w-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.03] font-mono text-[10.5px] font-semibold text-[#9eb0c9] transition-colors hover:border-rose-500/45 hover:bg-rose-500/12 hover:text-rose-200 sm:w-auto sm:px-2.5"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Clear</span>
+                    <span className="hidden sm:inline">Clear</span>
                   </button>
                 )}
               </div>
@@ -304,10 +310,10 @@ export function PlayerHistoryModal({
                 return (
                   <div
                     key={entry.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.1] bg-[#040914] px-4 py-3.5 transition-colors hover:border-cyan-400/35"
+                    className="flex flex-col gap-3 rounded-xl border border-white/[0.1] bg-[#040914] p-3.5 transition-colors hover:border-cyan-400/35 sm:flex-row sm:items-center sm:justify-between sm:px-4"
                   >
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                         <span
                           className={`rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold uppercase tracking-wider ${
                             isSoccer
@@ -355,14 +361,14 @@ export function PlayerHistoryModal({
                       </p>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-2 border-t border-white/[0.06] pt-2.5 sm:gap-1.5 sm:border-t-0 sm:pt-0">
                       <button
                         type="button"
                         onClick={() => {
                           setDetailTab('standings');
                           setSelectedEntry(entry);
                         }}
-                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-cyan-400/45 bg-cyan-500/15 px-3.5 font-mono text-xs font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25 hover:text-white"
+                        className="inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-cyan-400/45 bg-cyan-500/15 px-3.5 font-mono text-xs font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25 hover:text-white sm:flex-none"
                       >
                         <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>View</span>

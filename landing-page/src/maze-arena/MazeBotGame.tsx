@@ -9048,16 +9048,16 @@ function MenuScreen(p: MenuProps) {
           </nav>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+        <div className="hidden shrink-0 items-center gap-1.5 sm:flex sm:gap-2">
           <button
             type="button"
             onClick={p.onHistory}
             aria-label="My History"
             title="My History"
-            className="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-cyan-400/50 hover:bg-cyan-500/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408] sm:h-11 sm:w-auto sm:px-3"
+            className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.03] px-3 text-[13px] font-medium text-[#c7d5e8] transition-colors duration-150 ease-out hover:border-cyan-400/50 hover:bg-cyan-500/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#020408]"
           >
-            <History className="h-4 w-4 shrink-0 text-cyan-300 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">My History</span>
+            <History className="h-3.5 w-3.5 shrink-0 text-cyan-300" aria-hidden="true" />
+            <span>My History</span>
           </button>
         </div>
       </header>
@@ -9070,9 +9070,20 @@ function MenuScreen(p: MenuProps) {
           <div className="mx-auto grid w-full max-w-[1160px] grid-cols-1 items-center gap-6 lg:grid-cols-12 lg:gap-10">
             {/* Left Column: Ero-MazeBot identity + real 3D robot video showcase */}
             <div className="lg:col-span-5">
-              <div className="inline-flex items-center gap-2 rounded-full border border-cyan-400/35 bg-cyan-500/10 px-3 py-1 text-[12px] font-semibold uppercase tracking-wider text-cyan-300">
-                <span className="h-2 w-2 shrink-0 rounded-full bg-cyan-400" aria-hidden="true" />
-                <span>ARENA 02 · BLIND LABYRINTH</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-2 rounded-full border border-cyan-400/35 bg-cyan-500/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-cyan-300 sm:text-[12px]">
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-cyan-400" aria-hidden="true" />
+                  <span>ARENA 02 · BLIND LABYRINTH</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={p.onHistory}
+                  aria-label="My History"
+                  className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#06B6D4]/45 bg-[#06B6D4]/12 px-2.5 text-[12px] font-semibold text-[#bae6fd] transition-colors hover:border-[#06B6D4]/75 hover:bg-[#06B6D4]/22 hover:text-white sm:hidden"
+                >
+                  <History className="h-3.5 w-3.5 shrink-0 text-cyan-300" aria-hidden="true" />
+                  <span>My History</span>
+                </button>
               </div>
 
               <h1 className="mt-3 font-display text-[34px] font-bold leading-[1.03] tracking-[-0.03em] text-white sm:text-[44px] lg:text-[50px]">
