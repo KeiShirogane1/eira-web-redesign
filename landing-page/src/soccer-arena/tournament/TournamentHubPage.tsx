@@ -5813,6 +5813,9 @@ export function TournamentHubPage({
   const skipNextBroadcastRef = useRef(false);
   const lastSelfBroadcastAtRef = useRef(0);
   const mgmtHubServerRef = useRef<ManagementHubServer | null>(null);
+  const syncSourceIdRef = useRef<string>(
+    `mgmt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+  );
   const seedRoomsRef = useRef<SeedRoomConfig[]>(seedRooms);
   seedRoomsRef.current = seedRooms;
 
@@ -5859,6 +5862,8 @@ export function TournamentHubPage({
         tournamentSlotsRef.current,
         activeSlotIdRef.current,
       ),
+      syncedSlots: tournamentSlotsRef.current,
+      syncSourceId: syncSourceIdRef.current,
       disconnectAllEpoch: disconnectAllEpochRef.current || undefined,
       disconnectAllReason: disconnectAllReasonRef.current,
       deletedRoomNotice: deletedRoomNoticeRef.current,
@@ -7151,6 +7156,78 @@ export function TournamentHubPage({
     const server = createManagementHubServer({
       tournamentId,
       getState: () => buildCurrentSavedState(),
+      onRemoteState: (raw) => {
+        if (!raw || typeof raw !== 'object') return;
+        const incoming = raw as SavedTournamentState;
+        if (incoming.syncSourceId && incoming.syncSourceId === syncSourceIdRef.current) return;
+        // Hydrate all multi-tournament slots from primary/co-host Management device
+        const hasIncomingSlots =
+          Array.isArray(incoming.syncedSlots) && incoming.syncedSlots.length > 0;
+        if (hasIncomingSlots) {
+          const nextActiveId =
+            incoming.activeSlotId &&
+            incoming.syncedSlots!.some((s) => s.id === incoming.activeSlotId)
+              ? incoming.activeSlotId
+              : incoming.syncedSlots![0].id;
+          try {
+            localStorage.setItem(
+              TOURNAMENTS_LIST_STORAGE_KEY,
+              JSON.stringify({
+                activeTournamentId: nextActiveId,
+                slots: incoming.syncedSlots,
+              }),
+            );
+          } catch {
+            // ignore storage errors
+          }
+          activeSlotIdRef.current = nextActiveId;
+          setActiveSlotId(nextActiveId);
+          tournamentSlotsRef.current = incoming.syncedSlots!;
+          setTournamentSlots(incoming.syncedSlots!);
+        }
+        if (Array.isArray(incoming.seedRooms)) {
+          const nextBracket = Array.isArray(incoming.bracket)
+            ? incoming.bracket
+            : buildDynamicBracket(
+                incoming.seedRooms,
+                incoming.topPlacersCount ?? topPlacersCountRef.current,
+              );
+          skipNextBroadcastRef.current = true;
+          seedRoomsRef.current = incoming.seedRooms;
+          bracketRef.current = nextBracket;
+          setSeedRooms(incoming.seedRooms);
+          setBracket(nextBracket);
+          if (incoming.eventMeta) {
+            eventMetaRef.current = incoming.eventMeta;
+            setEventMeta(incoming.eventMeta);
+          }
+          if (incoming.tournamentCreated !== undefined) {
+            tournamentCreatedRef.current = Boolean(incoming.tournamentCreated);
+            setTournamentCreated(Boolean(incoming.tournamentCreated));
+          }
+          if (incoming.tournamentLocked !== undefined) {
+            tournamentLockedRef.current = Boolean(incoming.tournamentLocked);
+            setTournamentLocked(Boolean(incoming.tournamentLocked));
+          }
+          if (incoming.tournamentStatus) {
+            tournamentStatusRef.current = incoming.tournamentStatus;
+            setTournamentStatus(incoming.tournamentStatus);
+          }
+          if (incoming.targetScore !== undefined) {
+            targetScoreRef.current = incoming.targetScore;
+            setTargetScoreState(incoming.targetScore);
+          }
+          if (Array.isArray(incoming.archivedTournaments)) {
+            archivedTournamentsRef.current = incoming.archivedTournaments;
+            setArchivedTournaments(incoming.archivedTournaments);
+          }
+          if (incoming.visibility) {
+            visibilityRef.current = incoming.visibility;
+            setVisibility(incoming.visibility);
+          }
+          saveAndBroadcastTournamentState(incoming, tournamentId);
+        }
+      },
       onHubReady: () => {
         setHubOnline(true);
         setHubReplaced(false);
@@ -7539,6 +7616,82 @@ export function TournamentHubPage({
             playerNames: cmd.playerNames,
             currentState: currentAuthState,
           });
+        } else if (cmd.kind === 'register_standby_team') {
+          const cleanTeam = (cmd.teamName || '').trim().toUpperCase().slice(0, 22);
+          if (!cleanTeam) return;
+          const targetIdx = tournamentSlotsRef.current.findIndex(
+            (s) => s.id === cmd.targetSlotId,
+          );
+          if (targetIdx < 0) return;
+          const targetSlot = tournamentSlotsRef.current[targetIdx];
+          if (targetSlot.tournamentLocked || targetSlot.tournamentStatus === 'FINISHED') {
+            server.broadcastState(currentAuthState);
+            return;
+          }
+          const slotFormat: GameMode =
+            targetSlot.eventMeta?.format ?? targetSlot.seedRooms[0]?.mode ?? '2v2-cpu';
+          const tempState: SavedTournamentState = {
+            ...currentAuthState,
+            tournamentStatus: targetSlot.tournamentStatus,
+            seedRooms: targetSlot.seedRooms.map((r) => ({ ...r })),
+            bracket: targetSlot.bracket.map((m) => ({ ...m })),
+            targetScore: targetSlot.targetScore,
+            topPlacersCount: targetSlot.topPlacersCount,
+            eventMeta: targetSlot.eventMeta,
+            tournamentCreated: true,
+            tournamentLocked: false,
+          };
+          const regRes =
+            slotFormat === '2p-1v1'
+              ? register1v1InstantMatch({
+                  homeName: cleanTeam,
+                  targetScore: targetSlot.targetScore,
+                  clientId: cmd.clientId,
+                  currentState: tempState,
+                  allowAutoCreateRoom: true,
+                })
+              : registerTournamentTeamToManagement({
+                  teamName: cleanTeam,
+                  mode: slotFormat,
+                  targetScore: targetSlot.targetScore,
+                  clientId: cmd.clientId,
+                  currentState: tempState,
+                  allowAutoCreateRoom: true,
+                });
+          if (!regRes.fullOrNoRooms) {
+            const updatedSlot: SavedTournamentSlot = {
+              ...targetSlot,
+              seedRooms: regRes.state.seedRooms,
+              bracket: regRes.state.bracket,
+              updatedAt: Date.now(),
+            };
+            const nextSlots = tournamentSlotsRef.current.map((s, idx) =>
+              idx === targetIdx ? updatedSlot : s,
+            );
+            tournamentSlotsRef.current = nextSlots;
+            setTournamentSlots(nextSlots);
+            try {
+              localStorage.setItem(
+                TOURNAMENTS_LIST_STORAGE_KEY,
+                JSON.stringify({
+                  activeTournamentId: activeSlotIdRef.current,
+                  slots: nextSlots,
+                }),
+              );
+            } catch {
+              // ignore storage errors
+            }
+            if (targetSlot.id === activeSlotIdRef.current) {
+              seedRoomsRef.current = updatedSlot.seedRooms;
+              bracketRef.current = updatedSlot.bracket;
+              setSeedRooms(updatedSlot.seedRooms);
+              setBracket(updatedSlot.bracket);
+            }
+            const full = buildCurrentSavedState();
+            server.broadcastState(full);
+            saveAndBroadcastTournamentState(full, tournamentId);
+          }
+          return;
         } else if (cmd.kind === 'unregister_team') {
           if (startedOrProgressed) {
             server.broadcastState(currentAuthState);
@@ -11472,6 +11625,29 @@ export function TournamentHubPage({
           });
           rt.host.broadcastSpectatorFrame(buildSnapshot(rt, updatedMatch, nextBracket));
         }
+      }
+
+      const otherSide: 'home' | 'away' = side === 'home' ? 'away' : 'home';
+      const otherTeam = otherSide === 'home' ? m.homeTeam : m.awayTeam;
+      const hasRealOpponent =
+        !isPlaceholderTeamName(otherTeam) && !isAiOpponentName(otherTeam);
+      const isLiveOrStarted =
+        tournamentStatusRef.current === 'STARTED' ||
+        tournamentStatusRef.current === 'PAUSED' ||
+        m.status === 'LIVE';
+
+      if (hasRealOpponent && isLiveOrStarted && m.roomId !== null) {
+        const rt = roomsRef.current.get(m.roomId) ?? ensureRoomRuntime(updatedMatch);
+        const curH = rt?.match.scoreHome ?? updatedMatch.scoreHome;
+        const curA = rt?.match.scoreAway ?? updatedMatch.scoreAway;
+        const finalH = otherSide === 'home' ? Math.max(curH, curA + 1) : curH;
+        const finalA = otherSide === 'away' ? Math.max(curA, curH + 1) : curA;
+        setSlotActionModal(null);
+        setBracketMatchModalId(null);
+        handleMatchComplete(m.roomId, finalH, finalA, otherSide, {
+          skipLoserPlacement: true,
+        });
+        return;
       }
 
       const st = buildCurrentSavedState();
@@ -17960,11 +18136,22 @@ export function TournamentHubPage({
                       <button
                         type="button"
                         onClick={() => {
+                          const oppSide: 'home' | 'away' = activeSide === 'home' ? 'away' : 'home';
+                          const oppName = oppSide === 'home' ? m.homeTeam : m.awayTeam;
+                          const hasRealOpp =
+                            !isPlaceholderTeamName(oppName) && !isAiOpponentName(oppName);
+                          const willAutoWin =
+                            hasRealOpp &&
+                            (tournamentStatusRef.current === 'STARTED' ||
+                              tournamentStatusRef.current === 'PAUSED' ||
+                              m.status === 'LIVE');
                           setConfirmDialog({
                             eyebrow: 'Cancel CPU Opponent',
                             title: `Remove ${activeTeamName} from ${m.label}?`,
-                            message: `This will clear the CPU opponent on the ${sideLabel} side and convert the slot back to an open / BYE slot.`,
-                            confirmLabel: 'Cancel CPU',
+                            message: willAutoWin
+                              ? `Removing ${activeTeamName} midgame will automatically award the BYE win to ${oppName} and advance them to the next stage.`
+                              : `This will clear the CPU opponent on the ${sideLabel} side and convert the slot back to an open / BYE slot.`,
+                            confirmLabel: willAutoWin ? 'Remove CPU & Advance Player' : 'Cancel CPU',
                             tone: 'amber',
                             onConfirm: () => handleCancelCpuFromSlot(m, activeSide),
                           });

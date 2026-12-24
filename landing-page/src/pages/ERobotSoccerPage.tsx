@@ -86,6 +86,33 @@ type ManagerTab = 'tournament' | 'quick';
 
 const PUBLIC_CHOICE_STORAGE_KEY = 'eira_soccer_public_choice_v1';
 const PORTAL_ACTIVE_TEAM_STORAGE_KEY = 'eira_portal_active_team_v1';
+const PREREGISTERED_TEAMS_STORAGE_KEY = 'eira_preregistered_teams_v1';
+
+function loadPreRegisteredTeams(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(PREREGISTERED_TEAMS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function savePreRegisteredTeam(tournamentId: string, teamName: string): Record<string, string> {
+  const next = { ...loadPreRegisteredTeams(), [tournamentId]: teamName };
+  try {
+    window.localStorage.setItem(PREREGISTERED_TEAMS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
 
 function loadInitialPublicChoice(isMobile: boolean): PublicChoice {
   try {
@@ -150,6 +177,12 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   );
   const [openTournamentRejoin, setOpenTournamentRejoin] = useState(false);
   const [selectedEntryTournamentId, setSelectedEntryTournamentId] = useState<string | null>(null);
+  const [preRegisteredTeams, setPreRegisteredTeams] = useState<Record<string, string>>(() =>
+    loadPreRegisteredTeams(),
+  );
+  const [standbyRegTeamInput, setStandbyRegTeamInput] = useState('');
+  const [standbyRegEditingId, setStandbyRegEditingId] = useState<string | null>(null);
+  const [standbyRegBusy, setStandbyRegBusy] = useState(false);
   const [tournamentPreviewState, setTournamentPreviewState] = useState<SavedTournamentState>(() =>
     loadSavedTournamentState(),
   );
@@ -1356,39 +1389,134 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                           </button>
                         </div>
                       </div>
-                    ) : !isActiveChoice ? (
-                      <div className="flex flex-col gap-3">
-                        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-[13px] leading-relaxed text-amber-200">
-                          This tournament is scheduled on standby. Wait for Management to activate it,
-                          or select the <span className="font-semibold text-white">Active</span>{' '}
-                          tournament on the left to join now.
+                    ) : !isActiveChoice ? (() => {
+                      const registeredTeam = preRegisteredTeams[selectedTournament.id] ?? '';
+                      const isEditingReg =
+                        !registeredTeam || standbyRegEditingId === selectedTournament.id;
+                      const submitStandbyRegister = () => {
+                        const cleanTeam = standbyRegTeamInput.trim().toUpperCase().slice(0, 22);
+                        if (!cleanTeam || standbyRegBusy) return;
+                        setStandbyRegBusy(true);
+                        const nextMap = savePreRegisteredTeam(selectedTournament.id, cleanTeam);
+                        setPreRegisteredTeams(nextMap);
+                        setStandbyRegEditingId(null);
+                        setStandbyRegTeamInput('');
+                        // Send pre-registration directly to Management Hub so the standby bracket seeds this team
+                        let sent = false;
+                        const hub = connectToManagementHub({
+                          onState: () => {},
+                          onConnectedChange: (connected) => {
+                            if (!connected || sent) return;
+                            sent = true;
+                            hub.sendCommand({
+                              kind: 'register_standby_team',
+                              targetSlotId: selectedTournament.id,
+                              teamName: cleanTeam,
+                            });
+                            window.setTimeout(() => {
+                              hub.disconnect();
+                              setStandbyRegBusy(false);
+                            }, 500);
+                          },
+                        });
+                        window.setTimeout(() => {
+                          hub.disconnect();
+                          setStandbyRegBusy(false);
+                        }, 2500);
+                      };
+                      return (
+                        <div className="flex flex-col gap-3">
+                          {registeredTeam && !isEditingReg ? (
+                            <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/12 px-4 py-3 text-[13px] leading-relaxed text-emerald-100">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Team Pre-Registered</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setStandbyRegTeamInput(registeredTeam);
+                                    setStandbyRegEditingId(selectedTournament.id);
+                                  }}
+                                  className="cursor-pointer font-mono text-[11px] font-semibold text-emerald-200 underline-offset-2 hover:text-white hover:underline"
+                                >
+                                  Change
+                                </button>
+                              </div>
+                              <div className="mt-1 font-display text-[16px] font-bold text-white">
+                                {registeredTeam}
+                              </div>
+                              <p className="mt-0.5 text-[12px] text-emerald-100/80">
+                                Your spot is reserved. Return here and click <strong className="text-white">Join</strong> once Management activates this tournament.
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-[13px] leading-relaxed text-amber-100">
+                              <div className="font-semibold text-white">
+                                Pre-Register Your Team (Standby)
+                              </div>
+                              <p className="mt-0.5 text-[12px] text-amber-200/85">
+                                Register your team name now. When Management activates this tournament, the Join button will unlock automatically.
+                              </p>
+                              <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+                                <input
+                                  type="text"
+                                  value={standbyRegTeamInput}
+                                  maxLength={22}
+                                  onChange={(e) => setStandbyRegTeamInput(e.target.value.toUpperCase())}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') submitStandbyRegister();
+                                  }}
+                                  placeholder="Enter Team Name (e.g. TEAM ALPHA)"
+                                  className="min-h-[42px] flex-1 rounded-lg border border-white/[0.16] bg-[#060c18] px-3 font-mono text-[13px] font-semibold uppercase tracking-wide text-white placeholder:text-[#64748b] focus:border-[#F59E0B] focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={!standbyRegTeamInput.trim() || standbyRegBusy}
+                                  onClick={submitStandbyRegister}
+                                  className="inline-flex min-h-[42px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#D94A10] px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#F05A1A] disabled:cursor-not-allowed disabled:opacity-45"
+                                >
+                                  <span>{standbyRegBusy ? 'Registering…' : 'Register Team'}</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                          <div className="flex flex-col gap-2.5 sm:flex-row">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenTournamentRejoin(false);
+                                setTournamentEntryOpen(false);
+                                setPublicChoice('spectator');
+                              }}
+                              title="Open Spectator Hub to view the live bracket and watch matches"
+                              className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#0EA5E9]/40 bg-[#0EA5E9]/12 px-4 text-[14px] font-semibold text-[#bae6fd] transition-colors hover:border-[#0EA5E9]/75 hover:bg-[#0EA5E9]/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
+                            >
+                              <Eye className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+                              <span>View Bracket / Spectate</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setTournamentEntryOpen(false)}
+                              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center whitespace-nowrap rounded-lg border border-white/[0.14] bg-white/[0.04] px-5 text-[14px] font-medium text-[#cbd5e1] transition-colors hover:border-white/[0.26] hover:bg-white/[0.08] hover:text-white"
+                            >
+                              Close
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex flex-col gap-2.5 sm:flex-row">
-                          <button
-                            type="button"
-                            disabled
-                            title="Waiting for Management to activate this tournament"
-                            className="inline-flex min-h-[44px] flex-1 cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-white/[0.12] bg-white/[0.05] px-4 text-[14px] font-semibold text-slate-400 opacity-60"
-                          >
-                            <span>Waiting for Activation</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOpenTournamentRejoin(false);
-                              setTournamentEntryOpen(false);
-                              setPublicChoice('spectator');
-                            }}
-                            title="Open Spectator Hub to view the live bracket and watch matches"
-                            className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#0EA5E9]/40 bg-[#0EA5E9]/12 px-4 text-[14px] font-semibold text-[#bae6fd] transition-colors hover:border-[#0EA5E9]/75 hover:bg-[#0EA5E9]/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
-                          >
-                            <Eye className="h-4 w-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
-                            <span>View Bracket / Spectate</span>
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
+                      );
+                    })() : (
                       <div className="flex flex-col gap-2.5">
+                        {preRegisteredTeams[selectedTournament.id] && (
+                          <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-3 py-2 text-[12px] text-emerald-200">
+                            <span className="inline-flex items-center gap-1.5 font-semibold">
+                              <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                              Pre-registered as <strong className="text-white">{preRegisteredTeams[selectedTournament.id]}</strong>
+                            </span>
+                            <span className="font-mono text-[10.5px] uppercase text-emerald-300">Ready to Join</span>
+                          </div>
+                        )}
                         <div className="flex flex-col gap-2.5 sm:flex-row">
                           <button
                             type="button"

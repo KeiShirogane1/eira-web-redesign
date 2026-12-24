@@ -753,16 +753,20 @@ export class MgmtHubDO extends DurableObject<Env> {
     }
 
     if (role === "host") {
-      for (const ws of this.ctx.getWebSockets("host")) {
+      // Allow multiple Management devices (PC + phone/tablet) to stay open as co-hosts simultaneously!
+      const hostId = `hh_${Date.now().toString(36)}_${this.nextClientSeq++}`;
+      const att: HubAttachment = { role: "host", clientId: hostId };
+      this.ctx.acceptWebSocket(server, ["host", hostId]);
+      server.serializeAttachment(att);
+
+      // Immediately hydrate the newly connected Management device with the persisted tournament snapshot
+      if (this.latestStateJson) {
         try {
-          ws.close(1000, "hub_host_replaced");
+          server.send(this.latestStateJson);
         } catch {
           // ignore
         }
       }
-      const att: HubAttachment = { role: "host", clientId: "host" };
-      this.ctx.acceptWebSocket(server, ["host"]);
-      server.serializeAttachment(att);
 
       const notice = JSON.stringify({ kind: "hub_host_online" });
       for (const c of this.ctx.getWebSockets("client")) {
@@ -840,7 +844,7 @@ export class MgmtHubDO extends DurableObject<Env> {
     }
 
     if (att.role === "host") {
-      // Host broadcasts mgmt_state to all connected PC Tournament Portals & persists latest snapshot
+      // Host broadcasts mgmt_state to all connected PC Tournament Portals & co-host Management devices, and persists latest snapshot
       this.latestStateJson = message;
       try {
         this.ctx.storage.sql.exec(
@@ -853,6 +857,14 @@ export class MgmtHubDO extends DurableObject<Env> {
       for (const c of this.ctx.getWebSockets("client")) {
         try {
           c.send(message);
+        } catch {
+          // ignore
+        }
+      }
+      for (const h of this.ctx.getWebSockets("host")) {
+        if (h === ws) continue;
+        try {
+          h.send(message);
         } catch {
           // ignore
         }

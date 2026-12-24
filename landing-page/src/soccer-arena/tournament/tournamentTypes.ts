@@ -1339,6 +1339,10 @@ export interface SavedTournamentState {
   disconnectAllReason?: string;
   /** Targeted notice broadcast when Management deletes a specific room */
   deletedRoomNotice?: DeletedRoomNotice;
+  /** Full multi-tournament slots bundle for cross-device Management hydration & co-host sync */
+  syncedSlots?: SavedTournamentSlot[];
+  /** Per-tab Management instance ID to ignore own echoed broadcasts */
+  syncSourceId?: string;
   updatedAt?: number;
   lastRegisteredTeam?: string;
 }

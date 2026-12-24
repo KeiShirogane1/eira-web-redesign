@@ -2723,6 +2723,13 @@ export type ManagementHubCommand =
       flippedOverhead: boolean;
       cameraMode: CameraMode;
       clientId?: string;
+    }
+  | {
+      kind: 'register_standby_team';
+      targetSlotId: string;
+      teamName: string;
+      playerNames?: string[];
+      clientId?: string;
     };
 
 export interface ManagementHubServer {
@@ -2735,15 +2742,17 @@ export function createManagementHubServer(callbacks: {
   tournamentId?: string | null;
   getState: () => unknown;
   onCommand: (cmd: ManagementHubCommand) => void;
+  onRemoteState?: (state: unknown) => void;
   onHubReady?: (peerId: string) => void;
   onHubError?: (err: string) => void;
 }): ManagementHubServer {
   let destroyed = false;
   let ws: WebSocket | null = null;
   let reconnectTimer: number | null = null;
+  let hydratedOnce = false;
   const hubPeerId = getManagementHubPeerId(callbacks.tournamentId);
 
-  const openSocket = () => {
+  const openHostSocket = () => {
     if (destroyed) return;
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
@@ -2753,34 +2762,37 @@ export function createManagementHubServer(callbacks: {
     sock.onopen = () => {
       if (destroyed || ws !== sock) return;
       callbacks.onHubReady?.(hubPeerId);
-      const initial = callbacks.getState() as { seedRooms?: unknown[] } | null;
-      const hasRooms = Boolean(initial && Array.isArray(initial.seedRooms) && initial.seedRooms.length > 0);
-      if (hasRooms) {
+      const initial = callbacks.getState() as {
+        seedRooms?: unknown[];
+        syncedSlots?: unknown[];
+        tournamentCreated?: boolean;
+      } | null;
+      const hasData = Boolean(
+        initial &&
+          ((Array.isArray(initial.seedRooms) && initial.seedRooms.length > 0) ||
+            (Array.isArray(initial.syncedSlots) && initial.syncedSlots.length > 0) ||
+            initial.tournamentCreated),
+      );
+      if (hasData) {
         try {
           sock.send(JSON.stringify({ kind: 'mgmt_state', state: initial }));
         } catch {
           // ignore
         }
-      } else {
-        // Give already-open PC Tournament Portals ~900ms to respond to `hub_host_online` and re-register their live rooms
-        // before broadcasting an empty 0-room state over MgmtHubDO!
-        window.setTimeout(() => {
-          if (destroyed || ws !== sock || sock.readyState !== WebSocket.OPEN) return;
-          try {
-            sock.send(JSON.stringify({ kind: 'mgmt_state', state: callbacks.getState() }));
-          } catch {
-            // ignore
-          }
-        }, 900);
       }
+      // Never blindly overwrite persisted MgmtHubDO state with an empty 0-tournament state on fresh boot
     };
 
     sock.onmessage = (ev) => {
       if (destroyed || typeof ev.data !== 'string') return;
-      let pkt: ManagementHubCommand;
+      let pkt: ManagementHubCommand | { kind?: string; state?: unknown };
       try {
-        pkt = JSON.parse(ev.data) as ManagementHubCommand;
+        pkt = JSON.parse(ev.data) as ManagementHubCommand | { kind?: string; state?: unknown };
       } catch {
+        return;
+      }
+      if (pkt.kind === 'mgmt_state' && 'state' in pkt && pkt.state) {
+        callbacks.onRemoteState?.(pkt.state);
         return;
       }
       if (
@@ -2794,9 +2806,10 @@ export function createManagementHubServer(callbacks: {
         pkt.kind === 'relay_player_ready' ||
         pkt.kind === 'reclaim_team' ||
         pkt.kind === 'toggle_bye_ai' ||
-        pkt.kind === 'relay_player_view'
+        pkt.kind === 'relay_player_view' ||
+        pkt.kind === 'register_standby_team'
       ) {
-        callbacks.onCommand(pkt);
+        callbacks.onCommand(pkt as ManagementHubCommand);
       }
     };
 
@@ -2808,15 +2821,76 @@ export function createManagementHubServer(callbacks: {
       if (ws === sock) ws = null;
       if (destroyed) return;
       callbacks.onHubError?.(ev.reason === 'hub_host_replaced' ? 'hub_host_replaced' : 'hub_ws_closed');
-      // Never ping-pong fight a newer Management tab that took ownership of the hub!
-      if (ev.reason === 'hub_host_replaced') return;
-      if (reconnectTimer === null) {
-        reconnectTimer = window.setTimeout(() => {
-          reconnectTimer = null;
-          openSocket();
-        }, 1200);
-      }
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        openHostSocket();
+      }, 2500);
     };
+  };
+
+  // Before claiming host on a fresh device (0 local tournaments), peek as role=client for up to 1.4s
+  // to hydrate persisted tournaments from MgmtHubDO (works even on older single-host relay deploys!).
+  const openSocket = () => {
+    if (destroyed) return;
+    const initial = callbacks.getState() as {
+      seedRooms?: unknown[];
+      syncedSlots?: unknown[];
+      tournamentCreated?: boolean;
+    } | null;
+    const hasLocalData = Boolean(
+      initial &&
+        ((Array.isArray(initial.seedRooms) && initial.seedRooms.length > 0) ||
+          (Array.isArray(initial.syncedSlots) && initial.syncedSlots.length > 0) ||
+          initial.tournamentCreated),
+    );
+    if (hydratedOnce || hasLocalData) {
+      hydratedOnce = true;
+      openHostSocket();
+      return;
+    }
+    hydratedOnce = true;
+    let settled = false;
+    let peekSock: WebSocket | null = null;
+    const finishPeek = () => {
+      if (settled) return;
+      settled = true;
+      try {
+        peekSock?.close();
+      } catch {
+        // ignore
+      }
+      peekSock = null;
+      openHostSocket();
+    };
+    const timer = window.setTimeout(finishPeek, 1400);
+    try {
+      peekSock = new WebSocket(`${getActiveRelayWsBase()}/ws/hub/${hubPeerId}?role=client`);
+      peekSock.onmessage = (ev) => {
+        if (destroyed || typeof ev.data !== 'string') return;
+        try {
+          const pkt = JSON.parse(ev.data) as { kind?: string; state?: unknown };
+          if (pkt.kind === 'mgmt_state' && pkt.state) {
+            callbacks.onRemoteState?.(pkt.state);
+            window.clearTimeout(timer);
+            finishPeek();
+          }
+        } catch {
+          // ignore
+        }
+      };
+      peekSock.onerror = () => {
+        window.clearTimeout(timer);
+        finishPeek();
+      };
+      peekSock.onclose = () => {
+        window.clearTimeout(timer);
+        finishPeek();
+      };
+    } catch {
+      window.clearTimeout(timer);
+      finishPeek();
+    }
   };
 
   openSocket();

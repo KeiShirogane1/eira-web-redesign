@@ -82,6 +82,25 @@ export function ESumoPage() {
     () => loadPlayerTournamentHistory('sumo'),
   );
   const [selectedEntryTournamentId, setSelectedEntryTournamentId] = useState<string | null>(null);
+  const [preRegisteredTeams, setPreRegisteredTeams] = useState<Record<string, string>>(() => {
+    try {
+      const raw = window.localStorage.getItem('eira_preregistered_teams_v1');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const out: Record<string, string> = {};
+      if (parsed && typeof parsed === 'object') {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+        }
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  });
+  const [standbyRegTeamInput, setStandbyRegTeamInput] = useState('');
+  const [standbyRegEditingId, setStandbyRegEditingId] = useState<string | null>(null);
+  const [standbyRegBusy, setStandbyRegBusy] = useState(false);
   const [tournamentPreviewState, setTournamentPreviewState] = useState<SavedTournamentState>(() =>
     loadSavedTournamentState(),
   );
@@ -969,20 +988,121 @@ export function ESumoPage() {
                           <History className="h-4 w-4" aria-hidden="true" />
                           <span>View Results &amp; PDF</span>
                         </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenTournamentRejoin(Boolean(activeChoice.tournamentLocked));
-                            setTournamentEntryOpen(false);
-                            setChoice('tournament');
-                          }}
-                          className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#F05A1A] px-4 text-xs font-extrabold text-white hover:bg-[#ff6a2b]"
-                        >
-                          {activeChoice.tournamentLocked
-                            ? 'Rejoin Existing Match'
-                            : 'Enter 1v1 Sumo Tournament'}
-                        </button>
+                      ) : !activeChoice.isActive && !activeChoice.tournamentLocked ? (() => {
+                        const registeredTeam = preRegisteredTeams[activeChoice.id] ?? '';
+                        const isEditingReg =
+                          !registeredTeam || standbyRegEditingId === activeChoice.id;
+                        const submitStandbyRegister = () => {
+                          const cleanTeam = standbyRegTeamInput.trim().toUpperCase().slice(0, 22);
+                          if (!cleanTeam || standbyRegBusy) return;
+                          setStandbyRegBusy(true);
+                          const nextMap = { ...preRegisteredTeams, [activeChoice.id]: cleanTeam };
+                          setPreRegisteredTeams(nextMap);
+                          try {
+                            window.localStorage.setItem(
+                              'eira_preregistered_teams_v1',
+                              JSON.stringify(nextMap),
+                            );
+                          } catch {
+                            // ignore
+                          }
+                          setStandbyRegEditingId(null);
+                          setStandbyRegTeamInput('');
+                          let sent = false;
+                          const hub = connectToManagementHub({
+                            onState: () => {},
+                            onConnectedChange: (connected) => {
+                              if (!connected || sent) return;
+                              sent = true;
+                              hub.sendCommand({
+                                kind: 'register_standby_team',
+                                targetSlotId: activeChoice.id,
+                                teamName: cleanTeam,
+                              });
+                              window.setTimeout(() => {
+                                hub.disconnect();
+                                setStandbyRegBusy(false);
+                              }, 500);
+                            },
+                          });
+                          window.setTimeout(() => {
+                            hub.disconnect();
+                            setStandbyRegBusy(false);
+                          }, 2500);
+                        };
+                        return registeredTeam && !isEditingReg ? (
+                          <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/12 px-3.5 py-2.5 text-xs text-emerald-100">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                                Team Pre-Registered
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setStandbyRegTeamInput(registeredTeam);
+                                  setStandbyRegEditingId(activeChoice.id);
+                                }}
+                                className="cursor-pointer font-mono text-[10.5px] font-semibold text-emerald-200 hover:text-white hover:underline"
+                              >
+                                Change
+                              </button>
+                            </div>
+                            <div className="mt-1 font-display text-sm font-bold text-white">
+                              {registeredTeam}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-emerald-100/80">
+                              Your spot is reserved. Click Enter once Management activates this tournament.
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
+                            <div className="font-semibold text-white">
+                              Pre-Register Your Team (Standby)
+                            </div>
+                            <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                              <input
+                                type="text"
+                                value={standbyRegTeamInput}
+                                maxLength={22}
+                                onChange={(e) => setStandbyRegTeamInput(e.target.value.toUpperCase())}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') submitStandbyRegister();
+                                }}
+                                placeholder="Enter Team Name"
+                                className="h-10 flex-1 rounded-lg border border-white/15 bg-[#060c18] px-3 font-mono text-xs font-semibold uppercase text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                disabled={!standbyRegTeamInput.trim() || standbyRegBusy}
+                                onClick={submitStandbyRegister}
+                                className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[#F05A1A] px-4 text-xs font-extrabold text-white hover:bg-[#ff6a2b] disabled:cursor-not-allowed disabled:opacity-45"
+                              >
+                                {standbyRegBusy ? 'Registering…' : 'Register Team'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })() : (
+                        <>
+                          {preRegisteredTeams[activeChoice.id] && (
+                            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-3 py-1.5 text-[11.5px] text-emerald-200">
+                              Pre-registered as <strong className="text-white">{preRegisteredTeams[activeChoice.id]}</strong> · Ready to Join
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenTournamentRejoin(Boolean(activeChoice.tournamentLocked));
+                              setTournamentEntryOpen(false);
+                              setChoice('tournament');
+                            }}
+                            className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#F05A1A] px-4 text-xs font-extrabold text-white hover:bg-[#ff6a2b]"
+                          >
+                            {activeChoice.tournamentLocked
+                              ? 'Rejoin Existing Match'
+                              : 'Enter 1v1 Sumo Tournament'}
+                          </button>
+                        </>
                       )}
                       <div className="grid grid-cols-2 gap-2">
                         <button
