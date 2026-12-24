@@ -619,6 +619,27 @@ export function ESumoPage() {
               <div className="flex flex-col gap-3">
                 <button
                   type="button"
+                  onClick={() => setChoice('pvp')}
+                  className="group relative flex cursor-pointer items-center gap-4 overflow-hidden rounded-xl border border-rose-500/45 bg-[#0e1526]/95 px-5 py-4 text-left"
+                >
+                  <span
+                    className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-rose-500"
+                    aria-hidden="true"
+                  />
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-rose-500/35 bg-rose-500/14 text-rose-400">
+                    <Zap className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <h3 className="font-display text-[18px] font-semibold text-white">PVP Online</h3>
+                    <p className="mt-0.5 text-[13px] text-[#94a8c4]">
+                      Match 1v1 head-to-head online on mobile with Erovoutika Pad or Joystick.
+                    </p>
+                  </div>
+                  <ArrowRight className="h-4 w-4 shrink-0 text-rose-400" />
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setChoice('spectator')}
                   className="group relative flex cursor-pointer items-center gap-4 overflow-hidden rounded-xl border border-[#0EA5E9]/30 bg-[#0a1222]/95 px-5 py-4 text-left"
                 >
@@ -666,7 +687,7 @@ export function ESumoPage() {
                 </button>
 
                 <p className="pt-0.5 text-center text-[13px] text-[#7e93b0]">
-                  PVP Online and Tournament require a desktop browser.
+                  Tournament requires a desktop browser.
                 </p>
               </div>
             )}

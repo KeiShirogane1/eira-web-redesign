@@ -125,7 +125,7 @@ function loadInitialPublicChoice(isMobile: boolean): PublicChoice {
       savedChoice === 'player' ||
       savedChoice === 'quick'
     ) {
-      if (isMobile && (savedChoice === 'queue' || savedChoice === 'tournament')) {
+      if (isMobile && savedChoice === 'tournament') {
         return 'choose';
       }
       return savedChoice;
@@ -376,7 +376,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
   // PUBLIC WEB ENTRY (Clicking "E-Robot Soccer" in Navbar -> Choose Spectator or Player ONLY!)
   // ============================================================================
   if (access === 'public') {
-    if (publicChoice === 'queue' && !isMobileDevice) {
+    if (publicChoice === 'queue') {
       return (
         <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
           <OnlineQueuePage onBack={() => setPublicChoice('choose')} />
@@ -796,6 +796,39 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                 </div>
               ) : (
                 <div className="flex flex-col gap-3">
+                  {/* Mobile PVP Online (Flame Orange) */}
+                  <button
+                    type="button"
+                    onClick={() => setPublicChoice('queue')}
+                    className="group relative flex w-full cursor-pointer flex-col gap-3 overflow-hidden rounded-xl border border-[#F05A1A]/45 bg-[#0e1526]/95 p-5 text-left transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F05A1A] hover:bg-[#131d33] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A] focus-visible:ring-offset-2 focus-visible:ring-offset-[#070d19]"
+                  >
+                    <span
+                      className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F05A1A]"
+                      aria-hidden="true"
+                    />
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#F05A1A]/35 bg-[#F05A1A]/14 text-[#fb923c]">
+                        <Zap className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <span className="text-[13px] font-medium text-[#fdba74]">Online 1v1</span>
+                    </div>
+                    <div>
+                      <h3 className="font-display text-[20px] font-semibold leading-tight tracking-[-0.02em] text-[#f1f5fb]">
+                        PVP Online
+                      </h3>
+                      <p className="mt-1 text-[14px] leading-[1.5] text-[#a4b6cf]">
+                        Match head-to-head against another online player with touch controls.
+                      </p>
+                    </div>
+                    <span className="inline-flex min-h-[44px] w-full items-center justify-between rounded-lg bg-[#F05A1A] px-4 text-[14px] font-semibold text-white transition-colors duration-150 group-hover:bg-[#fb6a2c]">
+                      <span>Find PVP match</span>
+                      <ArrowRight
+                        className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-[3px]"
+                        aria-hidden="true"
+                      />
+                    </span>
+                  </button>
+
                   {/* Mobile Spectator (Broadcast Sky) */}
                   <button
                     type="button"
@@ -881,7 +914,7 @@ export function ERobotSoccerPage({ access = 'public' }: ERobotSoccerPageProps) {
                   </button>
 
                   <p className="pt-0.5 text-center text-[13px] text-[#7e93b0]">
-                    PVP Online and Tournament require a desktop browser.
+                    Tournament requires a desktop browser.
                   </p>
                 </div>
               )}

@@ -255,6 +255,9 @@ export function SumoBotGame({
   const eroTurnRef = useRef<number>(0);
   const mobileBoostP1Ref = useRef<boolean>(false);
   const mobileAnchorP1Ref = useRef<boolean>(false);
+  const gripBtnRef = useRef<HTMLButtonElement>(null);
+  const gripTouchIdsRef = useRef<Set<number>>(new Set());
+  const gripMousePointerIdRef = useRef<number | null>(null);
   const pendingSnapPivotRef = useRef<{ p1: -1 | 0 | 1; p2: -1 | 0 | 1 }>({ p1: 0, p2: 0 });
   const lastDirTapRef = useRef<Record<string, number>>({});
   const cameraModeRef = useRef<SumoCameraMode>(cameraMode);
@@ -1076,6 +1079,69 @@ export function SumoBotGame({
   const showTouchControls = isTouchDevice && isPlayingOrCountdown && !paused;
   const erovoutikaDockVisible =
     showTouchControls && touchControlStyle === 'erovoutika' && playMode !== '1v1-local';
+
+  // Native non-passive multi-touch listeners for Mobile GRIP button (supports 3+ simultaneous fingers alongside Throttle/Steer/Boost!)
+  useEffect(() => {
+    const btn = gripBtnRef.current;
+    if (!btn) return;
+
+    const findTouch = (list: TouchList, id: number): boolean => {
+      for (let i = 0; i < list.length; i += 1) {
+        if (list[i]?.identifier === id) return true;
+      }
+      return false;
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      for (let i = 0; i < e.changedTouches.length; i += 1) {
+        const t = e.changedTouches[i];
+        if (t) gripTouchIdsRef.current.add(t.identifier);
+      }
+      if (!mobileAnchorP1Ref.current) {
+        handleMobileAnchor(true);
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    const onTouchEndOrCancel = (e: TouchEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      for (let i = 0; i < e.changedTouches.length; i += 1) {
+        const t = e.changedTouches[i];
+        if (t) gripTouchIdsRef.current.delete(t.identifier);
+      }
+      for (const id of Array.from(gripTouchIdsRef.current)) {
+        if (!findTouch(e.touches, id)) {
+          gripTouchIdsRef.current.delete(id);
+        }
+      }
+      if (gripTouchIdsRef.current.size === 0 && gripMousePointerIdRef.current === null) {
+        if (mobileAnchorP1Ref.current) {
+          handleMobileAnchor(false);
+        }
+      }
+    };
+
+    btn.addEventListener('touchstart', onTouchStart, { passive: false });
+    btn.addEventListener('touchmove', onTouchMove, { passive: false });
+    btn.addEventListener('touchend', onTouchEndOrCancel, { passive: false });
+    btn.addEventListener('touchcancel', onTouchEndOrCancel, { passive: false });
+
+    return () => {
+      btn.removeEventListener('touchstart', onTouchStart);
+      btn.removeEventListener('touchmove', onTouchMove);
+      btn.removeEventListener('touchend', onTouchEndOrCancel);
+      btn.removeEventListener('touchcancel', onTouchEndOrCancel);
+      gripTouchIdsRef.current.clear();
+      gripMousePointerIdRef.current = null;
+    };
+  }, [showTouchControls, playMode, handleMobileAnchor]);
   const isCssRotatedLandscape = isFullscreen && isTouchDevice && viewport.h > viewport.w;
   const effectiveW = isCssRotatedLandscape ? viewport.h : viewport.w;
   const effectiveH = isCssRotatedLandscape ? viewport.w : viewport.h;
@@ -1521,20 +1587,49 @@ export function SumoBotGame({
             />
           )}
 
-          {/* Compact Mobile GRIP (Anchor-Lock) Button next to TURBO */}
+          {/* Compact Mobile GRIP (Anchor-Lock) Button — True 3+ Finger Multi-Touch */}
           {showTouchControls && playMode !== '1v1-local' && (
             <button
+              ref={gripBtnRef}
               type="button"
+              style={{
+                touchAction: 'none',
+                WebkitTouchCallout: 'none',
+                WebkitUserSelect: 'none',
+                userSelect: 'none',
+              }}
               onPointerDown={(e) => {
+                if (e.pointerType === 'touch') return;
                 e.preventDefault();
-                e.currentTarget.setPointerCapture?.(e.pointerId);
+                e.stopPropagation();
+                gripMousePointerIdRef.current = e.pointerId;
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
                 handleMobileAnchor(true);
               }}
-              onPointerUp={() => handleMobileAnchor(false)}
-              onPointerCancel={() => handleMobileAnchor(false)}
-              onPointerLeave={() => handleMobileAnchor(false)}
+              onPointerUp={(e) => {
+                if (e.pointerType === 'touch') return;
+                if (gripMousePointerIdRef.current !== e.pointerId) return;
+                gripMousePointerIdRef.current = null;
+                if (gripTouchIdsRef.current.size === 0) handleMobileAnchor(false);
+              }}
+              onPointerCancel={(e) => {
+                if (e.pointerType === 'touch') return;
+                if (gripMousePointerIdRef.current !== e.pointerId) return;
+                gripMousePointerIdRef.current = null;
+                if (gripTouchIdsRef.current.size === 0) handleMobileAnchor(false);
+              }}
+              onLostPointerCapture={(e) => {
+                if (e.pointerType === 'touch') return;
+                if (gripMousePointerIdRef.current !== e.pointerId) return;
+                gripMousePointerIdRef.current = null;
+                if (gripTouchIdsRef.current.size === 0) handleMobileAnchor(false);
+              }}
               aria-label="Anchor Lock Grip"
-              className={`absolute z-30 flex h-12 w-12 cursor-pointer select-none flex-col items-center justify-center rounded-full border-2 font-mono text-[10px] font-extrabold tracking-wider shadow-lg transition-transform active:scale-95 ${
+              className={`absolute z-30 flex h-12 w-12 cursor-pointer select-none touch-none flex-col items-center justify-center rounded-full border-2 font-mono text-[10px] font-extrabold tracking-wider shadow-lg transition-transform active:scale-95 ${
                 erovoutikaDockVisible
                   ? 'bottom-3 right-3'
                   : 'bottom-[106px] right-2.5 sm:bottom-[114px] sm:right-4'

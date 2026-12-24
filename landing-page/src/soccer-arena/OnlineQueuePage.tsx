@@ -28,6 +28,8 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { ColorWheelPicker } from './ColorWheelPicker';
+import { ErovoutikaSteerWing, ErovoutikaThrottleWing } from './ErovoutikaSideDock';
+import { MobileJoystick, type JoystickOutput } from './MobileJoystick';
 import {
   BOOST_SPEED_LEVEL,
   createInitialMatchState,
@@ -337,6 +339,32 @@ export function OnlineQueuePage({ onBack, gameType = 'soccer' }: OnlineQueuePage
   const [inputMode, setInputMode] = useState<InputMode>('keyboard');
   const inputModeRef = useRef<InputMode>('keyboard');
   inputModeRef.current = inputMode;
+
+  // Built-in mobile touch controls (Erovoutika Pad or 360° Joystick) for playing PVP directly on phones/tablets
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const coarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
+    const uaMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent ?? '');
+    return coarse || uaMobile || 'ontouchstart' in window || (navigator.maxTouchPoints ?? 0) > 0;
+  });
+  const [touchControlStyle, setTouchControlStyle] = useState<'erovoutika' | 'joystick'>('erovoutika');
+  const [touchBoostHeld, setTouchBoostHeld] = useState<boolean>(false);
+  const touchDriveRef = useRef<{ throttle: number; turn: number; active: boolean; mode: 'car' | 'arcade' }>({
+    throttle: 0,
+    turn: 0,
+    active: false,
+    mode: 'car',
+  });
+  const touchBoostRef = useRef<boolean>(false);
+  useEffect(() => {
+    const mq = window.matchMedia?.('(pointer: coarse)');
+    const onChange = () => {
+      const uaMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent ?? '');
+      setIsTouchDevice(Boolean(mq?.matches) || uaMobile || 'ontouchstart' in window || (navigator.maxTouchPoints ?? 0) > 0);
+    };
+    mq?.addEventListener?.('change', onChange);
+    return () => mq?.removeEventListener?.('change', onChange);
+  }, []);
 
   // Keyboard-exclusive customizable keybindings (null = Side-Aware Auto: D forward on Left, A forward on Right!)
   const [customKeybinds, setCustomKeybinds] = useState<KeyboardBindings | null>(
@@ -712,9 +740,18 @@ export function OnlineQueuePage({ onBack, gameType = 'soccer' }: OnlineQueuePage
       }
     }
 
+    const td = touchDriveRef.current;
+    let outMode: 'car' | 'arcade' = mode;
+    if (td.active) {
+      throttle = td.throttle;
+      turn = td.turn;
+      outMode = td.mode;
+    }
+
     const active = Math.abs(throttle) > 0.01 || Math.abs(turn) > 0.01;
     // Strict finite boost: ONLY boost when boostEnergy > 0.5% (NEVER unlimited!)
-    const canBoost = boostHeldRef.current && boostEnergyRef.current > 0.5 && active;
+    const wantsBoost = boostHeldRef.current || touchBoostRef.current;
+    const canBoost = wantsBoost && boostEnergyRef.current > 0.5 && active;
     const speedLevel = canBoost
       ? BOOST_SPEED_LEVEL
       : SPEED_PRESET_LEVEL[speedPresetRef.current];
@@ -724,7 +761,7 @@ export function OnlineQueuePage({ onBack, gameType = 'soccer' }: OnlineQueuePage
         throttle,
         turn,
         speedLevel,
-        controlMode: mode,
+        controlMode: outMode,
       },
       active,
     };
@@ -3068,6 +3105,20 @@ export function OnlineQueuePage({ onBack, gameType = 'soccer' }: OnlineQueuePage
             <Settings className="h-3.5 w-3.5 text-[#F05A1A]" />
             <span className="hidden sm:inline">Settings</span>
           </button>
+          {isTouchDevice && !hud.phoneLinked && (
+            <button
+              type="button"
+              onClick={() => {
+                setTouchControlStyle((prev) => (prev === 'erovoutika' ? 'joystick' : 'erovoutika'));
+                window.setTimeout(() => sceneRef.current?.resize(), 60);
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-emerald-400/45 bg-emerald-500/15 px-2 py-1 font-mono text-[10px] font-bold text-emerald-200 hover:bg-emerald-500/25"
+              title="Switch Touch Controls (Erovoutika Pad vs 360° Joystick)"
+            >
+              <Gamepad2 className="h-3.5 w-3.5" />
+              <span>{touchControlStyle === 'erovoutika' ? 'Pad' : 'Stick'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleToggleFullscreen}
@@ -3079,9 +3130,71 @@ export function OnlineQueuePage({ onBack, gameType = 'soccer' }: OnlineQueuePage
         </div>
       </header>
 
-      {/* Main 3D Arena Viewport */}
-      <div className="relative min-h-0 flex-1 overflow-hidden">
-        <div ref={canvasWrapRef} className="h-full w-full" />
+      {/* Main 3D Arena Viewport (with Mobile Erovoutika Wings / Joystick when playing PVP on phone) */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {isTouchDevice && !hud.phoneLinked && hud.phase !== 'GAME_OVER' && touchControlStyle === 'erovoutika' && (
+          <ErovoutikaThrottleWing
+            speedLevel={SPEED_PRESET_LEVEL[speedPreset]}
+            onThrottleChange={(t, active) => {
+              touchDriveRef.current = {
+                ...touchDriveRef.current,
+                throttle: t,
+                active: active || Math.abs(touchDriveRef.current.turn) > 0.01,
+                mode: 'car',
+              };
+            }}
+            onSpeedChange={(lv) => {
+              const next: SpeedPreset = lv <= 4 ? 'low' : lv <= 7 ? 'med' : 'high';
+              setSpeedPreset(next);
+              speedPresetRef.current = next;
+            }}
+            onStop={() => {
+              touchDriveRef.current = { throttle: 0, turn: 0, active: false, mode: 'car' };
+              touchBoostRef.current = false;
+              boostHeldRef.current = false;
+              setTouchBoostHeld(false);
+              setBoostHeld(false);
+            }}
+          />
+        )}
+
+        <div className="relative min-h-0 flex-1 overflow-hidden">
+          <div ref={canvasWrapRef} className="h-full w-full" />
+
+          {isTouchDevice && !hud.phoneLinked && hud.phase !== 'GAME_OVER' && touchControlStyle === 'joystick' && (
+            <MobileJoystick
+              darkMode
+              speedLevel={SPEED_PRESET_LEVEL[speedPreset]}
+              boosting={touchBoostHeld}
+              boostEnergy={boostEnergy}
+              onChange={(out: JoystickOutput) => {
+                touchDriveRef.current = {
+                  throttle: out.throttle,
+                  turn: out.turn,
+                  active: out.active,
+                  mode: 'arcade',
+                };
+              }}
+              onSpeedChange={(lv) => {
+                const next: SpeedPreset = lv <= 4 ? 'low' : lv <= 7 ? 'med' : 'high';
+                setSpeedPreset(next);
+                speedPresetRef.current = next;
+              }}
+              onStop={() => {
+                touchDriveRef.current = { throttle: 0, turn: 0, active: false, mode: 'arcade' };
+                touchBoostRef.current = false;
+                boostHeldRef.current = false;
+                setTouchBoostHeld(false);
+                setBoostHeld(false);
+              }}
+              onBoostChange={(b) => {
+                touchBoostRef.current = b;
+                boostHeldRef.current = b;
+                setTouchBoostHeld(b);
+                setBoostHeld(b);
+              }}
+            />
+          )}
 
         {/* Pre-Match Barrier & Ready Top Pill */}
         {hud.phase === 'READY' && !opponentDisconnected && (
@@ -3252,6 +3365,29 @@ export function OnlineQueuePage({ onBack, gameType = 'soccer' }: OnlineQueuePage
               </div>
             </div>
           </div>
+        )}
+        </div>
+
+        {isTouchDevice && !hud.phoneLinked && hud.phase !== 'GAME_OVER' && touchControlStyle === 'erovoutika' && (
+          <ErovoutikaSteerWing
+            boosting={touchBoostHeld}
+            boostEnergy={boostEnergy}
+            invertSteer={invertSteer}
+            onTurnChange={(turn, active) => {
+              touchDriveRef.current = {
+                ...touchDriveRef.current,
+                turn,
+                active: active || Math.abs(touchDriveRef.current.throttle) > 0.01,
+                mode: 'car',
+              };
+            }}
+            onBoostChange={(b) => {
+              touchBoostRef.current = b;
+              boostHeldRef.current = b;
+              setTouchBoostHeld(b);
+              setBoostHeld(b);
+            }}
+          />
         )}
       </div>
 

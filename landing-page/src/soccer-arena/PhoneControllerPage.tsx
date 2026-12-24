@@ -1290,8 +1290,13 @@ export function PhoneControllerPage({
   const leftPadRef = useRef<HTMLDivElement>(null);
   const rightPadRef = useRef<HTMLDivElement>(null);
   const joyPadRef = useRef<HTMLDivElement>(null);
+  const boostBtnRef = useRef<HTMLButtonElement>(null);
   const leftPointerRef = useRef<number | null>(null);
   const rightPointerRef = useRef<number | null>(null);
+  const leftTouchIdRef = useRef<number | null>(null);
+  const rightTouchIdRef = useRef<number | null>(null);
+  const joyTouchIdRef = useRef<number | null>(null);
+  const boostTouchIdsRef = useRef<Set<number>>(new Set());
   const leftOriginYRef = useRef<number | null>(null);
   const rightOriginXRef = useRef<number | null>(null);
   const joyPointerRef = useRef<number | null>(null);
@@ -3416,6 +3421,7 @@ export function PhoneControllerPage({
   };
 
   const handleLeftDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
     if (connState !== 'connected' || leftPointerRef.current !== null) return;
     e.preventDefault();
     unlockAudioOnce();
@@ -3441,6 +3447,7 @@ export function PhoneControllerPage({
   };
 
   const handleLeftMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
     if (leftPointerRef.current !== e.pointerId) return;
     e.preventDefault();
     updateLeftThrottle(e.clientY, false);
@@ -3459,6 +3466,7 @@ export function PhoneControllerPage({
   };
 
   const handleLeftUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
     if (leftPointerRef.current !== e.pointerId) return;
     e.preventDefault();
     try {
@@ -3494,6 +3502,7 @@ export function PhoneControllerPage({
   };
 
   const handleRightDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
     if (connState !== 'connected' || rightPointerRef.current !== null) return;
     e.preventDefault();
     unlockAudioOnce();
@@ -3519,6 +3528,7 @@ export function PhoneControllerPage({
   };
 
   const handleRightMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
     if (rightPointerRef.current !== e.pointerId) return;
     e.preventDefault();
     updateRightSteer(e.clientX, false);
@@ -3537,6 +3547,7 @@ export function PhoneControllerPage({
   };
 
   const handleRightUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
     if (rightPointerRef.current !== e.pointerId) return;
     e.preventDefault();
     try {
@@ -3589,6 +3600,7 @@ export function PhoneControllerPage({
   };
 
   const handleJoyDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
     if (connState !== 'connected' || joyPointerRef.current !== null) return;
     const pad = joyPadRef.current;
     if (!pad) return;
@@ -3611,6 +3623,7 @@ export function PhoneControllerPage({
   };
 
   const handleJoyMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
     if (joyPointerRef.current !== e.pointerId) return;
     e.preventDefault();
     updateJoystick(e.clientX, e.clientY, false);
@@ -3631,6 +3644,7 @@ export function PhoneControllerPage({
   };
 
   const handleJoyUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
     if (joyPointerRef.current !== e.pointerId) return;
     e.preventDefault();
     try {
@@ -3643,8 +3657,9 @@ export function PhoneControllerPage({
     releaseJoyPad(e.pointerId);
   };
 
-  // Synchronous Boost pointer handlers (fixes stale first Boost packet!)
+  // Synchronous Boost pointer handlers (non-touch mouse/pen; touch uses native multi-touch below!)
   const handleBoostPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === 'touch') return;
     if (connState !== 'connected') return;
     e.preventDefault();
     unlockAudioOnce();
@@ -3671,6 +3686,7 @@ export function PhoneControllerPage({
   };
 
   const handleBoostPointerUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === 'touch') return;
     if (boostPointerRef.current !== e.pointerId) return;
     e.preventDefault();
     try {
@@ -3682,6 +3698,264 @@ export function PhoneControllerPage({
     }
     releaseBoost(e.pointerId);
   };
+
+  // Native non-passive multi-touch listeners for Left Pad, Right Pad, Joystick, and Boost
+  // Allows unlimited simultaneous fingers (e.g. Left Throttle + Right Steer + Boost = 3+ fingers!) on iOS & Android
+  const touchHandlersRef = useRef({
+    updateLeftThrottle,
+    updateRightSteer,
+    updateJoystick,
+    emitDrive,
+    unlockAudioOnce,
+    fireHaptic,
+  });
+  touchHandlersRef.current = {
+    updateLeftThrottle,
+    updateRightSteer,
+    updateJoystick,
+    emitDrive,
+    unlockAudioOnce,
+    fireHaptic,
+  };
+
+  useEffect(() => {
+    if (connState !== 'connected') return;
+    const cleanups: Array<() => void> = [];
+    const findTouch = (list: TouchList, id: number): Touch | null => {
+      for (let i = 0; i < list.length; i += 1) {
+        const t = list[i];
+        if (t && t.identifier === id) return t;
+      }
+      return null;
+    };
+
+    const leftPad = leftPadRef.current;
+    if (leftPad) {
+      const onStart = (e: TouchEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        touchHandlersRef.current.unlockAudioOnce();
+        if (leftTouchIdRef.current !== null) return;
+        const t = e.changedTouches[0];
+        if (!t) return;
+        const rect = leftPad.getBoundingClientRect();
+        leftPadRectRef.current = rect;
+        const maxTravel = Math.min(PAD_MAX_TRAVEL, Math.max(36, rect.height * 0.32));
+        const minOrigin = rect.top + maxTravel;
+        const maxOrigin = rect.bottom - maxTravel;
+        leftOriginYRef.current =
+          minOrigin <= maxOrigin
+            ? Math.max(minOrigin, Math.min(maxOrigin, t.clientY))
+            : rect.top + rect.height / 2;
+        leftTouchIdRef.current = t.identifier;
+        setLeftActive(true);
+        touchHandlersRef.current.updateLeftThrottle(t.clientY, true);
+      };
+      const onMove = (e: TouchEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const id = leftTouchIdRef.current;
+        if (id === null) return;
+        const t = findTouch(e.touches, id) ?? findTouch(e.changedTouches, id);
+        if (!t) return;
+        touchHandlersRef.current.updateLeftThrottle(t.clientY, false);
+      };
+      const onEnd = (e: TouchEvent) => {
+        const id = leftTouchIdRef.current;
+        if (id === null) return;
+        if (!findTouch(e.changedTouches, id) && findTouch(e.touches, id)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        leftTouchIdRef.current = null;
+        leftOriginYRef.current = null;
+        leftPadRectRef.current = null;
+        setLeftActive(false);
+        if (leftKnobElRef.current) leftKnobElRef.current.style.transform = 'translate3d(0, 0px, 0)';
+        driveRef.current.throttle = 0;
+        driveRef.current.leftHeld = false;
+        touchHandlersRef.current.emitDrive(true);
+      };
+      leftPad.addEventListener('touchstart', onStart, { passive: false });
+      leftPad.addEventListener('touchmove', onMove, { passive: false });
+      leftPad.addEventListener('touchend', onEnd, { passive: false });
+      leftPad.addEventListener('touchcancel', onEnd, { passive: false });
+      cleanups.push(() => {
+        leftPad.removeEventListener('touchstart', onStart);
+        leftPad.removeEventListener('touchmove', onMove);
+        leftPad.removeEventListener('touchend', onEnd);
+        leftPad.removeEventListener('touchcancel', onEnd);
+      });
+    }
+
+    const rightPad = rightPadRef.current;
+    if (rightPad) {
+      const onStart = (e: TouchEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        touchHandlersRef.current.unlockAudioOnce();
+        if (rightTouchIdRef.current !== null) return;
+        const t = e.changedTouches[0];
+        if (!t) return;
+        const rect = rightPad.getBoundingClientRect();
+        rightPadRectRef.current = rect;
+        const maxTravel = Math.min(PAD_MAX_TRAVEL, Math.max(36, rect.width * 0.32));
+        const minOrigin = rect.left + maxTravel;
+        const maxOrigin = rect.right - maxTravel;
+        rightOriginXRef.current =
+          minOrigin <= maxOrigin
+            ? Math.max(minOrigin, Math.min(maxOrigin, t.clientX))
+            : rect.left + rect.width / 2;
+        rightTouchIdRef.current = t.identifier;
+        setRightActive(true);
+        touchHandlersRef.current.updateRightSteer(t.clientX, true);
+      };
+      const onMove = (e: TouchEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const id = rightTouchIdRef.current;
+        if (id === null) return;
+        const t = findTouch(e.touches, id) ?? findTouch(e.changedTouches, id);
+        if (!t) return;
+        touchHandlersRef.current.updateRightSteer(t.clientX, false);
+      };
+      const onEnd = (e: TouchEvent) => {
+        const id = rightTouchIdRef.current;
+        if (id === null) return;
+        if (!findTouch(e.changedTouches, id) && findTouch(e.touches, id)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        rightTouchIdRef.current = null;
+        rightOriginXRef.current = null;
+        rightPadRectRef.current = null;
+        setRightActive(false);
+        if (rightKnobElRef.current) rightKnobElRef.current.style.transform = 'translate3d(0px, 0, 0)';
+        driveRef.current.turn = 0;
+        driveRef.current.rightHeld = false;
+        touchHandlersRef.current.emitDrive(true);
+      };
+      rightPad.addEventListener('touchstart', onStart, { passive: false });
+      rightPad.addEventListener('touchmove', onMove, { passive: false });
+      rightPad.addEventListener('touchend', onEnd, { passive: false });
+      rightPad.addEventListener('touchcancel', onEnd, { passive: false });
+      cleanups.push(() => {
+        rightPad.removeEventListener('touchstart', onStart);
+        rightPad.removeEventListener('touchmove', onMove);
+        rightPad.removeEventListener('touchend', onEnd);
+        rightPad.removeEventListener('touchcancel', onEnd);
+      });
+    }
+
+    const joyPad = joyPadRef.current;
+    if (joyPad) {
+      const onStart = (e: TouchEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        touchHandlersRef.current.unlockAudioOnce();
+        if (joyTouchIdRef.current !== null) return;
+        const t = e.changedTouches[0];
+        if (!t) return;
+        const rect = joyPad.getBoundingClientRect();
+        joyPadRectRef.current = rect;
+        joyOriginRef.current = { x: t.clientX - rect.left, y: t.clientY - rect.top };
+        joyTouchIdRef.current = t.identifier;
+        setJoyActive(true);
+        touchHandlersRef.current.updateJoystick(t.clientX, t.clientY, true);
+      };
+      const onMove = (e: TouchEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const id = joyTouchIdRef.current;
+        if (id === null) return;
+        const t = findTouch(e.touches, id) ?? findTouch(e.changedTouches, id);
+        if (!t) return;
+        touchHandlersRef.current.updateJoystick(t.clientX, t.clientY, false);
+      };
+      const onEnd = (e: TouchEvent) => {
+        const id = joyTouchIdRef.current;
+        if (id === null) return;
+        if (!findTouch(e.changedTouches, id) && findTouch(e.touches, id)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        joyTouchIdRef.current = null;
+        joyPadRectRef.current = null;
+        setJoyActive(false);
+        if (joyKnobElRef.current) joyKnobElRef.current.style.transform = 'translate3d(0px, 0px, 0)';
+        driveRef.current.throttle = 0;
+        driveRef.current.turn = 0;
+        driveRef.current.joyHeld = false;
+        touchHandlersRef.current.emitDrive(true);
+      };
+      joyPad.addEventListener('touchstart', onStart, { passive: false });
+      joyPad.addEventListener('touchmove', onMove, { passive: false });
+      joyPad.addEventListener('touchend', onEnd, { passive: false });
+      joyPad.addEventListener('touchcancel', onEnd, { passive: false });
+      cleanups.push(() => {
+        joyPad.removeEventListener('touchstart', onStart);
+        joyPad.removeEventListener('touchmove', onMove);
+        joyPad.removeEventListener('touchend', onEnd);
+        joyPad.removeEventListener('touchcancel', onEnd);
+      });
+    }
+
+    const boostBtn = boostBtnRef.current;
+    if (boostBtn) {
+      const onStart = (e: TouchEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        touchHandlersRef.current.unlockAudioOnce();
+        for (let i = 0; i < e.changedTouches.length; i += 1) {
+          const t = e.changedTouches[i];
+          if (t) boostTouchIdsRef.current.add(t.identifier);
+        }
+        if (!boostHeldRef.current) {
+          boostHeldRef.current = true;
+          effectiveSpeedRef.current = BOOST_SPEED_LEVEL;
+          setBoostHeld(true);
+          touchHandlersRef.current.fireHaptic('tap');
+          touchHandlersRef.current.emitDrive(true);
+        }
+      };
+      const onMove = (e: TouchEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      const onEnd = (e: TouchEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        for (let i = 0; i < e.changedTouches.length; i += 1) {
+          const t = e.changedTouches[i];
+          if (t) boostTouchIdsRef.current.delete(t.identifier);
+        }
+        for (const id of Array.from(boostTouchIdsRef.current)) {
+          if (!findTouch(e.touches, id)) boostTouchIdsRef.current.delete(id);
+        }
+        if (boostTouchIdsRef.current.size === 0 && boostPointerRef.current === null && boostHeldRef.current) {
+          boostHeldRef.current = false;
+          effectiveSpeedRef.current = SPEED_PRESET_LEVEL[speedPresetRef.current];
+          setBoostHeld(false);
+          touchHandlersRef.current.emitDrive(true);
+        }
+      };
+      boostBtn.addEventListener('touchstart', onStart, { passive: false });
+      boostBtn.addEventListener('touchmove', onMove, { passive: false });
+      boostBtn.addEventListener('touchend', onEnd, { passive: false });
+      boostBtn.addEventListener('touchcancel', onEnd, { passive: false });
+      cleanups.push(() => {
+        boostBtn.removeEventListener('touchstart', onStart);
+        boostBtn.removeEventListener('touchmove', onMove);
+        boostBtn.removeEventListener('touchend', onEnd);
+        boostBtn.removeEventListener('touchcancel', onEnd);
+      });
+    }
+
+    return () => {
+      cleanups.forEach((fn) => fn());
+      leftTouchIdRef.current = null;
+      rightTouchIdRef.current = null;
+      joyTouchIdRef.current = null;
+      boostTouchIdsRef.current.clear();
+    };
+  }, [connState, controlStyle, isPortrait]);
 
   const pwmValue = SPEED_PWM_TABLE[effectiveSpeedLevel] ?? 186;
   const availableSlots = getAvailableSlotsForMode(activeMode);
@@ -4672,6 +4946,7 @@ export function PhoneControllerPage({
 
           {!hideBoost && (
             <button
+              ref={boostBtnRef}
               type="button"
               onPointerDown={handleBoostPointerDown}
               onPointerUp={handleBoostPointerUp}
@@ -5040,6 +5315,7 @@ export function PhoneControllerPage({
                 </div>
               </div>
               <button
+                ref={boostBtnRef}
                 type="button"
                 onPointerDown={handleBoostPointerDown}
                 onPointerUp={handleBoostPointerUp}

@@ -79,6 +79,7 @@ export function ErovoutikaThrottleWing({
   onSpeedChange,
   onStop,
 }: ErovoutikaThrottleWingProps) {
+  const asideRef = useRef<HTMLElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const stopBtnRef = useRef<HTMLButtonElement>(null);
   const speedBtnRefs = useRef<Array<HTMLButtonElement | null>>([null, null, null]);
@@ -141,7 +142,14 @@ export function ErovoutikaThrottleWing({
       e.preventDefault();
       e.stopPropagation();
       if (activeTouchIdRef.current !== null) return;
-      const touch = e.changedTouches[0];
+      let touch: Touch | null = null;
+      for (let i = 0; i < e.changedTouches.length; i += 1) {
+        const t = e.changedTouches[i];
+        if (t) {
+          touch = t;
+          break;
+        }
+      }
       if (!touch) return;
       activeTouchIdRef.current = touch.identifier;
       setDragging(true);
@@ -212,6 +220,21 @@ export function ErovoutikaThrottleWing({
       };
       stopBtn.addEventListener('touchstart', onStopTouchStart, { passive: false });
       cleanups.push(() => stopBtn.removeEventListener('touchstart', onStopTouchStart));
+    }
+
+    const aside = asideRef.current;
+    if (aside) {
+      const preventMultiTouchGesture = (e: TouchEvent) => {
+        if (e.target === aside) {
+          e.preventDefault();
+        }
+      };
+      aside.addEventListener('touchstart', preventMultiTouchGesture, { passive: false });
+      aside.addEventListener('touchmove', preventMultiTouchGesture, { passive: false });
+      cleanups.push(() => {
+        aside.removeEventListener('touchstart', preventMultiTouchGesture);
+        aside.removeEventListener('touchmove', preventMultiTouchGesture);
+      });
     }
 
     return () => {
@@ -301,6 +324,7 @@ export function ErovoutikaThrottleWing({
 
   return (
     <aside
+      ref={asideRef}
       aria-label="Erovoutika Throttle Wing"
       style={TOUCH_SURFACE_STYLE}
       className="flex h-full w-[104px] shrink-0 select-none flex-col justify-between gap-1.5 border-r border-white/10 bg-slate-950/95 px-2 py-2 text-slate-100 shadow-[inset_-1px_0_0_rgba(255,255,255,0.06)] touch-none sm:w-[134px] sm:gap-2 sm:px-2.5 sm:py-2.5"
@@ -483,6 +507,7 @@ export function ErovoutikaSteerWing({
   onTurnChange,
   onBoostChange,
 }: ErovoutikaSteerWingProps) {
+  const asideRef = useRef<HTMLElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const boostBtnRef = useRef<HTMLButtonElement>(null);
 
@@ -553,7 +578,14 @@ export function ErovoutikaSteerWing({
       e.preventDefault();
       e.stopPropagation();
       if (steerTouchIdRef.current !== null) return;
-      const touch = e.changedTouches[0];
+      let touch: Touch | null = null;
+      for (let i = 0; i < e.changedTouches.length; i += 1) {
+        const t = e.changedTouches[i];
+        if (t) {
+          touch = t;
+          break;
+        }
+      }
       if (!touch) return;
       steerTouchIdRef.current = touch.identifier;
       setSteering(true);
@@ -652,11 +684,22 @@ export function ErovoutikaSteerWing({
     btn.addEventListener('touchend', onTouchEndOrCancel, { passive: false });
     btn.addEventListener('touchcancel', onTouchEndOrCancel, { passive: false });
 
+    const aside = asideRef.current;
+    const preventMultiTouchGesture = (e: TouchEvent) => {
+      if (e.target === aside) {
+        e.preventDefault();
+      }
+    };
+    aside?.addEventListener('touchstart', preventMultiTouchGesture, { passive: false });
+    aside?.addEventListener('touchmove', preventMultiTouchGesture, { passive: false });
+
     return () => {
       btn.removeEventListener('touchstart', onTouchStart);
       btn.removeEventListener('touchmove', onTouchMove);
       btn.removeEventListener('touchend', onTouchEndOrCancel);
       btn.removeEventListener('touchcancel', onTouchEndOrCancel);
+      aside?.removeEventListener('touchstart', preventMultiTouchGesture);
+      aside?.removeEventListener('touchmove', preventMultiTouchGesture);
     };
   }, []);
 
@@ -822,6 +865,7 @@ export function ErovoutikaSteerWing({
 
   return (
     <aside
+      ref={asideRef}
       aria-label="Erovoutika Steering Wing"
       style={TOUCH_SURFACE_STYLE}
       className="flex h-full w-[104px] shrink-0 select-none flex-col justify-between gap-1.5 border-l border-white/10 bg-slate-950/95 px-2 py-2 text-slate-100 shadow-[inset_1px_0_0_rgba(255,255,255,0.06)] touch-none sm:w-[134px] sm:gap-2 sm:px-2.5 sm:py-2.5"
