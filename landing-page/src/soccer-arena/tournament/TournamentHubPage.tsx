@@ -12038,9 +12038,16 @@ export function TournamentHubPage({
   );
 
   // Randomly shuffle all occupied Round-1 teams (real players + AI) across rooms using Fisher-Yates
+  // Strictly disabled once the tournament OR any match/room has started (STANDBY pre-match only).
   const handleRandomizeBracketRooms = useCallback(() => {
-    if (tournamentStatusRef.current === 'STARTED' || tournamentStatusRef.current === 'FINISHED') {
+    if (tournamentStatusRef.current !== 'STANDBY' || tournamentCountdownRef.current !== null) {
       return;
+    }
+    if (bracketRef.current.some((bm) => bm.status === 'LIVE' || bm.status === 'FINISHED')) {
+      return;
+    }
+    for (const rt of roomsRef.current.values()) {
+      if (rt.match.phase !== 'READY') return;
     }
     const r0Matches = bracketRef.current.filter(
       (bm) => bm.roundIndex === 0 && !bm.isBye && bm.status !== 'FINISHED',
@@ -13688,10 +13695,16 @@ export function TournamentHubPage({
                 <button
                   type="button"
                   onClick={handleRandomizeBracketRooms}
-                  disabled={tournamentStatus === 'STARTED' || tournamentStatus === 'FINISHED'}
+                  disabled={
+                    tournamentStatus !== 'STANDBY' ||
+                    tournamentCountdown !== null ||
+                    bracket.some((bm) => bm.status === 'LIVE' || bm.status === 'FINISHED')
+                  }
                   title={
-                    tournamentStatus === 'STARTED' || tournamentStatus === 'FINISHED'
-                      ? 'Randomize is available before starting the tournament'
+                    tournamentStatus !== 'STANDBY' ||
+                    tournamentCountdown !== null ||
+                    bracket.some((bm) => bm.status === 'LIVE' || bm.status === 'FINISHED')
+                      ? 'Randomize is locked once any match or the tournament has started'
                       : 'Randomize players & AI across rooms'
                   }
                   aria-label="Randomize players across rooms"
