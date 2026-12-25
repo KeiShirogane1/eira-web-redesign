@@ -8852,7 +8852,10 @@ export function TournamentHubPage({
       };
 
       const roomId = m.roomId;
+      const persistedRoomCode =
+        loadSavedTournamentState(7, tournamentId)?.roomCodesByMatchId?.[m.id];
       rt.host = createArenaWirelessHost({
+        ...(persistedRoomCode ? { roomCode: persistedRoomCode } : {}),
         initialMode: m.mode,
         initialTeamNames: initTeams,
         initialMatchPhase: match.phase,

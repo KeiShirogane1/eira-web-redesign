@@ -119,6 +119,7 @@ import {
   formatScheduleWindow,
   getDefaultTournamentEventMeta,
   loadAllTournaments,
+  upsertTournamentSlot,
 } from './tournamentEngine';
 import { ChampionConfetti, FinalTenCountdown } from './ChampionConfetti';
 import { TournamentOutcomeBracketModal } from './TournamentOutcomeBracketModal';
@@ -3206,10 +3207,45 @@ export function TournamentTeamPortal({
           m.scoreAway,
         );
         if (res.changed) {
-          saveAndBroadcastTournamentState(res.nextState, tournamentId);
-          setTournamentState(res.nextState);
+          // While Management is closed, also auto-resolve any ready AI-vs-AI sibling rooms so SF/Finals never stall at TBD!
+          let finalState = res.nextState;
+          for (let pass = 0; pass < 4; pass++) {
+            const aiMatch = finalState.bracket.find(
+              (bm) =>
+                !bm.isBye &&
+                bm.status !== 'FINISHED' &&
+                bm.homeTeam !== 'TBD' &&
+                bm.awayTeam !== 'TBD' &&
+                isAiOpponentName(bm.homeTeam) &&
+                isAiOpponentName(bm.awayTeam),
+            );
+            if (!aiMatch) break;
+            const winTarget = aiMatch.targetScore ?? finalState.targetScore ?? 7;
+            const homeWins = Math.random() >= 0.5;
+            const loserPts = Math.floor(Math.random() * Math.max(1, winTarget));
+            const aiRes = applyMatchResultToBracket(
+              finalState,
+              aiMatch.id,
+              homeWins ? winTarget : loserPts,
+              homeWins ? loserPts : winTarget,
+              homeWins ? 'home' : 'away',
+            );
+            if (!aiRes.changed) break;
+            finalState = aiRes.nextState;
+          }
+          // Persist into Management's multi-slot bundle too so reopening Management loads your win & SF/Finals cleanly (never BYE!)
+          const targetSlotId = finalState.activeSlotId || joinedSlotIdRef.current;
+          if (targetSlotId) {
+            try {
+              upsertTournamentSlot(targetSlotId, finalState);
+            } catch {
+              // ignore storage errors
+            }
+          }
+          saveAndBroadcastTournamentState(finalState, tournamentId);
+          setTournamentState(finalState);
           const myNextProgress = resolveTeamBracketProgress(
-            res.nextState.bracket,
+            finalState.bracket,
             activeTeamNameRef.current,
             portalClientIdRef.current,
           );
@@ -3222,10 +3258,10 @@ export function TournamentTeamPortal({
             !myNextProgress.isEliminated
           ) {
             const nextRoomCode =
-              res.nextState.roomCodesByMatchId?.[nextMatch.id] ||
+              finalState.roomCodesByMatchId?.[nextMatch.id] ||
               deriveFailoverRoomCode(
                 nextMatch.id,
-                res.nextState.activeSlotId || res.nextState.tournamentId || 'EIRA',
+                finalState.activeSlotId || finalState.tournamentId || 'EIRA',
               );
             const activeFHost = failoverHostRef.current;
             const nextMode = nextMatch.mode;
