@@ -3780,10 +3780,42 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     ? 0
     : smoothstep(0.772, 0.780, scrollP) * (1 - smoothstep(0.780, 0.788, scrollP));
 
-  // Avelon dark-to-white rounded card morph during Ch3 (0.106..0.158)
+  // Joby-inspired sculptural curved-bottom mask morph during Ch3 (0.106..0.158)
   const cardMorph = smoothstep(0.106, 0.130, scrollP) * (1 - smoothstep(0.146, 0.166, scrollP));
-  const stageScale = 1 - cardMorph * (isMobile ? 0.08 : 0.16);
-  const stageRadius = Math.round(cardMorph * 24);
+  const stageScale = 1 - cardMorph * (isMobile ? 0.06 : 0.12);
+  const stageRadius = Math.round(cardMorph * 40);
+
+  // Collapsing floating pill navbar (Daylight / Parker pattern: full width on Hero, floating pill while scrolling)
+  const navCollapsed = scrollP >= 0.028;
+
+  // 3-Plane Z-Depth Architectural Watermark (RoiHeads / Noomo / Zipline pattern: drifts BEHIND 3D canvas at z-[4])
+  const CHAPTER_WATERMARKS: readonly string[] = [
+    'YANSHEE',
+    'ENGINEERED',
+    '17-DOF',
+    'MANIFESTO',
+    'THE FLEET',
+    'SOLVE',
+    'TRACE',
+    'LOCK ON',
+    'BULLSEYE',
+    'CLASH',
+    'CROQUETA',
+    'IMPACT',
+    'EROVOUTIKA',
+  ];
+  const chapterLocalT = clamp(
+    (scrollP - activeChapter.startP) / Math.max(0.001, activeChapter.endP - activeChapter.startP),
+    0,
+    1,
+  );
+  const watermarkWord = CHAPTER_WATERMARKS[activeChapter.index] ?? 'EROVOUTIKA';
+  const watermarkShiftX = prefersReducedMotion ? 0 : (0.5 - chapterLocalT) * (isMobile ? 28 : 96);
+  const watermarkShiftY = prefersReducedMotion ? 0 : (0.5 - chapterLocalT) * (isMobile ? 12 : 24);
+  const cadCoordX = (scrollP * 1440).toFixed(1).padStart(6, '0');
+  const cadCoordY = ((1 - chapterLocalT) * 900).toFixed(1).padStart(5, '0');
+  const ch2WordProgress = clamp((scrollP - 0.056) / 0.026, 0, 1);
+  const CH2_HEADLINE_WORDS = ['Built', 'by', 'practicing', 'engineers', 'for', 'real', 'classrooms.'];
 
   // Ch4 Manifesto word-by-word blur reveal (0.158..0.210)
   const manifestoOpacity =
@@ -3885,16 +3917,30 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           50% { transform: translateY(4px); opacity: 1; }
         }
       `}</style>
-      {/* Top Frosted Minimal Avelon Navigation Bar */}
+      {/* Top Editorial Navbar -> Collapsing Floating Pill Dock on Scroll (Daylight / Parker craft) */}
       <header
-        style={{
-          color: isLightTheme ? '#0A0A0A' : '#FFFFFF',
-          backgroundColor: isLightTheme ? 'rgba(248, 250, 252, 0.78)' : 'rgba(5, 8, 15, 0.64)',
-          borderColor: isLightTheme ? 'rgba(10, 10, 10, 0.08)' : 'rgba(255, 255, 255, 0.10)',
-        }}
-        className="fixed inset-x-0 top-0 z-40 h-16 border-b backdrop-blur-md transition-colors duration-200 sm:h-[72px]"
+        className={`pointer-events-none fixed inset-x-0 z-40 flex justify-center transition-all duration-300 ease-out ${
+          navCollapsed ? 'top-3 px-4 sm:top-4' : 'top-0 px-0'
+        }`}
       >
-        <div className="mx-auto flex h-full max-w-[1360px] items-center justify-between px-5 sm:px-8 lg:px-10">
+        <div
+          style={{
+            color: isLightTheme ? '#0A0A0A' : '#FFFFFF',
+            backgroundColor: navCollapsed
+              ? isLightTheme
+                ? 'rgba(255, 255, 255, 0.86)'
+                : 'rgba(8, 12, 22, 0.78)'
+              : isLightTheme
+                ? 'rgba(248, 250, 252, 0.68)'
+                : 'rgba(5, 8, 15, 0.42)',
+            borderColor: isLightTheme ? 'rgba(10, 10, 10, 0.10)' : 'rgba(255, 255, 255, 0.12)',
+          }}
+          className={`pointer-events-auto flex items-center justify-between backdrop-blur-md transition-all duration-300 ease-out ${
+            navCollapsed
+              ? 'h-12 w-full max-w-[740px] rounded-full border px-3.5 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.28)] sm:h-[52px] sm:px-5'
+              : 'h-16 w-full max-w-[1440px] border-b px-5 sm:h-[72px] sm:px-8 lg:px-10'
+          }`}
+        >
           <button
             type="button"
             onClick={() => jumpToProgress(0)}
@@ -3908,41 +3954,56 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                   : 'https://eira.erovoutika.ph/eiraLogoWhite.png'
               }
               alt="EIRA"
-              className="h-6 w-auto object-contain sm:h-7"
+              className={`w-auto object-contain transition-all duration-200 ${
+                navCollapsed ? 'h-5 sm:h-6' : 'h-6 sm:h-7'
+              }`}
             />
             <span className="font-display text-sm font-medium tracking-[-0.02em] sm:text-[15px]">
               Erovoutika
             </span>
           </button>
 
-          <nav
-            aria-label="Story chapters"
-            className="hidden items-center gap-7 text-[13px] font-medium md:flex"
-          >
-            {(
-              [
-                { id: 'overview', label: 'Overview', p: 0.0 },
-                { id: 'philosophy', label: 'Mission', p: 0.184 },
-                { id: 'fleet', label: '3D Fleet', p: 0.242 },
-                { id: 'impact', label: 'Impact', p: 0.938 },
-                { id: 'showcase', label: 'Showcase', p: 1.0 },
-              ] as const
-            ).map((item) => {
-              const active = activeNav === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => jumpToProgress(item.p)}
-                  className={`cursor-pointer py-1 transition-opacity duration-200 ${
-                    active ? 'opacity-100' : 'opacity-45 hover:opacity-80'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
+          {navCollapsed ? (
+            <div className="hidden items-center gap-2 text-[11px] font-medium sm:flex">
+              <span
+                aria-hidden="true"
+                style={{ backgroundColor: colorGrade.accentHex }}
+                className="h-1.5 w-1.5 rounded-full"
+              />
+              <span className="font-mono opacity-55 tabular-nums">{activeChapter.num} / 13</span>
+              <span className="opacity-30">·</span>
+              <span className="tracking-tight">{activeChapter.title}</span>
+            </div>
+          ) : (
+            <nav
+              aria-label="Story chapters"
+              className="hidden items-center gap-7 text-[13px] font-medium md:flex"
+            >
+              {(
+                [
+                  { id: 'overview', label: 'Overview', p: 0.0 },
+                  { id: 'philosophy', label: 'Mission', p: 0.184 },
+                  { id: 'fleet', label: '3D Fleet', p: 0.242 },
+                  { id: 'impact', label: 'Impact', p: 0.938 },
+                  { id: 'showcase', label: 'Showcase', p: 1.0 },
+                ] as const
+              ).map((item) => {
+                const active = activeNav === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => jumpToProgress(item.p)}
+                    className={`cursor-pointer py-1 transition-opacity duration-200 ${
+                      active ? 'opacity-100' : 'opacity-45 hover:opacity-80'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
+          )}
 
           <button
             type="button"
@@ -3952,7 +4013,11 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
               backgroundColor: isLightTheme ? '#0A0A0A' : '#FFFFFF',
               color: isLightTheme ? '#FFFFFF' : '#0A0A0A',
             }}
-            className="inline-flex h-10 min-h-[44px] cursor-pointer items-center gap-1.5 rounded-[10px] px-4 text-xs font-medium tracking-[-0.01em] transition-all duration-200 hover:-translate-y-0.5 hover:opacity-90 active:translate-y-0 sm:h-10 sm:min-h-0 sm:px-5 sm:text-[13px]"
+            className={`inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium tracking-[-0.01em] transition-all duration-200 hover:-translate-y-0.5 hover:opacity-90 active:translate-y-0 sm:text-[13px] ${
+              navCollapsed
+                ? 'h-9 min-h-[38px] rounded-full px-4'
+                : 'h-10 min-h-[44px] rounded-[10px] px-4 sm:h-10 sm:min-h-0 sm:px-5'
+            }`}
           >
             <span>Enter EIRA</span>
             <ArrowUpRight className="h-3.5 w-3.5" />
@@ -4002,6 +4067,36 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             className="pointer-events-none absolute inset-0"
           />
 
+          {/* PLANE 1A (z-[3]): Subtle CAD Engineering Blueprint Grid (Tile.pt craft — behind 3D robots) */}
+          <div
+            aria-hidden="true"
+            style={{
+              backgroundImage: isLightTheme
+                ? 'linear-gradient(to right, rgba(10, 10, 10, 0.036) 1px, transparent 1px), linear-gradient(to bottom, rgba(10, 10, 10, 0.036) 1px, transparent 1px)'
+                : 'linear-gradient(to right, rgba(255, 255, 255, 0.028) 1px, transparent 1px), linear-gradient(to bottom, rgba(255, 255, 255, 0.028) 1px, transparent 1px)',
+              backgroundSize: '64px 64px',
+            }}
+            className="pointer-events-none absolute inset-0 z-[3]"
+          />
+
+          {/* PLANE 1B (z-[4]): True Z-Depth Architectural Watermark BEHIND the 3D WebGL Canvas (RoiHeads / Noomo / Zipline) */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-[4] flex select-none items-center justify-center overflow-hidden"
+          >
+            <span
+              style={{
+                color: isLightTheme ? '#0A0A0A' : '#FFFFFF',
+                opacity: isLightTheme ? 0.042 : 0.055,
+                transform: `translate3d(${watermarkShiftX.toFixed(1)}px, ${watermarkShiftY.toFixed(1)}px, 0)`,
+              }}
+              className="whitespace-nowrap font-display text-[clamp(5.25rem,17vw,16.5rem)] font-bold leading-none tracking-[-0.055em] will-change-transform"
+            >
+              {watermarkWord}
+            </span>
+          </div>
+
+          {/* PLANE 2 (z-10): Live 60-120fps Transparent Three.js 3D Hardware Stage */}
           <div ref={canvasHostRef} className="relative z-10 h-full w-full" />
 
           {!modelReady && !webglFailed && (
@@ -4188,7 +4283,27 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           </nav>
         )}
 
-        {/* CHAPTER 1: Pure Black Head Zoom Hero */}
+        {/* Live CAD Coordinate Drafting Readout (Tile.pt / Aurora perimeter HUD — clean chapters only) */}
+        {scrollP > 0.045 && scrollP < 0.945 && paradeOpacity < 0.05 && soccerOpacity < 0.05 && (
+          <div
+            aria-hidden="true"
+            style={{
+              color: isLightTheme ? 'rgba(10, 10, 10, 0.56)' : 'rgba(255, 255, 255, 0.58)',
+            }}
+            className="pointer-events-none fixed bottom-4 left-6 z-20 hidden items-center gap-3 font-mono text-[10px] tracking-[0.14em] tabular-nums sm:flex lg:left-10"
+          >
+            <span style={{ color: colorGrade.accentHex }} className="font-semibold">
+              CH {activeChapterNum}/13
+            </span>
+            <span className="opacity-35">|</span>
+            <span>X {cadCoordX}</span>
+            <span>Y {cadCoordY}</span>
+            <span className="hidden opacity-35 md:inline">|</span>
+            <span className="hidden md:inline">SCALE 1:1 · PRC-014</span>
+          </div>
+        )}
+
+        {/* CHAPTER 1: Pure Black Head Zoom Hero + Aurora Bottom Hairline Telemetry Strip */}
         {heroOverlayOpacity > 0.01 && (
           <div
             style={{
@@ -4197,79 +4312,120 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             }}
             className="pointer-events-none absolute inset-0 z-20"
           >
-            {/* Bottom gradient scrim so white hero typography & scroll cue stay crisp over bright white armor */}
+            {/* Bottom gradient scrim so white hero typography & telemetry stay crisp over bright white armor */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/90 via-black/45 to-transparent"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/95 via-black/62 to-transparent"
             />
-            <div className="relative mx-auto flex h-full max-w-[1360px] flex-col justify-between px-5 pb-16 pt-20 sm:px-8 sm:pb-10 sm:pt-28 lg:px-10">
-              <div className="mt-0.5 max-w-[290px] sm:my-auto sm:max-w-[360px]">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-3 py-1.5 text-xs font-medium text-white/95 backdrop-blur-md">
+            <div className="relative mx-auto flex h-full max-w-[1360px] flex-col justify-between px-5 pb-16 pt-20 sm:px-8 sm:pb-7 sm:pt-24 lg:px-10">
+              <div className="mt-0.5 max-w-[270px] sm:my-auto sm:max-w-[300px]">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 py-1.5 text-xs font-medium text-white/95 backdrop-blur-md">
                   <MapPin className="h-3.5 w-3.5 text-[#F05A1A]" strokeWidth={2} />
                   <span>Makati, Philippines</span>
                 </span>
-                <p className="mt-2.5 text-[13px] leading-[1.5] text-white/85 drop-shadow-sm sm:mt-4 sm:text-[15px] sm:leading-[1.55]">
-                  17-DOF humanoids &amp; competition kits engineered in Makati — 61 Philippine
-                  schools, 56,000+ learners.
+                <p className="mt-3 text-[13px] leading-[1.52] text-white/88 drop-shadow-sm sm:mt-4 sm:text-[14.5px] sm:leading-[1.58]">
+                  17-DOF humanoids &amp; six competition platforms engineered in Makati — trusted
+                  across 61 Philippine schools.
                 </p>
               </div>
 
-              <div className="flex items-end justify-between gap-4">
-                <div className="inline-flex items-center gap-1.5 text-xs font-medium text-white/90 sm:text-[13px]">
-                  <span>Scroll</span>
-                  <ArrowDown
-                    style={
-                      prefersReducedMotion
-                        ? undefined
-                        : { animation: 'eiraScrollGlide 2.5s ease-in-out infinite' }
-                    }
-                    className="h-3.5 w-3.5 text-white"
-                  />
+              <div className="flex flex-col gap-5">
+                <div className="flex items-end justify-between gap-4">
+                  <div className="inline-flex items-center gap-2 font-mono text-[11px] font-medium tracking-[0.14em] text-white/90 uppercase drop-shadow-[0_1px_8px_rgba(0,0,0,0.8)]">
+                    <span>Scroll to explore</span>
+                    <ArrowDown
+                      style={
+                        prefersReducedMotion
+                          ? undefined
+                          : { animation: 'eiraScrollGlide 2.5s ease-in-out infinite' }
+                      }
+                      className="h-3.5 w-3.5 text-[#F05A1A]"
+                    />
+                  </div>
+
+                  <div className="flex items-end gap-3 text-right drop-shadow-[0_4px_20px_rgba(0,0,0,0.75)] sm:gap-5">
+                    <span className="hidden font-display text-[clamp(1.6rem,3.6vw,3.4rem)] font-medium leading-[0.95] tracking-[-0.035em] text-white/72 sm:inline">
+                      Humanoid
+                    </span>
+                    <h1 className="font-display text-[clamp(2.1rem,5.4vw,4.8rem)] font-medium leading-[0.92] tracking-[-0.045em] text-white">
+                      Robotics
+                      <br />
+                      Academy
+                    </h1>
+                  </div>
                 </div>
 
-                <div className="flex items-end gap-3 text-right sm:gap-5">
-                  <span className="hidden font-display text-[clamp(1.6rem,3.6vw,3.4rem)] font-medium leading-[0.95] tracking-[-0.035em] text-white/55 sm:inline">
-                    Humanoid
-                  </span>
-                  <h1 className="font-display text-[clamp(2rem,5.2vw,4.6rem)] font-medium leading-[0.94] tracking-[-0.04em] text-white">
-                    Robotics
-                    <br />
-                    Academy
-                  </h1>
-                </div>
+                {/* Aurora-style 4-column hairline bottom telemetry strip (Desktop/Tablet) */}
+                <dl className="hidden grid-cols-4 gap-6 border-t border-white/14 pt-3.5 sm:grid">
+                  {[
+                    ['ACTUATION', '17-DOF Digital Servos'],
+                    ['COMPUTE', 'Raspberry Pi 4B · ROS'],
+                    ['PARTNERS', '61 Philippine Schools'],
+                    ['REACH', '56,000+ Trained Learners'],
+                  ].map(([k, val]) => (
+                    <div key={k} className="flex flex-col gap-0.5">
+                      <dt className="font-mono text-[10px] tracking-[0.14em] text-white/45 uppercase">
+                        {k}
+                      </dt>
+                      <dd className="font-display text-[13px] font-medium tracking-[-0.01em] text-white/90">
+                        {val}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
               </div>
             </div>
           </div>
         )}
 
-        {/* CHAPTER 2: What Erovoutika Builds (Left negative space, Yanshee blue core on right) */}
+        {/* CHAPTER 2: What Erovoutika Builds — Per-Word Scroll Illumination & Rich Mobile Scrim */}
         {ch2Opacity > 0.01 && (
           <div
             style={{ opacity: ch2Opacity }}
-            className="pointer-events-none absolute inset-0 z-20 mx-auto flex max-w-[1360px] items-end px-5 pb-16 sm:items-center sm:px-8 sm:pb-0 lg:px-10"
+            className="pointer-events-none absolute inset-0 z-20"
           >
-            <div className="max-w-md rounded-2xl bg-black/60 p-5 backdrop-blur-md sm:max-w-[360px] sm:bg-transparent sm:p-0 sm:backdrop-blur-none lg:max-w-[390px]">
-              <div className="flex items-center gap-2.5 text-xs font-medium">
-                <span className="font-mono text-white/45 tabular-nums">02 / 13</span>
-                <span className="text-[#F05A1A]">What Erovoutika does</span>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[58svh] bg-gradient-to-t from-[#05070B] via-[#05070B]/92 via-55% to-transparent sm:hidden"
+            />
+            <div className="relative mx-auto flex h-full max-w-[1360px] items-end px-5 pb-16 sm:items-center sm:px-8 sm:pb-0 lg:px-10">
+              <div className="max-w-md sm:max-w-[380px] lg:max-w-[420px]">
+                <div className="flex items-center gap-2.5 text-xs font-medium">
+                  <span className="font-mono text-white/45 tabular-nums">02 / 13</span>
+                  <span className="font-mono text-[11px] tracking-[0.12em] text-[#F05A1A] uppercase">
+                    What Erovoutika builds
+                  </span>
+                </div>
+                <h2 className="mt-2.5 font-display text-2xl font-medium leading-[1.02] tracking-[-0.035em] text-white sm:text-4xl">
+                  {CH2_HEADLINE_WORDS.map((word, idx) => {
+                    const start = (idx / CH2_HEADLINE_WORDS.length) * 0.72;
+                    const wt = prefersReducedMotion ? 1 : clamp((ch2WordProgress - start) / 0.28, 0, 1);
+                    return (
+                      <span
+                        key={`${word}-${idx}`}
+                        style={{ opacity: Number((0.24 + wt * 0.76).toFixed(3)) }}
+                        className="mr-[0.24em] inline-block"
+                      >
+                        {word}
+                      </span>
+                    );
+                  })}
+                </h2>
+                <p className="mt-3.5 text-sm leading-[1.58] text-white/75 sm:text-[15px]">
+                  Erovoutika designs academic hardware kits, programmable humanoids, and
+                  PRC-accredited lab curricula so Filipino learners wire, code, and compete on real
+                  metal from day one.
+                </p>
               </div>
-              <h2 className="mt-2.5 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-white sm:text-4xl">
-                Built by practicing engineers for real classrooms
-              </h2>
-              <p className="mt-3.5 text-sm leading-[1.55] text-white/75 sm:text-[15px]">
-                Erovoutika Robotics &amp; Automation Solutions designs academic hardware kits,
-                programmable humanoids, and hands-on lab curricula so Filipino learners master
-                embedded AI, electronics, and automation from day one.
-              </p>
             </div>
           </div>
         )}
 
-        {/* CHAPTER 3: Full-Body 3/4 Orbital Crane Sweep — Clean Editorial Spec Callouts Flanking Yanshee */}
+        {/* CHAPTER 3: Full-Body 3/4 Orbital Crane Sweep — Clean Editorial Spec Callouts (Right-Rail Safe Zone) */}
         {cardMorph > 0.12 && (
           <div
             style={{ opacity: cardMorph }}
-            className="pointer-events-none absolute inset-0 z-20 mx-auto flex max-w-[1360px] flex-col justify-end px-5 pb-8 sm:flex-row sm:items-center sm:justify-between sm:px-10 sm:pb-0 lg:px-16"
+            className="pointer-events-none absolute inset-0 z-20 mx-auto flex max-w-[1360px] flex-col justify-end px-5 pb-8 sm:flex-row sm:items-center sm:justify-between sm:pl-10 sm:pr-24 sm:pb-0 lg:pl-16 lg:pr-28"
           >
             {/* Left Studio Callout (Desktop) */}
             <div className="hidden max-w-[230px] flex-col gap-5 sm:flex">
@@ -4363,28 +4519,28 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           </div>
         )}
 
-        {/* CHAPTER 4: Centered Blur-to-Sharp Editorial Manifesto (Unobstructed Upper White Space) */}
+        {/* CHAPTER 4: Centered Scroll-Scrubbed Editorial Manifesto (Zero-Blur 120fps Opacity + Lift) */}
         {manifestoOpacity > 0.01 && (
           <div
             style={{ opacity: manifestoOpacity }}
-            className="pointer-events-none absolute inset-x-0 top-[82px] z-20 mx-auto max-w-3xl px-6 text-center sm:top-[86px]"
+            className="pointer-events-none absolute inset-x-0 top-[76px] z-20 mx-auto max-w-3xl px-6 text-center sm:top-[84px]"
           >
-            <p className="font-display text-[clamp(1.15rem,2.05vw,1.85rem)] font-medium leading-[1.22] tracking-[-0.028em] text-[#0A0A0A]">
+            <p className="font-display text-[clamp(1.2rem,2.15vw,1.95rem)] font-medium leading-[1.22] tracking-[-0.03em] text-[#0A0A0A]">
               {MANIFESTO_WORDS.map((word, idx) => {
                 const wordStart = (idx / MANIFESTO_WORDS.length) * 0.82;
                 const wordT = prefersReducedMotion
                   ? 1
                   : clamp((manifestoWordProgress - wordStart) / 0.18, 0, 1);
-                const blurPx = (1 - wordT) * 9;
-                const opacity = 0.14 + wordT * 0.86;
+                const opacity = 0.16 + wordT * 0.84;
+                const liftPx = (1 - wordT) * 6;
                 return (
                   <span
                     key={`${word}-${idx}`}
                     style={{
                       opacity: Number(opacity.toFixed(3)),
-                      filter: blurPx > 0.25 ? `blur(${blurPx.toFixed(1)}px)` : 'none',
+                      transform: liftPx > 0.1 ? `translate3d(0, ${liftPx.toFixed(1)}px, 0)` : 'none',
                     }}
-                    className="mr-[0.26em] inline-block will-change-[opacity,filter]"
+                    className="mr-[0.26em] inline-block will-change-[opacity,transform]"
                   >
                     {word}
                   </span>
@@ -4394,40 +4550,48 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           </div>
         )}
 
-        {/* CHAPTER 5: 3D Robot Car Drive-By Parade Headline + Bottom Model Indicator Strip */}
+        {/* CHAPTER 5: 3D Robot Car Drive-By Parade + Longshot Diegetic Horizontal Axis Cue */}
         {paradeOpacity > 0.01 && (
           <div
             style={{ opacity: paradeOpacity }}
-            className="pointer-events-none absolute inset-0 z-20 mx-auto flex max-w-[1360px] flex-col items-center justify-between px-5 pb-7 pt-[88px] text-center sm:px-8 sm:pb-9 sm:pt-[102px] lg:px-10"
+            className="pointer-events-none absolute inset-x-0 top-[76px] z-20 mx-auto flex max-w-[1360px] flex-col items-center px-5 text-center sm:px-8 sm:top-[84px] lg:px-10"
           >
             <div className="max-w-2xl">
               <div className="inline-flex items-center gap-2.5 text-xs font-medium">
-                <span className="font-mono text-[#0A0A0A]/40 tabular-nums">05 / 13</span>
-                <span className="text-[#F05A1A]">Erovoutika Hardware Fleet</span>
+                <span className="font-mono text-[#0A0A0A]/45 tabular-nums">05 / 13</span>
+                <span className="font-mono text-[11px] tracking-[0.12em] text-[#F05A1A] uppercase">
+                  Erovoutika Hardware Fleet
+                </span>
               </div>
               <h2 className="mt-2 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#0A0A0A] sm:text-4xl">
                 Engineered in Makati. Built to compete.
               </h2>
-              <p className="mx-auto mt-2.5 max-w-lg text-sm leading-[1.55] text-[#52525B] sm:text-[15px]">
-                E-LineBot, E-SoccerBot, E-MEGA SUMO, ERO-MAZEBOT, and E-Archery — real autonomous
-                platforms programmed by students across the Philippines.
+              <p className="mx-auto mt-2 max-w-xl text-sm leading-[1.55] text-[#52525B] sm:text-[15px]">
+                Five autonomous robotics platforms programmed by students nationwide.
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-[#0A0A0A]/8 bg-[#F4F4F5]/90 px-3 py-1.5 backdrop-blur-md">
-              {PARADE_ORDER.map((item, idx) => {
-                const isActive = idx === activeParadeIdx;
-                return (
-                  <span
-                    key={item.id}
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors duration-200 ${
-                      isActive ? 'bg-[#0A0A0A] text-white' : 'text-[#52525B]'
-                    }`}
-                  >
-                    {item.label}
-                  </span>
-                );
-              })}
+            <div className="mt-4 flex flex-col items-center gap-2">
+              <span className="font-mono text-[10px] font-semibold tracking-[0.18em] text-[#F05A1A] uppercase">
+                &lt; Scroll down to pan fleet → &gt;
+              </span>
+              <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-[#0A0A0A]/10 bg-white/88 px-2.5 py-1 shadow-xs backdrop-blur-md">
+                {PARADE_ORDER.map((item, idx) => {
+                  const isActive = idx === activeParadeIdx;
+                  return (
+                    <span
+                      key={item.id}
+                      style={{
+                        backgroundColor: isActive ? '#0A0A0A' : 'transparent',
+                        color: isActive ? '#FFFFFF' : '#52525B',
+                      }}
+                      className="rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors duration-200"
+                    >
+                      {item.label}
+                    </span>
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}
@@ -4552,56 +4716,76 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           />
         )}
 
-        {/* CHAPTER 11: Pure Black Dark Pitch — E-SoccerBot V1 "La Croqueta" vs. 2 Opponents -> GOAL! */}
+        {/* CHAPTER 11: Pure Black Dark Pitch — E-SoccerBot V1 "La Croqueta" + Aurora Telemetry Strip */}
         {soccerOpacity > 0.01 && (
           <div
             style={{ opacity: soccerOpacity }}
-            className="pointer-events-none absolute inset-x-0 top-[86px] z-20 mx-auto max-w-2xl px-6 text-center sm:top-[96px]"
+            className="pointer-events-none absolute inset-0 z-20 mx-auto flex max-w-[1360px] flex-col items-center justify-between px-6 pb-16 pt-[78px] text-center sm:px-8 sm:pb-12 sm:pt-[88px] lg:px-10"
           >
-            <div className="inline-flex items-center gap-2.5 text-xs font-medium">
-              <span className="font-mono text-white/45 tabular-nums">11 / 13</span>
-              <span className="text-[#F05A1A]">eROBOLUTION Robot Soccer</span>
+            <div className="max-w-2xl">
+              <div className="inline-flex items-center gap-2.5 text-xs font-medium">
+                <span className="font-mono text-white/45 tabular-nums">11 / 13</span>
+                <span className="font-mono text-[11px] tracking-[0.12em] text-[#F05A1A] uppercase">
+                  eROBOLUTION Robot Soccer
+                </span>
+              </div>
+              <h2 className="mt-2 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-white sm:text-4xl">
+                {scrollP < 0.779
+                  ? 'Ball control at arena speed.'
+                  : scrollP < 0.818
+                    ? 'La Croqueta. Past two defenders.'
+                    : scrollP < 0.855
+                      ? 'Breakaway sprint to the box.'
+                      : scrollP < 0.886
+                        ? 'Kicker scoop fires.'
+                        : 'GOAL.'}
+              </h2>
+              <p className="mx-auto mt-2 max-w-lg text-sm leading-[1.55] text-white/70">
+                Dual TT gearmotors, reinforced front kicker scoop, and 2×18650 power engineered for autonomous arena play.
+              </p>
             </div>
-            <h2 className="mt-2 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-white sm:text-4xl">
-              {scrollP < 0.779
-                ? 'Ball control at arena speed.'
-                : scrollP < 0.818
-                  ? 'La Croqueta. Past two defenders.'
-                  : scrollP < 0.855
-                    ? 'Breakaway sprint to the box.'
-                    : scrollP < 0.886
-                      ? 'Kicker scoop fires.'
-                      : 'GOAL.'}
-            </h2>
-            <p className="mx-auto mt-2 max-w-lg text-sm leading-[1.55] text-white/70">
-              Dual TT gearmotors, reinforced front kicker scoop, and 2×18650 power engineered for autonomous arena play.
-            </p>
+
+            <dl className="hidden w-full max-w-3xl grid-cols-3 gap-6 border-t border-white/14 pt-3 text-left sm:grid">
+              {[
+                ['DRIVETRAIN', 'Dual TT High-Torque Motors'],
+                ['TELEMETRY', '2.4GHz Wireless Control'],
+                ['COMPETITION', 'Live 3v3 Arena Brackets'],
+              ].map(([k, val]) => (
+                <div key={k} className="flex flex-col gap-0.5">
+                  <dt className="font-mono text-[10px] tracking-[0.14em] text-white/45 uppercase">
+                    {k}
+                  </dt>
+                  <dd className="font-display text-[13px] font-medium text-white/90">{val}</dd>
+                </div>
+              ))}
+            </dl>
           </div>
         )}
 
-        {/* CHAPTER 12: Monumental Obsidian Impact Band — Architectural Credentials (Right Negative Space) */}
+        {/* CHAPTER 12: Monumental Obsidian Impact Band — Unboxed Architectural Credentials */}
         {impactOpacity > 0.01 && (
           <div
             style={{ opacity: impactOpacity }}
             className="pointer-events-none absolute inset-0 z-20"
           >
-            {/* Subtle dark architectural vignette behind right-side credentials so Yanshee stays the visual hero */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 right-0 hidden w-[46%] bg-gradient-to-l from-black/75 via-black/35 to-transparent sm:block"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[62svh] bg-gradient-to-t from-[#05070B] via-[#05070B]/92 via-58% to-transparent sm:inset-y-0 sm:left-auto sm:right-0 sm:h-auto sm:w-[48%] sm:bg-gradient-to-l sm:from-black/78 sm:via-black/38 sm:to-transparent"
             />
-            <div className="relative mx-auto flex h-full max-w-[1360px] items-end justify-end px-5 pb-8 sm:items-center sm:px-8 sm:pb-0 lg:px-12">
-              <div className="w-full max-w-md rounded-2xl border border-white/12 bg-black/75 p-5 backdrop-blur-md sm:border-0 sm:bg-transparent sm:p-0 sm:backdrop-blur-none">
+            <div className="relative mx-auto flex h-full max-w-[1360px] items-end justify-end px-5 pb-16 sm:items-center sm:pl-8 sm:pr-20 sm:pb-0 lg:pl-12 lg:pr-24">
+              <div className="w-full max-w-md">
                 <div className="flex items-center gap-2.5 text-xs font-medium">
                   <span className="font-mono text-white/45 tabular-nums">12 / 13</span>
-                  <span className="text-[#F05A1A]">Verified credentials &amp; reach</span>
+                  <span className="font-mono text-[11px] tracking-[0.12em] text-[#F05A1A] uppercase">
+                    Verified credentials &amp; reach
+                  </span>
                 </div>
                 <h2 className="mt-2.5 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-white sm:text-4xl">
                   Trusted by schools and employers nationwide
                 </h2>
-                <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-5 border-t border-white/12 pt-5">
+                <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-5 border-t border-white/14 pt-5">
                   {IMPACT_STATS.map((s) => (
-                    <div key={s.value} className="border-l border-white/12 pl-3.5">
+                    <div key={s.value} className="border-l border-white/14 pl-3.5">
                       <dt className="font-display text-lg font-medium tracking-tight text-white tabular-nums sm:text-2xl">
                         {s.value}
                       </dt>
@@ -4616,14 +4800,14 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           </div>
         )}
 
-        {/* CHAPTER 8: Avelon 5-Module Interactive 3D Fleet & Yanshee Bento Bar */}
+        {/* CHAPTER 13: Interactive 6-Model Studio Finale + Tile.pt Architectural CAD Title-Block */}
         {bentoReveal > 0.01 && (
           <div
             style={{
               opacity: bentoReveal,
               transform: `translate3d(0, ${((1 - bentoReveal) * 32).toFixed(1)}px, 0)`,
             }}
-            className="pointer-events-none absolute inset-x-0 bottom-0 z-30 mx-auto w-full max-w-[1360px] px-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-8 sm:pb-6 lg:px-10"
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-30 mx-auto w-full max-w-[1360px] px-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-8 sm:pb-5 lg:px-10"
           >
             <div className="pointer-events-auto grid grid-cols-1 gap-2.5 md:grid-cols-[56px_minmax(0,1fr)_auto_auto_56px] md:items-stretch">
               <button
@@ -4713,6 +4897,13 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
               >
                 <ChevronRight className="h-5 w-5" strokeWidth={1.75} />
               </button>
+            </div>
+
+            {/* Tile.pt Architectural CAD Title-Block Strip */}
+            <div className="mt-2.5 hidden items-center justify-between border-t border-[#0A0A0A]/12 pt-2 font-mono text-[10px] tracking-[0.14em] text-[#52525B] uppercase sm:flex">
+              <span>DRAWN BY EROVOUTIKA · MAKATI, PH</span>
+              <span>SHEET 01 / 01 · SCALE 1:1 · 6 LIVE PLATFORMS</span>
+              <span>COMPTIA AUTHORIZED · PRC CPD ECE-2022-014</span>
             </div>
           </div>
         )}
