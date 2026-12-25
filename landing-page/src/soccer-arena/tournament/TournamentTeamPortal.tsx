@@ -831,6 +831,25 @@ export function TournamentTeamPortal({
     const deletedNotice = incoming.deletedRoomNotice;
     const myNormTeam = activeTeamNameRef.current.trim().toUpperCase();
     const myCid = portalClientIdRef.current;
+    // If the player renamed their group/team on their Phone Controller and Management broadcast the updated bracket,
+    // immediately mirror that renamed team name into this player's screen header & activeTeamName!
+    if (myCid) {
+      const myMatchByCid = incoming.bracket.find(
+        (bm) => !bm.isBye && (bm.homeClientId === myCid || bm.awayClientId === myCid),
+      );
+      if (myMatchByCid) {
+        const syncedName = (
+          myMatchByCid.homeClientId === myCid ? myMatchByCid.homeTeam : myMatchByCid.awayTeam
+        )
+          .trim()
+          .toUpperCase();
+        if (syncedName && syncedName !== 'TBD' && syncedName !== myNormTeam) {
+          activeTeamNameRef.current = syncedName;
+          setActiveTeamName(syncedName);
+          setDuelP1Team(syncedName);
+        }
+      }
+    }
     // Never fire a false "Room Deleted" or "Tournament Deleted" kick if this PC's team/clientId is STILL present in an active bracket match!
     const stillActiveInBracket = incoming.bracket.some(
       (bm) =>
@@ -1714,9 +1733,11 @@ export function TournamentTeamPortal({
             Boolean(latestTournamentStateRef.current.tournamentLocked) ||
             hasTournamentStartedOrProgressed(latestTournamentStateRef.current);
           const cleanTeam =
-            (lockedOrActive || hostSide === 'away') && activeTeamNameRef.current
-              ? activeTeamNameRef.current
-              : (candTeam && !/^PLAYER\s*[12]$/.test(candTeam) ? candTeam : '') || cleanName;
+            candTeam && !/^PLAYER\s*[12]$/.test(candTeam)
+              ? candTeam
+              : (lockedOrActive || hostSide === 'away') && activeTeamNameRef.current
+                ? activeTeamNameRef.current
+                : cleanName;
           setDuelP1Name(cleanName);
           setDuelP1Team(cleanTeam);
           setActiveTeamName(cleanTeam);
@@ -2703,6 +2724,64 @@ export function TournamentTeamPortal({
             } else if (prof.slot === 'p2') {
               sm.bots[1].colorHex = prof.bodyColor;
               if (prof.playerName) sm.bots[1].name = prof.playerName;
+            }
+          }
+          const nextGroup = prof.teamName?.trim().toUpperCase().slice(0, 14) || '';
+          if (nextGroup && nextGroup !== 'TBD' && !/^PLAYER\s+\d+$/.test(nextGroup)) {
+            const fMode = failoverMetaRef.current?.mode ?? resolvedMode;
+            const isHomeSlot =
+              fMode === '5v5-cpu'
+                ? ['p1', 'p2', 'p3', 'p4', 'p5'].includes(prof.slot)
+                : fMode === '3v3-cpu'
+                  ? ['p1', 'p2', 'p3'].includes(prof.slot)
+                  : fMode === '2v2-cpu'
+                    ? ['p1', 'p2'].includes(prof.slot)
+                    : prof.slot === 'p1';
+            const prevName = isHomeSlot
+              ? failoverTeamNamesRef.current.home
+              : failoverTeamNamesRef.current.away;
+            if (nextGroup !== prevName.trim().toUpperCase()) {
+              failoverTeamNamesRef.current = isHomeSlot
+                ? { ...failoverTeamNamesRef.current, home: nextGroup }
+                : { ...failoverTeamNamesRef.current, away: nextGroup };
+              if (failoverMetaRef.current) {
+                if (isHomeSlot) failoverMetaRef.current.homeTeam = nextGroup;
+                else failoverMetaRef.current.awayTeam = nextGroup;
+              }
+              if (
+                activeTeamNameRef.current.trim().toUpperCase() === prevName.trim().toUpperCase() ||
+                !activeTeamNameRef.current
+              ) {
+                activeTeamNameRef.current = nextGroup;
+                setActiveTeamName(nextGroup);
+                setDuelP1Team(nextGroup);
+              }
+              setLiveDuelHud((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      teamHome: failoverTeamNamesRef.current.home,
+                      teamAway: failoverTeamNamesRef.current.away,
+                    }
+                  : prev,
+              );
+              const fMatchId = failoverMetaRef.current?.matchId;
+              if (fMatchId) {
+                const curSt = latestTournamentStateRef.current;
+                const updatedSt: SavedTournamentState = {
+                  ...curSt,
+                  bracket: curSt.bracket.map((bm) =>
+                    bm.id === fMatchId
+                      ? isHomeSlot
+                        ? { ...bm, homeTeam: nextGroup }
+                        : { ...bm, awayTeam: nextGroup }
+                      : bm,
+                  ),
+                  updatedAt: Date.now(),
+                };
+                setTournamentState(updatedSt);
+                saveAndBroadcastTournamentState(updatedSt, tournamentId);
+              }
             }
           }
         },
