@@ -37,6 +37,16 @@ import {
   type ControllerDrivePacket,
   type WirelessHostStatus,
 } from '../soccer-arena/wirelessLink';
+import { setSoundMuted } from '../soccer-arena/soundFx';
+import {
+  MatchBroadcastOverlay,
+  ReplayRingBuffer,
+  deriveStakesBanner,
+  sampleReplayFrameAt,
+  unlockRobotAnnouncer,
+  useMatchBroadcastSequence,
+  type ReplayFrame,
+} from '../shared/cinematics';
 import {
   loadPcKeybinds,
   PC_KEYBINDS_UPDATED_EVENT,
@@ -63,6 +73,7 @@ import {
 } from './sumoSound';
 import type {
   SumoCameraMode,
+  SumoCollisionFX,
   SumoControlStyle,
   SumoDifficulty,
   SumoInput,
@@ -70,6 +81,97 @@ import type {
   SumoMatchState,
   SumoPlayMode,
 } from './types';
+
+interface SumoReplayBotSnap {
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  yaw: number;
+  wheelDist: number;
+  boostEnergy: number;
+  boostActive: boolean;
+  anchorActive: boolean;
+  scoopedTimer: number;
+  edgeDanger: number;
+  ringOut: boolean;
+  fallY: number;
+  fallPitch: number;
+  fallRoll: number;
+  name: string;
+}
+
+interface SumoReplaySnapshot {
+  scoreP1: number;
+  scoreP2: number;
+  roundTimeLeft: number;
+  roundNumber: number;
+  shakeIntensity: number;
+  lastCollision: SumoCollisionFX | null;
+  bots: [SumoReplayBotSnap, SumoReplayBotSnap];
+}
+
+function captureSumoReplaySnapshot(state: SumoMatchState): SumoReplaySnapshot {
+  const snapBot = (b: SumoMatchState['bots'][number]): SumoReplayBotSnap => ({
+    x: b.x,
+    z: b.z,
+    vx: b.vx,
+    vz: b.vz,
+    yaw: b.yaw,
+    wheelDist: b.wheelDist,
+    boostEnergy: b.boostEnergy,
+    boostActive: b.boostActive,
+    anchorActive: Boolean(b.anchorActive),
+    scoopedTimer: b.scoopedTimer ?? 0,
+    edgeDanger: b.edgeDanger,
+    ringOut: b.ringOut,
+    fallY: b.fallY,
+    fallPitch: b.fallPitch,
+    fallRoll: b.fallRoll,
+    name: b.name,
+  });
+  return {
+    scoreP1: state.scoreP1,
+    scoreP2: state.scoreP2,
+    roundTimeLeft: state.roundTimeLeft,
+    roundNumber: state.roundNumber,
+    shakeIntensity: state.shakeIntensity,
+    lastCollision: state.lastCollision ? { ...state.lastCollision } : null,
+    bots: [snapBot(state.bots[0]), snapBot(state.bots[1])],
+  };
+}
+
+function applySumoReplaySnapshot(dst: SumoMatchState, snap: SumoReplaySnapshot): void {
+  dst.phase = 'PLAYING';
+  dst.hideOpponentSide = null;
+  dst.scoreP1 = snap.scoreP1;
+  dst.scoreP2 = snap.scoreP2;
+  dst.roundTimeLeft = snap.roundTimeLeft;
+  dst.roundNumber = snap.roundNumber;
+  dst.shakeIntensity = snap.shakeIntensity;
+  dst.lastCollision = snap.lastCollision;
+  for (let i = 0; i < 2; i += 1) {
+    const src = snap.bots[i];
+    const b = dst.bots[i];
+    b.hidden = false;
+    b.x = src.x;
+    b.z = src.z;
+    b.vx = src.vx;
+    b.vz = src.vz;
+    b.yaw = src.yaw;
+    b.wheelDist = src.wheelDist;
+    b.boostEnergy = src.boostEnergy;
+    b.boostActive = src.boostActive;
+    b.anchorActive = src.anchorActive;
+    b.scoopedTimer = src.scoopedTimer;
+    b.edgeDanger = src.edgeDanger;
+    b.ringOut = src.ringOut;
+    b.fallY = src.fallY;
+    b.fallPitch = src.fallPitch;
+    b.fallRoll = src.fallRoll;
+    b.name = src.name;
+  }
+}
 
 const CAMERA_ORDER: SumoCameraMode[] = ['overhead', 'top', 'chase'];
 const CAMERA_LABELS: Record<SumoCameraMode, string> = {
@@ -247,6 +349,21 @@ export function SumoBotGame({
     createInitialSumoMatch({ playMode: initialPlayMode, difficulty: 'medium', targetWins: 2 }),
   );
   const [hud, setHud] = useState<HudSnapshot>(() => makeHudSnapshot(matchRef.current));
+
+  // Tekken Broadcast Cinematics + 5.0s Winning Ring-Out Highlight Replay
+  const broadcast = useMatchBroadcastSequence();
+  const broadcastRef = useRef(broadcast);
+  broadcastRef.current = broadcast;
+  const replayBufferRef = useRef<ReplayRingBuffer<SumoReplaySnapshot>>(
+    new ReplayRingBuffer<SumoReplaySnapshot>(170, 33),
+  );
+  const frozenReplayRef = useRef<Array<ReplayFrame<SumoReplaySnapshot>>>([]);
+  const replayScratchRef = useRef<SumoMatchState>(
+    createInitialSumoMatch({ playMode: initialPlayMode, difficulty: 'medium', targetWins: 2 }),
+  );
+  const introHoldRef = useRef<boolean>(false);
+  const matchOverSeqStartedRef = useRef<boolean>(false);
+  const [showMatchOverModal, setShowMatchOverModal] = useState<boolean>(false);
 
   const keysRef = useRef<Set<string>>(new Set());
   const touchP1Ref = useRef<JoystickOutput>({ throttle: 0, turn: 0, active: false });
@@ -453,6 +570,12 @@ export function SumoBotGame({
             playCountdownBeep(false);
             syncHudNow();
           } else if (st.phase === 'MATCH_OVER') {
+            introHoldRef.current = false;
+            matchOverSeqStartedRef.current = false;
+            setShowMatchOverModal(false);
+            frozenReplayRef.current = [];
+            replayBufferRef.current.clear();
+            broadcastRef.current.resetSequence();
             st.scoreP1 = 0;
             st.scoreP2 = 0;
             st.roundNumber = 1;
@@ -463,6 +586,12 @@ export function SumoBotGame({
             syncHudNow();
           }
         } else if (pkt.action === 'restart') {
+          introHoldRef.current = false;
+          matchOverSeqStartedRef.current = false;
+          setShowMatchOverModal(false);
+          frozenReplayRef.current = [];
+          replayBufferRef.current.clear();
+          broadcastRef.current.resetSequence();
           const st = matchRef.current;
           resetSumoRound(st, 'POSITIONING');
           prevPhoneReadyRef.current = { p1: false, p2: false };
@@ -490,10 +619,24 @@ export function SumoBotGame({
     setQrModalOpen(true);
   }, [ensureWirelessHost]);
 
-  // Sync mute state
+  // Sync mute state (Sumo SFX + Ultron robot announcer)
   useEffect(() => {
     setSumoMuted(muted);
+    setSoundMuted(muted);
   }, [muted]);
+
+  // Unlock Ultron robot announcer on first user gesture
+  useEffect(() => {
+    const onGesture = () => {
+      unlockRobotAnnouncer();
+    };
+    window.addEventListener('pointerdown', onGesture, { once: true });
+    window.addEventListener('keydown', onGesture, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', onGesture);
+      window.removeEventListener('keydown', onGesture);
+    };
+  }, []);
 
   // Rebuild match when pre-match setup options change while in READY
   const configureMatch = useCallback(
@@ -513,6 +656,12 @@ export function SumoBotGame({
       setMobileAnchorP1(false);
       mobileAnchorP1Ref.current = false;
       pendingSnapPivotRef.current = { p1: 0, p2: 0 };
+      introHoldRef.current = false;
+      matchOverSeqStartedRef.current = false;
+      setShowMatchOverModal(false);
+      frozenReplayRef.current = [];
+      replayBufferRef.current.clear();
+      broadcastRef.current.resetSequence();
       const fresh = createInitialSumoMatch({
         playMode: nextMode,
         difficulty: nextDiff,
@@ -528,6 +677,7 @@ export function SumoBotGame({
   );
 
   const handleStartFight = useCallback(() => {
+    unlockRobotAnnouncer();
     const st = matchRef.current;
     if (st.phase === 'POSITIONING') {
       st.p1Ready = true;
@@ -546,6 +696,7 @@ export function SumoBotGame({
 
   const handleToggleSlotReady = useCallback(
     (slot: 'p1' | 'p2') => {
+      unlockRobotAnnouncer();
       const st = matchRef.current;
       if (st.phase !== 'POSITIONING') return;
       if (slot === 'p1') st.p1Ready = !st.p1Ready;
@@ -557,6 +708,7 @@ export function SumoBotGame({
   );
 
   const handleRestartRound = useCallback(() => {
+    unlockRobotAnnouncer();
     pausedByMenuRef.current = false;
     setPaused(false);
     setMobileBoostP1(false);
@@ -564,6 +716,12 @@ export function SumoBotGame({
     setMobileAnchorP1(false);
     mobileAnchorP1Ref.current = false;
     pendingSnapPivotRef.current = { p1: 0, p2: 0 };
+    introHoldRef.current = false;
+    matchOverSeqStartedRef.current = false;
+    setShowMatchOverModal(false);
+    frozenReplayRef.current = [];
+    replayBufferRef.current.clear();
+    broadcastRef.current.resetSequence();
     const st = matchRef.current;
     if (st.phase === 'READY' || st.phase === 'MATCH_OVER') {
       configureMatch(playMode, difficulty, targetWins, true);
@@ -881,38 +1039,138 @@ export function SumoBotGame({
         const prevRound = state.roundNumber;
         const prevCeil = Math.ceil(state.countdownTimer);
 
-        const [inP1, inP2] = readInputs(state, nowSec);
-        const events = stepSumoPhysics(state, inP1, inP2, dt, nowSec);
+        if (introHoldRef.current && state.phase === 'REVEAL') {
+          // Hold bots cleanly in revealed starting poses while Tekken intro camera & announcer run
+          state.shakeIntensity *= Math.exp(-dt * 12);
+          if (state.shakeIntensity < 0.004) state.shakeIntensity = 0;
+        } else {
+          const [inP1, inP2] = readInputs(state, nowSec);
+          const events = stepSumoPhysics(state, inP1, inP2, dt, nowSec);
 
-        if (events.countdownTick !== undefined) {
-          if (events.countdownTick === 0) {
-            playCountdownBeep(true);
-            triggerFightFlash();
-          } else {
-            playCountdownBeep(false);
+          if (events.countdownTick !== undefined && !broadcastRef.current.isIntroActive) {
+            if (events.countdownTick === 0) {
+              playCountdownBeep(true);
+              triggerFightFlash();
+            } else {
+              playCountdownBeep(false);
+            }
+            stateChanged = true;
           }
+          if (events.clashIntensity !== undefined) {
+            playSumoImpact(events.impactType ?? 'clash', events.clashIntensity);
+          }
+          if (events.tireSlip !== undefined && events.tireSlip > 0.45) {
+            playTireChirp(events.tireSlip);
+          }
+          if (events.launchCue !== undefined) {
+            playLaunchCue(events.launchCue);
+          }
+          if (events.boostStarted) {
+            playBoostSurge();
+          }
+          if (state.phase === 'PLAYING') {
+            const maxEdge = Math.max(state.bots[0].edgeDanger, state.bots[1].edgeDanger);
+            if (maxEdge > 0.72) playEdgePulse(maxEdge);
+          }
+          if (events.ringOutWinner !== undefined) {
+            const celebratory =
+              state.playMode === '1v1-local' ? true : events.ringOutWinner === 'p1';
+            playRingOutSound(celebratory);
+            stateChanged = true;
+          }
+        }
+
+        // Clear replay ring buffer at the start of each fresh round positioning
+        if (prevPhase !== 'POSITIONING' && state.phase === 'POSITIONING') {
+          replayBufferRef.current.clear();
+        }
+
+        // Both bots locked READY -> fire Tekken broadcast intro (Round 1 full OTS face-off, Rounds 2+ snappy READY -> FIGHT!)
+        if (prevPhase === 'POSITIONING' && state.phase === 'REVEAL') {
+          introHoldRef.current = true;
+          state.revealTimer = 5.0;
+          state.hideOpponentSide = null;
+          const isFastRound = state.roundNumber > 1;
+          const stakes = deriveStakesBanner({
+            gameType: 'sumo',
+            roundNumber: state.roundNumber,
+            matchStakes:
+              state.roundNumber === 1
+                ? state.playMode === '1v1-local'
+                  ? `1V1 DOHYO DUEL · FIRST TO ${state.targetWins}`
+                  : `VS CPU (${state.difficulty.toUpperCase()}) · FIRST TO ${state.targetWins}`
+                : `SCORE ${state.scoreP1} – ${state.scoreP2} · FIRST TO ${state.targetWins}`,
+            isTournament: false,
+          });
+          broadcastRef.current.startIntro({
+            gameType: 'sumo',
+            stakes,
+            homeName: state.bots[0].name,
+            awayName: state.bots[1].name,
+            fastRound: isFastRound,
+            onUnlockControls: () => {
+              introHoldRef.current = false;
+              const cur = matchRef.current;
+              if (cur.phase === 'REVEAL' || cur.phase === 'COUNTDOWN') {
+                cur.phase = 'PLAYING';
+                cur.revealTimer = 0;
+                cur.countdownTimer = 0;
+                setHud(makeHudSnapshot(cur));
+              }
+            },
+            onComplete: () => {
+              introHoldRef.current = false;
+              const cur = matchRef.current;
+              if (cur.phase === 'REVEAL' || cur.phase === 'COUNTDOWN') {
+                cur.phase = 'PLAYING';
+                cur.revealTimer = 0;
+                cur.countdownTimer = 0;
+                setHud(makeHudSnapshot(cur));
+              }
+            },
+          });
           stateChanged = true;
         }
-        if (events.clashIntensity !== undefined) {
-          playSumoImpact(events.impactType ?? 'clash', events.clashIntensity);
+
+        // Record 5.0s lightweight replay snapshots during live fighting & ring-out fall
+        if (state.phase === 'PLAYING' || state.phase === 'ROUND_OVER') {
+          replayBufferRef.current.record(nowMs, () => captureSumoReplaySnapshot(state));
         }
-        if (events.tireSlip !== undefined && events.tireSlip > 0.45) {
-          playTireChirp(events.tireSlip);
-        }
-        if (events.launchCue !== undefined) {
-          playLaunchCue(events.launchCue);
-        }
-        if (events.boostStarted) {
-          playBoostSurge();
-        }
-        if (state.phase === 'PLAYING') {
-          const maxEdge = Math.max(state.bots[0].edgeDanger, state.bots[1].edgeDanger);
-          if (maxEdge > 0.72) playEdgePulse(maxEdge);
-        }
-        if (events.ringOutWinner !== undefined) {
-          const celebratory =
-            state.playMode === '1v1-local' ? true : events.ringOutWinner === 'p1';
-          playRingOutSound(celebratory);
+
+        // MATCH_OVER -> 2.5s YOU WIN / YOU LOSE (winner closeup + Ultron voice) -> disappears -> 5.0s Highlight Replay -> Modal
+        if (state.phase === 'MATCH_OVER' && !matchOverSeqStartedRef.current) {
+          matchOverSeqStartedRef.current = true;
+          setShowMatchOverModal(false);
+          const frozen = replayBufferRef.current.freezeForPlayback(5000);
+          frozenReplayRef.current = frozen;
+          const winnerSide: 'home' | 'away' = state.matchWinner === 'p2' ? 'away' : 'home';
+          const isLocal1v1 = state.playMode === '1v1-local';
+          const outcomeKind = isLocal1v1 ? 'win' : state.matchWinner === 'p1' ? 'win' : 'lose';
+          const winnerLabel =
+            winnerSide === 'home' ? state.bots[0].name : state.bots[1].name;
+          const subtitle = isLocal1v1
+            ? `${winnerLabel} WINS · ${state.lastRoundReason || 'RING OUT'}`
+            : state.lastRoundReason || (outcomeKind === 'win' ? 'RING-OUT VICTORY' : 'RING-OUT DEFEAT');
+          const voiceLine = isLocal1v1
+            ? winnerSide === 'home'
+              ? 'Player one wins.'
+              : 'Player two wins.'
+            : outcomeKind === 'win'
+              ? 'You win.'
+              : 'You lose.';
+
+          broadcastRef.current.startEndSequence({
+            outcome: outcomeKind,
+            outcomeSubtitle: subtitle,
+            winnerSide,
+            voiceLine,
+            hasHighlight: frozen.length >= 2,
+            bannerDurationMs: 2500,
+            highlightDurationMs: 5000,
+            onComplete: () => {
+              setShowMatchOverModal(true);
+            },
+          });
           stateChanged = true;
         }
 
@@ -935,7 +1193,25 @@ export function SumoBotGame({
             : 'right'
           : null;
 
-      sceneRef.current?.updateFrame(state, pausedRef.current ? 0 : dt);
+      sceneRef.current?.setCinematicOverride(broadcastRef.current.cameraOverrideRef.current);
+
+      if (
+        broadcastRef.current.phase === 'end_highlight' &&
+        frozenReplayRef.current.length > 0
+      ) {
+        const snap = sampleReplayFrameAt(
+          frozenReplayRef.current,
+          broadcastRef.current.highlightProgressRef.current,
+        );
+        if (snap) {
+          applySumoReplaySnapshot(replayScratchRef.current, snap);
+          sceneRef.current?.updateFrame(replayScratchRef.current, dt);
+        } else {
+          sceneRef.current?.updateFrame(state, pausedRef.current ? 0 : dt);
+        }
+      } else {
+        sceneRef.current?.updateFrame(state, pausedRef.current ? 0 : dt);
+      }
 
       // Stream live circular Sumo Dohyo frames to connected Phone Controllers (~30 Hz)
       if (
@@ -948,7 +1224,7 @@ export function SumoBotGame({
         const mappedPhase =
           state.phase === 'MATCH_OVER'
             ? 'GAME_OVER'
-            : state.phase === 'COUNTDOWN'
+            : state.phase === 'COUNTDOWN' || state.phase === 'REVEAL'
               ? 'COUNTDOWN'
               : state.phase === 'READY' || state.phase === 'POSITIONING'
                 ? 'READY'
@@ -1925,8 +2201,8 @@ export function SumoBotGame({
           </>
         )}
 
-        {/* REVEAL Phase — Both robots revealed in their chosen positions right before 3-2-1 */}
-        {hud.phase === 'REVEAL' && (
+        {/* REVEAL Phase — Both robots revealed in their chosen positions right before 3-2-1 (suppressed while Tekken broadcast intro runs) */}
+        {hud.phase === 'REVEAL' && !broadcast.isIntroActive && (
           <div className="pointer-events-none absolute inset-x-0 top-[88px] z-25 flex justify-center px-3">
             <div className="rounded-xl border border-emerald-400/60 bg-[#060D19]/95 px-5 py-2 text-center shadow-[0_12px_36px_rgba(0,0,0,0.85)]">
               <div className="font-display text-lg font-extrabold tracking-wider text-emerald-300">
@@ -1940,7 +2216,7 @@ export function SumoBotGame({
         )}
 
         {/* COUNTDOWN Callout (3, 2, 1) — Exact Soccer Rounded Card */}
-        {hud.phase === 'COUNTDOWN' && (
+        {hud.phase === 'COUNTDOWN' && !broadcast.isIntroActive && (
           <div className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center">
             <div className="flex h-28 w-28 items-center justify-center rounded-2xl border border-[#F05A1A]/55 bg-slate-950/92 font-mono text-6xl font-extrabold text-white shadow-2xl sm:h-32 sm:w-32 sm:text-7xl">
               {Math.max(1, hud.countdownCeil)}
@@ -1949,7 +2225,7 @@ export function SumoBotGame({
         )}
 
         {/* Brief FIGHT! Callout */}
-        {fightFlash && hud.phase === 'PLAYING' && (
+        {fightFlash && hud.phase === 'PLAYING' && !broadcast.isIntroActive && (
           <div className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center">
             <span className="rounded-2xl border-2 border-[#F05A1A] bg-[#060D19]/92 px-8 py-3 font-display text-5xl font-black tracking-wider text-[#F05A1A] shadow-[0_12px_40px_rgba(240,90,26,0.5)] sm:text-6xl">
               FIGHT!
@@ -2034,8 +2310,8 @@ export function SumoBotGame({
           </div>
         )}
 
-        {/* MATCH_OVER Victory / Defeat Card */}
-        {hud.phase === 'MATCH_OVER' && (
+        {/* MATCH_OVER Victory / Defeat Card (opens after 2.5s YOU WIN/LOSE + 5.0s Ring-Out Highlight Replay) */}
+        {hud.phase === 'MATCH_OVER' && showMatchOverModal && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#02050B]/75 p-4">
             <div className="w-full max-w-[380px] rounded-2xl border border-white/15 bg-[#060D19] p-6 text-center shadow-[0_28px_80px_rgba(0,0,0,0.9)]">
               <div
@@ -2634,6 +2910,20 @@ export function SumoBotGame({
             </div>
           </div>
         )}
+        {/* Tekken Broadcast Cinematics & 5.0s Highlight Replay Overlay */}
+        <MatchBroadcastOverlay
+          phase={broadcast.phase}
+          gameType="sumo"
+          stakes={broadcast.stakes}
+          homeName={broadcast.homeName}
+          awayName={broadcast.awayName}
+          outcome={broadcast.outcome}
+          outcomeSubtitle={broadcast.outcomeSubtitle}
+          scoreText={`${hud.scoreP1} – ${hud.scoreP2}`}
+          highlightProgress={broadcast.highlightProgress}
+          onSkipHighlight={broadcast.skipHighlight}
+        />
+
       </div>
     </>
   );

@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { loadCachedGlbScene } from '../shared/sharedDracoLoader';
 import { ARENA_DIM, getArenaDimForMode } from './physics';
 import { normalizeArenaBackdrop, resolveRobotHex } from './types';
+import type { BroadcastCameraOverride } from '../shared/cinematics';
 import type {
   ArenaBackdropId,
   ArenaDimensions,
@@ -15,63 +15,8 @@ import type {
   RobotState,
 } from './types';
 
+export type { BroadcastCameraOverride };
 export type GraphicsQuality = 'high' | 'fast';
-
-const BACKDROP_ASPECT = 1000 / 524;
-const arenaBackdropImageCache = new Map<ArenaBackdropId, HTMLImageElement>();
-const arenaBackdropPending = new Map<ArenaBackdropId, Set<(img: HTMLImageElement) => void>>();
-
-function loadArenaBackdropImage(
-  id: ArenaBackdropId,
-  onLoad: (img: HTMLImageElement) => void,
-): void {
-  const safeId = normalizeArenaBackdrop(id) ?? 'winter';
-  const cached = arenaBackdropImageCache.get(safeId);
-  if (cached) {
-    onLoad(cached);
-    return;
-  }
-  let listeners = arenaBackdropPending.get(safeId);
-  if (listeners) {
-    listeners.add(onLoad);
-    return;
-  }
-  listeners = new Set([onLoad]);
-  arenaBackdropPending.set(safeId, listeners);
-
-  const img = new Image();
-  img.decoding = 'async';
-  img.onload = () => {
-    arenaBackdropImageCache.set(safeId, img);
-    const cbs = arenaBackdropPending.get(safeId);
-    arenaBackdropPending.delete(safeId);
-    if (cbs) {
-      for (const cb of cbs) cb(img);
-    }
-  };
-  img.onerror = () => {
-    arenaBackdropPending.delete(safeId);
-  };
-  const base = (import.meta.env?.BASE_URL as string | undefined) || '/';
-  const cleanBase = base.endsWith('/') ? base : `${base}/`;
-  img.src = `${cleanBase}arena-bg/${safeId}.webp?v=3`;
-}
-
-function applyBackdropCoverMapping(tex: THREE.Texture, viewW: number, viewH: number): void {
-  const img = tex.image as HTMLImageElement | undefined;
-  const imgAspect =
-    img && img.naturalWidth > 0 && img.naturalHeight > 0
-      ? img.naturalWidth / img.naturalHeight
-      : BACKDROP_ASPECT;
-  const viewAspect = viewW / Math.max(viewH, 1);
-  tex.center.set(0.5, 0.5);
-  tex.offset.set(0, 0);
-  if (viewAspect > imgAspect) {
-    tex.repeat.set(1, imgAspect / viewAspect);
-  } else {
-    tex.repeat.set(viewAspect / imgAspect, 1);
-  }
-}
 
 const GFX_QUALITY_STORAGE_KEY = 'eira_soccer_gfx_quality_v1';
 
@@ -110,6 +55,7 @@ export interface SoccerArenaSceneController {
   setCameraMode(mode: CameraMode): void;
   setFlippedOverhead(flipped: boolean): void;
   setSpectateTarget(target: PlayerSlot | 'all'): void;
+  setCinematicOverride(override: BroadcastCameraOverride | null): void;
   rotateChasePov(deltaYaw: number, deltaPitch: number): void;
   resetChasePov(): void;
   setTheme(darkMode: boolean): void;
@@ -171,9 +117,24 @@ interface ArenaThemeVisual {
   wallRoughness: number;
   wallMetalness: number;
   baseColor: number;
+  deckColor: number;
   railColor: number;
   railEmissive: number;
   rimLightColor: number;
+  skyZenith: number;
+  skyHorizon: number;
+  skyGround: number;
+  skyGlow: number;
+  fogColor: number;
+  fogDensity: number;
+  stadiumBodyColor: number;
+  stadiumRibColor: number;
+  ribbonPrimary: number;
+  ribbonSecondary: number;
+  spotlightColor: number;
+  particleColorA: number;
+  particleColorB: number;
+  particleDriftMode: number;
 }
 
 const DEFAULT_ARENA_THEME_VISUAL: ArenaThemeVisual = {
@@ -182,13 +143,28 @@ const DEFAULT_ARENA_THEME_VISUAL: ArenaThemeVisual = {
   lineColor: 'rgba(241, 245, 249, 0.88)',
   creaseLeftColor: 'rgba(241, 245, 249, 0.88)',
   creaseRightColor: 'rgba(241, 245, 249, 0.88)',
-  wallColor: 0x1e293b,
-  wallRoughness: 0.48,
-  wallMetalness: 0.35,
-  baseColor: 0x0f172a,
+  wallColor: 0x1c293d,
+  wallRoughness: 0.36,
+  wallMetalness: 0.52,
+  baseColor: 0x0d1626,
+  deckColor: 0x101c2f,
   railColor: 0x38bdf8,
-  railEmissive: 0x38bdf8,
+  railEmissive: 0x0ea5e9,
   rimLightColor: 0x60a5fa,
+  skyZenith: 0x030812,
+  skyHorizon: 0x0c213d,
+  skyGround: 0x02060e,
+  skyGlow: 0x0ea5e9,
+  fogColor: 0x071529,
+  fogDensity: 0.021,
+  stadiumBodyColor: 0x0e1929,
+  stadiumRibColor: 0x1b2c45,
+  ribbonPrimary: 0x38bdf8,
+  ribbonSecondary: 0xf05a1a,
+  spotlightColor: 0x7dd3fc,
+  particleColorA: 0x38bdf8,
+  particleColorB: 0xfbbf24,
+  particleDriftMode: 0,
 };
 
 const ARENA_THEME_VISUALS: Record<ArenaBackdropId, ArenaThemeVisual> = {
@@ -198,13 +174,28 @@ const ARENA_THEME_VISUALS: Record<ArenaBackdropId, ArenaThemeVisual> = {
     lineColor: 'rgba(235, 248, 255, 0.92)',
     creaseLeftColor: 'rgba(186, 230, 253, 0.94)',
     creaseRightColor: 'rgba(186, 230, 253, 0.94)',
-    wallColor: 0x8ea8c4,
-    wallRoughness: 0.58,
-    wallMetalness: 0.15,
-    baseColor: 0x1b2d45,
+    wallColor: 0x7e9bb8,
+    wallRoughness: 0.42,
+    wallMetalness: 0.38,
+    baseColor: 0x15253b,
+    deckColor: 0x1b304a,
     railColor: 0x67e8f9,
     railEmissive: 0x38bdf8,
     rimLightColor: 0x7dd3fc,
+    skyZenith: 0x040d1d,
+    skyHorizon: 0x12395e,
+    skyGround: 0x030a16,
+    skyGlow: 0x67e8f9,
+    fogColor: 0x0b2542,
+    fogDensity: 0.023,
+    stadiumBodyColor: 0x14263d,
+    stadiumRibColor: 0x264161,
+    ribbonPrimary: 0x67e8f9,
+    ribbonSecondary: 0xbae6fd,
+    spotlightColor: 0xa5f3fc,
+    particleColorA: 0xe0f2fe,
+    particleColorB: 0x67e8f9,
+    particleDriftMode: 1,
   },
   volcano: {
     floorInner: '#1e171b',
@@ -212,13 +203,28 @@ const ARENA_THEME_VISUALS: Record<ArenaBackdropId, ArenaThemeVisual> = {
     lineColor: 'rgba(248, 236, 224, 0.86)',
     creaseLeftColor: 'rgba(248, 113, 113, 0.92)',
     creaseRightColor: 'rgba(251, 146, 60, 0.92)',
-    wallColor: 0x2b1d1c,
-    wallRoughness: 0.78,
-    wallMetalness: 0.22,
-    baseColor: 0x160d0e,
+    wallColor: 0x2f1f1d,
+    wallRoughness: 0.56,
+    wallMetalness: 0.42,
+    baseColor: 0x170d0d,
+    deckColor: 0x211312,
     railColor: 0xf97316,
     railEmissive: 0xea580c,
     rimLightColor: 0xfb923c,
+    skyZenith: 0x0d0404,
+    skyHorizon: 0x3a120a,
+    skyGround: 0x080202,
+    skyGlow: 0xf97316,
+    fogColor: 0x1d0906,
+    fogDensity: 0.024,
+    stadiumBodyColor: 0x1a1010,
+    stadiumRibColor: 0x301b18,
+    ribbonPrimary: 0xf97316,
+    ribbonSecondary: 0xef4444,
+    spotlightColor: 0xfb923c,
+    particleColorA: 0xfb923c,
+    particleColorB: 0xfde047,
+    particleDriftMode: 2,
   },
   forest: {
     floorInner: '#122324',
@@ -226,13 +232,28 @@ const ARENA_THEME_VISUALS: Record<ArenaBackdropId, ArenaThemeVisual> = {
     lineColor: 'rgba(236, 253, 245, 0.88)',
     creaseLeftColor: 'rgba(34, 211, 238, 0.92)',
     creaseRightColor: 'rgba(251, 191, 36, 0.92)',
-    wallColor: 0x1f362d,
-    wallRoughness: 0.62,
-    wallMetalness: 0.32,
-    baseColor: 0x0d1b16,
+    wallColor: 0x1d362d,
+    wallRoughness: 0.44,
+    wallMetalness: 0.44,
+    baseColor: 0x0c1a15,
+    deckColor: 0x12261f,
     railColor: 0x34d399,
     railEmissive: 0x10b981,
     rimLightColor: 0x34d399,
+    skyZenith: 0x030e0b,
+    skyHorizon: 0x0b3228,
+    skyGround: 0x020807,
+    skyGlow: 0x10b981,
+    fogColor: 0x07201a,
+    fogDensity: 0.023,
+    stadiumBodyColor: 0x0d1f19,
+    stadiumRibColor: 0x18382e,
+    ribbonPrimary: 0x34d399,
+    ribbonSecondary: 0xfbbf24,
+    spotlightColor: 0x6ee7b7,
+    particleColorA: 0x34d399,
+    particleColorB: 0xfde047,
+    particleDriftMode: 3,
   },
   summer: {
     floorInner: '#15304a',
@@ -240,13 +261,28 @@ const ARENA_THEME_VISUALS: Record<ArenaBackdropId, ArenaThemeVisual> = {
     lineColor: 'rgba(248, 250, 252, 0.9)',
     creaseLeftColor: 'rgba(56, 189, 248, 0.94)',
     creaseRightColor: 'rgba(251, 191, 36, 0.94)',
-    wallColor: 0x35506b,
-    wallRoughness: 0.44,
-    wallMetalness: 0.38,
-    baseColor: 0x12263a,
+    wallColor: 0x2d4a66,
+    wallRoughness: 0.36,
+    wallMetalness: 0.48,
+    baseColor: 0x102336,
+    deckColor: 0x163047,
     railColor: 0x22d3ee,
     railEmissive: 0x06b6d4,
     rimLightColor: 0xfbbf24,
+    skyZenith: 0x051426,
+    skyHorizon: 0x113d5c,
+    skyGround: 0x040d19,
+    skyGlow: 0x22d3ee,
+    fogColor: 0x0b283f,
+    fogDensity: 0.02,
+    stadiumBodyColor: 0x12283d,
+    stadiumRibColor: 0x1e3f5c,
+    ribbonPrimary: 0x22d3ee,
+    ribbonSecondary: 0xf59e0b,
+    spotlightColor: 0xfde68a,
+    particleColorA: 0xfbbf24,
+    particleColorB: 0x22d3ee,
+    particleDriftMode: 0,
   },
   galaxy: {
     floorInner: '#0e1d3b',
@@ -254,15 +290,39 @@ const ARENA_THEME_VISUALS: Record<ArenaBackdropId, ArenaThemeVisual> = {
     lineColor: 'rgba(226, 244, 255, 0.9)',
     creaseLeftColor: 'rgba(56, 189, 248, 0.95)',
     creaseRightColor: 'rgba(251, 191, 36, 0.94)',
-    wallColor: 0x26354d,
-    wallRoughness: 0.34,
-    wallMetalness: 0.56,
-    baseColor: 0x091326,
+    wallColor: 0x22334d,
+    wallRoughness: 0.3,
+    wallMetalness: 0.62,
+    baseColor: 0x081224,
+    deckColor: 0x0e1c36,
     railColor: 0x38bdf8,
     railEmissive: 0x0ea5e9,
     rimLightColor: 0x7dd3fc,
+    skyZenith: 0x020612,
+    skyHorizon: 0x0b2042,
+    skyGround: 0x01040b,
+    skyGlow: 0x38bdf8,
+    fogColor: 0x051128,
+    fogDensity: 0.017,
+    stadiumBodyColor: 0x0b162b,
+    stadiumRibColor: 0x182b4a,
+    ribbonPrimary: 0x38bdf8,
+    ribbonSecondary: 0xfbbf24,
+    spotlightColor: 0x7dd3fc,
+    particleColorA: 0xe0f2fe,
+    particleColorB: 0xfbbf24,
+    particleDriftMode: 0,
   },
 };
+
+function easeOutCubic(t: number): number {
+  const inv = 1 - t;
+  return 1 - inv * inv * inv;
+}
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
 
 function getArenaThemeVisual(theme: ArenaBackdropId | null): ArenaThemeVisual {
   const safeTheme = normalizeArenaBackdrop(theme);
@@ -1012,6 +1072,8 @@ function buildArenaBoard(): {
   leftGoal: GoalVisual;
   rightGoal: GoalVisual;
   railMat: THREE.MeshStandardMaterial;
+  outerLedMat: THREE.MeshStandardMaterial;
+  centerGlowMat: THREE.MeshBasicMaterial;
   pitchTexCtrl: PitchTextureController;
   setArenaTheme: (theme: ArenaBackdropId | null) => ArenaThemeVisual;
   updateDimensions: (dim: ArenaDimensions) => void;
@@ -1036,12 +1098,47 @@ function buildArenaBoard(): {
 
   const buildBaseGeo = (dim: ArenaDimensions) => {
     const baseShape = createRoundedRectShape(
-      dim.pitchHalfX + 0.16,
-      dim.pitchHalfZ + 0.16,
-      dim.cornerRadius + 0.16,
+      dim.pitchHalfX + 0.18,
+      dim.pitchHalfZ + 0.18,
+      dim.cornerRadius + 0.18,
     );
     return new THREE.ExtrudeGeometry(baseShape, {
-      depth: 0.16,
+      depth: 0.17,
+      bevelEnabled: true,
+      bevelThickness: 0.02,
+      bevelSize: 0.03,
+      bevelSegments: 2,
+      curveSegments: 28,
+    });
+  };
+
+  // Elevated beveled metallic arena apron deck surrounding the rink plinth
+  const buildDeckGeo = (dim: ArenaDimensions) => {
+    const deckShape = createRoundedRectShape(
+      dim.pitchHalfX + 0.72,
+      dim.pitchHalfZ + 0.64,
+      dim.cornerRadius + 0.64,
+    );
+    return new THREE.ExtrudeGeometry(deckShape, {
+      depth: 0.28,
+      bevelEnabled: true,
+      bevelThickness: 0.045,
+      bevelSize: 0.09,
+      bevelSegments: 2,
+      curveSegments: 28,
+    });
+  };
+
+  // Continuous outer animated LED perimeter trim ribbon hugging the beveled metallic deck
+  const buildOuterLedGeo = (dim: ArenaDimensions) => {
+    const outerHalfX = dim.pitchHalfX + 0.77;
+    const outerHalfZ = dim.pitchHalfZ + 0.69;
+    const outerR = dim.cornerRadius + 0.69;
+    const shape = createRoundedRectShape(outerHalfX, outerHalfZ, outerR);
+    const hole = createRoundedRectShape(outerHalfX - 0.075, outerHalfZ - 0.075, outerR - 0.075);
+    shape.holes.push(hole);
+    return new THREE.ExtrudeGeometry(shape, {
+      depth: 0.036,
       bevelEnabled: false,
       curveSegments: 28,
     });
@@ -1050,14 +1147,14 @@ function buildArenaBoard(): {
   const wallExtrudeSettings: THREE.ExtrudeGeometryOptions = {
     depth: ARENA_DIM.wallHeight,
     bevelEnabled: true,
-    bevelThickness: 0.014,
-    bevelSize: 0.012,
+    bevelThickness: 0.016,
+    bevelSize: 0.014,
     bevelSegments: 2,
     curveSegments: 28,
   };
 
   const railExtrude: THREE.ExtrudeGeometryOptions = {
-    depth: 0.022,
+    depth: 0.024,
     bevelEnabled: false,
     curveSegments: 28,
   };
@@ -1078,10 +1175,10 @@ function buildArenaBoard(): {
   const buildRailGeo = (dim: ArenaDimensions, isTopHalf: boolean) =>
     new THREE.ExtrudeGeometry(
       createHalfOvalWallShape(
-        dim.pitchHalfX + 0.02,
-        dim.pitchHalfZ + 0.02,
-        dim.cornerRadius + 0.02,
-        0.045,
+        dim.pitchHalfX + 0.018,
+        dim.pitchHalfZ + 0.018,
+        dim.cornerRadius + 0.018,
+        0.048,
         dim.goalHalfZ,
         isTopHalf,
       ),
@@ -1092,60 +1189,94 @@ function buildArenaBoard(): {
   const pitchTexCtrl = createPitchTexture();
   const pitchMat = new THREE.MeshStandardMaterial({
     map: pitchTexCtrl.texture,
-    roughness: 0.72,
-    metalness: 0.08,
+    roughness: 0.64,
+    metalness: 0.12,
   });
   const pitchMesh = new THREE.Mesh(buildFloorGeo(ARENA_DIM), pitchMat);
   pitchMesh.rotation.x = -Math.PI / 2;
-  pitchMesh.receiveShadow = true;
+  pitchMesh.position.y = 0.002;
   board.add(pitchMesh);
+
+  // 1b. Subtle glowing arena center ring framing the official Erovoutika gear emblem
+  const centerGlowMat = new THREE.MeshBasicMaterial({
+    color: DEFAULT_ARENA_THEME_VISUAL.railColor,
+    transparent: true,
+    opacity: 0.18,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const centerGlowMesh = new THREE.Mesh(new THREE.RingGeometry(0.51, 0.62, 36), centerGlowMat);
+  centerGlowMesh.rotation.x = -Math.PI / 2;
+  centerGlowMesh.position.y = 0.004;
+  board.add(centerGlowMesh);
 
   // 2. Matching extruded oval plinth base underneath
   const baseMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
-    roughness: 0.65,
-    metalness: 0.35,
+    color: DEFAULT_ARENA_THEME_VISUAL.baseColor,
+    roughness: 0.52,
+    metalness: 0.45,
   });
   const baseMesh = new THREE.Mesh(buildBaseGeo(ARENA_DIM), baseMat);
   baseMesh.rotation.x = -Math.PI / 2;
-  baseMesh.position.y = -0.165;
-  baseMesh.receiveShadow = true;
+  baseMesh.position.y = -0.205;
   board.add(baseMesh);
 
-  // 3. Smooth curved oval stadium perimeter walls (split cleanly at the fixed-width goal mouths)
+  // 2b. Elevated beveled metallic arena deck & under-pitch structural plinth
+  const deckMat = new THREE.MeshStandardMaterial({
+    color: DEFAULT_ARENA_THEME_VISUAL.deckColor,
+    roughness: 0.42,
+    metalness: 0.58,
+  });
+  const deckMesh = new THREE.Mesh(buildDeckGeo(ARENA_DIM), deckMat);
+  deckMesh.rotation.x = -Math.PI / 2;
+  deckMesh.position.y = -0.46;
+  board.add(deckMesh);
+
+  // 2c. Outer animated LED perimeter trim strip hugging the beveled deck
+  const outerLedMat = new THREE.MeshStandardMaterial({
+    color: DEFAULT_ARENA_THEME_VISUAL.railColor,
+    emissive: DEFAULT_ARENA_THEME_VISUAL.railEmissive,
+    emissiveIntensity: 0.55,
+    roughness: 0.3,
+    metalness: 0.2,
+  });
+  const outerLedMesh = new THREE.Mesh(buildOuterLedGeo(ARENA_DIM), outerLedMat);
+  outerLedMesh.rotation.x = -Math.PI / 2;
+  outerLedMesh.position.y = -0.178;
+  board.add(outerLedMesh);
+
+  // 3. Crisp brushed-anodized curved oval stadium perimeter walls
   const wallMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    roughness: 0.48,
-    metalness: 0.35,
+    color: DEFAULT_ARENA_THEME_VISUAL.wallColor,
+    roughness: DEFAULT_ARENA_THEME_VISUAL.wallRoughness,
+    metalness: DEFAULT_ARENA_THEME_VISUAL.wallMetalness,
   });
 
   const topWall = new THREE.Mesh(buildWallGeo(ARENA_DIM, true), wallMat);
   topWall.rotation.x = -Math.PI / 2;
-  topWall.castShadow = true;
-  topWall.receiveShadow = true;
   board.add(topWall);
 
   const bottomWall = new THREE.Mesh(buildWallGeo(ARENA_DIM, false), wallMat);
   bottomWall.rotation.x = -Math.PI / 2;
-  bottomWall.castShadow = true;
-  bottomWall.receiveShadow = true;
   board.add(bottomWall);
 
-  // 4. Curved glowing accent rail atop the oval perimeter wall
+  // 4. Curved glowing LED accent rail atop the oval perimeter wall
   const railMat = new THREE.MeshStandardMaterial({
-    color: 0x38bdf8,
-    emissive: 0x38bdf8,
-    emissiveIntensity: 0.3,
-    roughness: 0.35,
+    color: DEFAULT_ARENA_THEME_VISUAL.railColor,
+    emissive: DEFAULT_ARENA_THEME_VISUAL.railEmissive,
+    emissiveIntensity: 0.42,
+    roughness: 0.3,
+    metalness: 0.2,
   });
   const topRail = new THREE.Mesh(buildRailGeo(ARENA_DIM, true), railMat);
   topRail.rotation.x = -Math.PI / 2;
-  topRail.position.y = ARENA_DIM.wallHeight + 0.014;
+  topRail.position.y = ARENA_DIM.wallHeight + 0.015;
   board.add(topRail);
 
   const bottomRail = new THREE.Mesh(buildRailGeo(ARENA_DIM, false), railMat);
   bottomRail.rotation.x = -Math.PI / 2;
-  bottomRail.position.y = ARENA_DIM.wallHeight + 0.014;
+  bottomRail.position.y = ARENA_DIM.wallHeight + 0.015;
   board.add(bottomRail);
 
   // 5. Left Goal (Home defends) & Right Goal (Away defends) — always fixed 1v1 size!
@@ -1165,10 +1296,14 @@ function buildArenaBoard(): {
     };
     swapGeo(pitchMesh, buildFloorGeo(dim));
     swapGeo(baseMesh, buildBaseGeo(dim));
+    swapGeo(deckMesh, buildDeckGeo(dim));
+    swapGeo(outerLedMesh, buildOuterLedGeo(dim));
     swapGeo(topWall, buildWallGeo(dim, true));
     swapGeo(bottomWall, buildWallGeo(dim, false));
     swapGeo(topRail, buildRailGeo(dim, true));
     swapGeo(bottomRail, buildRailGeo(dim, false));
+    const centerScale = clamp(dim.pitchWidth / ARENA_DIM.pitchWidth, 1, 1.45);
+    centerGlowMesh.scale.setScalar(centerScale);
     leftGoal.group.position.set(-dim.pitchHalfX, 0, 0);
     rightGoal.group.position.set(dim.pitchHalfX, 0, 0);
   };
@@ -1180,10 +1315,707 @@ function buildArenaBoard(): {
     wallMat.roughness = tv.wallRoughness;
     wallMat.metalness = tv.wallMetalness;
     baseMat.color.setHex(tv.baseColor);
+    deckMat.color.setHex(tv.deckColor);
     return tv;
   };
 
-  return { board, leftGoal, rightGoal, railMat, pitchTexCtrl, setArenaTheme, updateDimensions };
+  return {
+    board,
+    leftGoal,
+    rightGoal,
+    railMat,
+    outerLedMat,
+    centerGlowMat,
+    pitchTexCtrl,
+    setArenaTheme,
+    updateDimensions,
+  };
+}
+
+interface ChampionshipStadiumController {
+  group: THREE.Group;
+  skyDome: THREE.Mesh;
+  setTargetTheme: (theme: ArenaThemeVisual, instant?: boolean) => void;
+  setQuality: (q: GraphicsQuality) => void;
+  update: (
+    dt: number,
+    elapsed: number,
+    pulse: { intensity: number; colorHex: number | null; isIntro: boolean },
+  ) => void;
+  dispose: () => void;
+}
+
+/**
+ * Architectural 3D Erovoutika Robotics Championship Stadium:
+ * - Atmospheric Sky Dome with radial horizon glow + FogExp2 (zero violet/lavender)
+ * - 16-sided / 3-tier esports stadium bowl + holographic fascia & spectator light ribbons (InstancedMesh)
+ * - 4 angled diagonal stadium truss light towers + 2 spanning overhead arches (InstancedMesh)
+ * - 4 additive volumetric spotlight cones (1 InstancedMesh draw call, soft fresnel+axial fade shader)
+ * - 120 (high) / 40 (fast) GPU-animated 3D ambient arena particles (1 Points draw call)
+ * Total draw calls: ~9, zero shadow maps, zero per-frame allocations!
+ */
+function buildChampionshipStadium(
+  scene: THREE.Scene,
+  initialTheme: ArenaThemeVisual,
+  initialQuality: GraphicsQuality,
+): ChampionshipStadiumController {
+  const group = new THREE.Group();
+
+  // Target & live colors for silky-smooth theme transitions
+  const targetZenith = new THREE.Color(initialTheme.skyZenith);
+  const targetHorizon = new THREE.Color(initialTheme.skyHorizon);
+  const targetGround = new THREE.Color(initialTheme.skyGround);
+  const targetGlow = new THREE.Color(initialTheme.skyGlow);
+  const targetFog = new THREE.Color(initialTheme.fogColor);
+  const targetBody = new THREE.Color(initialTheme.stadiumBodyColor);
+  const targetRib = new THREE.Color(initialTheme.stadiumRibColor);
+  const targetRibbonPrimary = new THREE.Color(initialTheme.ribbonPrimary);
+  const targetRibbonSecondary = new THREE.Color(initialTheme.ribbonSecondary);
+  const targetSpotlight = new THREE.Color(initialTheme.spotlightColor);
+  const targetParticleA = new THREE.Color(initialTheme.particleColorA);
+  const targetParticleB = new THREE.Color(initialTheme.particleColorB);
+  let targetFogDensity = initialTheme.fogDensity;
+  let currentDriftMode = initialTheme.particleDriftMode;
+  let quality: GraphicsQuality = initialQuality;
+
+  const liveRibbonPrimary = targetRibbonPrimary.clone();
+  const liveRibbonSecondary = targetRibbonSecondary.clone();
+  const liveSpotlight = targetSpotlight.clone();
+  const pulseColorScratch = new THREE.Color();
+  const blendedColorScratch = new THREE.Color();
+
+  // 1. Atmospheric Sky Dome (unscaled at scene root, radius 62m)
+  const skyUniforms = {
+    uZenith: { value: targetZenith.clone() },
+    uHorizon: { value: targetHorizon.clone() },
+    uGround: { value: targetGround.clone() },
+    uGlow: { value: targetGlow.clone() },
+    uTime: { value: 0 },
+    uPulse: { value: 0 },
+  };
+  const skyGeo = new THREE.SphereGeometry(62, 24, 16);
+  const skyMat = new THREE.ShaderMaterial({
+    uniforms: skyUniforms,
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uZenith;
+      uniform vec3 uHorizon;
+      uniform vec3 uGround;
+      uniform vec3 uGlow;
+      uniform float uTime;
+      uniform float uPulse;
+      varying vec3 vDir;
+      void main() {
+        float h = clamp(vDir.y, -1.0, 1.0);
+        vec3 col = h >= 0.0
+          ? mix(uHorizon, uZenith, pow(h, 0.56))
+          : mix(uHorizon, uGround, clamp(-h * 3.0, 0.0, 1.0));
+        // Championship horizon halo band
+        float az = atan(vDir.z, vDir.x);
+        float sweep = 0.78 + 0.22 * sin(az * 4.0 + uTime * 0.32);
+        float horizonGlow = exp(-abs(h - 0.035) * 9.0) * (0.34 + 0.22 * uPulse) * sweep;
+        // Subtle architectural dome latitude tech rings in upper sky
+        float domeRings = smoothstep(0.965, 1.0, cos(h * 46.0)) * smoothstep(0.08, 0.42, h) * (1.0 - smoothstep(0.7, 0.95, h)) * 0.085;
+        col += uGlow * (horizonGlow + domeRings);
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  const skyDome = new THREE.Mesh(skyGeo, skyMat);
+  skyDome.frustumCulled = false;
+  skyDome.renderOrder = -10;
+
+  // Matching exponential atmospheric fog
+  const fog = new THREE.FogExp2(initialTheme.fogColor, initialTheme.fogDensity);
+  scene.fog = fog;
+  scene.background = targetGround.clone();
+
+  // 2. Under-pitch dark architectural stadium subfloor disc & concentric floor accent ring
+  const subfloorGeo = new THREE.CylinderGeometry(15.2, 16.0, 0.16, 32);
+  const subfloorMat = new THREE.MeshStandardMaterial({
+    color: initialTheme.stadiumBodyColor,
+    roughness: 0.76,
+    metalness: 0.28,
+  });
+  const subfloorMesh = new THREE.Mesh(subfloorGeo, subfloorMat);
+  subfloorMesh.position.y = -0.62;
+  group.add(subfloorMesh);
+
+  const subfloorRingGeo = new THREE.RingGeometry(5.15, 5.27, 48);
+  const subfloorRingMat = new THREE.MeshBasicMaterial({
+    color: initialTheme.ribbonPrimary,
+    transparent: true,
+    opacity: 0.26,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const subfloorRing = new THREE.Mesh(subfloorRingGeo, subfloorRingMat);
+  subfloorRing.rotation.x = -Math.PI / 2;
+  subfloorRing.scale.set(1.24, 1.0, 1.0);
+  subfloorRing.position.y = -0.525;
+  group.add(subfloorRing);
+
+  // 3. 16-sided / 3-tier Elliptical Esports Stadium Bowl (1 InstancedMesh = 48 blocks)
+  const SEGMENTS = 16;
+  const TIERS = [
+    { rx: 7.2, rz: 5.7, y: 0.0, h: 0.86, depth: 1.18 },
+    { rx: 8.85, rz: 7.1, y: 1.04, h: 1.12, depth: 1.4 },
+    { rx: 10.65, rz: 8.6, y: 2.34, h: 1.38, depth: 1.62 },
+  ] as const;
+
+  const tierGeo = new THREE.BoxGeometry(1, 1, 1);
+  const tierMat = new THREE.MeshStandardMaterial({
+    color: initialTheme.stadiumBodyColor,
+    roughness: 0.62,
+    metalness: 0.34,
+  });
+  const tierBlocksMesh = new THREE.InstancedMesh(tierGeo, tierMat, SEGMENTS * TIERS.length);
+  tierBlocksMesh.frustumCulled = false;
+
+  // 4. Holographic LED Fascia Ribbons along the front lip of all 3 tiers (1 InstancedMesh = 48 ribbons)
+  const ribbonGeo = new THREE.BoxGeometry(1, 0.095, 0.08);
+  const ribbonMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.84,
+  });
+  const ribbonFasciaMesh = new THREE.InstancedMesh(ribbonGeo, ribbonMat, SEGMENTS * TIERS.length);
+  ribbonFasciaMesh.frustumCulled = false;
+
+  // 5. Holographic Spectator Light Clusters across tiers (1 InstancedMesh = 96 high / 40 fast)
+  const MAX_SPECTATOR_NODES = 96;
+  const specGeo = new THREE.BoxGeometry(0.16, 0.2, 0.07);
+  const specMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.72,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const spectatorNodesMesh = new THREE.InstancedMesh(specGeo, specMat, MAX_SPECTATOR_NODES);
+  spectatorNodesMesh.frustumCulled = false;
+
+  const dummy = new THREE.Object3D();
+  const ribbonTierIndex: number[] = [];
+  const specNodeTone: number[] = [];
+
+  let blockIdx = 0;
+  for (let t = 0; t < TIERS.length; t++) {
+    const tier = TIERS[t];
+    for (let s = 0; s < SEGMENTS; s++) {
+      const a0 = (s / SEGMENTS) * Math.PI * 2;
+      const a1 = ((s + 1) / SEGMENTS) * Math.PI * 2;
+      const x0 = Math.cos(a0) * tier.rx;
+      const z0 = Math.sin(a0) * tier.rz;
+      const x1 = Math.cos(a1) * tier.rx;
+      const z1 = Math.sin(a1) * tier.rz;
+      const mx = (x0 + x1) * 0.5;
+      const mz = (z0 + z1) * 0.5;
+      const segW = Math.hypot(x1 - x0, z1 - z0) * 1.05;
+      const yaw = Math.atan2(x1 - x0, z1 - z0);
+
+      // Architectural tier block
+      dummy.position.set(mx, tier.y, mz);
+      dummy.rotation.set(0, yaw - Math.PI / 2, 0);
+      dummy.scale.set(segW, tier.h, tier.depth);
+      dummy.updateMatrix();
+      tierBlocksMesh.setMatrixAt(blockIdx, dummy.matrix);
+
+      // Glowing fascia LED ribbon sitting on the inward top edge of the tier
+      const inLen = Math.hypot(mx, mz) || 1;
+      const inX = -mx / inLen;
+      const inZ = -mz / inLen;
+      const lipOffset = tier.depth * 0.5 + 0.02;
+      dummy.position.set(mx + inX * lipOffset, tier.y + tier.h * 0.36, mz + inZ * lipOffset);
+      dummy.rotation.set(0, yaw - Math.PI / 2, 0);
+      dummy.scale.set(segW * 0.96, 1, 1);
+      dummy.updateMatrix();
+      ribbonFasciaMesh.setMatrixAt(blockIdx, dummy.matrix);
+      ribbonTierIndex.push(t);
+      blockIdx++;
+    }
+  }
+  tierBlocksMesh.instanceMatrix.needsUpdate = true;
+  ribbonFasciaMesh.instanceMatrix.needsUpdate = true;
+
+  // Place deterministic holographic spectator light beacons around the 3 stadium seating decks
+  for (let i = 0; i < MAX_SPECTATOR_NODES; i++) {
+    const t = i % TIERS.length;
+    const tier = TIERS[t];
+    const angle = ((i * 2.3999632) % (Math.PI * 2)); // golden-angle distribution
+    const rJitter = 0.94 + ((i * 17) % 11) * 0.012;
+    const px = Math.cos(angle) * tier.rx * rJitter;
+    const pz = Math.sin(angle) * tier.rz * rJitter;
+    const py = tier.y + tier.h * 0.52 + ((i * 13) % 5) * 0.05;
+    dummy.position.set(px, py, pz);
+    dummy.lookAt(0, py, 0);
+    dummy.scale.set(0.85 + (i % 3) * 0.3, 0.7 + ((i * 7) % 4) * 0.25, 1);
+    dummy.updateMatrix();
+    spectatorNodesMesh.setMatrixAt(i, dummy.matrix);
+    specNodeTone.push(i % 3);
+  }
+  spectatorNodesMesh.instanceMatrix.needsUpdate = true;
+  spectatorNodesMesh.count = quality === 'fast' ? 40 : MAX_SPECTATOR_NODES;
+
+  group.add(tierBlocksMesh, ribbonFasciaMesh, spectatorNodesMesh);
+
+  // 6. Architectural Buttress Ribs + 4 Angled Stadium Truss Light Towers + 2 Overhead Arches (1 InstancedMesh!)
+  const structureMatrices: THREE.Matrix4[] = [];
+  const pushBeamBetween = (a: THREE.Vector3, b: THREE.Vector3, thickX: number, thickZ: number) => {
+    const mid = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5);
+    const dir = new THREE.Vector3().subVectors(b, a);
+    const len = dir.length();
+    const quat = new THREE.Quaternion().setFromUnitVectors(
+      new THREE.Vector3(0, 1, 0),
+      dir.normalize(),
+    );
+    const mat = new THREE.Matrix4().compose(mid, quat, new THREE.Vector3(thickX, len, thickZ));
+    structureMatrices.push(mat);
+  };
+
+  // 16 outer stadium structural buttress pillars supporting the 3 tiers
+  for (let s = 0; s < SEGMENTS; s++) {
+    const a = (s / SEGMENTS) * Math.PI * 2;
+    const baseP = new THREE.Vector3(Math.cos(a) * 11.4, -0.55, Math.sin(a) * 9.2);
+    const topP = new THREE.Vector3(Math.cos(a) * 10.6, 3.65, Math.sin(a) * 8.55);
+    pushBeamBetween(baseP, topP, 0.24, 0.34);
+  }
+
+  // 4 Angled Championship Truss Light Towers at the 4 diagonal corners
+  const towerCorners: Array<{ sx: number; sz: number }> = [
+    { sx: -1, sz: -1 },
+    { sx: 1, sz: -1 },
+    { sx: -1, sz: 1 },
+    { sx: 1, sz: 1 },
+  ];
+  const towerHeads: THREE.Vector3[] = [];
+  const lampMatrices: THREE.Matrix4[] = [];
+
+  for (const c of towerCorners) {
+    const baseOuter = new THREE.Vector3(c.sx * 7.8, -0.55, c.sz * 6.0);
+    const headPos = new THREE.Vector3(c.sx * 5.35, 6.25, c.sz * 4.05);
+    towerHeads.push(headPos);
+
+    // Twin parallel truss columns leaning inward over the arena
+    const tangent = new THREE.Vector3(-c.sz * 0.34, 0, c.sx * 0.26);
+    const b1 = baseOuter.clone().add(tangent);
+    const h1 = headPos.clone().add(tangent);
+    const b2 = baseOuter.clone().sub(tangent);
+    const h2 = headPos.clone().sub(tangent);
+    pushBeamBetween(b1, h1, 0.16, 0.16);
+    pushBeamBetween(b2, h2, 0.16, 0.16);
+
+    // 3 diagonal/horizontal cross-braces between the twin columns
+    for (let k = 1; k <= 3; k++) {
+      const f = k * 0.26;
+      const pL = b1.clone().lerp(h1, f);
+      const pR = b2.clone().lerp(h2, f + 0.08);
+      pushBeamBetween(pL, pR, 0.09, 0.09);
+    }
+
+    // Floodlight gantry head bar facing inward toward pitch center
+    const gL = headPos.clone().addScaledVector(tangent, 1.8);
+    const gR = headPos.clone().addScaledVector(tangent, -1.8);
+    pushBeamBetween(gL, gR, 0.26, 0.32);
+
+    // 2 bright glowing LED floodlight lamp fixtures mounted on the underside of each gantry head
+    for (const sideMul of [-0.9, 0.9]) {
+      const lampPos = headPos
+        .clone()
+        .addScaledVector(tangent, sideMul)
+        .add(new THREE.Vector3(-c.sx * 0.14, -0.14, -c.sz * 0.12));
+      dummy.position.copy(lampPos);
+      dummy.lookAt(c.sx * 1.4, 0, c.sz * 0.5);
+      dummy.scale.set(0.55, 0.16, 0.1);
+      dummy.updateMatrix();
+      lampMatrices.push(dummy.matrix.clone());
+    }
+  }
+
+  // 2 Graceful Overhead Championship Arches spanning between North & South towers (high at y=6.25..7.55, visible in OTS/wide shots!)
+  for (const sx of [-1, 1]) {
+    const north = new THREE.Vector3(sx * 5.35, 6.25, -4.05);
+    const south = new THREE.Vector3(sx * 5.35, 6.25, 4.05);
+    const archSteps = 6;
+    for (let k = 0; k < archSteps; k++) {
+      const f0 = k / archSteps;
+      const f1 = (k + 1) / archSteps;
+      const p0 = north.clone().lerp(south, f0);
+      p0.y += Math.sin(f0 * Math.PI) * 1.45;
+      const p1 = north.clone().lerp(south, f1);
+      p1.y += Math.sin(f1 * Math.PI) * 1.45;
+      pushBeamBetween(p0, p1, 0.17, 0.22);
+    }
+  }
+
+  const structureGeo = new THREE.BoxGeometry(1, 1, 1);
+  const structureMat = new THREE.MeshStandardMaterial({
+    color: initialTheme.stadiumRibColor,
+    roughness: 0.44,
+    metalness: 0.58,
+  });
+  const structureMesh = new THREE.InstancedMesh(structureGeo, structureMat, structureMatrices.length);
+  structureMesh.frustumCulled = false;
+  for (let i = 0; i < structureMatrices.length; i++) {
+    structureMesh.setMatrixAt(i, structureMatrices[i]);
+  }
+  structureMesh.instanceMatrix.needsUpdate = true;
+  group.add(structureMesh);
+
+  const lampGeo = new THREE.BoxGeometry(1, 1, 1);
+  const lampMat = new THREE.MeshBasicMaterial({
+    color: initialTheme.spotlightColor,
+  });
+  const lampBarsMesh = new THREE.InstancedMesh(lampGeo, lampMat, lampMatrices.length);
+  lampBarsMesh.frustumCulled = false;
+  for (let i = 0; i < lampMatrices.length; i++) {
+    lampBarsMesh.setMatrixAt(i, lampMatrices[i]);
+  }
+  lampBarsMesh.instanceMatrix.needsUpdate = true;
+  group.add(lampBarsMesh);
+
+  // 7. 4 Additive Volumetric Spotlight Cones (1 single InstancedMesh draw call!)
+  const coneHeight = 7.4;
+  const coneGeo = new THREE.ConeGeometry(2.35, coneHeight, 16, 1, true);
+  // Shift geometry so the cone tip sits at local origin (0,0,0) and opens down along -Y
+  coneGeo.translate(0, -coneHeight * 0.5, 0);
+
+  const spotUniforms = {
+    uColor: { value: targetSpotlight.clone() },
+    uOpacity: { value: quality === 'fast' ? 0.075 : 0.12 },
+  };
+  const spotMat = new THREE.ShaderMaterial({
+    uniforms: spotUniforms,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: false,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        mat3 nMat = mat3(modelViewMatrix * instanceMatrix);
+        vNormalView = normalize(nMat * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        // vUv.y = 1 at lamp apex, 0 at wide bottom near pitch
+        float tipFade = smoothstep(1.0, 0.86, vUv.y);
+        float bottomFade = pow(clamp(vUv.y, 0.0, 1.0), 1.45);
+        float edgeFade = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 1.35);
+        float alpha = tipFade * bottomFade * edgeFade * uOpacity;
+        gl_FragColor = vec4(uColor, alpha);
+      }
+    `,
+  });
+
+  const spotConesMesh = new THREE.InstancedMesh(coneGeo, spotMat, towerHeads.length);
+  spotConesMesh.frustumCulled = false;
+  const downAxis = new THREE.Vector3(0, -1, 0);
+  for (let i = 0; i < towerHeads.length; i++) {
+    const c = towerCorners[i];
+    const origin = towerHeads[i].clone().add(new THREE.Vector3(-c.sx * 0.12, -0.1, -c.sz * 0.1));
+    const aim = new THREE.Vector3(c.sx * 1.45, -0.2, c.sz * 0.55);
+    const dir = aim.sub(origin).normalize();
+    const quat = new THREE.Quaternion().setFromUnitVectors(downAxis, dir);
+    const mat = new THREE.Matrix4().compose(origin, quat, new THREE.Vector3(1, 1, 1));
+    spotConesMesh.setMatrixAt(i, mat);
+  }
+  spotConesMesh.instanceMatrix.needsUpdate = true;
+  group.add(spotConesMesh);
+
+  // 8. Lightweight Floating 3D Ambient Arena Particles (1 Points draw call, 100% GPU animated!)
+  const MAX_AMBIENT_PARTICLES = 120;
+  const pPositions = new Float32Array(MAX_AMBIENT_PARTICLES * 3);
+  const pSeeds = new Float32Array(MAX_AMBIENT_PARTICLES * 3); // [phase, speed, tone01]
+  for (let i = 0; i < MAX_AMBIENT_PARTICLES; i++) {
+    const a = ((i * 2.3999632) % (Math.PI * 2));
+    const radFactor = 0.42 + ((i * 37) % 100) / 100 * 0.65;
+    // Concentrate around the stadium rim & upper air so pitch visibility stays razor-sharp
+    const rx = (3.4 + radFactor * 5.8) * Math.cos(a);
+    const rz = (2.5 + radFactor * 4.5) * Math.sin(a);
+    const py = 0.35 + ((i * 53) % 100) / 100 * 4.9;
+    pPositions[i * 3] = rx;
+    pPositions[i * 3 + 1] = py;
+    pPositions[i * 3 + 2] = rz;
+    pSeeds[i * 3] = (i * 0.73) % 6.28318;
+    pSeeds[i * 3 + 1] = 0.55 + ((i * 19) % 10) * 0.08;
+    pSeeds[i * 3 + 2] = i % 2 === 0 ? 0.0 : 1.0;
+  }
+  const particleGeo = new THREE.BufferGeometry();
+  particleGeo.setAttribute('position', new THREE.BufferAttribute(pPositions, 3));
+  particleGeo.setAttribute('aSeed', new THREE.BufferAttribute(pSeeds, 3));
+  particleGeo.setDrawRange(0, quality === 'fast' ? 40 : MAX_AMBIENT_PARTICLES);
+
+  const particleUniforms = {
+    uTime: { value: 0 },
+    uDriftMode: { value: initialTheme.particleDriftMode },
+    uColorA: { value: targetParticleA.clone() },
+    uColorB: { value: targetParticleB.clone() },
+    uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 1.5) },
+  };
+  const particleMat = new THREE.ShaderMaterial({
+    uniforms: particleUniforms,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+    vertexShader: /* glsl */ `
+      attribute vec3 aSeed;
+      uniform float uTime;
+      uniform float uDriftMode;
+      uniform float uPixelRatio;
+      varying float vTone;
+      varying float vTwinkle;
+      void main() {
+        vec3 p = position;
+        float ph = aSeed.x;
+        float spd = aSeed.y;
+        vTone = aSeed.z;
+        float t = uTime * spd;
+        if (uDriftMode > 0.5 && uDriftMode < 1.5) {
+          // Winter frost crystals: gentle downward swirl
+          p.y = 0.3 + mod(p.y - t * 0.42 + 5.2, 5.2);
+          p.x += sin(t * 0.9 + ph) * 0.35;
+          p.z += cos(t * 0.8 + ph) * 0.35;
+        } else if (uDriftMode >= 1.5 && uDriftMode < 2.5) {
+          // Volcano rising molten embers
+          p.y = 0.25 + mod(p.y + t * 0.72, 5.2);
+          p.x += sin(t * 1.4 + ph) * 0.28;
+          p.z += cos(t * 1.2 + ph) * 0.28;
+        } else if (uDriftMode >= 2.5) {
+          // Forest floating emerald fireflies
+          p.x += sin(t * 0.65 + ph) * 0.55;
+          p.y += sin(t * 0.9 + ph * 1.7) * 0.38;
+          p.z += cos(t * 0.55 + ph * 1.3) * 0.55;
+        } else {
+          // Default / Summer / Galaxy cyber sparks
+          p.y = 0.3 + mod(p.y + t * 0.28, 5.2);
+          p.x += sin(t * 0.7 + ph) * 0.24;
+          p.z += cos(t * 0.65 + ph) * 0.24;
+        }
+        vTwinkle = 0.52 + 0.48 * sin(uTime * (2.2 + spd) + ph * 2.0);
+        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mvPos;
+        gl_PointSize = clamp((28.0 * uPixelRatio) / max(-mvPos.z, 1.0), 2.5, 9.5);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColorA;
+      uniform vec3 uColorB;
+      varying float vTone;
+      varying float vTwinkle;
+      void main() {
+        float d = length(gl_PointCoord - vec2(0.5));
+        float soft = smoothstep(0.5, 0.08, d);
+        vec3 col = mix(uColorA, uColorB, vTone);
+        gl_FragColor = vec4(col, soft * vTwinkle * 0.78);
+      }
+    `,
+  });
+  const ambientParticles = new THREE.Points(particleGeo, particleMat);
+  ambientParticles.frustumCulled = false;
+  group.add(ambientParticles);
+
+  // Sync per-instance ribbon & spectator node colors cleanly
+  const paintInstanceColors = (
+    primaryCol: THREE.Color,
+    secondaryCol: THREE.Color,
+    pulseStrength: number,
+  ) => {
+    for (let i = 0; i < ribbonTierIndex.length; i++) {
+      const col = ribbonTierIndex[i] === 1 ? secondaryCol : primaryCol;
+      ribbonFasciaMesh.setColorAt(i, col);
+    }
+    if (ribbonFasciaMesh.instanceColor) ribbonFasciaMesh.instanceColor.needsUpdate = true;
+
+    const warmWhite = blendedColorScratch.setHex(0xf8fafc);
+    for (let i = 0; i < MAX_SPECTATOR_NODES; i++) {
+      const tone = specNodeTone[i];
+      const col = tone === 0 ? primaryCol : tone === 1 ? secondaryCol : warmWhite;
+      spectatorNodesMesh.setColorAt(i, col);
+    }
+    if (spectatorNodesMesh.instanceColor) spectatorNodesMesh.instanceColor.needsUpdate = true;
+
+    ribbonMat.opacity = 0.72 + pulseStrength * 0.28;
+  };
+  paintInstanceColors(liveRibbonPrimary, liveRibbonSecondary, 0);
+
+  let colorDirty = false;
+  let lastPulseColorHex: number | null = null;
+  let lastPulseIntensityBucket = -1;
+
+  const setTargetTheme = (theme: ArenaThemeVisual, instant = false) => {
+    targetZenith.setHex(theme.skyZenith);
+    targetHorizon.setHex(theme.skyHorizon);
+    targetGround.setHex(theme.skyGround);
+    targetGlow.setHex(theme.skyGlow);
+    targetFog.setHex(theme.fogColor);
+    targetFogDensity = theme.fogDensity;
+    targetBody.setHex(theme.stadiumBodyColor);
+    targetRib.setHex(theme.stadiumRibColor);
+    targetRibbonPrimary.setHex(theme.ribbonPrimary);
+    targetRibbonSecondary.setHex(theme.ribbonSecondary);
+    targetSpotlight.setHex(theme.spotlightColor);
+    targetParticleA.setHex(theme.particleColorA);
+    targetParticleB.setHex(theme.particleColorB);
+    currentDriftMode = theme.particleDriftMode;
+    particleUniforms.uDriftMode.value = currentDriftMode;
+
+    if (instant) {
+      skyUniforms.uZenith.value.copy(targetZenith);
+      skyUniforms.uHorizon.value.copy(targetHorizon);
+      skyUniforms.uGround.value.copy(targetGround);
+      skyUniforms.uGlow.value.copy(targetGlow);
+      fog.color.copy(targetFog);
+      fog.density = targetFogDensity;
+      if (scene.background instanceof THREE.Color) {
+        scene.background.copy(targetGround);
+      }
+      subfloorMat.color.copy(targetBody);
+      tierMat.color.copy(targetBody);
+      structureMat.color.copy(targetRib);
+      liveRibbonPrimary.copy(targetRibbonPrimary);
+      liveRibbonSecondary.copy(targetRibbonSecondary);
+      liveSpotlight.copy(targetSpotlight);
+      spotUniforms.uColor.value.copy(liveSpotlight);
+      lampMat.color.copy(liveSpotlight);
+      subfloorRingMat.color.copy(liveRibbonPrimary);
+      particleUniforms.uColorA.value.copy(targetParticleA);
+      particleUniforms.uColorB.value.copy(targetParticleB);
+      paintInstanceColors(liveRibbonPrimary, liveRibbonSecondary, 0);
+      colorDirty = false;
+    } else {
+      colorDirty = true;
+    }
+  };
+
+  const setQuality = (q: GraphicsQuality) => {
+    quality = q;
+    spectatorNodesMesh.count = q === 'fast' ? 40 : MAX_SPECTATOR_NODES;
+    particleGeo.setDrawRange(0, q === 'fast' ? 40 : MAX_AMBIENT_PARTICLES);
+    particleUniforms.uPixelRatio.value = Math.min(window.devicePixelRatio || 1, q === 'fast' ? 1.0 : 1.5);
+  };
+
+  const update = (
+    dt: number,
+    elapsed: number,
+    pulse: { intensity: number; colorHex: number | null; isIntro: boolean },
+  ) => {
+    skyUniforms.uTime.value = elapsed;
+    particleUniforms.uTime.value = elapsed;
+
+    // Smoothly interpolate stadium atmosphere colors on theme change
+    if (colorDirty) {
+      const a = 1 - Math.exp(-5.2 * dt);
+      skyUniforms.uZenith.value.lerp(targetZenith, a);
+      skyUniforms.uHorizon.value.lerp(targetHorizon, a);
+      skyUniforms.uGround.value.lerp(targetGround, a);
+      skyUniforms.uGlow.value.lerp(targetGlow, a);
+      fog.color.lerp(targetFog, a);
+      fog.density += (targetFogDensity - fog.density) * a;
+      if (scene.background instanceof THREE.Color) {
+        scene.background.copy(skyUniforms.uGround.value);
+      }
+      subfloorMat.color.lerp(targetBody, a);
+      tierMat.color.lerp(targetBody, a);
+      structureMat.color.lerp(targetRib, a);
+      liveRibbonPrimary.lerp(targetRibbonPrimary, a);
+      liveRibbonSecondary.lerp(targetRibbonSecondary, a);
+      liveSpotlight.lerp(targetSpotlight, a);
+      particleUniforms.uColorA.value.lerp(targetParticleA, a);
+      particleUniforms.uColorB.value.lerp(targetParticleB, a);
+
+      if (
+        Math.abs(liveRibbonPrimary.r - targetRibbonPrimary.r) < 0.004 &&
+        Math.abs(liveRibbonPrimary.g - targetRibbonPrimary.g) < 0.004 &&
+        Math.abs(liveRibbonPrimary.b - targetRibbonPrimary.b) < 0.004 &&
+        Math.abs(fog.density - targetFogDensity) < 0.0002
+      ) {
+        colorDirty = false;
+      }
+    }
+
+    const pulseAmt = clamp(pulse.intensity, 0, 1);
+    const wave = 0.5 + 0.5 * Math.sin(elapsed * (pulseAmt > 0.15 ? 16 : 2.6));
+    const introBoost = pulse.isIntro ? 0.35 : 0;
+    const baseSpotOpacity = quality === 'fast' ? 0.075 : 0.125;
+    spotUniforms.uOpacity.value = baseSpotOpacity + introBoost * 0.08 + pulseAmt * (0.09 + 0.06 * wave);
+    skyUniforms.uPulse.value = clamp(pulseAmt + introBoost * 0.5, 0, 1);
+    specMat.opacity = (quality === 'fast' ? 0.58 : 0.68) + wave * 0.14 + pulseAmt * 0.18;
+    subfloorRingMat.opacity = 0.2 + pulseAmt * 0.32 + introBoost * 0.12;
+
+    if (pulse.colorHex !== null && pulseAmt > 0.05) {
+      pulseColorScratch.setHex(pulse.colorHex);
+      spotUniforms.uColor.value.copy(liveSpotlight).lerp(pulseColorScratch, pulseAmt * 0.85);
+      lampMat.color.copy(spotUniforms.uColor.value);
+      subfloorRingMat.color.copy(liveRibbonPrimary).lerp(pulseColorScratch, pulseAmt * 0.9);
+      const bucket = Math.round(pulseAmt * 10);
+      if (colorDirty || lastPulseColorHex !== pulse.colorHex || lastPulseIntensityBucket !== bucket) {
+        lastPulseColorHex = pulse.colorHex;
+        lastPulseIntensityBucket = bucket;
+        const pCol = blendedColorScratch.copy(liveRibbonPrimary).lerp(pulseColorScratch, pulseAmt * 0.92);
+        paintInstanceColors(pCol, pulseColorScratch, pulseAmt);
+      }
+    } else {
+      spotUniforms.uColor.value.copy(liveSpotlight);
+      lampMat.color.copy(liveSpotlight);
+      subfloorRingMat.color.copy(liveRibbonPrimary);
+      if (colorDirty || lastPulseColorHex !== null || lastPulseIntensityBucket !== 0) {
+        lastPulseColorHex = null;
+        lastPulseIntensityBucket = 0;
+        paintInstanceColors(liveRibbonPrimary, liveRibbonSecondary, introBoost * 0.5);
+      }
+    }
+  };
+
+  const dispose = () => {
+    scene.fog = null;
+    skyGeo.dispose();
+    skyMat.dispose();
+    subfloorGeo.dispose();
+    subfloorMat.dispose();
+    subfloorRingGeo.dispose();
+    subfloorRingMat.dispose();
+    tierGeo.dispose();
+    tierMat.dispose();
+    ribbonGeo.dispose();
+    ribbonMat.dispose();
+    specGeo.dispose();
+    specMat.dispose();
+    structureGeo.dispose();
+    structureMat.dispose();
+    lampGeo.dispose();
+    lampMat.dispose();
+    coneGeo.dispose();
+    spotMat.dispose();
+    particleGeo.dispose();
+    particleMat.dispose();
+  };
+
+  return { group, skyDome, setTargetTheme, setQuality, update, dispose };
 }
 
 function drawRobotLabelCanvas(
@@ -1659,7 +2491,7 @@ export function createSoccerArenaScene(
   let zoomPillHideTimer: number | null = null;
   const zoomPill = document.createElement('div');
   zoomPill.style.cssText =
-    'position:absolute;right:12px;bottom:12px;z-index:25;pointer-events:none;padding:4px 10px;border-radius:9999px;border:1px solid rgba(56,189,248,0.45);background:rgba(4,9,20,0.82);color:#e2e8f0;font:700 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.04em;opacity:0;transition:opacity 180ms ease;backdrop-filter:blur(6px);';
+    'position:absolute;right:12px;bottom:12px;z-index:25;pointer-events:none;padding:4px 10px;border-radius:9999px;border:1px solid rgba(56,189,248,0.45);background:rgba(4,9,20,0.9);color:#e2e8f0;font:700 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.04em;opacity:0;transition:opacity 180ms ease;';
   container.appendChild(zoomPill);
 
   const showZoomPill = (zoomVal: number) => {
@@ -1717,12 +2549,8 @@ export function createSoccerArenaScene(
   window.addEventListener('keydown', handleWindowKeyZoom);
 
   const scene = new THREE.Scene();
-  const darkBg = new THREE.Color(0x070d19);
-  const lightBg = new THREE.Color(0xe6edf6);
   let isDarkMode = options.darkMode;
   let activeBackdropId: ArenaBackdropId | null = normalizeArenaBackdrop(options.arenaBackdrop);
-  const backdropTextures = new Map<ArenaBackdropId, THREE.Texture>();
-  scene.background = isDarkMode ? darkBg : lightBg;
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const roomEnv = new RoomEnvironment();
@@ -1731,87 +2559,27 @@ export function createSoccerArenaScene(
   roomEnv.dispose();
   pmrem.dispose();
 
-  const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 0.65);
+  const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 0.95);
   scene.add(hemiLight);
 
-  const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+  const dirLight = new THREE.DirectionalLight(0xffffff, 1.55);
   dirLight.position.set(3.2, 6.8, 3.6);
   scene.add(dirLight);
 
-  const rimLight = new THREE.DirectionalLight(0x60a5fa, 0.55);
+  const rimLight = new THREE.DirectionalLight(0x60a5fa, 0.65);
   rimLight.position.set(-3.5, 3.0, -3.5);
   scene.add(rimLight);
-
-  const applyGraphicsQuality = (q: GraphicsQuality) => {
-    graphicsQuality = q;
-    if (q === 'fast') {
-      // Esports / Lite 3D Mode: disable heavy PBR RoomEnvironment IBL & rim light for ~55% lower GPU cost!
-      scene.environment = null;
-      rimLight.visible = false;
-      hemiLight.intensity = 1.15;
-      dirLight.intensity = 1.85;
-    } else {
-      scene.environment = envTarget.texture;
-      rimLight.visible = true;
-      hemiLight.intensity = 0.65;
-      dirLight.intensity = 1.5;
-    }
-    applyDprIfChanged();
-  };
-  if (graphicsQuality === 'fast') {
-    applyGraphicsQuality('fast');
-  }
 
   const initW = Math.max(container.clientWidth, 300);
   const initH = Math.max(container.clientHeight, 260);
   let cachedW = initW;
   let cachedH = initH;
-
-  const getOrCreateBackdropTexture = (id: ArenaBackdropId, img: HTMLImageElement): THREE.Texture => {
-    let tex = backdropTextures.get(id);
-    if (!tex) {
-      tex = new THREE.Texture(img);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.generateMipmaps = false;
-      tex.minFilter = THREE.LinearFilter;
-      tex.magFilter = THREE.LinearFilter;
-      tex.wrapS = THREE.ClampToEdgeWrapping;
-      tex.wrapT = THREE.ClampToEdgeWrapping;
-      tex.needsUpdate = true;
-      backdropTextures.set(id, tex);
-    }
-    return tex;
-  };
-
-  const applyActiveBackground = () => {
-    if (disposed) return;
-    if (!activeBackdropId) {
-      scene.background = isDarkMode ? darkBg : lightBg;
-      return;
-    }
-    const targetId = activeBackdropId;
-    const readyTex = backdropTextures.get(targetId);
-    if (readyTex) {
-      applyBackdropCoverMapping(readyTex, cachedW, cachedH);
-      scene.background = readyTex;
-      return;
-    }
-    scene.background = isDarkMode ? darkBg : lightBg;
-    loadArenaBackdropImage(targetId, (img) => {
-      if (disposed) return;
-      getOrCreateBackdropTexture(targetId, img);
-      if (activeBackdropId === targetId) {
-        applyActiveBackground();
-      }
-    });
-  };
-  applyActiveBackground();
   let cachedIsMobileDevice =
     isCoarsePointer ||
     Math.min(window.innerWidth, window.innerHeight) < 540 ||
     window.innerWidth < 900;
-  const camera = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 65);
-  const cameraP2 = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 65);
+  const camera = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 140);
+  const cameraP2 = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 140);
   renderer.setSize(initW, initH, false);
 
   const initZSign = flippedOverhead ? -1 : 1;
@@ -1819,6 +2587,10 @@ export function createSoccerArenaScene(
   const camTarget = new THREE.Vector3(0, 0, 0.12 * initZSign);
   const desiredCamPos = new THREE.Vector3();
   const desiredCamTarget = new THREE.Vector3();
+  const gameplayPosScratch = new THREE.Vector3();
+  const gameplayTargetScratch = new THREE.Vector3();
+  const widePosScratch = new THREE.Vector3();
+  const tightPosScratch = new THREE.Vector3();
 
   const camP2Pos = new THREE.Vector3(1.65, 3.6, 2.2);
   const camP2Target = new THREE.Vector3(1.65, 0, 0);
@@ -1828,7 +2600,7 @@ export function createSoccerArenaScene(
 
   // 6-screen Chase camera pool for 3v3 (3 columns x 2 rows)
   const sixCams = Array.from({ length: 6 }, (_, idx) => ({
-    cam: new THREE.PerspectiveCamera(46, 1.4, 0.1, 40),
+    cam: new THREE.PerspectiveCamera(46, 1.4, 0.1, 110),
     pos: new THREE.Vector3(idx < 3 ? -2.2 : 2.2, 1.1, 0),
     target: new THREE.Vector3(0, 0.15, 0),
     desiredPos: new THREE.Vector3(),
@@ -1841,26 +2613,60 @@ export function createSoccerArenaScene(
   cameraP2.position.copy(camP2Pos);
   cameraP2.lookAt(camP2Target);
 
-  // 1. 3D Oval Arena Board
+  // 1. 3D Oval Arena Board + Living 3D Erovoutika Robotics Championship Stadium
   const {
     board: arenaBoard,
     leftGoal,
     rightGoal,
     railMat,
+    outerLedMat,
+    centerGlowMat,
     pitchTexCtrl,
     setArenaTheme,
     updateDimensions: updateArenaDimensions,
   } = buildArenaBoard();
   let currentArenaKey = '';
   let appliedArenaTheme: ArenaBackdropId | null | undefined = undefined;
-  let activeThemeVisual: ArenaThemeVisual = DEFAULT_ARENA_THEME_VISUAL;
-  const syncArenaTheme = (theme: ArenaBackdropId | null) => {
+  let activeThemeVisual: ArenaThemeVisual = getArenaThemeVisual(activeBackdropId);
+
+  const stadium = buildChampionshipStadium(scene, activeThemeVisual, graphicsQuality);
+  scene.add(stadium.skyDome);
+  scene.add(stadium.group);
+
+  const applyThemeExposure = () => {
+    renderer.toneMappingExposure = isDarkMode ? 1.08 : 1.13;
+  };
+  applyThemeExposure();
+
+  const applyGraphicsQuality = (q: GraphicsQuality) => {
+    graphicsQuality = q;
+    stadium.setQuality(q);
+    if (q === 'fast') {
+      // Esports / Lite 3D Mode: disable heavy PBR RoomEnvironment IBL & rim light for ~55% lower GPU cost!
+      scene.environment = null;
+      rimLight.visible = false;
+      hemiLight.intensity = 1.18;
+      dirLight.intensity = 1.85;
+    } else {
+      scene.environment = envTarget.texture;
+      rimLight.visible = true;
+      hemiLight.intensity = 0.72;
+      dirLight.intensity = 1.55;
+    }
+    applyDprIfChanged();
+  };
+  if (graphicsQuality === 'fast') {
+    applyGraphicsQuality('fast');
+  }
+
+  const syncArenaTheme = (theme: ArenaBackdropId | null, instant = false) => {
     if (appliedArenaTheme === theme) return;
     appliedArenaTheme = theme;
     activeThemeVisual = setArenaTheme(theme);
     rimLight.color.setHex(activeThemeVisual.rimLightColor);
+    stadium.setTargetTheme(activeThemeVisual, instant);
   };
-  syncArenaTheme(activeBackdropId);
+  syncArenaTheme(activeBackdropId, true);
   scene.add(arenaBoard);
   let lastGoalThemeMode: GameMode | null = null;
 
@@ -2123,13 +2929,15 @@ export function createSoccerArenaScene(
     }
   };
 
-  // Camera trauma & +4° Chase boost FOV punch state
+  // Camera trauma, +4° Chase boost FOV punch, and Tekken broadcast cinematic rig state
   const BASE_CAM_FOV = 42;
   const CHASE_BOOST_FOV_BONUS = 4;
   let cameraTrauma = 0;
   let prevGoalBannerTimer = 0;
   let smoothChaseFov = BASE_CAM_FOV;
   let smoothChaseFovP2 = BASE_CAM_FOV;
+  let cinematicOverride: BroadcastCameraOverride | null = null;
+  let lastCinematicMode: BroadcastCameraOverride['mode'] | null = null;
 
   // 2b. Pre-Match Center Energy Barrier along x = 0 (blocks teams from entering opposing half until READY + 3-2-1 finishes!)
   const centerBarrierGroup = new THREE.Group();
@@ -2267,25 +3075,18 @@ export function createSoccerArenaScene(
     return created;
   };
 
-  const dracoLoader = new DRACOLoader();
-  dracoLoader.setDecoderPath(`${import.meta.env.BASE_URL}draco/`);
-  const gltfLoader = new GLTFLoader();
-  gltfLoader.setDRACOLoader(dracoLoader);
-
-  gltfLoader.load(
-    `${import.meta.env.BASE_URL}robots/e-soccerbot-v1.glb`,
-    (gltf) => {
+  void loadCachedGlbScene(`${import.meta.env.BASE_URL}robots/e-soccerbot-v1.glb`).then(
+    (clonedScene) => {
       if (disposed) {
-        disposeObject3D(gltf.scene);
+        disposeObject3D(clonedScene);
         return;
       }
-      loadedGlbSource = gltf.scene;
+      loadedGlbSource = clonedScene;
       for (const visual of robotVisuals.values()) {
         upgradeVisualWithGlb(visual);
       }
       options.onModelLoaded?.(true);
     },
-    undefined,
     () => {
       if (!disposed) {
         options.onModelLoaded?.(false);
@@ -2301,8 +3102,6 @@ export function createSoccerArenaScene(
   let animClock = 0;
   const rollAxis = new THREE.Vector3();
   const rollQuat = new THREE.Quaternion();
-  const scratchVecA = new THREE.Vector3();
-  const scratchVecB = new THREE.Vector3();
   const activeIds = new Set<string>();
   const hideInactiveVisual = (visual: RobotVisual, id: string) => {
     if (!activeIds.has(id)) {
@@ -2404,18 +3203,18 @@ export function createSoccerArenaScene(
     }
   };
 
-  const updateSingleCamera = (state: MatchState, dt: number) => {
+  const computeGameplayCameraPose = (
+    state: MatchState,
+    clampedDt: number,
+    outPos: THREE.Vector3,
+    outTarget: THREE.Vector3,
+  ): boolean => {
     const aspect = camera.aspect || 1.6;
-    const clampedDt = Math.min(dt, 0.05);
-
     if (cameraMode === 'overhead' || cameraMode === 'top') {
       const aspectBoost = aspect < 1.3 ? Math.min(2.4, 1.35 / Math.max(aspect, 0.55)) : 1;
-
-      // Pure 90-degree Top View (like the phone view) when 'top' is selected, or on mobile during active play!
       const usePureTopView =
         cameraMode === 'top' ||
         (cachedIsMobileDevice && state.phase !== 'READY' && state.phase !== 'MODE_SELECT');
-
       const zSign = flippedOverhead ? -1 : 1;
       const arenaDim = getArenaDimForMode(state.mode);
       const arenaScale = Math.max(
@@ -2423,17 +3222,241 @@ export function createSoccerArenaScene(
         arenaDim.pitchWidth / ARENA_DIM.pitchWidth,
       );
       if (usePureTopView) {
-        desiredCamPos.set(0, 6.25 * aspectBoost * arenaScale, 0.01 * zSign);
-        desiredCamTarget.set(0, 0, 0);
+        outPos.set(0, 6.25 * aspectBoost * arenaScale, 0.01 * zSign);
+        outTarget.set(0, 0, 0);
       } else {
-        desiredCamPos.set(
+        outPos.set(
           0,
           4.95 * aspectBoost * arenaScale,
           3.65 * aspectBoost * arenaScale * zSign,
         );
-        desiredCamTarget.set(0, 0, 0.14 * zSign);
+        outTarget.set(0, 0, 0.14 * zSign);
+      }
+      return true;
+    }
+
+    const p =
+      spectateTarget !== 'all'
+        ? (state.robots.find((r) => r.slot === spectateTarget) ?? state.robots[0])
+        : state.robots[0];
+    if (!p) return false;
+    if (needsChaseYawSeed) {
+      smoothChaseYaw = p.heading;
+      needsChaseYawSeed = false;
+    }
+    const yawErr = normalizeAngle(p.heading - smoothChaseYaw);
+    const yawAlpha = 1 - Math.exp(-6.2 * clampedDt);
+    smoothChaseYaw = normalizeAngle(smoothChaseYaw + yawErr * yawAlpha);
+
+    const viewYaw = smoothChaseYaw + chaseYawOffset;
+    const fx = Math.cos(viewYaw);
+    const fz = -Math.sin(viewYaw);
+    const orbitDist = 1.9;
+    const horizDist = Math.cos(chasePitchAngle) * orbitDist;
+    const height = 0.24 + Math.sin(chasePitchAngle) * orbitDist;
+
+    outPos.set(p.x - fx * horizDist, height, p.z - fz * horizDist);
+    outTarget.set(p.x + fx * 0.85, 0.15, p.z + fz * 0.85);
+    return true;
+  };
+
+  const updateCinematicCamera = (
+    state: MatchState,
+    override: BroadcastCameraOverride,
+    dt: number,
+    isShotCut: boolean,
+  ) => {
+    const clampedDt = Math.min(dt, 0.05);
+    const p = clamp(override.progress, 0, 1);
+    const arenaDim = getArenaDimForMode(state.mode);
+    const arenaScale = Math.max(
+      arenaDim.pitchLength / ARENA_DIM.pitchLength,
+      arenaDim.pitchWidth / ARENA_DIM.pitchWidth,
+    );
+
+    const homeBot =
+      state.robots.find((r) => !r.hidden && r.team === 'home') ?? state.robots[0] ?? null;
+    const awayBot =
+      state.robots.find((r) => !r.hidden && r.team === 'away') ??
+      state.robots[1] ??
+      homeBot;
+
+    let targetFov = 45;
+    let lerpRate = 12;
+
+    if (override.mode === 'ots_home' || override.mode === 'ots_away') {
+      const isHomeShot = override.mode === 'ots_home';
+      const actor = isHomeShot ? homeBot : awayBot;
+      const opponent = isHomeShot ? awayBot : homeBot;
+      const e = easeOutCubic(p);
+
+      const ax = actor ? actor.x : isHomeShot ? -1.45 : 1.45;
+      const az = actor ? actor.z : 0;
+      const ox = opponent ? opponent.x : isHomeShot ? 1.45 : -1.45;
+      const oz = opponent ? opponent.z : 0;
+
+      let dx = ox - ax;
+      let dz = oz - az;
+      let dist = Math.hypot(dx, dz);
+      if (dist < 0.08) {
+        const heading = actor ? actor.heading : isHomeShot ? 0 : Math.PI;
+        dx = Math.cos(heading);
+        dz = -Math.sin(heading);
+        dist = 1.8;
+      }
+      const fx = dx / dist;
+      const fz = dz / dist;
+      // Right vector (forward x up): keep both shots on the +Z side for clean Tekken 180-degree visual continuity
+      const rx = -fz;
+      const rz = fx;
+      const sideSign = isHomeShot ? 1 : -1;
+
+      const backDist = 1.66 - 0.64 * e;
+      const sideOff = (0.58 - 0.24 * e) * sideSign;
+      const camY = 0.92 - 0.5 * e;
+      const lookFrac = 0.46 + 0.22 * e;
+
+      desiredCamPos.set(
+        ax - fx * backDist + rx * sideOff,
+        camY,
+        az - fz * backDist + rz * sideOff,
+      );
+      desiredCamTarget.set(
+        ax + fx * (dist * lookFrac),
+        0.18 - 0.03 * e,
+        az + fz * (dist * lookFrac),
+      );
+      targetFov = 44 + 4.2 * e;
+      lerpRate = 14;
+    } else if (override.mode === 'zoom_out_in') {
+      const zSign = flippedOverhead ? -1 : 1;
+      const hasGp = computeGameplayCameraPose(
+        state,
+        clampedDt,
+        gameplayPosScratch,
+        gameplayTargetScratch,
+      );
+      if (!hasGp) {
+        gameplayPosScratch.set(0, 4.95 * arenaScale, 3.65 * arenaScale * zSign);
+        gameplayTargetScratch.set(0, 0, 0.14 * zSign);
       }
 
+      tightPosScratch.set(0, 2.05 * arenaScale, 2.35 * arenaScale * zSign);
+      widePosScratch
+        .copy(gameplayPosScratch)
+        .sub(gameplayTargetScratch)
+        .multiplyScalar(1.26)
+        .add(gameplayTargetScratch);
+      widePosScratch.y += 0.42 * arenaScale;
+
+      if (p <= 0.65) {
+        const u = easeInOutCubic(p / 0.65);
+        desiredCamPos.copy(tightPosScratch).lerp(widePosScratch, u);
+        desiredCamTarget.set(0, 0.08, 0).lerp(gameplayTargetScratch, u);
+        targetFov = 45 + 5.0 * u; // 45 -> 50 wide arena sweep
+      } else {
+        const u = easeOutCubic((p - 0.65) / 0.35);
+        desiredCamPos.copy(widePosScratch).lerp(gameplayPosScratch, u);
+        desiredCamTarget.copy(gameplayTargetScratch);
+        targetFov = 50 - (50 - BASE_CAM_FOV) * u; // crisp inward punch into exact gameplay FOV
+      }
+      lerpRate = 16;
+    } else if (override.mode === 'winner_closeup') {
+      const e = easeOutCubic(p);
+      const refX = override.focusX ?? state.ball.x;
+      const refZ = override.focusZ ?? state.ball.z;
+
+      let heroBot: RobotState | null = null;
+      let bestDist = Infinity;
+      for (let i = 0; i < state.robots.length; i++) {
+        const r = state.robots[i];
+        if (r.hidden) continue;
+        if (override.winnerSide && r.team !== override.winnerSide) continue;
+        const d = Math.hypot(r.x - refX, r.z - refZ);
+        if (d < bestDist) {
+          bestDist = d;
+          heroBot = r;
+        }
+      }
+      if (!heroBot) {
+        heroBot = override.winnerSide === 'away' ? awayBot : homeBot;
+      }
+
+      const hx = heroBot ? heroBot.x : refX;
+      const hz = heroBot ? heroBot.z : refZ;
+      const baseHeading = heroBot ? heroBot.heading : 0;
+      const orbitAngle = baseHeading + 0.62 - 0.78 * e;
+      const orbitDist = 1.98 - 0.8 * e;
+      const camY = 0.96 - 0.48 * e;
+
+      desiredCamPos.set(
+        hx + Math.cos(orbitAngle) * orbitDist,
+        camY,
+        hz - Math.sin(orbitAngle) * orbitDist,
+      );
+      desiredCamTarget.set(hx, 0.16, hz);
+      targetFov = 46 - 3.0 * e;
+      lerpRate = 12;
+    } else {
+      // 'highlight_track' (5.0s Instant Replay) & fallback: dynamic broadcast zoom (~58% distance) tracking the live ball & scoring action
+      const zSign = flippedOverhead ? -1 : 1;
+      const hasLiveBall =
+        Number.isFinite(state.ball.x) &&
+        Number.isFinite(state.ball.z) &&
+        (Math.hypot(state.ball.x, state.ball.z) > 0.005 ||
+          Math.hypot(state.ball.vx, state.ball.vz) > 0.01 ||
+          override.focusX === undefined);
+      const rawX = hasLiveBall ? state.ball.x : (override.focusX ?? 0);
+      const rawZ = hasLiveBall ? state.ball.z : (override.focusZ ?? 0);
+      const tx = clamp(rawX, -arenaDim.pitchHalfX * 0.94, arenaDim.pitchHalfX * 0.94);
+      const tz = clamp(rawZ, -arenaDim.pitchHalfZ * 0.86, arenaDim.pitchHalfZ * 0.86);
+
+      const scaleCap = Math.min(arenaScale, 1.35);
+      const sweep = (p - 0.5) * 0.44;
+      const zoomDist = 3.05 * scaleCap; // ~58% of normal ~5.2m overhead distance
+      const camY = 2.28 * scaleCap;
+
+      desiredCamPos.set(
+        tx + Math.sin(sweep) * zoomDist * 0.62,
+        camY,
+        tz + Math.cos(sweep) * zoomDist * 0.76 * zSign,
+      );
+      desiredCamTarget.set(tx, 0.12, tz);
+      targetFov = 46;
+      lerpRate = 8.5;
+    }
+
+    if (isShotCut) {
+      camPos.copy(desiredCamPos);
+      camTarget.copy(desiredCamTarget);
+      smoothChaseFov = targetFov;
+    } else {
+      const alpha = 1 - Math.exp(-lerpRate * clampedDt);
+      camPos.lerp(desiredCamPos, alpha);
+      camTarget.lerp(desiredCamTarget, alpha);
+      smoothChaseFov += (targetFov - smoothChaseFov) * (1 - Math.exp(-10 * clampedDt));
+    }
+
+    if (Math.abs(camera.fov - smoothChaseFov) > 0.02) {
+      camera.fov = smoothChaseFov;
+      camera.updateProjectionMatrix();
+    }
+
+    camera.position.copy(camPos);
+    if (cameraTrauma > 0.005) {
+      const shake = cameraTrauma * cameraTrauma * 0.085;
+      camera.position.x += Math.sin(animClock * 47.3) * shake;
+      camera.position.y += Math.cos(animClock * 61.7) * shake * 0.6;
+      camera.position.z += Math.sin(animClock * 53.1 + 1.4) * shake;
+    }
+    camera.lookAt(camTarget);
+  };
+
+  const updateSingleCamera = (state: MatchState, dt: number) => {
+    const clampedDt = Math.min(dt, 0.05);
+    if (!computeGameplayCameraPose(state, clampedDt, desiredCamPos, desiredCamTarget)) return;
+
+    if (cameraMode === 'overhead' || cameraMode === 'top') {
       const lerpRate = state.phase === 'COUNTDOWN' ? 3.2 : 6.5;
       const alpha = 1 - Math.exp(-lerpRate * clampedDt);
       camPos.lerp(desiredCamPos, alpha);
@@ -2444,27 +3467,6 @@ export function createSoccerArenaScene(
           ? (state.robots.find((r) => r.slot === spectateTarget) ?? state.robots[0])
           : state.robots[0];
       if (!p) return;
-      if (needsChaseYawSeed) {
-        smoothChaseYaw = p.heading;
-        needsChaseYawSeed = false;
-      }
-      const yawErr = normalizeAngle(p.heading - smoothChaseYaw);
-      const yawAlpha = 1 - Math.exp(-6.2 * clampedDt);
-      smoothChaseYaw = normalizeAngle(smoothChaseYaw + yawErr * yawAlpha);
-
-      const viewYaw = smoothChaseYaw + chaseYawOffset;
-      const fx = Math.cos(viewYaw);
-      const fz = -Math.sin(viewYaw);
-
-      const orbitDist = 1.9;
-      const horizDist = Math.cos(chasePitchAngle) * orbitDist;
-      const height = 0.24 + Math.sin(chasePitchAngle) * orbitDist;
-
-      scratchVecA.set(p.x - fx * horizDist, height, p.z - fz * horizDist);
-      scratchVecB.set(p.x + fx * 0.85, 0.15, p.z + fz * 0.85);
-      desiredCamPos.copy(scratchVecA);
-      desiredCamTarget.copy(scratchVecB);
-
       const posAlpha = 1 - Math.exp(-10.5 * clampedDt);
       camPos.lerp(desiredCamPos, posAlpha);
       camTarget.lerp(desiredCamTarget, posAlpha);
@@ -2651,27 +3653,57 @@ export function createSoccerArenaScene(
       const nextBackdrop = normalizeArenaBackdrop(state.arenaBackdrop);
       if (nextBackdrop && nextBackdrop !== activeBackdropId) {
         activeBackdropId = nextBackdrop;
-        applyActiveBackground();
       }
       syncArenaTheme(activeBackdropId);
 
-      // Sync perimeter neon rail & goal glow juice (goal flash -> overtime gold -> default cyan)
+      // Detect Tekken cinematic shot cuts & replay time-jumps cleanly
+      const activeCinematic = cinematicOverride;
+      const activeCinematicMode = activeCinematic?.mode ?? null;
+      const isShotCut = activeCinematicMode !== lastCinematicMode;
+      const enteredOrExitedReplay =
+        isShotCut &&
+        (activeCinematicMode === 'highlight_track' || lastCinematicMode === 'highlight_track');
+      lastCinematicMode = activeCinematicMode;
+
+      if (enteredOrExitedReplay) {
+        lastBallX = state.ball.x;
+        lastBallZ = state.ball.z;
+        prevGoalBannerTimer = state.goalBannerTimer ?? 0;
+        prevGoalRespawnTimer = state.goalRespawnTimer ?? 0;
+        ballPopTimer = 0;
+        for (let i = 0; i < TRAIL_SEGMENTS; i++) trailPts[i].alpha = 0;
+        trailMesh.visible = false;
+      }
+
+      const is3v3Mode =
+        state.mode === '3v3-cpu' || state.mode === '2v2-cpu' || state.mode === '5v5-cpu';
+      const sideHex = (side: 'home' | 'away') =>
+        side === 'home' ? (is3v3Mode ? 0x38bdf8 : 0xf05a1a) : is3v3Mode ? 0xf05a1a : 0x38bdf8;
+
+      // Sync perimeter neon rail, beveled deck LED trim, center ring glow, and 3D stadium spotlights
+      let stadiumPulseIntensity = 0;
+      let stadiumPulseColorHex: number | null = null;
+      const isIntroCinematic =
+        activeCinematicMode === 'ots_home' ||
+        activeCinematicMode === 'ots_away' ||
+        activeCinematicMode === 'zoom_out_in' ||
+        state.phase === 'COUNTDOWN';
+
       if (state.goalBannerTimer > 1.2 && state.lastScorer) {
-        const is3v3 =
-          state.mode === '3v3-cpu' || state.mode === '2v2-cpu' || state.mode === '5v5-cpu';
-        const scorerHex =
-          state.lastScorer === 'home'
-            ? is3v3
-              ? 0x38bdf8
-              : 0xf05a1a
-            : is3v3
-              ? 0xf05a1a
-              : 0x38bdf8;
+        const scorerHex = sideHex(state.lastScorer);
         const intensity = clamp((state.goalBannerTimer - 1.2) / 0.8, 0, 1);
         const flash = 0.55 + 0.45 * Math.sin(animClock * 24);
         railMat.color.setHex(scorerHex);
         railMat.emissive.setHex(scorerHex);
         railMat.emissiveIntensity = 0.35 + intensity * (0.95 + 0.45 * flash);
+        outerLedMat.color.setHex(scorerHex);
+        outerLedMat.emissive.setHex(scorerHex);
+        outerLedMat.emissiveIntensity = 0.5 + intensity * (1.1 + 0.55 * flash);
+        centerGlowMat.color.setHex(scorerHex);
+        centerGlowMat.opacity = 0.22 + intensity * (0.28 + 0.14 * flash);
+
+        stadiumPulseIntensity = clamp(0.45 + intensity * 0.55, 0, 1);
+        stadiumPulseColorHex = scorerHex;
 
         // Home scores in Right goal; Away scores in Left goal
         const scoredGoal = state.lastScorer === 'home' ? rightGoal : leftGoal;
@@ -2686,19 +3718,67 @@ export function createSoccerArenaScene(
         leftGoal.netMat.opacity = 0.18;
         rightGoal.postMat.emissiveIntensity = 0;
         rightGoal.netMat.opacity = 0.18;
-        if (state.overtime && state.phase === 'PLAYING') {
+
+        if (activeCinematicMode === 'winner_closeup' && activeCinematic?.winnerSide) {
+          const winHex = sideHex(activeCinematic.winnerSide);
+          const heroPulse = 0.5 + 0.5 * Math.sin(animClock * 9.0);
+          railMat.color.setHex(winHex);
+          railMat.emissive.setHex(winHex);
+          railMat.emissiveIntensity = 0.55 + heroPulse * 0.55;
+          outerLedMat.color.setHex(winHex);
+          outerLedMat.emissive.setHex(winHex);
+          outerLedMat.emissiveIntensity = 0.65 + heroPulse * 0.65;
+          centerGlowMat.color.setHex(winHex);
+          centerGlowMat.opacity = 0.26 + heroPulse * 0.2;
+          stadiumPulseIntensity = 0.72;
+          stadiumPulseColorHex = winHex;
+        } else if (isIntroCinematic) {
+          const introPulse = 0.5 + 0.5 * Math.sin(animClock * 11.0);
+          const accentHex =
+            activeCinematicMode === 'ots_home'
+              ? sideHex('home')
+              : activeCinematicMode === 'ots_away'
+                ? sideHex('away')
+                : activeThemeVisual.railColor;
+          railMat.color.setHex(accentHex);
+          railMat.emissive.setHex(accentHex);
+          railMat.emissiveIntensity = 0.48 + introPulse * 0.52;
+          outerLedMat.color.setHex(accentHex);
+          outerLedMat.emissive.setHex(accentHex);
+          outerLedMat.emissiveIntensity = 0.58 + introPulse * 0.62;
+          centerGlowMat.color.setHex(accentHex);
+          centerGlowMat.opacity = 0.24 + introPulse * 0.18;
+          stadiumPulseIntensity = 0.55;
+          stadiumPulseColorHex =
+            activeCinematicMode === 'ots_home' || activeCinematicMode === 'ots_away'
+              ? accentHex
+              : null;
+        } else if (state.overtime && state.phase === 'PLAYING') {
           const otPulse = 0.5 + 0.5 * Math.sin(animClock * 6.5);
           railMat.color.setHex(0xf59e0b);
           railMat.emissive.setHex(0xf59e0b);
-          railMat.emissiveIntensity = 0.32 + otPulse * 0.34;
+          railMat.emissiveIntensity = 0.34 + otPulse * 0.36;
+          outerLedMat.color.setHex(0xf59e0b);
+          outerLedMat.emissive.setHex(0xf59e0b);
+          outerLedMat.emissiveIntensity = 0.48 + otPulse * 0.42;
+          centerGlowMat.color.setHex(0xf59e0b);
+          centerGlowMat.opacity = 0.2 + otPulse * 0.14;
+          stadiumPulseIntensity = 0.35 + otPulse * 0.2;
+          stadiumPulseColorHex = 0xf59e0b;
         } else {
+          const idlePulse = 0.5 + 0.5 * Math.sin(animClock * 2.4);
           railMat.color.setHex(activeThemeVisual.railColor);
           railMat.emissive.setHex(activeThemeVisual.railEmissive);
-          railMat.emissiveIntensity = 0.32;
+          railMat.emissiveIntensity = 0.36 + idlePulse * 0.1;
+          outerLedMat.color.setHex(activeThemeVisual.railColor);
+          outerLedMat.emissive.setHex(activeThemeVisual.railEmissive);
+          outerLedMat.emissiveIntensity = 0.48 + idlePulse * 0.18;
+          centerGlowMat.color.setHex(activeThemeVisual.railColor);
+          centerGlowMat.opacity = 0.16 + idlePulse * 0.06;
         }
       }
 
-      // Sync 3D arena & center barrier scale for 1v1, 2v2, 3v3, and 5v5 (+50% W, +40% H over 3v3)
+      // Sync 3D arena, center barrier, and surrounding Championship Stadium scale for 1v1, 2v2, 3v3, and 5v5
       // Goals stay exact fixed 1v1 dimensions while only the playable field & walls expand!
       const nextDim = getArenaDimForMode(state.mode);
       const nextArenaKey = `${nextDim.pitchLength}x${nextDim.pitchWidth}`;
@@ -2706,7 +3786,18 @@ export function createSoccerArenaScene(
         currentArenaKey = nextArenaKey;
         updateArenaDimensions(nextDim);
         centerBarrierGroup.scale.set(1, 1, nextDim.pitchWidth / ARENA_DIM.pitchWidth);
+        const stadiumScale = Math.max(
+          nextDim.pitchHalfX / ARENA_DIM.pitchHalfX,
+          nextDim.pitchHalfZ / ARENA_DIM.pitchHalfZ,
+        );
+        stadium.group.scale.set(stadiumScale, 1, stadiumScale);
       }
+
+      stadium.update(clampedDt, animClock, {
+        intensity: stadiumPulseIntensity,
+        colorHex: stadiumPulseColorHex,
+        isIntro: isIntroCinematic,
+      });
 
       // Consume typed physics events for camera trauma shake & 1-draw-call instanced sparks
       if (state.events && state.events.length > 0) {
@@ -2740,6 +3831,10 @@ export function createSoccerArenaScene(
       cameraTrauma = Math.max(0, cameraTrauma - clampedDt * 2.1);
 
       // Sync active robots and hide any unused robot visuals from previous modes (zero-GC pre-allocated Set)
+      const hideCloseUpSprites =
+        activeCinematicMode === 'ots_home' ||
+        activeCinematicMode === 'ots_away' ||
+        activeCinematicMode === 'winner_closeup';
       activeIds.clear();
       for (let i = 0; i < state.robots.length; i++) {
         const robot = state.robots[i];
@@ -2747,8 +3842,11 @@ export function createSoccerArenaScene(
         activeIds.add(robot.id);
         const visual = getOrCreateRobotVisual(robot, state.mode);
         visual.root.visible = true;
-        visual.labelSprite.visible = true;
         applyRobotVisual(visual, robot, state.phase, clampedDt);
+        visual.labelSprite.visible = !hideCloseUpSprites;
+        if (activeCinematic) {
+          visual.readySprite.visible = false;
+        }
       }
       robotVisuals.forEach(hideInactiveVisual);
 
@@ -2761,10 +3859,15 @@ export function createSoccerArenaScene(
         ballMesh.quaternion.premultiply(rollQuat);
       }
 
-      // Smooth ball pop-in scale right after goal respawn (works on both Host and Spectator streams)
-      const respawnFinished = prevGoalRespawnTimer > 0 && state.goalRespawnTimer <= 0;
+      // Smooth ball pop-in scale right after goal respawn (suppressed on replay jump frames)
+      const isReplayMode = activeCinematicMode === 'highlight_track';
+      const respawnFinished =
+        !isReplayMode && prevGoalRespawnTimer > 0 && state.goalRespawnTimer <= 0;
       const jumpedToCenter =
-        dist > 1.2 && Math.hypot(state.ball.x, state.ball.z) < 1.65 && state.phase === 'PLAYING';
+        !isReplayMode &&
+        dist > 1.2 &&
+        Math.hypot(state.ball.x, state.ball.z) < 1.65 &&
+        state.phase === 'PLAYING';
       if (respawnFinished || jumpedToCenter) {
         ballPopTimer = 0.28;
       }
@@ -2807,8 +3910,14 @@ export function createSoccerArenaScene(
         ballWarningRing.visible = false;
       }
 
-      // Show glowing Center Energy Barrier during READY & 3-2-1 COUNTDOWN; drop immediately on PLAYING!
-      const showCenterBarrier = state.phase === 'READY' || state.phase === 'COUNTDOWN';
+      // Show glowing Center Energy Barrier during READY & 3-2-1 COUNTDOWN (hidden during OTS face-off, replay & post-fight punch!)
+      const showCenterBarrier =
+        (state.phase === 'READY' || state.phase === 'COUNTDOWN') &&
+        activeCinematicMode !== 'ots_home' &&
+        activeCinematicMode !== 'ots_away' &&
+        activeCinematicMode !== 'winner_closeup' &&
+        activeCinematicMode !== 'highlight_track' &&
+        !(activeCinematicMode === 'zoom_out_in' && (activeCinematic?.progress ?? 0) > 0.82);
       centerBarrierGroup.visible = showCenterBarrier;
       if (showCenterBarrier) {
         const wave = 0.5 + 0.5 * Math.sin(animClock * (state.phase === 'COUNTDOWN' ? 14 : 5));
@@ -2829,6 +3938,25 @@ export function createSoccerArenaScene(
 
       const fullW = cachedW;
       const fullH = cachedH;
+
+      // Full-bleed broadcast cinema view whenever a Tekken intro, winner close-up, or 5.0s highlight replay is active
+      if (activeCinematic) {
+        const nextFullAspect = fullW / fullH;
+        if (
+          Math.abs(camera.aspect - nextFullAspect) > 1e-4 ||
+          Math.abs(camera.zoom - 1.0) > 1e-4
+        ) {
+          camera.aspect = nextFullAspect;
+          camera.zoom = 1.0;
+          camera.updateProjectionMatrix();
+        }
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, fullW, fullH);
+
+        updateCinematicCamera(state, activeCinematic, clampedDt, isShotCut);
+        renderer.render(scene, camera);
+        return;
+      }
       const isSixScreenChase =
         cameraMode === 'chase' &&
         spectateTarget === 'all' &&
@@ -2994,6 +4122,10 @@ export function createSoccerArenaScene(
       }
     },
 
+    setCinematicOverride(override: BroadcastCameraOverride | null) {
+      cinematicOverride = override;
+    },
+
     rotateChasePov(deltaYaw: number, deltaPitch: number) {
       if (cameraMode !== 'chase') return;
       chaseYawOffset = normalizeAngle(chaseYawOffset + deltaYaw);
@@ -3007,15 +4139,14 @@ export function createSoccerArenaScene(
 
     setTheme(darkMode: boolean) {
       isDarkMode = darkMode;
-      applyActiveBackground();
+      applyThemeExposure();
     },
 
     setArenaBackdrop(backdrop: ArenaBackdropId | null) {
       const nextBackdrop = normalizeArenaBackdrop(backdrop);
       if (disposed || activeBackdropId === nextBackdrop) return;
       activeBackdropId = nextBackdrop;
-      applyActiveBackground();
-      syncArenaTheme(nextBackdrop);
+      syncArenaTheme(nextBackdrop, false);
     },
 
     setFocusMode(focused: boolean) {
@@ -3042,7 +4173,6 @@ export function createSoccerArenaScene(
       camera.aspect = cachedW / cachedH;
       camera.updateProjectionMatrix();
       renderer.setSize(cachedW, cachedH, false);
-      applyActiveBackground();
     },
 
     dispose() {
@@ -3057,12 +4187,8 @@ export function createSoccerArenaScene(
       if (zoomPill.parentNode === container) {
         container.removeChild(zoomPill);
       }
-      dracoLoader.dispose();
       envTarget.dispose();
-      for (const tex of backdropTextures.values()) {
-        tex.dispose();
-      }
-      backdropTextures.clear();
+      stadium.dispose();
 
       // Dispose per-robot owned resources without touching shared GLB geometries/non-PLA materials
       for (const visual of robotVisuals.values()) {

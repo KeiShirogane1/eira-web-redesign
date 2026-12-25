@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { loadCachedGlbScene } from '../shared/sharedDracoLoader';
 import type {
   MazeBotState,
   MazeData,
@@ -8,6 +7,7 @@ import type {
   MazeRobotModel,
   SensorReading,
 } from './types';
+import type { BroadcastCameraOverride } from '../shared/cinematics';
 
 const C = {
   bg: 0x010205,
@@ -68,6 +68,7 @@ export interface MazeSceneController {
   loadMaze(maze: MazeData): void;
   setOptions(opts: Partial<MazeOptions>): void;
   setRevealAll(reveal: boolean): void;
+  setCinematicOverride(override: BroadcastCameraOverride | null): void;
   /** lastHitTimes uses the performance.now() clock (ms). */
   updateFrame(
     state: MazeBotState,
@@ -382,23 +383,17 @@ export function createMazeScene(
     }
   };
 
-  const dracoLoader = new DRACOLoader();
-  dracoLoader.setDecoderPath(`${import.meta.env.BASE_URL}draco/`);
-  const gltfLoader = new GLTFLoader();
-  gltfLoader.setDRACOLoader(dracoLoader);
   let loadToken = 0;
 
   const loadRobot = (model: MazeRobotModel) => {
     const token = ++loadToken;
     const url = `${import.meta.env.BASE_URL}robots/e-mazebot-${model}.glb`;
-    gltfLoader.load(
-      url,
-      (gltf) => {
+    void loadCachedGlbScene(url).then(
+      (root) => {
         if (disposed || token !== loadToken) {
-          disposeObject(gltf.scene);
+          disposeObject(root);
           return;
         }
-        const root = gltf.scene;
         const box = new THREE.Box3().setFromObject(root);
         const size = box.getSize(new THREE.Vector3());
         const width = Math.max(size.x, 1e-6);
@@ -451,7 +446,6 @@ export function createMazeScene(
         robotPivot.add(wrapper);
         fallback.visible = false;
       },
-      undefined,
       () => {
         /* offline: keep procedural fallback */
       },
@@ -709,6 +703,10 @@ export function createMazeScene(
   const camLook = new THREE.Vector3();
   const followPos = new THREE.Vector3();
   const lookTarget = new THREE.Vector3();
+  const cinFollowPos = new THREE.Vector3();
+  const cinLookTarget = new THREE.Vector3();
+  let cinematicOverride: BroadcastCameraOverride | null = null;
+  let prevCinematicMode: BroadcastCameraOverride['mode'] | null = null;
   let firstFrame = true;
   let clock = 0;
   let boostGlow = 0;
@@ -947,6 +945,9 @@ export function createMazeScene(
       revealAll = reveal;
       applyRevealLighting();
     },
+    setCinematicOverride(override) {
+      cinematicOverride = override;
+    },
     updateFrame(
       state,
       _sensors,
@@ -985,6 +986,11 @@ export function createMazeScene(
 
       const { isBlind, isTotalBlackout } = applyRevealLighting();
       const isDarkMode = isBlind || isTotalBlackout;
+      const cinMode = cinematicOverride?.mode ?? null;
+      const isFinishCinematic = cinMode === 'winner_closeup' || cinMode === 'highlight_track';
+      // Only slightly lift atmosphere readability during POST-FINISH celebration/replay;
+      // NEVER loosen blind lighting/fog during maze_flydown or zoom_out_in so blind walls stay unspoiled!
+      const replayLightScale = isFinishCinematic ? 1.35 : 1.0;
 
       // GLB nose is -Z; physics forward is (sin(yaw), cos(yaw))
       robotPivot.position.set(state.x, 0, state.z);
@@ -1023,8 +1029,8 @@ export function createMazeScene(
         const nearSoften = 0.62 + 0.38 * Math.min(1, Math.max(0, minDistM / 0.20));
         bodyAtmoLight.position.set(state.x - sinYaw * 0.03, 0.14, state.z - cosYaw * 0.03);
         bodyAtmoLight.decay = 2.0;
-        bodyAtmoLight.intensity = (0.81 + 0.27 * boostGlow) * nearSoften;
-        bodyAtmoLight.distance = 0.21 + 0.02 * boostGlow;
+        bodyAtmoLight.intensity = (0.81 + 0.27 * boostGlow) * nearSoften * replayLightScale;
+        bodyAtmoLight.distance = (0.21 + 0.02 * boostGlow) * replayLightScale;
       } else if (isBlind) {
         let minDistM = 1.0;
         for (const s of _sensors) {
@@ -1036,8 +1042,8 @@ export function createMazeScene(
         const nearSoften = 0.58 + 0.42 * Math.min(1, Math.max(0, minDistM / 0.24));
         bodyAtmoLight.position.set(state.x - sinYaw * 0.05, 0.17, state.z - cosYaw * 0.05);
         bodyAtmoLight.decay = 2.0;
-        bodyAtmoLight.intensity = (1.35 + 0.45 * boostGlow) * nearSoften;
-        bodyAtmoLight.distance = 0.36 + 0.05 * boostGlow;
+        bodyAtmoLight.intensity = (1.35 + 0.45 * boostGlow) * nearSoften * replayLightScale;
+        bodyAtmoLight.distance = (0.36 + 0.05 * boostGlow) * replayLightScale;
       } else {
         let minDistM = 1.0;
         for (const s of _sensors) {
@@ -1051,9 +1057,11 @@ export function createMazeScene(
         bodyAtmoLight.decay = ATMO_DECAY;
         bodyAtmoLight.intensity =
           (ATMO_INTENSITY_NORMAL + (ATMO_INTENSITY_BOOST - ATMO_INTENSITY_NORMAL) * boostGlow) *
-          nearSoften;
+          nearSoften *
+          replayLightScale;
         bodyAtmoLight.distance =
-          ATMO_DIST_NORMAL_M + (ATMO_DIST_BOOST_M - ATMO_DIST_NORMAL_M) * boostGlow;
+          (ATMO_DIST_NORMAL_M + (ATMO_DIST_BOOST_M - ATMO_DIST_NORMAL_M) * boostGlow) *
+          replayLightScale;
       }
 
       // Boost chassis underglow ring under the robot.
@@ -1208,24 +1216,24 @@ export function createMazeScene(
       // In total-blackout, keep the glowing emerald/gold finish beacon pillar visible in the distance.
       if (maze) {
         const d = Math.hypot(state.x - maze.finish.x, state.z - maze.finish.z);
-        const full = finishDiscovered || revealAll;
+        const full = finishDiscovered || revealAll || isFinishCinematic;
         const finishHintR = isTotalBlackout ? 0.25 : isBlind ? BLIND_FINISH_DIST_M : 0.55;
-        const pulse = 0.5 + 0.5 * Math.sin(clock * 3);
+        const pulse = 0.5 + 0.5 * Math.sin(clock * (isFinishCinematic ? 5.2 : 3));
         let floorOp = 0;
-        if (full) floorOp = 0.68 + 0.24 * pulse;
+        if (full) floorOp = Math.min(1, (isFinishCinematic ? 0.82 : 0.68) + 0.24 * pulse);
         else if (d < finishHintR) floorOp = 0.16 * pulse * (1 - d / finishHintR);
         finishMats.forEach((m) => (m.opacity = floorOp));
         const showBeacon = full || isTotalBlackout;
         if (beaconMat) {
           beaconMat.opacity = full
-            ? 0.28 + 0.18 * pulse
+            ? Math.min(0.85, (isFinishCinematic ? 0.48 : 0.28) + 0.18 * pulse)
             : isTotalBlackout
               ? 0.34 + 0.22 * pulse
               : 0;
         }
         if (beaconCoreMat) {
           beaconCoreMat.opacity = full
-            ? 0.42 + 0.22 * pulse
+            ? Math.min(0.95, (isFinishCinematic ? 0.65 : 0.42) + 0.22 * pulse)
             : isTotalBlackout
               ? 0.52 + 0.26 * pulse
               : 0;
@@ -1234,18 +1242,11 @@ export function createMazeScene(
         if (beaconCore) beaconCore.visible = showBeacon;
       }
 
-      // Camera modes: low rear 'chase' (default), 'overhead', 'top'.
-      const targetFov =
+      // Camera modes: low rear 'chase' (default), 'overhead', 'top' + Broadcast Cinematic Overrides.
+      const normalFov =
         mode === 'chase'
           ? CHASE_FOV + (CHASE_BOOST_FOV - CHASE_FOV) * boostGlow
           : DEFAULT_FOV;
-      if (Math.abs(camera.fov - targetFov) > 0.05) {
-        camera.fov = firstFrame
-          ? targetFov
-          : camera.fov + (targetFov - camera.fov) * (1 - Math.exp(-dt * 8));
-        if (Math.abs(camera.fov - targetFov) <= 0.05) camera.fov = targetFov;
-        camera.updateProjectionMatrix();
-      }
 
       const span = maze ? Math.max(maze.width, maze.height) : 4;
       const topCamY = Math.max(1.6, span * 0.55);
@@ -1296,22 +1297,146 @@ export function createMazeScene(
         camera.up.set(0, 1, 0);
       }
 
-      const posK = firstFrame
-        ? 1
-        : mode === 'chase'
-          ? 1 - Math.exp(-dt * 9.5)
-          : 1 - Math.exp(-dt * 4.5);
-      const lookK = firstFrame
-        ? 1
-        : mode === 'chase'
-          ? 1 - Math.exp(-dt * 14)
-          : 1 - Math.exp(-dt * 8);
+      let targetFov = normalFov;
+      let snapCam = firstFrame;
+      let posRate = mode === 'chase' ? 9.5 : 4.5;
+      let lookRate = mode === 'chase' ? 14 : 8;
+
+      if (cinematicOverride) {
+        const p = Math.max(0, Math.min(1, cinematicOverride.progress));
+        const easeOut = 1 - Math.pow(1 - p, 3);
+        const backX = -sinYaw;
+        const backZ = -cosYaw;
+        const rightX = cosYaw;
+        const rightZ = -sinYaw;
+
+        if (cinematicOverride.mode === 'maze_flydown') {
+          // Crisp drone zoom-in-down behind the MazeBot at the start gate (wall-raycast guarded, zero blind spoilers)
+          const rawBack = 0.78 - (0.78 - CHASE_BACK_M) * easeOut;
+          const rawSide = 0.14 * (1 - easeOut);
+          const offX = backX * rawBack + rightX * rawSide;
+          const offZ = backZ * rawBack + rightZ * rawSide;
+          const rawDist = Math.hypot(offX, offZ) || 0.001;
+          const dirX = offX / rawDist;
+          const dirZ = offZ / rawDist;
+          const hitDist = maze ? castRaySpatial(state.x, state.z, dirX, dirZ, rawDist) : rawDist;
+          const safeDist =
+            hitDist < rawDist ? Math.max(CHASE_MIN_BACK_M, hitDist - CHASE_WALL_PAD_M) : rawDist;
+          const wallLift = hitDist < rawDist ? (1 - safeDist / rawDist) * 0.16 : 0;
+          const droneH = 0.58 - (0.58 - CHASE_HEIGHT_M) * easeOut + wallLift;
+          cinFollowPos.set(state.x + dirX * safeDist, droneH, state.z + dirZ * safeDist);
+          cinLookTarget.set(
+            state.x + sinYaw * (0.16 + 0.24 * easeOut),
+            0.045 - 0.09 * easeOut,
+            state.z + cosYaw * (0.16 + 0.24 * easeOut),
+          );
+          camera.up.set(0, 1, 0);
+          targetFov = 66 - (66 - CHASE_FOV) * easeOut;
+          snapCam = snapCam || prevCinematicMode !== 'maze_flydown';
+          posRate = 12;
+          lookRate = 14;
+          followPos.copy(cinFollowPos);
+          lookTarget.copy(cinLookTarget);
+        } else if (cinematicOverride.mode === 'zoom_out_in') {
+          // Smooth swell out and punch right into the active gameplay Chase/Overhead/Top camera on READY -> GO!
+          const bell =
+            p < 0.55
+              ? Math.sin((p / 0.55) * (Math.PI / 2))
+              : Math.cos(((p - 0.55) / 0.45) * (Math.PI / 2));
+          if (mode === 'chase') {
+            const extraBack = CHASE_BACK_M + 0.15 * bell;
+            const hitDist = maze
+              ? castRaySpatial(state.x, state.z, backX, backZ, extraBack)
+              : extraBack;
+            const safeBack =
+              hitDist < extraBack
+                ? Math.max(CHASE_MIN_BACK_M, hitDist - CHASE_WALL_PAD_M)
+                : extraBack;
+            const wallLift = hitDist < extraBack ? 0.05 : 0;
+            followPos.set(
+              state.x + backX * safeBack,
+              followPos.y + 0.08 * bell + wallLift,
+              state.z + backZ * safeBack,
+            );
+          } else {
+            followPos.y += 0.38 * bell;
+          }
+          targetFov = normalFov + 4.5 * bell;
+          posRate = 11.5;
+          lookRate = 14;
+        } else if (cinematicOverride.mode === 'winner_closeup') {
+          // Dramatic low celebratory orbit on the MazeBot inside the glowing emerald Finish chamber
+          const fx =
+            typeof cinematicOverride.focusX === 'number' ? cinematicOverride.focusX : state.x;
+          const fz =
+            typeof cinematicOverride.focusZ === 'number' ? cinematicOverride.focusZ : state.z;
+          const orbitAng = state.yaw + 0.65 - easeOut * 1.15;
+          const dirX = Math.sin(orbitAng);
+          const dirZ = Math.cos(orbitAng);
+          const desiredR = 0.58 - 0.15 * easeOut;
+          const hitDist = maze ? castRaySpatial(fx, fz, dirX, dirZ, desiredR) : desiredR;
+          const safeR =
+            hitDist < desiredR ? Math.max(0.18, hitDist - CHASE_WALL_PAD_M) : desiredR;
+          const wallLift = hitDist < desiredR ? (1 - safeR / desiredR) * 0.24 : 0;
+          const camY = 0.38 - 0.11 * easeOut + wallLift;
+          cinFollowPos.set(fx + dirX * safeR, camY, fz + dirZ * safeR);
+          cinLookTarget.set(fx, 0.055, fz);
+          camera.up.set(0, 1, 0);
+          targetFov = 50 - 6 * easeOut;
+          snapCam = snapCam || prevCinematicMode !== 'winner_closeup';
+          posRate = 10;
+          lookRate = 13;
+          followPos.copy(cinFollowPos);
+          lookTarget.copy(cinLookTarget);
+        } else if (cinematicOverride.mode === 'highlight_track') {
+          // 5.0s Finish-Line Highlight Replay tracking the MazeBot crossing into the Finish chamber
+          const sideAmt = Math.sin(p * Math.PI) * 0.14;
+          const rawBack = 0.54 - 0.08 * p;
+          const offX = backX * rawBack + rightX * sideAmt;
+          const offZ = backZ * rawBack + rightZ * sideAmt;
+          const rawDist = Math.hypot(offX, offZ) || 0.001;
+          const dirX = offX / rawDist;
+          const dirZ = offZ / rawDist;
+          const hitDist = maze ? castRaySpatial(state.x, state.z, dirX, dirZ, rawDist) : rawDist;
+          const safeDist =
+            hitDist < rawDist ? Math.max(CHASE_MIN_BACK_M, hitDist - CHASE_WALL_PAD_M) : rawDist;
+          const wallLift = hitDist < rawDist ? (1 - safeDist / rawDist) * 0.16 : 0;
+          const camY = 0.35 - 0.07 * p + wallLift;
+          cinFollowPos.set(state.x + dirX * safeDist, camY, state.z + dirZ * safeDist);
+          cinLookTarget.set(
+            state.x + sinYaw * 0.26,
+            0.02,
+            state.z + cosYaw * 0.26,
+          );
+          camera.up.set(0, 1, 0);
+          targetFov = 54 - 4 * p;
+          snapCam = snapCam || prevCinematicMode !== 'highlight_track';
+          posRate = 11;
+          lookRate = 14;
+          followPos.copy(cinFollowPos);
+          lookTarget.copy(cinLookTarget);
+        }
+        prevCinematicMode = cinematicOverride.mode;
+      } else {
+        prevCinematicMode = null;
+      }
+
+      if (Math.abs(camera.fov - targetFov) > 0.05) {
+        camera.fov = snapCam
+          ? targetFov
+          : camera.fov + (targetFov - camera.fov) * (1 - Math.exp(-dt * 8));
+        if (Math.abs(camera.fov - targetFov) <= 0.05) camera.fov = targetFov;
+        camera.updateProjectionMatrix();
+      }
+
+      const posK = snapCam ? 1 : 1 - Math.exp(-dt * posRate);
+      const lookK = snapCam ? 1 : 1 - Math.exp(-dt * lookRate);
 
       camPos.lerp(followPos, posK);
       camLook.lerp(lookTarget, lookK);
 
-      // Extra hard guard in Chase mode so fast turns can't interpolate through a nearby wall.
-      if (mode === 'chase' && maze) {
+      // Extra hard guard in Chase / Cinematic modes so fast turns can't interpolate through a nearby wall.
+      if ((mode === 'chase' || Boolean(cinematicOverride)) && maze) {
         const dx = camPos.x - state.x;
         const dz = camPos.z - state.z;
         const dist = Math.hypot(dx, dz);
@@ -1337,12 +1462,13 @@ export function createMazeScene(
           camPos.y - 0.04,
           camPos.z - state.z,
         );
+        const replayFogBoost = isFinishCinematic ? 0.28 : 0;
         if (isTotalBlackout) {
           normalFog.near = Math.max(0.05, camDistToRobot + 0.03);
-          normalFog.far = camDistToRobot + 0.22;
+          normalFog.far = camDistToRobot + 0.22 + replayFogBoost;
         } else {
           normalFog.near = Math.max(0.05, camDistToRobot + 0.06);
-          normalFog.far = camDistToRobot + 0.34;
+          normalFog.far = camDistToRobot + 0.34 + replayFogBoost;
         }
       }
 
@@ -1374,7 +1500,6 @@ export function createMazeScene(
       if (disposed) return;
       disposed = true;
       ro.disconnect();
-      dracoLoader.dispose();
       const geos = new Set<THREE.BufferGeometry>([faceGeo, edgeGeo, cornerPostGeo, trailGeo]);
       const mats = new Set<THREE.Material>([
         wallFaceMat,

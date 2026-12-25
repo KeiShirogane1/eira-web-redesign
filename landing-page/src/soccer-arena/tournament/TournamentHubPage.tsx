@@ -5603,6 +5603,12 @@ export function TournamentHubPage({
   const [draftPlacersInput, setDraftPlacersInput] = useState<string>(
     () => String(initialSaved.current.topPlacersCount ?? DEFAULT_TOP_PLACERS),
   );
+  const [draftBracketType, setDraftBracketType] = useState<'single-elimination' | 'placement'>(
+    () =>
+      (initialSaved.current.topPlacersCount ?? DEFAULT_TOP_PLACERS) <= 2
+        ? 'single-elimination'
+        : 'placement',
+  );
   const [draftBreakdownAttackers, setDraftBreakdownAttackers] = useState<number>(
     () =>
       initialSaved.current.breakdownRequiredAttackers ??
@@ -5693,6 +5699,8 @@ export function TournamentHubPage({
   );
   const [newTournamentControlPolicy, setNewTournamentControlPolicy] =
     useState<TournamentControlPolicy>('any');
+  const [newTournamentBracketType, setNewTournamentBracketType] =
+    useState<'single-elimination' | 'placement'>('placement');
   const [newTournamentGameType, setNewTournamentGameType] =
     useState<TournamentGameType>('soccer');
   const [createModalStep, setCreateModalStep] = useState<'choose' | 'setup'>('choose');
@@ -6079,7 +6087,9 @@ export function TournamentHubPage({
       setDraftRule(targetSc === null ? 'deathmatch' : 'score');
       setDraftScore(String(targetSc ?? defaultRaceTargetForMode(targetFormat)));
       setDraftRoomCount(String(targetRooms));
-      setDraftPlacersInput(String(slot?.topPlacersCount ?? topPlacersCountRef.current));
+      const slotPlacers = slot?.topPlacersCount ?? topPlacersCountRef.current;
+      setDraftPlacersInput(String(slotPlacers));
+      setDraftBracketType(slotPlacers <= 2 ? 'single-elimination' : 'placement');
       setDraftBreakdownAttackers(
         Math.max(
           1,
@@ -6123,11 +6133,16 @@ export function TournamentHubPage({
         0,
         Math.min(32, parseInt(draftRoomCount, 10) || 0),
       );
-      const rawDraftPlacers = Math.max(
-        2,
-        Math.min(32, parseInt(draftPlacersInput, 10) || topPlacersCountRef.current),
-      );
-      const manualPlacersChanged = rawDraftPlacers !== topPlacersCountRef.current;
+      const rawDraftPlacers =
+        draftBracketType === 'single-elimination'
+          ? 2
+          : Math.max(
+              3,
+              Math.min(32, parseInt(draftPlacersInput, 10) || Math.max(3, topPlacersCountRef.current)),
+            );
+      const manualPlacersChanged =
+        draftBracketType === 'single-elimination' ||
+        rawDraftPlacers !== topPlacersCountRef.current;
 
       eventMetaRef.current = cleaned;
       setEventMeta(cleaned);
@@ -6277,7 +6292,7 @@ export function TournamentHubPage({
       setRoomsFullNotice(null);
       setEventModalOpen(false);
     },
-    [buildCurrentSavedState, draftBreakdownAttackers, draftPlacersInput, draftRoomCount, draftRule, draftScore, tournamentId],
+    [buildCurrentSavedState, draftBracketType, draftBreakdownAttackers, draftPlacersInput, draftRoomCount, draftRule, draftScore, tournamentId],
   );
 
   const handleSaveEventMeta = useCallback(
@@ -6570,6 +6585,7 @@ export function TournamentHubPage({
     setNewTournamentRoomsInput('4');
     setNewTournamentBreakdownAttackers(defaultBreakdownAttackersForMode(defaultFmt));
     setNewTournamentControlPolicy('any');
+    setNewTournamentBracketType('placement');
     setCreateModalStep(IS_SOCCER_ONLY ? 'setup' : 'choose');
     setSwitcherTab('create');
     setSwitcherModalOpen(true);
@@ -6607,7 +6623,13 @@ export function TournamentHubPage({
       tournamentId,
       {
         targetScore: chosenTarget,
-        placersAutoMode: true,
+        topPlacersCount:
+          (gameType === 'soccer' || gameType === 'sumo') &&
+          newTournamentBracketType === 'single-elimination'
+            ? 2
+            : undefined,
+        placersAutoMode:
+          gameType === 'mazebot' || newTournamentBracketType !== 'single-elimination',
         initialRoomCount: gameType === 'soccer' || gameType === 'sumo' ? newTournamentRooms : 0,
         breakdownEnabled: gameType !== 'sumo',
         breakdownChancePct: gameType === 'sumo' ? 0 : defaultBreakdownPctForMode(fmt),
@@ -6646,6 +6668,7 @@ export function TournamentHubPage({
     applySwitchedTournamentState,
     buildCurrentSavedState,
     newMazeConfig,
+    newTournamentBracketType,
     newTournamentBreakdownAttackers,
     newTournamentControlPolicy,
     newTournamentDraft,
@@ -13589,6 +13612,14 @@ export function TournamentHubPage({
               >
                 {modeShortLabel(lockedTournamentFormat)} Locked
               </span>
+              {(activeGameType === 'soccer' || activeGameType === 'sumo') && topPlacersCount <= 2 && (
+                <span
+                  title="Pure Single Elimination — 1 loss eliminates a team (no consolation/placement matches)"
+                  className="rounded-md border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold uppercase text-amber-300"
+                >
+                  Single Elim
+                </span>
+              )}
               {championName && (
                 <span
                   title={`Champion: ${championName}`}
@@ -16051,28 +16082,78 @@ export function TournamentHubPage({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Official Placers (Top 2 – Top 32)
-                    </span>
-                    <div className="flex items-stretch overflow-hidden rounded-xl border border-amber-400/50 bg-slate-950 focus-within:border-amber-300">
-                      <span className="flex items-center border-r border-amber-400/25 bg-amber-500/10 px-3 text-xs font-extrabold text-amber-300">
-                        Top:
-                      </span>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={draftPlacersInput}
-                        onChange={(e) =>
-                          setDraftPlacersInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Bracket Type
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-700/80 bg-slate-950 p-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftBracketType('single-elimination');
+                        setDraftPlacersInput('2');
+                      }}
+                      className={`cursor-pointer rounded-lg px-2.5 py-2 text-xs font-extrabold transition-colors ${
+                        draftBracketType === 'single-elimination'
+                          ? 'border border-amber-400/60 bg-amber-500/20 text-amber-200'
+                          : 'border border-transparent text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Single Elimination
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftBracketType('placement');
+                        if ((parseInt(draftPlacersInput, 10) || 2) <= 2) {
+                          const rooms = parseInt(draftRoomCount, 10) || 2;
+                          setDraftPlacersInput(String(Math.max(4, Math.min(32, rooms * 2))));
                         }
-                        placeholder="3"
-                        aria-label="Official placers count"
-                        className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm font-bold text-amber-200 outline-none"
-                      />
+                      }}
+                      className={`cursor-pointer rounded-lg px-2.5 py-2 text-xs font-extrabold transition-colors ${
+                        draftBracketType === 'placement'
+                          ? 'border border-sky-400/60 bg-sky-500/20 text-sky-200'
+                          : 'border border-transparent text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Placement Bracket
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {draftBracketType === 'single-elimination' ? (
+                    <div className="flex flex-col justify-center gap-0.5 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                        Pure Knockout · 1st &amp; 2nd Only
+                      </span>
+                      <span className="text-[11px] text-slate-300">
+                        1 loss = eliminated. No 3rd–8th consolation matches.
+                      </span>
                     </div>
-                  </label>
+                  ) : (
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Official Placers (Top 3 – Top 32)
+                      </span>
+                      <div className="flex items-stretch overflow-hidden rounded-xl border border-amber-400/50 bg-slate-950 focus-within:border-amber-300">
+                        <span className="flex items-center border-r border-amber-400/25 bg-amber-500/10 px-3 text-xs font-extrabold text-amber-300">
+                          Top:
+                        </span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={draftPlacersInput}
+                          onChange={(e) =>
+                            setDraftPlacersInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
+                          }
+                          placeholder="4"
+                          aria-label="Official placers count"
+                          className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm font-bold text-amber-200 outline-none"
+                        />
+                      </div>
+                    </label>
+                  )}
 
                   <label className="flex flex-col gap-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -16614,6 +16695,37 @@ export function TournamentHubPage({
                     </div>
                   </div>
 
+                  {/* BRACKET TYPE (Soccer Only — Placement Bracket vs Pure Single Elimination) */}
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Bracket Type
+                    </span>
+                    <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-700/80 bg-slate-950 p-1">
+                      <button
+                        type="button"
+                        onClick={() => setNewTournamentBracketType('single-elimination')}
+                        className={`cursor-pointer rounded-lg px-2.5 py-2 text-xs font-extrabold transition-colors ${
+                          newTournamentBracketType === 'single-elimination'
+                            ? 'border border-amber-400/60 bg-amber-500/20 text-amber-200'
+                            : 'border border-transparent text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Single Elimination
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewTournamentBracketType('placement')}
+                        className={`cursor-pointer rounded-lg px-2.5 py-2 text-xs font-extrabold transition-colors ${
+                          newTournamentBracketType === 'placement'
+                            ? 'border border-sky-400/60 bg-sky-500/20 text-sky-200'
+                            : 'border border-transparent text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Placement Bracket
+                      </button>
+                    </div>
+                  </div>
+
                   {/* REPAIR PUSH RULE (PLAYERS PUSHING TO WALL) */}
                   <div className="flex flex-col gap-1.5">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -16950,6 +17062,37 @@ export function TournamentHubPage({
                               className="w-12 rounded-lg border border-emerald-400/60 bg-slate-950 px-1.5 py-2 text-center text-xs font-extrabold text-white outline-none focus:border-emerald-300"
                             />
                           </div>
+                        </div>
+                      </div>
+
+                      {/* Bracket Type (Sumo Only — Single Elimination vs Placement Bracket) */}
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                          Bracket Type
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-700/80 bg-slate-950 p-1">
+                          <button
+                            type="button"
+                            onClick={() => setNewTournamentBracketType('single-elimination')}
+                            className={`cursor-pointer rounded-lg px-2.5 py-2 text-xs font-extrabold transition-colors ${
+                              newTournamentBracketType === 'single-elimination'
+                                ? 'border border-amber-400/60 bg-amber-500/20 text-amber-200'
+                                : 'border border-transparent text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            Single Elimination
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setNewTournamentBracketType('placement')}
+                            className={`cursor-pointer rounded-lg px-2.5 py-2 text-xs font-extrabold transition-colors ${
+                              newTournamentBracketType === 'placement'
+                                ? 'border border-sky-400/60 bg-sky-500/20 text-sky-200'
+                                : 'border border-transparent text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            Placement Bracket
+                          </button>
                         </div>
                       </div>
 
@@ -18119,79 +18262,117 @@ export function TournamentHubPage({
                       </span>
                     </div>
 
-                    {/* Placement Matches */}
+                    {/* Bracket Type & Placement Matches (Strictly Soccer & Sumo — never MazeBot) */}
+                    {(activeGameType === 'soccer' || activeGameType === 'sumo') && (
                     <div className="flex flex-col gap-2 rounded-xl border border-white/[0.08] bg-[#0b1324] p-3">
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                           <Award className="h-3 w-3 text-amber-400" />
-                          Placement Matches
+                          Bracket Type
                         </span>
+                        {topPlacersCount > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => applyTopPlacersCount(Math.max(3, autoPlacersTarget), { autoMode: true })}
+                            className={`inline-flex h-6 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[10px] font-bold transition-colors ${
+                              placersAutoMode
+                                ? 'border-emerald-400/55 bg-emerald-500/18 text-emerald-200'
+                                : 'border-white/[0.12] bg-[#070d19] text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            Auto ({Math.max(3, autoPlacersTarget)})
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1 rounded-lg border border-white/[0.08] bg-[#070d19] p-0.5">
                         <button
                           type="button"
-                          onClick={() => applyTopPlacersCount(autoPlacersTarget, { autoMode: true })}
-                          className={`inline-flex h-6 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[10px] font-bold transition-colors ${
-                            placersAutoMode
-                              ? 'border-emerald-400/55 bg-emerald-500/18 text-emerald-200'
-                              : 'border-white/[0.12] bg-[#070d19] text-slate-400 hover:text-white'
+                          onClick={() => requestTopPlacersChange(2)}
+                          className={`h-7 cursor-pointer rounded-md px-2 text-[10px] font-extrabold transition-colors ${
+                            topPlacersCount <= 2
+                              ? 'border border-amber-400/60 bg-amber-500/20 text-amber-200'
+                              : 'border border-transparent text-slate-400 hover:text-white'
                           }`}
                         >
-                          Auto ({autoPlacersTarget})
+                          Single Elim
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            applyTopPlacersCount(Math.max(3, autoPlacersTarget), { autoMode: true })
+                          }
+                          className={`h-7 cursor-pointer rounded-md px-2 text-[10px] font-extrabold transition-colors ${
+                            topPlacersCount > 2
+                              ? 'border border-sky-400/60 bg-sky-500/20 text-sky-200'
+                              : 'border border-transparent text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          Placement
                         </button>
                       </div>
-                      <div className="flex h-9 items-center gap-1.5">
-                        <select
-                          value={
-                            presetPlacers.includes(topPlacersCount) ? topPlacersCount : 'custom'
-                          }
-                          onChange={(e) => {
-                            const v = Number(e.target.value);
-                            if (!Number.isNaN(v)) requestTopPlacersChange(v);
-                          }}
-                          className="h-9 min-w-0 flex-1 cursor-pointer rounded-lg border border-white/[0.1] bg-[#070d19] px-2.5 text-[11px] font-bold text-amber-300 outline-none focus:border-amber-400"
-                        >
-                          {presetPlacers.map((n) => (
-                            <option key={n} value={n}>
-                              Top {n}
-                            </option>
-                          ))}
-                          {!presetPlacers.includes(topPlacersCount) && (
-                            <option value="custom">Top {topPlacersCount}</option>
-                          )}
-                        </select>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          aria-label="Custom top placers (2 to 32)"
-                          value={topPlacersInput}
-                          onChange={(e) =>
-                            setTopPlacersInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
-                          }
-                          onBlur={() => {
-                            const parsed = parseInt(topPlacersInput, 10);
-                            if (
-                              !Number.isNaN(parsed) &&
-                              parsed >= 2 &&
-                              parsed <= 32 &&
-                              (parsed !== topPlacersCount || placersAutoMode)
-                            ) {
-                              requestTopPlacersChange(parsed);
-                            } else {
-                              setTopPlacersInput(String(topPlacersCount));
-                            }
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              const parsed = parseInt(topPlacersInput, 10);
-                              if (!Number.isNaN(parsed) && parsed >= 2) {
-                                requestTopPlacersChange(Math.min(32, parsed));
+                      {topPlacersCount <= 2 ? (
+                        <span className="text-[10px] text-amber-300/90">
+                          Pure knockout — 1 loss = eliminated (no consolation matches)
+                        </span>
+                      ) : (
+                        <>
+                          <div className="flex h-9 items-center gap-1.5">
+                            <select
+                              value={
+                                presetPlacers.includes(topPlacersCount) ? topPlacersCount : 'custom'
                               }
-                            }
-                          }}
-                          className="h-9 w-12 shrink-0 rounded-lg border border-white/[0.1] bg-[#070d19] text-center font-mono text-xs font-extrabold text-amber-300 outline-none focus:border-amber-400"
-                        />
-                      </div>
-                      <span className="text-[10px] text-slate-500">Updates live anytime (2–32)</span>
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                if (!Number.isNaN(v)) requestTopPlacersChange(v);
+                              }}
+                              className="h-9 min-w-0 flex-1 cursor-pointer rounded-lg border border-white/[0.1] bg-[#070d19] px-2.5 text-[11px] font-bold text-amber-300 outline-none focus:border-amber-400"
+                            >
+                              {presetPlacers.filter((n) => n >= 3).map((n) => (
+                                <option key={n} value={n}>
+                                  Top {n}
+                                </option>
+                              ))}
+                              {!presetPlacers.filter((n) => n >= 3).includes(topPlacersCount) && (
+                                <option value="custom">Top {topPlacersCount}</option>
+                              )}
+                            </select>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              aria-label="Custom top placers (3 to 32)"
+                              value={topPlacersInput}
+                              onChange={(e) =>
+                                setTopPlacersInput(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
+                              }
+                              onBlur={() => {
+                                const parsed = parseInt(topPlacersInput, 10);
+                                if (
+                                  !Number.isNaN(parsed) &&
+                                  parsed >= 2 &&
+                                  parsed <= 32 &&
+                                  (parsed !== topPlacersCount || placersAutoMode)
+                                ) {
+                                  requestTopPlacersChange(parsed);
+                                } else {
+                                  setTopPlacersInput(String(topPlacersCount));
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  const parsed = parseInt(topPlacersInput, 10);
+                                  if (!Number.isNaN(parsed) && parsed >= 2) {
+                                    requestTopPlacersChange(Math.min(32, parsed));
+                                  }
+                                }
+                              }}
+                              className="h-9 w-12 shrink-0 rounded-lg border border-white/[0.1] bg-[#070d19] text-center font-mono text-xs font-extrabold text-amber-300 outline-none focus:border-amber-400"
+                            />
+                          </div>
+                          <span className="text-[10px] text-slate-500">Updates live anytime (3–32)</span>
+                        </>
+                      )}
                     </div>
+                    )}
                   </div>
 
                   {/* Phone Controls Policy */}

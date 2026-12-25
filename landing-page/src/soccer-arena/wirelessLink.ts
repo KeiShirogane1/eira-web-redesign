@@ -1904,6 +1904,8 @@ export function connectPhoneController(options: {
   let hostOnline = false;
   let joinedSlot: PlayerSlot | null = null;
   let lastPongAt = 0;
+  let lastHostOnlineAt = 0;
+  let lastHostPacketAt = 0;
   let lastFrameTemplate: SpectatorStateSnapshot | null = null;
   let pendingJoinProfile: PlayerProfile | null = null;
   let lastJoinedProfile: PlayerProfile | null = null;
@@ -1911,6 +1913,7 @@ export function connectPhoneController(options: {
   let retryAttempt = 0;
   let reconnectTimer: number | null = null;
   let connectTimeout: number | null = null;
+  let hostOfflineConfirmTimer: number | null = null;
   let hostOfflineGraceTimer: number | null = null;
   let hostOfflineUiDebounceTimer: number | null = null;
   let wakeProbeTimer: number | null = null;
@@ -1925,6 +1928,10 @@ export function connectPhoneController(options: {
     if (connectTimeout !== null) {
       window.clearTimeout(connectTimeout);
       connectTimeout = null;
+    }
+    if (hostOfflineConfirmTimer !== null) {
+      window.clearTimeout(hostOfflineConfirmTimer);
+      hostOfflineConfirmTimer = null;
     }
     if (hostOfflineGraceTimer !== null) {
       window.clearTimeout(hostOfflineGraceTimer);
@@ -2052,6 +2059,10 @@ export function connectPhoneController(options: {
       window.clearTimeout(connectTimeout);
       connectTimeout = null;
     }
+    if (hostOfflineConfirmTimer !== null) {
+      window.clearTimeout(hostOfflineConfirmTimer);
+      hostOfflineConfirmTimer = null;
+    }
     if (hostOfflineGraceTimer !== null) {
       window.clearTimeout(hostOfflineGraceTimer);
       hostOfflineGraceTimer = null;
@@ -2097,10 +2108,24 @@ export function connectPhoneController(options: {
       scheduleSocketRetry(`Waiting for Room ${cleanCode} host…`);
     }, 10000);
 
-    const handleHostReady = () => {
+    const markHostPacketAlive = () => {
+      const now = Date.now();
+      lastPongAt = now;
+      lastHostPacketAt = now;
+      if (hostOfflineConfirmTimer !== null) {
+        window.clearTimeout(hostOfflineConfirmTimer);
+        hostOfflineConfirmTimer = null;
+      }
+    };
+
+    const handleHostReady = (isNewHostEvent = false) => {
       if (connectTimeout !== null) {
         window.clearTimeout(connectTimeout);
         connectTimeout = null;
+      }
+      if (hostOfflineConfirmTimer !== null) {
+        window.clearTimeout(hostOfflineConfirmTimer);
+        hostOfflineConfirmTimer = null;
       }
       if (hostOfflineGraceTimer !== null) {
         window.clearTimeout(hostOfflineGraceTimer);
@@ -2110,12 +2135,23 @@ export function connectPhoneController(options: {
         window.clearTimeout(hostOfflineUiDebounceTimer);
         hostOfflineUiDebounceTimer = null;
       }
+      const now = Date.now();
       hostOnline = true;
       retryAttempt = 0;
-      lastPongAt = Date.now();
+      lastPongAt = now;
+      lastHostPacketAt = now;
+      if (isNewHostEvent) {
+        lastHostOnlineAt = now;
+        // Close stale peer from previous host cleanly so WebSocket carries inputs immediately
+        // and the new host's `accepted` packet spins up a fresh WebRTC fast-path!
+        if (rtcPc) {
+          closeRtcFastPath();
+        }
+      }
 
       const autoJoinProfile = pendingJoinProfile ?? lastJoinedProfile;
       if (autoJoinProfile) {
+        // Silent re-join without flashing 'lobby' or 'connecting'!
         sendJoinPacket(autoJoinProfile);
       } else if (!joinedSlot) {
         options.onStateChange('lobby', `Connected to Room ${cleanCode} — choose your player!`);
@@ -2130,9 +2166,9 @@ export function connectPhoneController(options: {
     sock.onmessage = (ev) => {
       if (closed || ws !== sock) return;
       if (ev.data instanceof ArrayBuffer) {
-        lastPongAt = Date.now();
+        markHostPacketAlive();
         if (!hostOnline) {
-          handleHostReady();
+          handleHostReady(false);
         }
         const decoded = decodeBinarySpectatorFrame(ev.data, lastFrameTemplate);
         if (decoded) {
@@ -2150,63 +2186,76 @@ export function connectPhoneController(options: {
 
       const evt = raw as { _event?: string };
       if (evt._event === 'host_online') {
-        handleHostReady();
+        handleHostReady(true);
         return;
       }
       if (evt._event === 'host_offline') {
-        closeRtcFastPath();
         if (!hostOnline && !lastJoinedProfile) {
           // Host is still spinning up during initial setup — stay in 'connecting' smoothly
           options.onStateChange('connecting', `Waiting for Room ${cleanCode} host…`);
           return;
         }
-        // Generous 15s host failover/reconnect grace window so promoted Failover Host takes over
-        // the exact same roomCode and triggers host_online -> silent re-join in < 0.3s!
-        // Debounce 'connecting' UI by 2.2s so Management close -> Failover Host takeover is 100% invisible!
-        hostOnline = false;
-        if (hostOfflineUiDebounceTimer === null) {
-          hostOfflineUiDebounceTimer = window.setTimeout(() => {
-            hostOfflineUiDebounceTimer = null;
-            if (closed || ws !== sock || hostOnline) return;
-            options.onStateChange('connecting', 'Reconnecting to room…');
-          }, 2200);
-        }
-        if (hostOfflineGraceTimer === null) {
-          hostOfflineGraceTimer = window.setTimeout(() => {
-            hostOfflineGraceTimer = null;
-            if (closed || ws !== sock || hostOnline) return;
-            handledDrop = true;
-            ws = null;
-            try {
-              sock.close(1000, 'host_offline_grace_expired');
-            } catch {
-              // ignore
+        // Client immunity against spurious host_offline from replaced hosts (e.g. Failover -> Management handback):
+        // DO NOT immediately kill WebRTC or drop hostOnline! Probe immediately and wait 550ms to confirm.
+        // If ANY host_online, pong, lobby_state, spectator_frame, or accepted arrives in those 550ms, cancel with ZERO drop!
+        const offlineReceivedAt = Date.now();
+        sendPkt({ kind: 'ping', slot: joinedSlot });
+        if (hostOfflineConfirmTimer === null) {
+          hostOfflineConfirmTimer = window.setTimeout(() => {
+            hostOfflineConfirmTimer = null;
+            if (closed || ws !== sock) return;
+            if (lastHostOnlineAt >= offlineReceivedAt || lastHostPacketAt >= offlineReceivedAt) {
+              return;
             }
-            scheduleSocketRetry(`Reconnecting to Room ${cleanCode}…`);
-          }, 15000);
+            closeRtcFastPath();
+            hostOnline = false;
+            // Generous 18s host failover/reconnect grace window while keeping connState === 'connected'
+            // and delaying the 'connecting' UI banner by 3.5s so <0.4s Management->Failover takeover is 100% invisible!
+            if (hostOfflineUiDebounceTimer === null) {
+              hostOfflineUiDebounceTimer = window.setTimeout(() => {
+                hostOfflineUiDebounceTimer = null;
+                if (closed || ws !== sock || hostOnline) return;
+                options.onStateChange('connecting', 'Reconnecting to room…');
+              }, 3500);
+            }
+            if (hostOfflineGraceTimer === null) {
+              hostOfflineGraceTimer = window.setTimeout(() => {
+                hostOfflineGraceTimer = null;
+                if (closed || ws !== sock || hostOnline) return;
+                handledDrop = true;
+                ws = null;
+                try {
+                  sock.close(1000, 'host_offline_grace_expired');
+                } catch {
+                  // ignore
+                }
+                scheduleSocketRetry(`Reconnecting to Room ${cleanCode}…`);
+              }, 18000);
+            }
+          }, 550);
         }
         return;
       }
 
       if (!isHostPacket(raw)) return;
-      lastPongAt = Date.now();
+      markHostPacketAlive();
 
       if (raw.kind === 'pong') {
         if (!hostOnline) {
-          handleHostReady();
+          handleHostReady(false);
         }
         return;
       }
       if (raw.kind === 'lobby_state') {
         if (!hostOnline) {
-          handleHostReady();
+          handleHostReady(false);
         }
         options.onLobbyUpdate(raw.lobby);
         return;
       }
       if (raw.kind === 'spectator_frame') {
         if (!hostOnline) {
-          handleHostReady();
+          handleHostReady(false);
         }
         lastFrameTemplate = raw.frame;
         options.onFrame?.(raw.frame);
@@ -2266,6 +2315,10 @@ export function connectPhoneController(options: {
           window.clearTimeout(connectTimeout);
           connectTimeout = null;
         }
+        if (hostOfflineConfirmTimer !== null) {
+          window.clearTimeout(hostOfflineConfirmTimer);
+          hostOfflineConfirmTimer = null;
+        }
         if (hostOfflineGraceTimer !== null) {
           window.clearTimeout(hostOfflineGraceTimer);
           hostOfflineGraceTimer = null;
@@ -2279,7 +2332,7 @@ export function connectPhoneController(options: {
           wakeProbeTimer = null;
         }
         hostOnline = true;
-        lastPongAt = Date.now();
+        markHostPacketAlive();
         joinedSlot = raw.slot;
         retryAttempt = 0;
         pendingJoinProfile = null;
@@ -2350,6 +2403,10 @@ export function connectPhoneController(options: {
       if (connectTimeout !== null) {
         window.clearTimeout(connectTimeout);
         connectTimeout = null;
+      }
+      if (hostOfflineConfirmTimer !== null) {
+        window.clearTimeout(hostOfflineConfirmTimer);
+        hostOfflineConfirmTimer = null;
       }
       if (hostOfflineGraceTimer !== null) {
         window.clearTimeout(hostOfflineGraceTimer);
@@ -2598,9 +2655,11 @@ export function connectSpectatorClient(options: {
   let hostOnline = false;
   let hadDataOrHost = false;
   let lastDataAt = 0;
+  let lastHostOnlineAt = 0;
   let lastFrameTemplate: SpectatorStateSnapshot | null = null;
   let connectTimeout: number | null = null;
   let reconnectTimer: number | null = null;
+  let hostOfflineConfirmTimer: number | null = null;
   let retryAttempt = 0;
   const RETRY_DELAYS_MS = [500, 1000, 1800, 3000];
 
@@ -2612,6 +2671,10 @@ export function connectSpectatorClient(options: {
     if (reconnectTimer !== null) {
       window.clearTimeout(reconnectTimer);
       reconnectTimer = null;
+    }
+    if (hostOfflineConfirmTimer !== null) {
+      window.clearTimeout(hostOfflineConfirmTimer);
+      hostOfflineConfirmTimer = null;
     }
   };
 
@@ -2644,6 +2707,10 @@ export function connectSpectatorClient(options: {
       window.clearTimeout(connectTimeout);
       connectTimeout = null;
     }
+    if (hostOfflineConfirmTimer !== null) {
+      window.clearTimeout(hostOfflineConfirmTimer);
+      hostOfflineConfirmTimer = null;
+    }
     options.onStateChange('connected', `Spectating Room ${cleanCode}`);
   };
 
@@ -2654,6 +2721,10 @@ export function connectSpectatorClient(options: {
     if (connectTimeout !== null) {
       window.clearTimeout(connectTimeout);
       connectTimeout = null;
+    }
+    if (hostOfflineConfirmTimer !== null) {
+      window.clearTimeout(hostOfflineConfirmTimer);
+      hostOfflineConfirmTimer = null;
     }
     hostOnline = false;
     lastFrameTemplate = null;
@@ -2687,6 +2758,10 @@ export function connectSpectatorClient(options: {
       if (ev.data instanceof ArrayBuffer) {
         lastDataAt = Date.now();
         hadDataOrHost = true;
+        if (hostOfflineConfirmTimer !== null) {
+          window.clearTimeout(hostOfflineConfirmTimer);
+          hostOfflineConfirmTimer = null;
+        }
         if (!hostOnline) {
           markHostConnected();
         }
@@ -2706,23 +2781,43 @@ export function connectSpectatorClient(options: {
 
       const evt = raw as { _event?: string };
       if (evt._event === 'host_online') {
+        lastHostOnlineAt = Date.now();
+        lastDataAt = lastHostOnlineAt;
+        if (hostOfflineConfirmTimer !== null) {
+          window.clearTimeout(hostOfflineConfirmTimer);
+          hostOfflineConfirmTimer = null;
+        }
         sendPkt({ kind: 'spectate' });
         markHostConnected();
         return;
       }
       if (evt._event === 'host_offline') {
-        // Always report host_offline cleanly even if frames were flowing, while keeping the
-        // WebSocket open so a promoted Failover Host on the same roomCode auto-resumes!
+        // Guard against spurious host_offline right after host_online (e.g. Management-reopen handback):
+        // probe immediately and confirm after 350ms so genuine Management close still triggers failover in < 400ms!
         const wasActive = hostOnline || hadDataOrHost;
-        hostOnline = false;
-        if (wasActive) {
-          options.onStateChange('disconnected', 'host_offline');
+        if (!wasActive) return;
+        const offlineReceivedAt = Date.now();
+        sendPkt({ kind: 'ping', slot: null });
+        if (hostOfflineConfirmTimer === null) {
+          hostOfflineConfirmTimer = window.setTimeout(() => {
+            hostOfflineConfirmTimer = null;
+            if (closed || ws !== sock) return;
+            if (lastHostOnlineAt >= offlineReceivedAt || lastDataAt >= offlineReceivedAt) {
+              return;
+            }
+            hostOnline = false;
+            options.onStateChange('disconnected', 'host_offline');
+          }, 350);
         }
         return;
       }
 
       if (!isHostPacket(raw)) return;
       lastDataAt = Date.now();
+      if (hostOfflineConfirmTimer !== null) {
+        window.clearTimeout(hostOfflineConfirmTimer);
+        hostOfflineConfirmTimer = null;
+      }
       if (!hostOnline) {
         markHostConnected();
       }
@@ -2759,6 +2854,10 @@ export function connectSpectatorClient(options: {
       if (connectTimeout !== null) {
         window.clearTimeout(connectTimeout);
         connectTimeout = null;
+      }
+      if (hostOfflineConfirmTimer !== null) {
+        window.clearTimeout(hostOfflineConfirmTimer);
+        hostOfflineConfirmTimer = null;
       }
       options.onStateChange('disconnected', reason);
       scheduleReconnect();

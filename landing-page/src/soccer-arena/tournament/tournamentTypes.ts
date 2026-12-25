@@ -465,9 +465,12 @@ export function computeAutoTopPlacers(
   return Math.max(2, Math.min(32, joined >= 2 ? joined : seedRooms.length * 2));
 }
 
+export type TournamentBracketType = 'single-elimination' | 'placement';
+
 export function buildDynamicBracket(
   seedRooms: SeedRoomConfig[],
   topPlacersCount: number = DEFAULT_TOP_PLACERS,
+  bracketType?: TournamentBracketType,
 ): BracketMatch[] {
   if (seedRooms.length === 0) return [];
 
@@ -600,7 +603,10 @@ export function buildDynamicBracket(
   // ============================================================================
   // GENERALIZED N-TEAM CLASSIFICATION / PLACEMENT BRACKET (Top 2..32 Placers)
   // ============================================================================
-  const placers = Math.max(2, Math.min(32, Math.round(topPlacersCount || DEFAULT_TOP_PLACERS)));
+  const placers =
+    bracketType === 'single-elimination'
+      ? 2
+      : Math.max(2, Math.min(32, Math.round(topPlacersCount || DEFAULT_TOP_PLACERS)));
   const grandFinal = roundsByIndex[totalRounds - 1]?.[0];
   if (grandFinal) {
     grandFinal.winnerPlacement = 1;

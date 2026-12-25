@@ -295,18 +295,20 @@ export class GameRoomDO extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
-    // If a new host takes over this room code, close any stale previous host socket
+    // If a new host takes over this room code, accept the new host BEFORE closing stale previous host sockets
+    // so handleDisconnect(oldWs) sees remainingHosts.length > 0 and never emits a spurious host_offline!
     if (role === "host") {
-      for (const ws of this.ctx.getWebSockets("host")) {
+      const previousHosts = this.ctx.getWebSockets("host");
+      const attachment: RoomAttachment = { role: "host", clientId: "host" };
+      this.ctx.acceptWebSocket(server, ["host"]);
+      server.serializeAttachment(attachment);
+      for (const oldWs of previousHosts) {
         try {
-          ws.close(1000, "host_replaced");
+          oldWs.close(1000, "host_replaced");
         } catch {
           // ignore
         }
       }
-      const attachment: RoomAttachment = { role: "host", clientId: "host" };
-      this.ctx.acceptWebSocket(server, ["host"]);
-      server.serializeAttachment(attachment);
 
       // Advertise zero-parse binary frame relay support to the host
       try {
@@ -620,12 +622,15 @@ export class GameRoomDO extends DurableObject<Env> {
       return;
     }
     if (att.role === "host") {
-      const msg = JSON.stringify({ _event: "host_offline" });
-      for (const c of this.ctx.getWebSockets("client")) {
-        try {
-          c.send(msg);
-        } catch {
-          // ignore
+      const remainingHosts = this.ctx.getWebSockets("host").filter((s) => s !== ws);
+      if (remainingHosts.length === 0) {
+        const msg = JSON.stringify({ _event: "host_offline" });
+        for (const c of this.ctx.getWebSockets("client")) {
+          try {
+            c.send(msg);
+          } catch {
+            // ignore
+          }
         }
       }
     } else {

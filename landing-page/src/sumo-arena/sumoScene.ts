@@ -1,7 +1,6 @@
 import * as THREE from 'three';
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { loadCachedGlbScene } from '../shared/sharedDracoLoader';
 import {
   DOHYO_RADIUS,
   SHIKIRI_OFFSET_X,
@@ -17,12 +16,14 @@ import {
   type MatchState,
 } from '../soccer-arena/types';
 import type { SoccerArenaSceneController } from '../soccer-arena/scene';
+import type { BroadcastCameraOverride } from '../shared/cinematics';
 
 export interface SumoSceneController {
   updateFrame(state: SumoMatchState, dt: number): void;
   setCameraMode(mode: SumoCameraMode): void;
   setFlippedOverhead(flipped: boolean): void;
   setBotColors(p1Hex: string, p2Hex: string, p1ArmHex?: string, p2ArmHex?: string): void;
+  setCinematicOverride(override: BroadcastCameraOverride | null): void;
   resize(): void;
   dispose(): void;
 }
@@ -108,6 +109,26 @@ function createDohyoTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
+  return tex;
+}
+
+function createSpotlightConeTexture(): THREE.CanvasTexture {
+  const w = 64;
+  const h = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0.0, 'rgba(255,255,255,0.0)');
+  grad.addColorStop(0.10, 'rgba(255,255,255,0.88)');
+  grad.addColorStop(0.36, 'rgba(255,255,255,0.44)');
+  grad.addColorStop(0.72, 'rgba(255,255,255,0.12)');
+  grad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
@@ -253,6 +274,140 @@ export function createSumoArenaScene(
   trimRing.rotation.x = Math.PI / 2;
   trimRing.position.y = -0.02;
   scene.add(trimRing);
+
+  // Subtle dark architectural octagonal Dojo stadium pillars, upper truss ring, perimeter LED floor rings & 4 volumetric spotlights
+  const PILLAR_COUNT = 8;
+  const PILLAR_RING_R = 4.65;
+  const pillarGeo = new THREE.BoxGeometry(0.30, 3.85, 0.24);
+  const pillarMat = new THREE.MeshStandardMaterial({
+    color: 0x0b1324,
+    roughness: 0.44,
+    metalness: 0.68,
+  });
+  const pillarsInstanced = new THREE.InstancedMesh(pillarGeo, pillarMat, PILLAR_COUNT);
+  pillarsInstanced.frustumCulled = false;
+
+  const pillarTrimGeo = new THREE.BoxGeometry(0.036, 3.15, 0.036);
+  const pillarTrimMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.42,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const pillarTrimsInstanced = new THREE.InstancedMesh(pillarTrimGeo, pillarTrimMat, PILLAR_COUNT);
+  pillarTrimsInstanced.frustumCulled = false;
+
+  const pillarDummy = new THREE.Object3D();
+  const dojoOrangeCol = new THREE.Color(0xf05a1a);
+  const dojoCyanCol = new THREE.Color(0x0ea5e9);
+  const dojoGoldCol = new THREE.Color(0xf59e0b);
+  for (let i = 0; i < PILLAR_COUNT; i++) {
+    const ang = (i + 0.5) * ((Math.PI * 2) / PILLAR_COUNT);
+    const px = Math.cos(ang) * PILLAR_RING_R;
+    const pz = Math.sin(ang) * PILLAR_RING_R;
+    pillarDummy.position.set(px, 1.54, pz);
+    pillarDummy.rotation.set(0, -ang + Math.PI / 2, 0);
+    pillarDummy.scale.set(1, 1, 1);
+    pillarDummy.updateMatrix();
+    pillarsInstanced.setMatrixAt(i, pillarDummy.matrix);
+
+    const tx = Math.cos(ang) * (PILLAR_RING_R - 0.145);
+    const tz = Math.sin(ang) * (PILLAR_RING_R - 0.145);
+    pillarDummy.position.set(tx, 1.48, tz);
+    pillarDummy.updateMatrix();
+    pillarTrimsInstanced.setMatrixAt(i, pillarDummy.matrix);
+    pillarTrimsInstanced.setColorAt(i, px < 0 ? dojoOrangeCol : dojoCyanCol);
+  }
+  pillarsInstanced.instanceMatrix.needsUpdate = true;
+  pillarTrimsInstanced.instanceMatrix.needsUpdate = true;
+  if (pillarTrimsInstanced.instanceColor) pillarTrimsInstanced.instanceColor.needsUpdate = true;
+  scene.add(pillarsInstanced);
+  scene.add(pillarTrimsInstanced);
+
+  const upperGantryGeo = new THREE.TorusGeometry(PILLAR_RING_R, 0.07, 6, PILLAR_COUNT);
+  upperGantryGeo.rotateX(Math.PI / 2);
+  upperGantryGeo.rotateY(Math.PI / PILLAR_COUNT);
+  const upperGantryMat = new THREE.MeshStandardMaterial({
+    color: 0x0e172a,
+    roughness: 0.36,
+    metalness: 0.75,
+  });
+  const upperGantry = new THREE.Mesh(upperGantryGeo, upperGantryMat);
+  upperGantry.position.y = 3.38;
+  scene.add(upperGantry);
+
+  // Perimeter LED Energy Floor Ring + subtle outer octagonal circuit accent
+  const energyFloorRingGeo = new THREE.RingGeometry(DOHYO_RADIUS + 0.36, DOHYO_RADIUS + 0.46, 72);
+  const energyFloorRingMat = new THREE.MeshBasicMaterial({
+    color: 0xf05a1a,
+    transparent: true,
+    opacity: 0.24,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const energyFloorRing = new THREE.Mesh(energyFloorRingGeo, energyFloorRingMat);
+  energyFloorRing.rotation.x = -Math.PI / 2;
+  energyFloorRing.position.y = -0.352;
+  scene.add(energyFloorRing);
+
+  const outerCircuitRingGeo = new THREE.RingGeometry(3.48, 3.55, PILLAR_COUNT);
+  outerCircuitRingGeo.rotateX(-Math.PI / 2);
+  outerCircuitRingGeo.rotateY(Math.PI / PILLAR_COUNT);
+  const outerCircuitRingMat = new THREE.MeshBasicMaterial({
+    color: 0x0ea5e9,
+    transparent: true,
+    opacity: 0.14,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const outerCircuitRing = new THREE.Mesh(outerCircuitRingGeo, outerCircuitRingMat);
+  outerCircuitRing.position.y = -0.354;
+  scene.add(outerCircuitRing);
+
+  // 4 Soft Volumetric Overhead Spotlights (AdditiveBlending, depthWrite: false, 2 shared materials)
+  const spotlightTex = createSpotlightConeTexture();
+  const spotlightConeGeo = new THREE.ConeGeometry(1.08, 5.4, 24, 1, true);
+  spotlightConeGeo.translate(0, -2.7, 0);
+  spotlightConeGeo.rotateX(-Math.PI / 2);
+
+  const spotOrangeMat = new THREE.MeshBasicMaterial({
+    color: 0xf05a1a,
+    map: spotlightTex,
+    transparent: true,
+    opacity: 0.068,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const spotCyanMat = new THREE.MeshBasicMaterial({
+    color: 0x0ea5e9,
+    map: spotlightTex,
+    transparent: true,
+    opacity: 0.068,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const spotlightSpecs: Array<{
+    pos: [number, number, number];
+    aim: [number, number, number];
+    mat: THREE.MeshBasicMaterial;
+  }> = [
+    { pos: [-2.55, 3.3, 2.05], aim: [-0.36, -0.25, 0], mat: spotOrangeMat },
+    { pos: [-2.55, 3.3, -2.05], aim: [-0.36, -0.25, 0], mat: spotOrangeMat },
+    { pos: [2.55, 3.3, 2.05], aim: [0.36, -0.25, 0], mat: spotCyanMat },
+    { pos: [2.55, 3.3, -2.05], aim: [0.36, -0.25, 0], mat: spotCyanMat },
+  ];
+  for (const spec of spotlightSpecs) {
+    const cone = new THREE.Mesh(spotlightConeGeo, spec.mat);
+    cone.position.set(spec.pos[0], spec.pos[1], spec.pos[2]);
+    cone.lookAt(spec.aim[0], spec.aim[1], spec.aim[2]);
+    scene.add(cone);
+  }
 
   // Center Divider Line (x = 0) & Hidden-Opponent Half-Dohyo Veil during POSITIONING phase
   const centerLineMat = new THREE.MeshBasicMaterial({
@@ -610,12 +765,8 @@ export function createSumoArenaScene(
     }
   };
 
-  // Load real E-Mega Sumo V1 GLB
+  // Load real E-Mega Sumo V1 GLB via shared singleton DRACO cache (zero WASM OOM)
   let disposed = false;
-  const loader = new GLTFLoader();
-  const draco = new DRACOLoader();
-  draco.setDecoderPath(`${base}draco/`);
-  loader.setDRACOLoader(draco);
 
   let curP1Hex = '#F05A1A';
   let curP2Hex = '#0EA5E9';
@@ -718,14 +869,12 @@ export function createSumoArenaScene(
     applyRigColor(rig, bodyHex, armHex);
   };
 
-  loader.load(
-    `${base}robots/e-mega-sumo-v1.glb`,
-    (gltf) => {
+  void loadCachedGlbScene(`${base}robots/e-mega-sumo-v1.glb`).then(
+    (clonedScene) => {
       if (disposed) return;
-      mountGlbIntoRig(gltf.scene, p1Rig, curP1Hex, curP1ArmHex);
-      mountGlbIntoRig(gltf.scene, p2Rig, curP2Hex, curP2ArmHex);
+      mountGlbIntoRig(clonedScene, p1Rig, curP1Hex, curP1ArmHex);
+      mountGlbIntoRig(clonedScene, p2Rig, curP2Hex, curP2ArmHex);
     },
-    undefined,
     () => {
       // Fallback procedural sumo bot stays visible
     },
@@ -735,6 +884,11 @@ export function createSumoArenaScene(
   const curLookAt = new THREE.Vector3(0, 0, 0);
   const targetCamPos = new THREE.Vector3();
   const targetLookAt = new THREE.Vector3();
+  const normalCamPos = new THREE.Vector3();
+  const normalLookAt = new THREE.Vector3();
+  const energyMixCol = new THREE.Color();
+  let cinematicOverride: BroadcastCameraOverride | null = null;
+  let prevCinematicMode: BroadcastCameraOverride['mode'] | null = null;
   let lastCollisionTime = -1;
   let collisionAge = 99;
   let collisionX = 0;
@@ -817,6 +971,10 @@ export function createSumoArenaScene(
       if (p2ArmHex) curP2ArmHex = p2ArmHex;
       applyRigColor(p1Rig, curP1Hex, curP1ArmHex);
       applyRigColor(p2Rig, curP2Hex, curP2ArmHex);
+    },
+
+    setCinematicOverride(override: BroadcastCameraOverride | null) {
+      cinematicOverride = override;
     },
 
     updateFrame(state: SumoMatchState, dt: number) {
@@ -1062,24 +1220,61 @@ export function createSumoArenaScene(
         if (anyActive) sparkInstanced.instanceMatrix.needsUpdate = true;
       }
 
-      // Smooth dynamic FOV (+2.5° Turbo, -2° heavy clash/hitstop)
-      const baseFov = 44;
-      const heavyImpactActive =
-        (state.hitstopTimer ?? 0) > 0 || (collisionAge < 0.16 && collisionIntensity >= 0.72);
-      const anyTurbo = p1.boostActive || p2.boostActive;
-      const targetFov = heavyImpactActive
-        ? baseFov - 2.0
-        : anyTurbo
-          ? baseFov + 2.5
-          : baseFov;
-      const fovDamp = stepDt > 0 ? 1 - Math.exp(-stepDt * 8.5) : 1;
-      const nextFov = camera.fov + (targetFov - camera.fov) * fovDamp;
-      if (Math.abs(nextFov - camera.fov) > 0.01) {
-        camera.fov = nextFov;
-        camera.updateProjectionMatrix();
-      }
+      // Dynamic Dojo Stadium Spotlights + Perimeter LED Energy Ring pulse (Intro / Clash / Ring-Out)
+      const clashPulse =
+        collisionAge < 0.55 ? (1 - collisionAge / 0.55) * (0.45 + collisionIntensity * 0.55) : 0;
+      const cinMode = cinematicOverride?.mode ?? null;
+      const isIntroCin = cinMode === 'ots_home' || cinMode === 'ots_away' || cinMode === 'zoom_out_in';
+      const isWinCin =
+        cinMode === 'winner_closeup' ||
+        state.phase === 'ROUND_OVER' ||
+        state.phase === 'MATCH_OVER';
+      const winSideForGlow: 'p1' | 'p2' | null =
+        cinematicOverride?.winnerSide === 'home'
+          ? 'p1'
+          : cinematicOverride?.winnerSide === 'away'
+            ? 'p2'
+            : state.matchWinner ?? (state.lastRoundWinner === 'p1' || state.lastRoundWinner === 'p2' ? state.lastRoundWinner : null);
+      const breathe = 0.5 + 0.5 * Math.sin(elapsedVisualSec * 3.2);
+      const fastPulse = 0.5 + 0.5 * Math.sin(elapsedVisualSec * 9.5);
 
-      // Smooth camera tracking — EXACT Soccer POV naming & angles:
+      let orangeSpotOp = 0.062 + breathe * 0.016 + clashPulse * 0.11;
+      let cyanSpotOp = 0.062 + (1 - breathe) * 0.016 + clashPulse * 0.11;
+      if (cinMode === 'ots_home') {
+        orangeSpotOp = 0.145 + fastPulse * 0.035;
+        cyanSpotOp = 0.045;
+      } else if (cinMode === 'ots_away') {
+        orangeSpotOp = 0.045;
+        cyanSpotOp = 0.145 + fastPulse * 0.035;
+      } else if (cinMode === 'zoom_out_in') {
+        orangeSpotOp = 0.115 + fastPulse * 0.04;
+        cyanSpotOp = 0.115 + fastPulse * 0.04;
+      } else if (isWinCin && winSideForGlow) {
+        orangeSpotOp = winSideForGlow === 'p1' ? 0.14 + fastPulse * 0.05 : 0.032;
+        cyanSpotOp = winSideForGlow === 'p2' ? 0.14 + fastPulse * 0.05 : 0.032;
+      }
+      spotOrangeMat.opacity = Math.min(0.24, orangeSpotOp);
+      spotCyanMat.opacity = Math.min(0.24, cyanSpotOp);
+
+      if (clashPulse > 0.05) {
+        energyMixCol.copy(dojoGoldCol).lerp(dojoOrangeCol, 0.35);
+        energyFloorRingMat.color.copy(energyMixCol);
+        energyFloorRingMat.opacity = Math.min(0.72, 0.30 + clashPulse * 0.42);
+      } else if (isWinCin && winSideForGlow) {
+        energyFloorRingMat.color.copy(winSideForGlow === 'p1' ? dojoOrangeCol : dojoCyanCol);
+        energyFloorRingMat.opacity = 0.36 + fastPulse * 0.26;
+      } else if (isIntroCin) {
+        energyFloorRingMat.color.copy(cinMode === 'ots_away' ? dojoCyanCol : dojoOrangeCol);
+        energyFloorRingMat.opacity = 0.32 + fastPulse * 0.18;
+      } else {
+        energyMixCol.copy(dojoOrangeCol).lerp(dojoCyanCol, 0.5 + 0.5 * Math.sin(elapsedVisualSec * 1.1));
+        energyFloorRingMat.color.copy(energyMixCol);
+        energyFloorRingMat.opacity = 0.18 + maxDanger * 0.24 + breathe * 0.05;
+      }
+      outerCircuitRingMat.opacity = 0.11 + clashPulse * 0.22 + (isIntroCin || isWinCin ? 0.09 : 0);
+      pillarTrimMat.opacity = 0.36 + clashPulse * 0.42 + (isIntroCin || isWinCin ? 0.16 : breathe * 0.08);
+
+      // Smooth camera tracking — EXACT Soccer POV naming & angles + Tekken Broadcast Cinematics:
       // 'overhead' = angled 3/4 stadium overhead (Soccer default), 'top' = straight top-down, 'chase' = behind P1
       const midX = hideBoth ? 0 : hideOpponent ? p1.x * 0.45 : hideP1 ? p2.x * 0.45 : (p1.x + p2.x) * 0.5;
       const midZ = hideBoth ? 0 : hideOpponent ? p1.z * 0.45 : hideP1 ? p2.z * 0.45 : (p1.z + p2.z) * 0.5;
@@ -1088,24 +1283,184 @@ export function createSumoArenaScene(
       const flipSign = flippedOverhead ? -1 : 1;
 
       if (cameraMode === 'top') {
-        targetCamPos.set(0, 4.65 * portraitZoom, 0.01 * flipSign);
-        targetLookAt.set(0, 0, 0);
+        normalCamPos.set(0, 4.65 * portraitZoom, 0.01 * flipSign);
+        normalLookAt.set(0, 0, 0);
       } else if (cameraMode === 'chase') {
         const bx = p1.x - Math.sin(p1.yaw) * 1.35;
         const bz = p1.z - Math.cos(p1.yaw) * 1.35;
-        targetCamPos.set(bx, 0.95, bz);
-        targetLookAt.set(
+        normalCamPos.set(bx, 0.95, bz);
+        normalLookAt.set(
           p1.x + Math.sin(p1.yaw) * 0.65,
           0.1,
           p1.z + Math.cos(p1.yaw) * 0.65,
         );
       } else {
         // Default Overhead — slightly lowered 3/4 overhead angle for clear 3D robot wedge depth + full Dohyo view
-        targetCamPos.set(midX * 0.14, 3.05 * portraitZoom, 2.85 * portraitZoom * flipSign);
-        targetLookAt.set(midX * 0.10, -0.03, midZ * 0.10);
+        normalCamPos.set(midX * 0.14, 3.05 * portraitZoom, 2.85 * portraitZoom * flipSign);
+        normalLookAt.set(midX * 0.10, -0.03, midZ * 0.10);
       }
 
-      const damp = dt > 0 ? 1 - Math.exp(-dt * 7.5) : 1;
+      const baseFov = 44;
+      const heavyImpactActive =
+        (state.hitstopTimer ?? 0) > 0 || (collisionAge < 0.16 && collisionIntensity >= 0.72);
+      const anyTurbo = p1.boostActive || p2.boostActive;
+      let targetFov = heavyImpactActive
+        ? baseFov - 2.0
+        : anyTurbo
+          ? baseFov + 2.5
+          : baseFov;
+
+      let snapCamera = false;
+      let camLerpRate = 7.5;
+
+      if (cinematicOverride) {
+        const p = Math.max(0, Math.min(1, cinematicOverride.progress));
+        const easeOut = 1 - Math.pow(1 - p, 3);
+        const dx = p2.x - p1.x;
+        const dz = p2.z - p1.z;
+        const sep = Math.hypot(dx, dz);
+        const dirX = sep > 0.05 ? dx / sep : 1;
+        const dirZ = sep > 0.05 ? dz / sep : 0;
+        // Audience-side perpendicular (+Z side when P1 is left, P2 is right) preserves 180-degree screen continuity
+        const perpX = -dirZ * flipSign;
+        const perpZ = dirX * flipSign;
+
+        if (cinematicOverride.mode === 'ots_home') {
+          const back = (1.36 - 0.34 * easeOut) * (aspect < 1 ? 1.18 : 1.0);
+          const camY = 0.92 - 0.44 * easeOut;
+          const side = 0.42 - 0.08 * easeOut;
+          targetCamPos.set(
+            p1.x - dirX * back + perpX * side,
+            camY,
+            p1.z - dirZ * back + perpZ * side,
+          );
+          const lookDist = Math.min(Math.max(sep * 0.72, 0.55), 1.12);
+          targetLookAt.set(
+            p1.x + dirX * lookDist,
+            0.14 - 0.03 * easeOut,
+            p1.z + dirZ * lookDist,
+          );
+          targetFov = 48 - 4 * easeOut;
+          snapCamera = prevCinematicMode !== 'ots_home';
+          camLerpRate = 12;
+        } else if (cinematicOverride.mode === 'ots_away') {
+          const back = (1.36 - 0.34 * easeOut) * (aspect < 1 ? 1.18 : 1.0);
+          const camY = 0.92 - 0.44 * easeOut;
+          const side = 0.42 - 0.08 * easeOut;
+          targetCamPos.set(
+            p2.x + dirX * back + perpX * side,
+            camY,
+            p2.z + dirZ * back + perpZ * side,
+          );
+          const lookDist = Math.min(Math.max(sep * 0.72, 0.55), 1.12);
+          targetLookAt.set(
+            p2.x - dirX * lookDist,
+            0.14 - 0.03 * easeOut,
+            p2.z - dirZ * lookDist,
+          );
+          targetFov = 48 - 4 * easeOut;
+          snapCamera = prevCinematicMode !== 'ots_away';
+          camLerpRate = 12;
+        } else if (cinematicOverride.mode === 'zoom_out_in') {
+          if (p < 0.62) {
+            const u = p / 0.62;
+            const s = u * u * (3 - 2 * u);
+            const wideX = normalCamPos.x * 1.14;
+            const wideY = normalCamPos.y * 1.16;
+            const wideZ = normalCamPos.z * 1.16;
+            const startX = midX * 0.25;
+            const startY = 2.05 * portraitZoom;
+            const startZ = 2.15 * portraitZoom * flipSign;
+            targetCamPos.set(
+              startX + (wideX - startX) * s,
+              startY + (wideY - startY) * s,
+              startZ + (wideZ - startZ) * s,
+            );
+            targetLookAt.copy(normalLookAt);
+            targetFov = 45 + 3.5 * s;
+          } else {
+            const u = (p - 0.62) / 0.38;
+            const punch = 1 - Math.pow(1 - u, 3);
+            const scale = 1.16 - 0.16 * punch;
+            targetCamPos.set(
+              normalCamPos.x * scale,
+              normalCamPos.y * scale,
+              normalCamPos.z * scale,
+            );
+            targetLookAt.copy(normalLookAt);
+            targetFov = 48.5 - 4.5 * punch;
+          }
+          camLerpRate = 11.5;
+        } else if (cinematicOverride.mode === 'winner_closeup') {
+          const winBot =
+            cinematicOverride.winnerSide === 'home'
+              ? p1
+              : cinematicOverride.winnerSide === 'away'
+                ? p2
+                : state.matchWinner === 'p2' || state.lastRoundWinner === 'p2'
+                  ? p2
+                  : p1;
+          const hx =
+            typeof cinematicOverride.focusX === 'number'
+              ? cinematicOverride.focusX
+              : Math.max(-DOHYO_RADIUS * 0.92, Math.min(DOHYO_RADIUS * 0.92, winBot.x));
+          const hz =
+            typeof cinematicOverride.focusZ === 'number'
+              ? cinematicOverride.focusZ
+              : Math.max(-DOHYO_RADIUS * 0.92, Math.min(DOHYO_RADIUS * 0.92, winBot.z));
+          const orbitAng = winBot.yaw + 0.55 - easeOut * 0.85;
+          const radius = (1.24 - 0.30 * easeOut) * (aspect < 1 ? 1.16 : 1.0);
+          const camY = 0.72 - 0.28 * easeOut;
+          targetCamPos.set(
+            hx + Math.sin(orbitAng) * radius,
+            camY,
+            hz + Math.cos(orbitAng) * radius,
+          );
+          targetLookAt.set(hx, Math.max(0.08, winBot.fallY + 0.13), hz);
+          targetFov = 44 - 5 * easeOut;
+          snapCamera = prevCinematicMode !== 'winner_closeup';
+          camLerpRate = 9.5;
+        } else if (cinematicOverride.mode === 'highlight_track') {
+          const d1 = Math.hypot(p1.x, p1.z);
+          const d2 = Math.hypot(p2.x, p2.z);
+          const focusBot = d1 >= d2 ? p1 : p2;
+          const fx =
+            typeof cinematicOverride.focusX === 'number'
+              ? cinematicOverride.focusX
+              : focusBot.x * 0.62 + midX * 0.38;
+          const fz =
+            typeof cinematicOverride.focusZ === 'number'
+              ? cinematicOverride.focusZ
+              : focusBot.z * 0.62 + midZ * 0.38;
+          const sweepX = Math.sin(p * Math.PI * 0.7) * 0.42;
+          targetCamPos.set(
+            fx * 0.65 + sweepX,
+            1.88 * portraitZoom,
+            fz * 0.55 + 1.82 * portraitZoom * flipSign,
+          );
+          targetLookAt.set(fx * 0.85, Math.max(-0.18, focusBot.fallY * 0.5 + 0.06), fz * 0.85);
+          targetFov = 41 - 2 * p;
+          snapCamera = prevCinematicMode !== 'highlight_track';
+          camLerpRate = 10.5;
+        } else {
+          targetCamPos.copy(normalCamPos);
+          targetLookAt.copy(normalLookAt);
+        }
+        prevCinematicMode = cinematicOverride.mode;
+      } else {
+        targetCamPos.copy(normalCamPos);
+        targetLookAt.copy(normalLookAt);
+        prevCinematicMode = null;
+      }
+
+      const fovDamp = stepDt > 0 ? 1 - Math.exp(-stepDt * 8.5) : 1;
+      const nextFov = snapCamera ? targetFov : camera.fov + (targetFov - camera.fov) * fovDamp;
+      if (Math.abs(nextFov - camera.fov) > 0.01) {
+        camera.fov = nextFov;
+        camera.updateProjectionMatrix();
+      }
+
+      const damp = snapCamera || dt <= 0 ? 1 : 1 - Math.exp(-dt * camLerpRate);
       curCamPos.lerp(targetCamPos, damp);
       curLookAt.lerp(targetLookAt, damp);
 
@@ -1128,11 +1483,25 @@ export function createSumoArenaScene(
 
     dispose() {
       disposed = true;
-      draco.dispose();
+      // Shared DRACOLoader singleton stays alive across arena mounts
       dohyoTex.dispose();
       envTex.dispose();
       arenaFloor.geometry.dispose();
       (arenaFloor.material as THREE.Material).dispose();
+      pillarGeo.dispose();
+      pillarMat.dispose();
+      pillarTrimGeo.dispose();
+      pillarTrimMat.dispose();
+      upperGantryGeo.dispose();
+      upperGantryMat.dispose();
+      energyFloorRingGeo.dispose();
+      energyFloorRingMat.dispose();
+      outerCircuitRingGeo.dispose();
+      outerCircuitRingMat.dispose();
+      spotlightConeGeo.dispose();
+      spotOrangeMat.dispose();
+      spotCyanMat.dispose();
+      spotlightTex.dispose();
       sparkGeo.dispose();
       sparkMat.dispose();
       skidGeo.dispose();
@@ -1231,6 +1600,9 @@ export function createSumoArenaSceneCompat(
     },
     setGraphicsQuality() {
       // no-op
+    },
+    setCinematicOverride(override: BroadcastCameraOverride | null) {
+      sumoScene.setCinematicOverride(override);
     },
     resize() {
       sumoScene.resize();

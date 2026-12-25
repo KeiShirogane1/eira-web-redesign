@@ -1179,6 +1179,8 @@ export function PhoneControllerPage({
   );
   const [soundMuted, setSoundMutedState] = useState<boolean>(() => isSoundMuted());
   const [isReady, setIsReady] = useState<boolean>(false);
+  const isReadyRef = useRef<boolean>(false);
+  isReadyRef.current = isReady;
 
   const [speedPreset, setSpeedPreset] = useState<SpeedPreset>(() =>
     speedLevelToPreset(savedPrefs.current.speedLevel),
@@ -1232,6 +1234,8 @@ export function PhoneControllerPage({
   const audioUnlockedRef = useRef<boolean>(false);
   const connStateRef = useRef<ConnState>(connState);
   connStateRef.current = connState;
+  const connectedRoomCodeRef = useRef<string>(connectedRoomCode);
+  connectedRoomCodeRef.current = connectedRoomCode;
   const roomInputRef = useRef(roomInput);
   roomInputRef.current = roomInput;
   const joinedOnceRef = useRef(false);
@@ -2661,6 +2665,9 @@ export function PhoneControllerPage({
             return;
           }
 
+          const prevConnState = connStateRef.current;
+          const prevConnectedCode = connectedRoomCodeRef.current;
+          const prevSlot = profileRef.current.slot;
           connStateRef.current = state;
           setConnState(state);
           if (msg) setStatusMsg(msg);
@@ -2678,8 +2685,14 @@ export function PhoneControllerPage({
 
           if (state === 'connected') {
             clearPendingTimers();
-            setConnectedRoomCode(code);
             const finalSlot = acceptedSlot || profileRef.current.slot;
+            const isSilentSameRoomTakeover =
+              prevConnState === 'connected' &&
+              prevConnectedCode === code &&
+              prevSlot === finalSlot &&
+              !switchingSlotRef.current &&
+              !transferInFlightRef.current;
+            setConnectedRoomCode(code);
             if (acceptedSlot) {
               setSelectedSlot(acceptedSlot);
               profileRef.current = {
@@ -2711,9 +2724,17 @@ export function PhoneControllerPage({
             setReconnectExhausted(false);
             setSlotError(null);
             setSlotSwitcherOpen(false);
-            setIsReady(false);
-            if (!wasSilentBg && !showBracketHubRef.current) {
-              fireHaptic('ready');
+            if (isSilentSameRoomTakeover) {
+              // Seamless Management <-> Failover takeover on the exact same room & slot:
+              // preserve player's READY toggle and re-sync it to the newly promoted host without buzzing!
+              if (isReadyRef.current) {
+                clientRef.current?.setReady(true);
+              }
+            } else {
+              setIsReady(false);
+              if (!wasSilentBg && !showBracketHubRef.current) {
+                fireHaptic('ready');
+              }
             }
             return;
           }

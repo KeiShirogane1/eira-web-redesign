@@ -9,6 +9,11 @@ import {
   type SavedTournamentState,
   type SeedRoomConfig,
 } from './tournamentTypes';
+import {
+  deriveStakesBanner,
+  ReplayRingBuffer,
+  sampleReplayFrameAt,
+} from '../../shared/cinematics';
 
 function makeSavedState(teamCount: number): SavedTournamentState {
   const roomCount = Math.ceil(teamCount / 2);
@@ -156,5 +161,211 @@ describe('Tournament Bracket & Failover Invariants', () => {
     expect(destAfter.awayTeam).toBe('TBD');
     expect(destAfter.status).toBe('WAITING');
     expect(destAfter.winner).toBeNull();
+  });
+
+  it('pure single-elimination generates zero consolation/placement matches and finishes an 8-team bracket in exactly 7 matches', () => {
+    const seedRooms: SeedRoomConfig[] = Array.from({ length: 4 }, (_, idx) => ({
+      roomId: idx + 1,
+      mode: '2p-1v1',
+      targetScore: 7,
+      homeTeam: `TEAM_${idx * 2 + 1}`,
+      awayTeam: `TEAM_${idx * 2 + 2}`,
+    }));
+
+    const byFlag = buildDynamicBracket(seedRooms, 8, 'single-elimination');
+    const byTop2 = buildDynamicBracket(seedRooms, 2);
+
+    for (const bracket of [byFlag, byTop2]) {
+      // 8 teams in pure single elimination = 4 QF + 2 SF + 1 Grand Final = 7 matches total
+      expect(bracket.length).toBe(7);
+      for (const m of bracket) {
+        expect(m.loserNextMatchId).toBeNull();
+        expect(m.loserNextSide).toBeNull();
+        if (m.placementTier) {
+          expect(m.placementTier).toBe('grand-final');
+        }
+      }
+    }
+
+    let state: SavedTournamentState = {
+      ...makeSavedState(8),
+      seedRooms,
+      bracket: byFlag,
+      topPlacersCount: 2,
+      placersAutoMode: false,
+    };
+
+    let played = 0;
+    while (played < 20) {
+      const next = state.bracket.find(
+        (m) =>
+          !m.isBye &&
+          m.status !== 'FINISHED' &&
+          m.homeTeam !== 'TBD' &&
+          m.awayTeam !== 'TBD',
+      );
+      if (!next) break;
+      const res = applyMatchResultToBracket(state, next.id, 7, 1, 'home');
+      expect(res.changed).toBe(true);
+      state = res.nextState;
+      played += 1;
+    }
+
+    expect(played).toBe(7);
+    const grandFinal = state.bracket.find((m) => m.placementTier === 'grand-final');
+    expect(grandFinal?.status).toBe('FINISHED');
+    expect(grandFinal?.winner).toBe('home');
+  });
+
+  it('derives FIGHT FOR 5TH PLACE / 3RD PLACE banners ONLY in Placement brackets and ELIMINATION / SEMIFINAL / GRAND FINAL in Single Elimination (Soccer & Sumo)', () => {
+    const seedRooms: SeedRoomConfig[] = Array.from({ length: 4 }, (_, idx) => ({
+      roomId: idx + 1,
+      mode: '2p-1v1',
+      targetScore: 7,
+      homeTeam: `BOT_${idx * 2 + 1}`,
+      awayTeam: `BOT_${idx * 2 + 2}`,
+    }));
+
+    const placementBracket = buildDynamicBracket(seedRooms, 8, 'placement');
+    const singleElimBracket = buildDynamicBracket(seedRooms, 2, 'single-elimination');
+
+    for (const gameType of ['soccer', 'sumo'] as const) {
+      // Placement bracket MUST have 5th-place & 3rd-place deciders that flash exact Tekken stakes banners
+      const fifthMatch = placementBracket.find(
+        (m) => m.placementTier === '5th-place' || m.winnerPlacement === 5,
+      );
+      const thirdMatch = placementBracket.find(
+        (m) => m.placementTier === '3rd-place' || m.winnerPlacement === 3,
+      );
+      expect(fifthMatch).toBeDefined();
+      expect(thirdMatch).toBeDefined();
+
+      const fifthBanner = deriveStakesBanner({
+        gameType,
+        placementTier: fifthMatch!.placementTier,
+        roundTitle: fifthMatch!.roundTitle,
+        matchLabel: fifthMatch!.label,
+        winnerPlacement: fifthMatch!.winnerPlacement,
+        isTournament: true,
+        isSingleElim: false,
+      });
+      expect(fifthBanner.headline).toBe('FIGHT FOR 5TH PLACE');
+
+      const thirdBanner = deriveStakesBanner({
+        gameType,
+        placementTier: thirdMatch!.placementTier,
+        roundTitle: thirdMatch!.roundTitle,
+        matchLabel: thirdMatch!.label,
+        winnerPlacement: thirdMatch!.winnerPlacement,
+        isTournament: true,
+        isSingleElim: false,
+      });
+      expect(thirdBanner.headline).toBe('FIGHT FOR 3RD PLACE');
+
+      // Single elimination MUST NEVER generate a 5th-place or 3rd-place banner
+      const singleElimHeadlines = singleElimBracket.map(
+        (m) =>
+          deriveStakesBanner({
+            gameType,
+            placementTier: m.placementTier,
+            roundTitle: m.roundTitle,
+            matchLabel: m.label,
+            winnerPlacement: m.winnerPlacement,
+            isTournament: true,
+            isSingleElim: true,
+          }).headline,
+      );
+      expect(singleElimHeadlines).not.toContain('FIGHT FOR 5TH PLACE');
+      expect(singleElimHeadlines).not.toContain('FIGHT FOR 3RD PLACE');
+      expect(singleElimHeadlines).toContain('SEMIFINAL BATTLE');
+      expect(singleElimHeadlines).toContain('GRAND FINAL · CHAMPIONSHIP');
+
+      // Generic Round 1 match in Single Elimination announces ELIMINATION MATCH
+      const r1SingleElim = deriveStakesBanner({
+        gameType,
+        roundTitle: 'Round 1',
+        matchLabel: 'Room 1',
+        isTournament: true,
+        isSingleElim: true,
+      });
+      expect(r1SingleElim.headline).toBe('ELIMINATION MATCH');
+    }
+
+    // MazeBot is strictly fastest-time-wins speedrun (never Single Elimination or 5th Place placement)
+    const mazeBanner = deriveStakesBanner({
+      gameType: 'mazebot',
+      roundTitle: 'Round 1',
+      matchLabel: 'Maze Heat 1',
+      isTournament: true,
+      isSingleElim: true,
+    });
+    expect(mazeBanner.headline).toBe('SPEEDRUN TOURNAMENT');
+  });
+
+  it('preserves failover bracket survival invariants across Management close/reopen for Placement and Single Elimination', () => {
+    const seedRooms: SeedRoomConfig[] = Array.from({ length: 4 }, (_, idx) => ({
+      roomId: idx + 1,
+      mode: '2p-1v1',
+      targetScore: 5,
+      homeTeam: `TEAM_${idx * 2 + 1}`,
+      awayTeam: `TEAM_${idx * 2 + 2}`,
+    }));
+
+    // 1. Deterministic failover room codes remain unique per match and stable across close/reopen
+    const placementBracket = buildDynamicBracket(seedRooms, 8, 'placement');
+    const codeSet = new Set<string>();
+    for (const m of placementBracket) {
+      const c1 = deriveFailoverRoomCode(m.id, 'FAILOVER_SLOT_A');
+      const c2 = deriveFailoverRoomCode(m.id, 'FAILOVER_SLOT_A');
+      expect(c1).toBe(c2);
+      expect(c1).toMatch(/^[A-Z2-9]{6}$/);
+      codeSet.add(c1);
+    }
+    expect(codeSet.size).toBe(placementBracket.length);
+
+    // 2. Placement Bracket: QF losers survive into 5th-place consolation rooms and stay rejoinable
+    let placementState: SavedTournamentState = {
+      ...makeSavedState(8),
+      seedRooms,
+      bracket: placementBracket,
+      topPlacersCount: 8,
+      placersAutoMode: false,
+    };
+    for (const qf of placementBracket.filter((m) => m.roundIndex === 0)) {
+      placementState = applyMatchResultToBracket(placementState, qf.id, 5, 2, 'home').nextState;
+    }
+    const placementRejoinable = listActiveRejoinableTeams(placementState.bracket).map(
+      (t) => t.teamName,
+    );
+    expect(placementRejoinable).toContain('TEAM_1'); // QF1 winner -> SF
+    expect(placementRejoinable).toContain('TEAM_2'); // QF1 loser -> 5th Place SF
+
+    // 3. Single Elimination: QF losers are immediately eliminated (not rejoinable), winners advance
+    const seBracket = buildDynamicBracket(seedRooms, 2, 'single-elimination');
+    let seState: SavedTournamentState = {
+      ...makeSavedState(8),
+      seedRooms,
+      bracket: seBracket,
+      topPlacersCount: 2,
+      placersAutoMode: false,
+    };
+    for (const qf of seBracket.filter((m) => m.roundIndex === 0)) {
+      seState = applyMatchResultToBracket(seState, qf.id, 5, 1, 'home').nextState;
+    }
+    const seRejoinable = listActiveRejoinableTeams(seState.bracket).map((t) => t.teamName);
+    expect(seRejoinable).toContain('TEAM_1');
+    expect(seRejoinable).not.toContain('TEAM_2');
+    expect(seRejoinable.length).toBe(4);
+
+    // 4. 5.0s Highlight Replay ring buffer preserves trailing window cleanly
+    const buf = new ReplayRingBuffer<{ x: number }>(160, 33);
+    for (let t = 0; t <= 8000; t += 50) {
+      buf.record(t, () => ({ x: t }));
+    }
+    const frozen = buf.freezeForPlayback(5000);
+    expect(frozen.length).toBeGreaterThan(50);
+    expect(frozen[0].tMs).toBeGreaterThanOrEqual(3000);
+    expect(sampleReplayFrameAt(frozen, 0)?.x).toBe(frozen[0].data.x);
+    expect(sampleReplayFrameAt(frozen, 1)?.x).toBe(8000);
   });
 });

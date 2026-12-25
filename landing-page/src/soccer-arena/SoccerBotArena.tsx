@@ -69,6 +69,17 @@ import {
   triggerRobotBreakdown,
   updateRobotRepairProgress,
 } from './physics';
+import {
+  deriveStakesBanner,
+  MatchBroadcastOverlay,
+  ReplayRingBuffer,
+  sampleReplayFrameAt,
+  unlockRobotAnnouncer,
+  useMatchBroadcastSequence,
+  type BroadcastCinematicPhase,
+  type BroadcastOutcomeKind,
+  type ReplayFrame,
+} from '../shared/cinematics';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from './scene';
 import {
   isSoundMuted,
@@ -95,6 +106,7 @@ import {
   type DriveInput,
   type GameMode,
   type MatchPhase,
+  type MatchState,
   type PlayerSlot,
   type RobotColor,
   type TeamSide,
@@ -305,6 +317,162 @@ function detectMobileViewport(w: number, h: number, coarse: boolean): boolean {
   return coarse || (touchPoints > 0 && minDim < 1024) || minDim <= 500;
 }
 
+interface SoccerReplayRobot {
+  id: string;
+  slot: PlayerSlot;
+  team: TeamSide;
+  color: RobotColor;
+  armColor: RobotColor;
+  playerName?: string;
+  hidden?: boolean;
+  broken?: boolean;
+  x: number;
+  z: number;
+  heading: number;
+  vx: number;
+  vz: number;
+  pwmLeft: number;
+  pwmRight: number;
+  wheelAngleLeft: number;
+  wheelAngleRight: number;
+}
+
+interface SoccerReplaySnapshot {
+  mode: GameMode;
+  arenaBackdrop: MatchState['arenaBackdrop'];
+  scoreHome: number;
+  scoreAway: number;
+  lastScorer: TeamSide | null;
+  goalBannerTimer: number;
+  goalRespawnTimer: number;
+  overtime: boolean;
+  ballX: number;
+  ballZ: number;
+  ballVx: number;
+  ballVz: number;
+  ballRadius: number;
+  robots: SoccerReplayRobot[];
+}
+
+function cloneSoccerReplaySnapshot(s: MatchState): SoccerReplaySnapshot {
+  const robots: SoccerReplayRobot[] = new Array(s.robots.length);
+  for (let i = 0; i < s.robots.length; i++) {
+    const r = s.robots[i];
+    robots[i] = {
+      id: r.id,
+      slot: r.slot,
+      team: r.team,
+      color: r.color,
+      armColor: r.armColor,
+      playerName: r.playerName,
+      hidden: r.hidden,
+      broken: r.broken,
+      x: r.x,
+      z: r.z,
+      heading: r.heading,
+      vx: r.vx,
+      vz: r.vz,
+      pwmLeft: r.pwmLeft,
+      pwmRight: r.pwmRight,
+      wheelAngleLeft: r.wheelAngleLeft,
+      wheelAngleRight: r.wheelAngleRight,
+    };
+  }
+  return {
+    mode: s.mode,
+    arenaBackdrop: s.arenaBackdrop,
+    scoreHome: s.scoreHome,
+    scoreAway: s.scoreAway,
+    lastScorer: s.lastScorer,
+    goalBannerTimer: s.goalBannerTimer,
+    goalRespawnTimer: s.goalRespawnTimer,
+    overtime: s.overtime,
+    ballX: s.ball.x,
+    ballZ: s.ball.z,
+    ballVx: s.ball.vx,
+    ballVz: s.ball.vz,
+    ballRadius: s.ball.radius,
+    robots,
+  };
+}
+
+function hydrateReplayMatchState(target: MatchState, snap: SoccerReplaySnapshot): MatchState {
+  target.mode = snap.mode;
+  target.phase = 'PLAYING';
+  target.arenaBackdrop = snap.arenaBackdrop;
+  target.scoreHome = snap.scoreHome;
+  target.scoreAway = snap.scoreAway;
+  target.lastScorer = snap.lastScorer;
+  target.goalBannerTimer = snap.goalBannerTimer;
+  target.goalRespawnTimer = snap.goalRespawnTimer;
+  target.overtime = snap.overtime;
+  target.deadlockCount = null;
+  target.idleCountdown = null;
+  target.ball.x = snap.ballX;
+  target.ball.z = snap.ballZ;
+  target.ball.vx = snap.ballVx;
+  target.ball.vz = snap.ballVz;
+  target.ball.radius = snap.ballRadius;
+  if (target.events) target.events.length = 0;
+
+  // Resize/reuse robot objects in-place (zero per-frame GC during 60fps replay playback)
+  while (target.robots.length > snap.robots.length) {
+    target.robots.pop();
+  }
+  for (let i = 0; i < snap.robots.length; i++) {
+    const src = snap.robots[i];
+    let dst = target.robots[i];
+    if (!dst) {
+      dst = {
+        id: src.id,
+        slot: src.slot,
+        team: src.team,
+        color: src.color,
+        armColor: src.armColor,
+        playerName: src.playerName,
+        hidden: src.hidden,
+        broken: src.broken,
+        controller: 'cpu',
+        role: 'striker',
+        homeX: src.x,
+        homeZ: src.z,
+        homeHeading: src.heading,
+        x: src.x,
+        z: src.z,
+        heading: src.heading,
+        vx: src.vx,
+        vz: src.vz,
+        omega: 0,
+        pwmLeft: src.pwmLeft,
+        pwmRight: src.pwmRight,
+        wheelAngleLeft: src.wheelAngleLeft,
+        wheelAngleRight: src.wheelAngleRight,
+      };
+      target.robots.push(dst);
+    } else {
+      dst.id = src.id;
+      dst.slot = src.slot;
+      dst.team = src.team;
+      dst.color = src.color;
+      dst.armColor = src.armColor;
+      dst.playerName = src.playerName;
+      dst.hidden = src.hidden;
+      dst.broken = src.broken;
+      dst.isReady = false;
+      dst.x = src.x;
+      dst.z = src.z;
+      dst.heading = src.heading;
+      dst.vx = src.vx;
+      dst.vz = src.vz;
+      dst.pwmLeft = src.pwmLeft;
+      dst.pwmRight = src.pwmRight;
+      dst.wheelAngleLeft = src.wheelAngleLeft;
+      dst.wheelAngleRight = src.wheelAngleRight;
+    }
+  }
+  return target;
+}
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -452,7 +620,43 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     if (audioUnlockedRef.current) return;
     audioUnlockedRef.current = true;
     unlockAudio();
+    unlockRobotAnnouncer();
   }, []);
+
+  // Tekken broadcast intro + 2.5s YOU WIN/YOU LOSE + 5.0s Winning-Goal Highlight Replay controller
+  const broadcast = useMatchBroadcastSequence();
+  const {
+    phase: broadcastPhase,
+    isIntroActive: broadcastIntroActive,
+    isEndActive: broadcastEndActive,
+    cameraOverrideRef: broadcastCameraOverrideRef,
+    highlightProgressRef: broadcastHighlightProgressRef,
+    stakes: broadcastStakes,
+    homeName: broadcastHomeName,
+    awayName: broadcastAwayName,
+    outcome: broadcastOutcome,
+    outcomeSubtitle: broadcastOutcomeSubtitle,
+    highlightProgress: broadcastHighlightProgress,
+    startIntro: startBroadcastIntro,
+    startEndSequence: startBroadcastEndSequence,
+    skipHighlight: skipBroadcastHighlight,
+    resetSequence: resetBroadcastSequence,
+  } = broadcast;
+  const broadcastPhaseRef = useRef<BroadcastCinematicPhase>('idle');
+  broadcastPhaseRef.current = broadcastPhase;
+  const broadcastIntroActiveRef = useRef<boolean>(false);
+  broadcastIntroActiveRef.current = broadcastIntroActive;
+  const broadcastEndActiveRef = useRef<boolean>(false);
+  broadcastEndActiveRef.current = broadcastEndActive;
+  const introLockRef = useRef<boolean>(false);
+  const endTriggeredRef = useRef<boolean>(false);
+  const replayBufferRef = useRef<ReplayRingBuffer<SoccerReplaySnapshot>>(
+    new ReplayRingBuffer<SoccerReplaySnapshot>(180, 33),
+  );
+  const frozenReplayFramesRef = useRef<Array<ReplayFrame<SoccerReplaySnapshot>>>([]);
+  const replayStateScratchRef = useRef<MatchState | null>(null);
+  const [showGameOverModal, setShowGameOverModal] = useState<boolean>(false);
+  const [endScoreText, setEndScoreText] = useState<string>('');
 
   const handleToggleMute = useCallback(() => {
     ensureAudioUnlocked();
@@ -1072,18 +1276,75 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     clearTouchDriveInputs();
   }, [touchControlStyle, showJoystick, clearTouchDriveInputs]);
 
+  const resetBroadcastState = useCallback(() => {
+    introLockRef.current = false;
+    endTriggeredRef.current = false;
+    frozenReplayFramesRef.current = [];
+    replayBufferRef.current.clear();
+    setShowGameOverModal(false);
+    setEndScoreText('');
+    resetBroadcastSequence();
+    sceneRef.current?.setCinematicOverride(null);
+  }, [resetBroadcastSequence]);
+
+  const triggerBroadcastIntro = useCallback(() => {
+    ensureAudioUnlocked();
+    endTriggeredRef.current = false;
+    frozenReplayFramesRef.current = [];
+    replayBufferRef.current.clear();
+    setShowGameOverModal(false);
+    setEndScoreText('');
+    introLockRef.current = true;
+
+    const s = matchRef.current;
+    const defaults = defaultTeamNamesForMode(s.mode);
+    const homeLabel = teamNamesRef.current.home.trim() || defaults.home;
+    const awayLabel = teamNamesRef.current.away.trim() || defaults.away;
+    const targetScore = targetScoreStateRef.current;
+    const dmLabel = s.mode === '5v5-cpu' ? '5:00' : '3:00';
+    const stakes = deriveStakesBanner({
+      gameType: 'soccer',
+      isTournament: false,
+      matchStakes:
+        targetScore !== null ? `FIRST TO ${targetScore} GOALS` : `${dmLabel} DEATHMATCH`,
+    });
+
+    startBroadcastIntro({
+      gameType: 'soccer',
+      stakes,
+      homeName: homeLabel,
+      awayName: awayLabel,
+      onUnlockControls: () => {
+        introLockRef.current = false;
+        const cur = matchRef.current;
+        if (cur.phase === 'COUNTDOWN') {
+          cur.countdownTimer = 0;
+          cur.startFlashTimer = 0;
+          cur.phase = 'PLAYING';
+          syncHudFromState();
+        }
+      },
+      onComplete: () => {
+        introLockRef.current = false;
+        sceneRef.current?.setCinematicOverride(null);
+      },
+    });
+  }, [ensureAudioUnlocked, startBroadcastIntro, syncHudFromState]);
+
   // Actions
   const handleOpenModeSelect = useCallback(() => {
+    resetBroadcastState();
     const s = matchRef.current;
     s.phase = 'MODE_SELECT';
     keysRef.current.clear();
     clearTouchDriveInputs();
     setArenaFocused(true);
     syncHudFromState();
-  }, [clearTouchDriveInputs, syncHudFromState]);
+  }, [clearTouchDriveInputs, resetBroadcastState, syncHudFromState]);
 
   const handleSelectMode = useCallback(
     (mode: GameMode) => {
+      resetBroadcastState();
       const nextTeams = defaultTeamNamesForMode(mode);
       setTeamNames(nextTeams);
       setCustomColors({});
@@ -1113,12 +1374,17 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         }).then(setRoomQrDataUrl);
       }
     },
-    [clearTouchDriveInputs, syncHudFromState],
+    [clearTouchDriveInputs, resetBroadcastState, syncHudFromState],
   );
 
   const handleTogglePlay = useCallback(() => {
     const s = matchRef.current;
     if (s.phase === 'PLAYING' || s.phase === 'COUNTDOWN') {
+      if (introLockRef.current || broadcastIntroActiveRef.current) {
+        introLockRef.current = false;
+        resetBroadcastSequence();
+        sceneRef.current?.setCinematicOverride(null);
+      }
       s.phase = 'PAUSED';
       syncHudFromState();
     } else if (s.phase === 'READY') {
@@ -1129,12 +1395,16 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       s.phase = s.countdownTimer > 0 ? 'COUNTDOWN' : 'PLAYING';
       setArenaFocused(true);
       syncHudFromState();
+    } else if (s.phase === 'GAME_OVER') {
+      if (broadcastEndActiveRef.current) {
+        skipBroadcastHighlight();
+      }
     } else {
       s.phase = 'PLAYING';
       setArenaFocused(true);
       syncHudFromState();
     }
-  }, [handleOpenModeSelect, handleSelectMode, syncHudFromState]);
+  }, [handleOpenModeSelect, handleSelectMode, resetBroadcastSequence, skipBroadcastHighlight, syncHudFromState]);
 
   const clearRestartVote = useCallback(() => {
     if (restartVoteTimerRef.current !== null) {
@@ -1198,7 +1468,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     brokenSigRef.current = '{}';
     setBrokenSlotsState({});
     setArenaFocused(true);
+    triggerBroadcastIntro();
     syncHudFromState();
+    sceneRef.current?.setCinematicOverride(broadcastCameraOverrideRef.current);
     sceneRef.current?.syncState(s, 0.016);
     phoneHostRef.current?.updateLobbyMeta(s.mode, teamNamesRef.current, s.phase, {
       restartVote: null,
@@ -1257,7 +1529,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         })),
       });
     }
-  }, [clearTouchDriveInputs, syncHudFromState]);
+  }, [broadcastCameraOverrideRef, clearTouchDriveInputs, syncHudFromState, triggerBroadcastIntro]);
 
   const handleStartOverRef = useRef(handleStartOver);
   handleStartOverRef.current = handleStartOver;
@@ -1817,6 +2089,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       startKickoffCountdown(matchRef.current);
     }
     phoneHostRef.current?.resetReadyStates();
+    triggerBroadcastIntro();
     syncHudFromState();
 
     if (isMobileDevice) {
@@ -1827,7 +2100,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         void enterFullscreen();
       }
     }
-  }, [cpuDifficulty, fullscreen, enterFullscreen, isMobileDevice, phoneHostStatus, syncHudFromState, targetScoreState]);
+  }, [cpuDifficulty, fullscreen, enterFullscreen, isMobileDevice, phoneHostStatus, syncHudFromState, targetScoreState, triggerBroadcastIntro]);
 
   const handleRequestStartGame = useCallback(() => {
     const hasConnectedPhones = Boolean(
@@ -1896,11 +2169,12 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       }
       startCountdownInPlace(matchRef.current);
       phoneHostRef.current?.resetReadyStates();
+      triggerBroadcastIntro();
       syncHudFromState();
     }, delayMs);
 
     return () => window.clearTimeout(timer);
-  }, [cpuDifficulty, hud.mode, hud.phase, phoneHostStatus, practiceSolo, syncHudFromState, targetScoreState]);
+  }, [cpuDifficulty, hud.mode, hud.phase, phoneHostStatus, practiceSolo, syncHudFromState, targetScoreState, triggerBroadcastIntro]);
 
   useEffect(() => {
     if (phoneModalOpen) {
@@ -2188,10 +2462,13 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
       const isChaseNow = cameraModeRef.current === 'chase';
       const isFlippedNow = flippedOverheadRef.current;
-      if (hitstopTimer > 0) {
+      if (introLockRef.current) {
+        // Hold match cleanly during Tekken pre-fight camera cuts until FIGHT! unlocks controls
+        if (matchRef.current.events) matchRef.current.events.length = 0;
+      } else if (hitstopTimer > 0) {
         hitstopTimer = Math.max(0, hitstopTimer - dt);
         if (matchRef.current.events) matchRef.current.events.length = 0;
-      } else {
+      } else if (matchRef.current.phase !== 'GAME_OVER') {
         stepMatchPhysics(
           matchRef.current,
           {
@@ -2244,9 +2521,91 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               }
             : undefined,
         );
+
+        // Record lightweight 30Hz snapshots into ReplayRingBuffer during active play & goal celebrations
+        const liveState = matchRef.current;
+        if (liveState.phase === 'PLAYING' || liveState.phase === 'GOAL_CELEBRATION') {
+          replayBufferRef.current.record(now, () => cloneSoccerReplaySnapshot(liveState));
+        }
+
+        // Trigger 2.5s YOU WIN / YOU LOSE -> 5.0s Winning-Goal Highlight Replay -> Game Over Modal
+        if (liveState.phase === 'GAME_OVER' && !endTriggeredRef.current) {
+          endTriggeredRef.current = true;
+          // Capture final climax goal-in-net frame right before freezing the last 5.0 seconds
+          replayBufferRef.current.record(now + 40, () => cloneSoccerReplaySnapshot(liveState));
+          const frozen = replayBufferRef.current.freezeForPlayback(5000);
+          frozenReplayFramesRef.current = frozen;
+
+          const defaults = defaultTeamNamesForMode(liveState.mode);
+          const homeLabel = teamNamesRef.current.home.trim() || defaults.home;
+          const awayLabel = teamNamesRef.current.away.trim() || defaults.away;
+          const winnerSide: 'home' | 'away' | null =
+            liveState.scoreHome > liveState.scoreAway
+              ? 'home'
+              : liveState.scoreAway > liveState.scoreHome
+                ? 'away'
+                : null;
+          let outcomeKind: BroadcastOutcomeKind = 'draw';
+          let subtitle = 'FULL TIME';
+          let voiceLine: string | undefined;
+          if (winnerSide === null) {
+            outcomeKind = 'draw';
+            subtitle = 'MATCH TIED';
+          } else if (liveState.mode === '2p-1v1') {
+            outcomeKind = 'win';
+            const winnerName = winnerSide === 'home' ? homeLabel : awayLabel;
+            subtitle = `${winnerName} VICTORY`;
+            voiceLine = `${winnerName} wins.`;
+          } else {
+            outcomeKind = winnerSide === 'home' ? 'win' : 'lose';
+            subtitle = liveState.overtime
+              ? 'GOLDEN GOAL DECIDER'
+              : winnerSide === 'home'
+                ? `${homeLabel} VICTORY`
+                : `${awayLabel} WINS`;
+          }
+          setEndScoreText(
+            `${homeLabel} ${liveState.scoreHome} - ${liveState.scoreAway} ${awayLabel}`,
+          );
+          setShowGameOverModal(false);
+          syncHudFromState();
+          startBroadcastEndSequence({
+            outcome: outcomeKind,
+            outcomeSubtitle: subtitle,
+            winnerSide,
+            focusX: liveState.ball.x,
+            focusZ: liveState.ball.z,
+            voiceLine,
+            hasHighlight: frozen.length >= 2,
+            onComplete: () => {
+              setShowGameOverModal(true);
+            },
+          });
+        }
       }
 
-      sceneRef.current?.syncState(matchRef.current, dt);
+      // Sync active Tekken broadcast camera override + render live state or 5.0s Winning-Goal Highlight Replay
+      sceneRef.current?.setCinematicOverride(broadcastCameraOverrideRef.current);
+      if (
+        broadcastPhaseRef.current === 'end_highlight' &&
+        frozenReplayFramesRef.current.length > 0
+      ) {
+        const snap = sampleReplayFrameAt(
+          frozenReplayFramesRef.current,
+          broadcastHighlightProgressRef.current,
+        );
+        if (snap) {
+          if (!replayStateScratchRef.current) {
+            replayStateScratchRef.current = createInitialMatchState(snap.mode, DEFAULT_SPEED_LEVEL);
+          }
+          const replayState = hydrateReplayMatchState(replayStateScratchRef.current, snap);
+          sceneRef.current?.syncState(replayState, dt);
+        } else {
+          sceneRef.current?.syncState(matchRef.current, dt);
+        }
+      } else {
+        sceneRef.current?.syncState(matchRef.current, dt);
+      }
 
       // Consume typed physics events for kinetic Web Audio & brief micro-hitstop on heavy impacts
       {
@@ -2290,10 +2649,15 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             deadlock: s.deadlockCount,
           };
         } else {
-          if (s.phase === 'COUNTDOWN' && cInt > 0 && cInt !== prev.countdownInt) {
+          if (
+            !broadcastIntroActiveRef.current &&
+            s.phase === 'COUNTDOWN' &&
+            cInt > 0 &&
+            cInt !== prev.countdownInt
+          ) {
             playCountdownTick(cInt as 1 | 2 | 3);
           }
-          if (prev.phase === 'COUNTDOWN' && s.phase === 'PLAYING') {
+          if (!broadcastIntroActiveRef.current && prev.phase === 'COUNTDOWN' && s.phase === 'PLAYING') {
             playWhistleStart();
           }
           if (s.scoreHome > prev.scoreHome) {
@@ -2388,7 +2752,16 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [nearViewport, inView, fullscreen, syncHudFromState]);
+  }, [
+    broadcastCameraOverrideRef,
+    broadcastHighlightProgressRef,
+    fullscreen,
+    inView,
+    nearViewport,
+    startBroadcastEndSequence,
+    syncBrokenSlots,
+    syncHudFromState,
+  ]);
 
   const handleCanvasPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (cameraMode !== 'chase' || povDragRef.current.pointerId !== null) return;
@@ -3699,8 +4072,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             </div>
           )}
 
-          {/* 3 - 2 - 1 - START! Kickoff Countdown Banner */}
-          {hud.countdownLabel && (
+          {/* 3 - 2 - 1 - START! Kickoff Countdown Banner (suppressed during Tekken broadcast intro) */}
+          {hud.countdownLabel && !broadcastIntroActive && (
             <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
               <div
                 className={`rounded-2xl border px-8 py-4 font-display font-extrabold tracking-wider text-white shadow-2xl ${
@@ -3773,8 +4146,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             </div>
           )}
 
-          {/* Full-Time 3:00 Winner Announcement Overlay */}
-          {hud.phase === 'GAME_OVER' && (
+          {/* Full-Time 3:00 Winner Announcement Overlay (waits for 2.5s YOU WIN/LOSE + 5.0s Highlight Replay) */}
+          {hud.phase === 'GAME_OVER' && showGameOverModal && (
             <div
               className={`pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 ${
                 fullscreen ? '' : 'backdrop-blur-sm'
@@ -4953,6 +5326,24 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               >
                 BALL IDLE — CENTER IN {hud.idleCountdown.toFixed(1)}s
               </div>
+            </div>
+          )}
+
+          {/* Tekken Broadcast Intro + 2.5s YOU WIN/YOU LOSE + 5.0s Winning-Goal Highlight Replay Overlay */}
+          {broadcastPhase !== 'idle' && (
+            <div className="pointer-events-none absolute inset-0 z-40 overflow-hidden [transform:translateZ(0)]">
+              <MatchBroadcastOverlay
+                phase={broadcastPhase}
+                gameType="soccer"
+                stakes={broadcastStakes}
+                homeName={broadcastHomeName}
+                awayName={broadcastAwayName}
+                outcome={broadcastOutcome}
+                outcomeSubtitle={broadcastOutcomeSubtitle}
+                scoreText={endScoreText}
+                highlightProgress={broadcastHighlightProgress}
+                onSkipHighlight={skipBroadcastHighlight}
+              />
             </div>
           )}
 

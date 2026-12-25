@@ -1,0 +1,776 @@
+import { isSoundMuted } from '../../soccer-arena/soundFx';
+import type {
+  BroadcastGameType,
+  BroadcastOutcomeKind,
+  BroadcastStakesBanner,
+} from './matchBroadcastTypes';
+
+export type TekkenImpactSfxKind =
+  | 'whoosh'
+  | 'ready'
+  | 'fight_slash'
+  | 'win_drop'
+  | 'lose_drop'
+  | 'replay_chime';
+
+export interface SpeakRobotOptions {
+  rate?: number;
+  pitch?: number;
+  volume?: number;
+  bedIntensity?: number;
+}
+
+const PREFERRED_VOICE_PATTERN =
+  /George|Ryan|Guy|David|Mark|Daniel|Google UK English Male|Alex|Microsoft.*Male/i;
+const SECONDARY_MALE_PATTERN =
+  /\b(male|man|james|arthur|oliver|christopher|eric|andrew|brian|thomas|aaron)\b/i;
+
+interface AnnouncerAudioBus {
+  ctx: AudioContext;
+  master: DynamicsCompressorNode;
+  resonatorIn: GainNode;
+  noiseBuffer: AudioBuffer;
+}
+
+let audioCtx: AudioContext | null = null;
+let audioBus: AnnouncerAudioBus | null = null;
+let cachedVoice: SpeechSynthesisVoice | null = null;
+let voicesListenerBound = false;
+let speechToken = 0;
+let pendingSpeakTimer: ReturnType<typeof setTimeout> | null = null;
+let activeBedGain: GainNode | null = null;
+let activeBedStopTimer: ReturnType<typeof setTimeout> | null = null;
+
+function getOrCreateAudioContext(): AudioContext | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    if (!audioCtx) {
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx) return null;
+      audioCtx = new Ctx();
+    }
+    return audioCtx;
+  } catch {
+    return null;
+  }
+}
+
+function getAnnouncerBus(ctx: AudioContext): AnnouncerAudioBus {
+  if (audioBus && audioBus.ctx === ctx) {
+    return audioBus;
+  }
+
+  const now = ctx.currentTime;
+  const master = ctx.createDynamicsCompressor();
+  master.threshold.setValueAtTime(-12, now);
+  master.knee.setValueAtTime(16, now);
+  master.ratio.setValueAtTime(5, now);
+  master.attack.setValueAtTime(0.003, now);
+  master.release.setValueAtTime(0.16, now);
+
+  const outGain = ctx.createGain();
+  outGain.gain.setValueAtTime(0.86, now);
+  master.connect(outGain);
+  outGain.connect(ctx.destination);
+
+  // Dark metallic Ultron delay-comb resonator bus (7ms + 13ms parallel comb lines)
+  const resonatorIn = ctx.createGain();
+  resonatorIn.gain.setValueAtTime(1, now);
+
+  const dryGain = ctx.createGain();
+  dryGain.gain.setValueAtTime(0.74, now);
+  resonatorIn.connect(dryGain);
+  dryGain.connect(master);
+
+  const wetSum = ctx.createGain();
+  wetSum.gain.setValueAtTime(0.32, now);
+  wetSum.connect(master);
+
+  const buildComb = (delaySec: number, feedbackLevel: number, cutoffHz: number): void => {
+    const delay = ctx.createDelay(0.05);
+    delay.delayTime.setValueAtTime(delaySec, now);
+
+    const toneFilter = ctx.createBiquadFilter();
+    toneFilter.type = 'lowpass';
+    toneFilter.frequency.setValueAtTime(cutoffHz, now);
+
+    const feedback = ctx.createGain();
+    feedback.gain.setValueAtTime(feedbackLevel, now);
+
+    resonatorIn.connect(delay);
+    delay.connect(toneFilter);
+    toneFilter.connect(feedback);
+    feedback.connect(delay);
+    toneFilter.connect(wetSum);
+  };
+
+  buildComb(0.007, 0.36, 1750);
+  buildComb(0.013, 0.32, 1300);
+
+  const noiseLen = Math.floor(ctx.sampleRate * 1.1);
+  const noiseBuffer = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
+  const channel = noiseBuffer.getChannelData(0);
+  for (let i = 0; i < noiseLen; i += 1) {
+    channel[i] = Math.random() * 2 - 1;
+  }
+
+  audioBus = { ctx, master, resonatorIn, noiseBuffer };
+  return audioBus;
+}
+
+function getReadyBus(): AnnouncerAudioBus | null {
+  if (isSoundMuted()) return null;
+  const ctx = getOrCreateAudioContext();
+  if (!ctx) return null;
+  try {
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {
+        // ignore autoplay policy rejection
+      });
+    }
+  } catch {
+    return null;
+  }
+  return getAnnouncerBus(ctx);
+}
+
+function scoreVoice(voice: SpeechSynthesisVoice): number {
+  const isEnglish = /^en([-_]|$)/i.test(voice.lang);
+  let score = isEnglish ? 100 : 0;
+  if (/Google UK English Male/i.test(voice.name)) score += 90;
+  else if (/George|Ryan/i.test(voice.name)) score += 85;
+  else if (/Daniel|Guy|David|Mark|Alex/i.test(voice.name)) score += 75;
+  else if (PREFERRED_VOICE_PATTERN.test(voice.name)) score += 65;
+  else if (SECONDARY_MALE_PATTERN.test(voice.name)) score += 35;
+
+  if (/en-GB/i.test(voice.lang)) score += 12;
+  if (/natural|online|neural|enhanced/i.test(voice.name)) score += 10;
+  if (/female|zira|samantha|victoria|aria|jenny|hazel|susan/i.test(voice.name)) score -= 40;
+  return score;
+}
+
+function resolveRobotVoice(): SpeechSynthesisVoice | null {
+  try {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+    const synth = window.speechSynthesis;
+    if (!voicesListenerBound && typeof synth.addEventListener === 'function') {
+      voicesListenerBound = true;
+      synth.addEventListener('voiceschanged', () => {
+        cachedVoice = null;
+      });
+    }
+    if (cachedVoice) return cachedVoice;
+    const voices = synth.getVoices();
+    if (!voices || voices.length === 0) return null;
+
+    let best: SpeechSynthesisVoice | null = null;
+    let bestScore = -Infinity;
+    for (const v of voices) {
+      const s = scoreVoice(v);
+      if (s > bestScore) {
+        bestScore = s;
+        best = v;
+      }
+    }
+    cachedVoice = best;
+    return best;
+  } catch {
+    return null;
+  }
+}
+
+function stopActiveVocalBed(): void {
+  if (activeBedStopTimer !== null) {
+    clearTimeout(activeBedStopTimer);
+    activeBedStopTimer = null;
+  }
+  if (activeBedGain) {
+    try {
+      const now = activeBedGain.context.currentTime;
+      activeBedGain.gain.cancelScheduledValues(now);
+      activeBedGain.gain.setTargetAtTime(0.0001, now, 0.03);
+    } catch {
+      // ignore
+    }
+    activeBedGain = null;
+  }
+}
+
+function playUltronVocalBed(durationSec: number, intensity = 1): void {
+  try {
+    const bus = getReadyBus();
+    if (!bus) return;
+    stopActiveVocalBed();
+
+    const { ctx, resonatorIn } = bus;
+    const now = ctx.currentTime;
+    const dur = Math.max(0.45, Math.min(3.0, durationSec));
+    const level = Math.max(0.25, Math.min(1.4, intensity));
+
+    const bedMaster = ctx.createGain();
+    bedMaster.gain.setValueAtTime(0.0001, now);
+    bedMaster.gain.linearRampToValueAtTime(0.085 * level, now + 0.06);
+    bedMaster.gain.setValueAtTime(0.075 * level, now + Math.max(0.09, dur - 0.18));
+    bedMaster.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    bedMaster.connect(resonatorIn);
+    activeBedGain = bedMaster;
+
+    // 68Hz sub-harmonic sawtooth core
+    const subOsc = ctx.createOscillator();
+    subOsc.type = 'sawtooth';
+    subOsc.frequency.setValueAtTime(68, now);
+    subOsc.frequency.linearRampToValueAtTime(64, now + dur);
+
+    const subFilter = ctx.createBiquadFilter();
+    subFilter.type = 'lowpass';
+    subFilter.frequency.setValueAtTime(240, now);
+    subFilter.frequency.linearRampToValueAtTime(360, now + dur * 0.35);
+    subFilter.frequency.linearRampToValueAtTime(190, now + dur);
+
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime(0.68, now);
+
+    subOsc.connect(subFilter);
+    subFilter.connect(subGain);
+    subGain.connect(bedMaster);
+
+    // 136Hz dark harmonic formant layer
+    const harmOsc = ctx.createOscillator();
+    harmOsc.type = 'sawtooth';
+    harmOsc.frequency.setValueAtTime(136, now);
+    harmOsc.frequency.linearRampToValueAtTime(128, now + dur);
+
+    const harmFilter = ctx.createBiquadFilter();
+    harmFilter.type = 'bandpass';
+    harmFilter.frequency.setValueAtTime(390, now);
+    harmFilter.Q.setValueAtTime(2.2, now);
+
+    const harmGain = ctx.createGain();
+    harmGain.gain.setValueAtTime(0.42, now);
+
+    harmOsc.connect(harmFilter);
+    harmFilter.connect(harmGain);
+    harmGain.connect(bedMaster);
+
+    // Ring-modulated metallic vocal shimmer (204Hz carrier * 28Hz modulator)
+    const ringCarrier = ctx.createOscillator();
+    ringCarrier.type = 'sine';
+    ringCarrier.frequency.setValueAtTime(204, now);
+
+    const ringLfo = ctx.createOscillator();
+    ringLfo.type = 'sine';
+    ringLfo.frequency.setValueAtTime(28, now);
+
+    const ringDepth = ctx.createGain();
+    ringDepth.gain.setValueAtTime(0.16, now);
+
+    const ringVca = ctx.createGain();
+    ringVca.gain.setValueAtTime(0.16, now);
+
+    ringLfo.connect(ringDepth);
+    ringDepth.connect(ringVca.gain);
+    ringCarrier.connect(ringVca);
+    ringVca.connect(bedMaster);
+
+    const stopAt = now + dur + 0.04;
+    subOsc.start(now);
+    harmOsc.start(now);
+    ringCarrier.start(now);
+    ringLfo.start(now);
+    subOsc.stop(stopAt);
+    harmOsc.stop(stopAt);
+    ringCarrier.stop(stopAt);
+    ringLfo.stop(stopAt);
+
+    activeBedStopTimer = setTimeout(() => {
+      if (activeBedGain === bedMaster) {
+        activeBedGain = null;
+      }
+      activeBedStopTimer = null;
+    }, Math.ceil((dur + 0.08) * 1000));
+  } catch {
+    // ignore Web Audio failures on restricted environments
+  }
+}
+
+function scheduleSynthTone(
+  bus: AnnouncerAudioBus,
+  opts: {
+    type: OscillatorType;
+    freq: number;
+    endFreq?: number;
+    startOffset?: number;
+    duration: number;
+    gain: number;
+    filterType?: BiquadFilterType;
+    filterFreq?: number;
+    filterEndFreq?: number;
+    filterQ?: number;
+    useResonator?: boolean;
+  },
+): void {
+  const { ctx, master, resonatorIn } = bus;
+  const now = ctx.currentTime + (opts.startOffset ?? 0);
+  const osc = ctx.createOscillator();
+  const gainNode = ctx.createGain();
+
+  osc.type = opts.type;
+  osc.frequency.setValueAtTime(Math.max(20, opts.freq), now);
+  if (opts.endFreq !== undefined && opts.endFreq > 0) {
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, opts.endFreq), now + opts.duration);
+  }
+
+  const peak = Math.max(0.0005, opts.gain);
+  const attack = Math.min(0.014, opts.duration * 0.18);
+  gainNode.gain.setValueAtTime(0.0001, now);
+  gainNode.gain.linearRampToValueAtTime(peak, now + attack);
+  gainNode.gain.exponentialRampToValueAtTime(0.0001, now + opts.duration);
+
+  const destination: AudioNode = opts.useResonator ? resonatorIn : master;
+  if (opts.filterFreq) {
+    const filter = ctx.createBiquadFilter();
+    filter.type = opts.filterType ?? 'lowpass';
+    filter.frequency.setValueAtTime(opts.filterFreq, now);
+    if (opts.filterEndFreq && opts.filterEndFreq > 0) {
+      filter.frequency.exponentialRampToValueAtTime(opts.filterEndFreq, now + opts.duration);
+    }
+    if (opts.filterQ !== undefined) {
+      filter.Q.setValueAtTime(opts.filterQ, now);
+    }
+    osc.connect(filter);
+    filter.connect(gainNode);
+  } else {
+    osc.connect(gainNode);
+  }
+
+  gainNode.connect(destination);
+  osc.start(now);
+  osc.stop(now + opts.duration + 0.03);
+}
+
+function scheduleFilteredNoise(
+  bus: AnnouncerAudioBus,
+  opts: {
+    startOffset?: number;
+    duration: number;
+    gain: number;
+    filterType: BiquadFilterType;
+    startFreq: number;
+    endFreq: number;
+    q?: number;
+    useResonator?: boolean;
+  },
+): void {
+  const { ctx, master, resonatorIn, noiseBuffer } = bus;
+  const now = ctx.currentTime + (opts.startOffset ?? 0);
+  const src = ctx.createBufferSource();
+  src.buffer = noiseBuffer;
+
+  const filter = ctx.createBiquadFilter();
+  filter.type = opts.filterType;
+  filter.frequency.setValueAtTime(Math.max(40, opts.startFreq), now);
+  filter.frequency.exponentialRampToValueAtTime(Math.max(40, opts.endFreq), now + opts.duration);
+  if (opts.q !== undefined) {
+    filter.Q.setValueAtTime(opts.q, now);
+  }
+
+  const gainNode = ctx.createGain();
+  const attack = Math.min(0.018, opts.duration * 0.2);
+  gainNode.gain.setValueAtTime(0.0001, now);
+  gainNode.gain.linearRampToValueAtTime(Math.max(0.0005, opts.gain), now + attack);
+  gainNode.gain.exponentialRampToValueAtTime(0.0001, now + opts.duration);
+
+  src.connect(filter);
+  filter.connect(gainNode);
+  gainNode.connect(opts.useResonator ? resonatorIn : master);
+
+  src.start(now);
+  src.stop(now + opts.duration + 0.03);
+}
+
+export function playTekkenImpactSfx(kind: TekkenImpactSfxKind): void {
+  try {
+    const bus = getReadyBus();
+    if (!bus) return;
+
+    switch (kind) {
+      case 'whoosh': {
+        scheduleFilteredNoise(bus, {
+          duration: 0.3,
+          gain: 0.13,
+          filterType: 'bandpass',
+          startFreq: 220,
+          endFreq: 1450,
+          q: 1.8,
+          useResonator: true,
+        });
+        scheduleSynthTone(bus, {
+          type: 'sine',
+          freq: 118,
+          endFreq: 52,
+          duration: 0.28,
+          gain: 0.18,
+          useResonator: true,
+        });
+        break;
+      }
+      case 'ready': {
+        // Metallic lock-in transient + resonant bass swell
+        scheduleSynthTone(bus, {
+          type: 'triangle',
+          freq: 740,
+          endFreq: 690,
+          duration: 0.16,
+          gain: 0.11,
+          useResonator: true,
+        });
+        scheduleSynthTone(bus, {
+          type: 'sine',
+          freq: 1110,
+          endFreq: 1060,
+          startOffset: 0.01,
+          duration: 0.14,
+          gain: 0.06,
+          useResonator: true,
+        });
+        scheduleSynthTone(bus, {
+          type: 'sawtooth',
+          freq: 98,
+          endFreq: 58,
+          duration: 0.42,
+          gain: 0.16,
+          filterFreq: 520,
+          filterEndFreq: 180,
+          useResonator: true,
+        });
+        scheduleFilteredNoise(bus, {
+          duration: 0.18,
+          gain: 0.06,
+          filterType: 'highpass',
+          startFreq: 2200,
+          endFreq: 1100,
+          useResonator: true,
+        });
+        break;
+      }
+      case 'fight_slash': {
+        // Attack: razor blade slash + steel harmonic transient
+        scheduleFilteredNoise(bus, {
+          duration: 0.15,
+          gain: 0.22,
+          filterType: 'bandpass',
+          startFreq: 3200,
+          endFreq: 760,
+          q: 2.4,
+          useResonator: true,
+        });
+        scheduleSynthTone(bus, {
+          type: 'sawtooth',
+          freq: 1760,
+          endFreq: 540,
+          duration: 0.11,
+          gain: 0.09,
+          filterType: 'highpass',
+          filterFreq: 900,
+          useResonator: true,
+        });
+        // Body: massive cinema sub-drop + punchy mid slam
+        scheduleSynthTone(bus, {
+          type: 'sine',
+          freq: 152,
+          endFreq: 36,
+          duration: 0.52,
+          gain: 0.34,
+        });
+        scheduleSynthTone(bus, {
+          type: 'sawtooth',
+          freq: 220,
+          endFreq: 64,
+          duration: 0.28,
+          gain: 0.18,
+          filterFreq: 980,
+          filterEndFreq: 210,
+          useResonator: true,
+        });
+        break;
+      }
+      case 'win_drop': {
+        // Cinema sub-drop + heroic dark-brass C-major power chord + shimmer
+        scheduleSynthTone(bus, {
+          type: 'sine',
+          freq: 136,
+          endFreq: 42,
+          duration: 0.56,
+          gain: 0.3,
+        });
+        const chord = [130.81, 196.0, 261.63, 329.63];
+        for (const freq of chord) {
+          scheduleSynthTone(bus, {
+            type: 'sawtooth',
+            freq,
+            startOffset: 0.03,
+            duration: 0.72,
+            gain: 0.072,
+            filterFreq: 1550,
+            filterEndFreq: 620,
+            useResonator: true,
+          });
+        }
+        scheduleSynthTone(bus, {
+          type: 'triangle',
+          freq: 523.25,
+          endFreq: 1046.5,
+          startOffset: 0.06,
+          duration: 0.42,
+          gain: 0.09,
+          useResonator: true,
+        });
+        break;
+      }
+      case 'lose_drop': {
+        // Heavy dark impact + descending robotic turbine power-down
+        scheduleSynthTone(bus, {
+          type: 'sine',
+          freq: 112,
+          endFreq: 34,
+          duration: 0.48,
+          gain: 0.28,
+        });
+        scheduleSynthTone(bus, {
+          type: 'sawtooth',
+          freq: 246.94,
+          endFreq: 92,
+          startOffset: 0.02,
+          duration: 0.74,
+          gain: 0.12,
+          filterFreq: 1050,
+          filterEndFreq: 170,
+          useResonator: true,
+        });
+        scheduleSynthTone(bus, {
+          type: 'sawtooth',
+          freq: 185.0,
+          endFreq: 69.3,
+          startOffset: 0.04,
+          duration: 0.72,
+          gain: 0.11,
+          filterFreq: 860,
+          filterEndFreq: 140,
+          useResonator: true,
+        });
+        break;
+      }
+      case 'replay_chime': {
+        scheduleFilteredNoise(bus, {
+          duration: 0.16,
+          gain: 0.075,
+          filterType: 'bandpass',
+          startFreq: 380,
+          endFreq: 1950,
+          q: 2.0,
+          useResonator: true,
+        });
+        scheduleSynthTone(bus, {
+          type: 'sine',
+          freq: 880,
+          startOffset: 0.02,
+          duration: 0.18,
+          gain: 0.11,
+          useResonator: true,
+        });
+        scheduleSynthTone(bus, {
+          type: 'triangle',
+          freq: 1318.51,
+          startOffset: 0.11,
+          duration: 0.28,
+          gain: 0.12,
+          useResonator: true,
+        });
+        break;
+      }
+    }
+  } catch {
+    // ignore Web Audio errors
+  }
+}
+
+export function unlockRobotAnnouncer(): void {
+  try {
+    const ctx = getOrCreateAudioContext();
+    if (ctx) {
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {
+          // ignore autoplay rejection
+        });
+      }
+      // 1-sample silent buffer reliably unlocks iOS Safari Web Audio
+      const buffer = ctx.createBuffer(1, 1, 22050);
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      source.start(0);
+    }
+    resolveRobotVoice();
+  } catch {
+    // ignore
+  }
+}
+
+export function stopRobotAnnouncer(): void {
+  speechToken += 1;
+  if (pendingSpeakTimer !== null) {
+    clearTimeout(pendingSpeakTimer);
+    pendingSpeakTimer = null;
+  }
+  stopActiveVocalBed();
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function speakRobotLine(text: string, options?: SpeakRobotOptions): void {
+  const clean = text.trim();
+  if (!clean || isSoundMuted()) return;
+
+  speechToken += 1;
+  const myToken = speechToken;
+  if (pendingSpeakTimer !== null) {
+    clearTimeout(pendingSpeakTimer);
+    pendingSpeakTimer = null;
+  }
+
+  const rate = options?.rate ?? 0.89;
+  const pitch = options?.pitch ?? 0.64;
+  const volume = options?.volume ?? 0.96;
+  const bedIntensity = options?.bedIntensity ?? 1;
+
+  // Estimate speech duration for the synchronized Ultron sub-harmonic shimmer bed
+  const wordCount = Math.max(1, clean.split(/\s+/).length);
+  const estDurationSec = Math.max(0.55, Math.min(2.8, (wordCount * 0.36) / Math.max(0.5, rate)));
+
+  const dispatchSpeech = (): void => {
+    if (myToken !== speechToken || isSoundMuted()) return;
+    playUltronVocalBed(estDurationSec, bedIntensity);
+
+    try {
+      if (
+        typeof window === 'undefined' ||
+        !('speechSynthesis' in window) ||
+        typeof SpeechSynthesisUtterance === 'undefined'
+      ) {
+        return;
+      }
+      const synth = window.speechSynthesis;
+      const utterance = new SpeechSynthesisUtterance(clean);
+      const voice = resolveRobotVoice();
+      if (voice) {
+        utterance.voice = voice;
+        utterance.lang = voice.lang || 'en-US';
+      } else {
+        utterance.lang = 'en-US';
+      }
+      utterance.pitch = pitch;
+      utterance.rate = rate;
+      utterance.volume = volume;
+      utterance.onend = () => {
+        if (myToken === speechToken) {
+          stopActiveVocalBed();
+        }
+      };
+      utterance.onerror = () => {
+        if (myToken === speechToken) {
+          stopActiveVocalBed();
+        }
+      };
+      if (synth.paused) {
+        synth.resume();
+      }
+      synth.speak(utterance);
+    } catch {
+      // ignore SpeechSynthesis errors on unsupported browsers
+    }
+  };
+
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      const synth = window.speechSynthesis;
+      const wasBusy = synth.speaking || synth.pending;
+      synth.cancel();
+      if (wasBusy) {
+        // 22ms defer avoids Chromium dropping an utterance queued immediately after cancel()
+        pendingSpeakTimer = setTimeout(() => {
+          pendingSpeakTimer = null;
+          dispatchSpeech();
+        }, 22);
+        return;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  dispatchSpeech();
+}
+
+export function announceStakes(stakes: BroadcastStakesBanner): void {
+  if (isSoundMuted()) return;
+  playTekkenImpactSfx('whoosh');
+  speakRobotLine(stakes.voiceLine, { rate: 0.89, pitch: 0.64, volume: 0.96, bedIntensity: 0.95 });
+}
+
+export function announceReady(gameType?: BroadcastGameType): void {
+  if (isSoundMuted()) return;
+  playTekkenImpactSfx('ready');
+  const line = gameType === 'mazebot' ? 'Ready.' : 'Ready.';
+  speakRobotLine(line, { rate: 0.91, pitch: 0.63, volume: 0.96, bedIntensity: 1.05 });
+}
+
+export function announceFight(gameType?: BroadcastGameType): void {
+  if (isSoundMuted()) return;
+  playTekkenImpactSfx('fight_slash');
+  const line = gameType === 'mazebot' ? 'Go!' : 'Fight!';
+  speakRobotLine(line, { rate: 0.96, pitch: 0.62, volume: 0.96, bedIntensity: 1.15 });
+}
+
+export function announceMatchOutcome(outcome: BroadcastOutcomeKind, customLine?: string): void {
+  if (isSoundMuted()) return;
+  if (outcome === 'win' || outcome === 'finish') {
+    playTekkenImpactSfx('win_drop');
+  } else if (outcome === 'lose') {
+    playTekkenImpactSfx('lose_drop');
+  } else {
+    playTekkenImpactSfx('ready');
+  }
+
+  const defaultLine =
+    outcome === 'win'
+      ? 'You win.'
+      : outcome === 'lose'
+        ? 'You lose.'
+        : outcome === 'finish'
+          ? 'Finish. Run complete.'
+          : 'Draw.';
+
+  speakRobotLine(customLine ?? defaultLine, {
+    rate: 0.87,
+    pitch: outcome === 'lose' ? 0.6 : 0.64,
+    volume: 0.96,
+    bedIntensity: 1.1,
+  });
+}
+
+export function announceNextBattle(stakes?: BroadcastStakesBanner | string): void {
+  if (isSoundMuted()) return;
+  playTekkenImpactSfx('whoosh');
+  const line =
+    typeof stakes === 'string'
+      ? stakes
+      : stakes?.voiceLine || 'Get ready for the next battle.';
+  speakRobotLine(line, { rate: 0.89, pitch: 0.64, volume: 0.96, bedIntensity: 0.95 });
+}

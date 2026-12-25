@@ -131,6 +131,86 @@ const checks = [
       return null;
     },
   },
+  {
+    name: 'Soccer uses living 3D Championship Stadium (no flat static image wallpaper)',
+    run() {
+      const scene = read('src/soccer-arena/scene.ts');
+      if (!scene.includes('buildChampionshipStadium') || !scene.includes('setCinematicOverride')) {
+        return 'scene.ts missing 3D Championship Stadium or setCinematicOverride camera rig';
+      }
+      if (scene.includes('loadArenaBackdropImage')) {
+        return 'scene.ts regressed to flat static loadArenaBackdropImage wallpaper';
+      }
+      return null;
+    },
+  },
+  {
+    name: 'Tekken cinematics, Ultron voice & 5s highlight replay wired across all 3 arenas + Tournament',
+    run() {
+      const files = [
+        'src/soccer-arena/SoccerBotArena.tsx',
+        'src/sumo-arena/SumoBotGame.tsx',
+        'src/maze-arena/MazeBotGame.tsx',
+        'src/soccer-arena/tournament/TournamentTeamPortal.tsx',
+      ];
+      for (const f of files) {
+        const src = read(f);
+        if (!src.includes('MatchBroadcastOverlay') || !src.includes('ReplayRingBuffer')) {
+          return `${f} missing MatchBroadcastOverlay or ReplayRingBuffer integration`;
+        }
+      }
+      const announcer = read('src/shared/cinematics/robotAnnouncer.ts');
+      if (!announcer.includes('announceMatchOutcome') || !announcer.includes('announceFight')) {
+        return 'robotAnnouncer.ts missing core Ultron voice announcer exports';
+      }
+      return null;
+    },
+  },
+  {
+    name: 'Management-close host_offline race guarded in cloudflare-relay and wirelessLink',
+    run() {
+      const relay = fs.readFileSync(path.resolve(root, '..', 'cloudflare-relay', 'src', 'index.ts'), 'utf8');
+      if (!relay.includes('getWebSockets("host").filter((s) => s !== ws)')) {
+        return 'cloudflare-relay/src/index.ts missing remaining-host guard before host_offline broadcast';
+      }
+      const link = read('src/soccer-arena/wirelessLink.ts');
+      if (!link.includes('lastHostOnlineAt') || !link.includes('lastHostPacketAt')) {
+        return 'wirelessLink.ts missing host_offline ping-probe debounce immunity';
+      }
+      return null;
+    },
+  },
+  {
+    name: 'Single Elimination bracket type strictly scoped to Soccer & Sumo (excluded from MazeBot)',
+    run() {
+      const hub = read('src/soccer-arena/tournament/TournamentHubPage.tsx');
+      const types = read('src/soccer-arena/tournament/tournamentTypes.ts');
+      if (!types.includes("export type TournamentBracketType = 'single-elimination' | 'placement'")) {
+        return 'tournamentTypes.ts missing TournamentBracketType union export';
+      }
+      if (!hub.includes("activeGameType === 'soccer' || activeGameType === 'sumo'")) {
+        return 'TournamentHubPage.tsx missing Soccer/Sumo guard on Single Elimination UI';
+      }
+      return null;
+    },
+  },
+  {
+    name: 'All 3D arenas reuse singleton DRACOLoader/GLB cache (zero WebAssembly OOM)',
+    run() {
+      const files = [
+        'src/soccer-arena/scene.ts',
+        'src/sumo-arena/sumoScene.ts',
+        'src/maze-arena/mazeScene.ts',
+      ];
+      for (const f of files) {
+        const src = read(f);
+        if (!src.includes('loadCachedGlbScene') || src.includes('new DRACOLoader(')) {
+          return `${f} must use loadCachedGlbScene instead of per-mount new DRACOLoader()`;
+        }
+      }
+      return null;
+    },
+  },
 ];
 
 let failed = 0;

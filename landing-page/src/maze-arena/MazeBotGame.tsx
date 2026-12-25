@@ -104,7 +104,29 @@ import {
   type PcKeybinds,
 } from '../shared/pcKeybinds';
 import { PcKeyMountPanel } from '../shared/PcKeyMountPanel';
+import { setSoundMuted } from '../soccer-arena/soundFx';
+import {
+  MatchBroadcastOverlay,
+  ReplayRingBuffer,
+  deriveStakesBanner,
+  sampleReplayFrameAt,
+  unlockRobotAnnouncer,
+  useMatchBroadcastSequence,
+  type ReplayFrame,
+} from '../shared/cinematics';
 import { DEFAULT_SENSOR_RANGE_CM, MazeSim, type MazeStepResult } from './sensorPhysics';
+
+interface MazeReplaySnapshot {
+  x: number;
+  z: number;
+  yaw: number;
+  wheelDist: number;
+  vx: number;
+  vz: number;
+  omega: number;
+  boosting: boolean;
+  boostEnergy: number;
+}
 import type {
   FinishPlacement,
   MazeAlgorithm,
@@ -1567,6 +1589,31 @@ export function MazeBotGame() {
   const [, setRemoteMinCm] = useState<number | null>(null);
   const [paused, setPaused] = useState(false);
   const [runOutcome, setRunOutcome] = useState<RunOutcome | null>(null);
+  const [pendingFinishModal, setPendingFinishModal] = useState(false);
+
+  // Broadcast Cinematics (drone fly-down intro, 2.5s FINISH!/YOU WIN, 5.0s Finish-Line Highlight Replay)
+  const broadcast = useMatchBroadcastSequence();
+  const broadcastRef = useRef(broadcast);
+  broadcastRef.current = broadcast;
+  const replayBufferRef = useRef<ReplayRingBuffer<MazeReplaySnapshot>>(
+    new ReplayRingBuffer<MazeReplaySnapshot>(170, 33),
+  );
+  const frozenReplayRef = useRef<Array<ReplayFrame<MazeReplaySnapshot>>>([]);
+  const replayBotScratchRef = useRef<MazeBotState>({
+    x: 0,
+    z: 0,
+    yaw: 0,
+    vx: 0,
+    vz: 0,
+    omega: 0,
+    speedLevel: MAZE_FIXED_HIGH_SPEED,
+    boostEnergy: 100,
+    boosting: false,
+  });
+  const wheelDistRef = useRef<number>(0);
+  const finishReplayTrailRef = useRef<Array<{ x: number; z: number }>>([]);
+  const finishReplayWallsRef = useRef<ReadonlySet<string>>(new Set());
+  const tournIntroStartedKeyRef = useRef<string>('');
   const [showOptions, setShowOptions] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [tournModalOpen, setTournModalOpen] = useState(false);
@@ -1917,49 +1964,77 @@ export function MazeBotGame() {
     };
   }, []);
 
+  useEffect(() => {
+    setSoundMuted(!opts.soundFx);
+  }, [opts.soundFx]);
+
+  useEffect(() => {
+    const onGesture = () => {
+      unlockRobotAnnouncer();
+    };
+    window.addEventListener('pointerdown', onGesture, { once: true });
+    window.addEventListener('keydown', onGesture, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', onGesture);
+      window.removeEventListener('keydown', onGesture);
+    };
+  }, []);
+
   const triggerPracticeReady = useCallback(() => {
     const L = live.current;
     if (L.screen !== 'play' || L.run?.kind !== 'practice' || L.readyStage !== 'standby') return;
+    unlockRobotAnnouncer();
     if (window.matchMedia('(pointer: coarse)').matches) {
       void requestLandscapeFullscreen();
     }
     clearReadyTimer();
     setReadyStage('countdown');
     live.current.readyStage = 'countdown';
-    setReadyCountdown(3);
-    if (L.opts.soundFx) sfx.current?.countdown(false);
+    setReadyCountdown(null);
 
-    const step = (next: 2 | 1 | 0) => {
-      readyTimerRef.current = window.setTimeout(() => {
-        if (live.current.screen !== 'play' || live.current.run?.kind !== 'practice') {
-          clearReadyTimer();
-          return;
+    const activeVis = L.run.visionMode ?? L.opts.visionMode;
+    const diffLabel =
+      DIFFICULTIES.find((d) => d.id === (L.run?.difficulty ?? L.difficulty))?.label ?? 'Maze';
+    broadcastRef.current.startIntro({
+      gameType: 'mazebot',
+      stakes: deriveStakesBanner({
+        gameType: 'mazebot',
+        isTournament: false,
+        matchStakes: `${visionModeLabel(activeVis).toUpperCase()} · ${diffLabel.toUpperCase()}`,
+      }),
+      onUnlockControls: () => {
+        if (live.current.screen !== 'play' || live.current.run?.kind !== 'practice') return;
+        setReadyCountdown(null);
+        setReadyStage('live');
+        live.current.readyStage = 'live';
+        syncHostPhase('PLAYING');
+      },
+      onComplete: () => {
+        if (live.current.screen !== 'play' || live.current.run?.kind !== 'practice') return;
+        if (live.current.readyStage !== 'live') {
+          setReadyCountdown(null);
+          setReadyStage('live');
+          live.current.readyStage = 'live';
+          syncHostPhase('PLAYING');
         }
-        setReadyCountdown(next);
-        if (live.current.opts.soundFx) sfx.current?.countdown(next === 0);
-        if (next === 2) {
-          step(1);
-        } else if (next === 1) {
-          step(0);
-        } else {
-          readyTimerRef.current = window.setTimeout(() => {
-            readyTimerRef.current = null;
-            setReadyCountdown(null);
-            setReadyStage('live');
-            live.current.readyStage = 'live';
-            syncHostPhase('PLAYING');
-          }, 450);
-        }
-      }, 750);
-    };
-    step(2);
+      },
+    });
   }, [clearReadyTimer, requestLandscapeFullscreen, syncHostPhase]);
 
   const schedulePvpCountdown = useCallback(
     (startAt: number) => {
+      unlockRobotAnnouncer();
       clearReadyTimer();
       setReadyStage('countdown');
       live.current.readyStage = 'countdown';
+      broadcastRef.current.startIntro({
+        gameType: 'mazebot',
+        stakes: deriveStakesBanner({
+          gameType: 'mazebot',
+          isTournament: false,
+          matchStakes: 'PVP SPEEDRUN DUEL',
+        }),
+      });
       let lastShown: 3 | 2 | 1 | 0 | null = null;
       const tickGate = () => {
         if (live.current.screen !== 'play' || live.current.run?.kind !== 'pvp') {
@@ -1971,7 +2046,9 @@ export function MazeBotGame() {
           if (lastShown !== 0) {
             lastShown = 0;
             setReadyCountdown(0);
-            if (live.current.opts.soundFx) sfx.current?.countdown(true);
+            if (live.current.opts.soundFx && !broadcastRef.current.isIntroActive) {
+              sfx.current?.countdown(true);
+            }
           }
           readyTimerRef.current = window.setTimeout(() => {
             readyTimerRef.current = null;
@@ -1987,7 +2064,9 @@ export function MazeBotGame() {
         if (sec !== lastShown) {
           lastShown = sec;
           setReadyCountdown(sec);
-          if (live.current.opts.soundFx) sfx.current?.countdown(false);
+          if (live.current.opts.soundFx && !broadcastRef.current.isIntroActive) {
+            sfx.current?.countdown(false);
+          }
         }
         readyTimerRef.current = window.setTimeout(tickGate, Math.min(120, Math.max(25, remMs % 250 || 60)));
       };
@@ -2059,6 +2138,13 @@ export function MazeBotGame() {
     setRun({ ...cfg, visionMode: effectiveVision });
     setPaused(false);
     setRunOutcome(null);
+    setPendingFinishModal(false);
+    replayBufferRef.current.clear();
+    frozenReplayRef.current = [];
+    wheelDistRef.current = 0;
+    tournIntroStartedKeyRef.current = '';
+    broadcastRef.current.resetSequence();
+    sceneRef.current?.setCinematicOverride(null);
     setShowMap(false);
     setSensors([]);
     setStats(null);
@@ -2248,6 +2334,13 @@ export function MazeBotGame() {
     simRef.current?.reset();
     lastRes.current = null;
     setRunOutcome(null);
+    setPendingFinishModal(false);
+    replayBufferRef.current.clear();
+    frozenReplayRef.current = [];
+    wheelDistRef.current = 0;
+    tournIntroStartedKeyRef.current = '';
+    broadcastRef.current.resetSequence();
+    sceneRef.current?.setCinematicOverride(null);
     setPaused(false);
     const L = live.current;
     const nextStage: ReadyStage =
@@ -2299,6 +2392,13 @@ export function MazeBotGame() {
     setMenuView(targetView);
     setPaused(false);
     setRunOutcome(null);
+    setPendingFinishModal(false);
+    replayBufferRef.current.clear();
+    frozenReplayRef.current = [];
+    wheelDistRef.current = 0;
+    tournIntroStartedKeyRef.current = '';
+    broadcastRef.current.resetSequence();
+    sceneRef.current?.setCinematicOverride(null);
     setRemovedFromTourn(null);
     setMgmtNotice(null);
     hostSeenMeRef.current = null;
@@ -2600,16 +2700,81 @@ export function MazeBotGame() {
         playing && isStepBlindFamily,
       );
       lastRes.current = res;
-      scene.updateFrame(
-        res.state,
-        res.sensors,
-        res.discovered,
-        res.lastHitTimes,
-        res.finishDiscovered,
-        res.trail,
-        dt,
-        playing && !auto && res.bumpedThisStep,
-      );
+
+      // Record 5.0s lightweight MazeBot pose snapshots while driving for Finish-Line Highlight Replay
+      if (playing && !auto && running) {
+        const fwdV = res.state.vx * Math.sin(res.state.yaw) + res.state.vz * Math.cos(res.state.yaw);
+        wheelDistRef.current += fwdV * dt;
+        replayBufferRef.current.record(t, () => ({
+          x: res.state.x,
+          z: res.state.z,
+          yaw: res.state.yaw,
+          wheelDist: wheelDistRef.current,
+          vx: res.state.vx,
+          vz: res.state.vz,
+          omega: res.state.omega,
+          boosting: Boolean(res.state.boosting),
+          boostEnergy: res.state.boostEnergy,
+        }));
+      }
+
+      scene.setCinematicOverride(playing && !auto ? broadcastRef.current.cameraOverrideRef.current : null);
+
+      if (
+        playing &&
+        !auto &&
+        broadcastRef.current.phase === 'end_highlight' &&
+        frozenReplayRef.current.length > 0
+      ) {
+        const replaySnap = sampleReplayFrameAt(
+          frozenReplayRef.current,
+          broadcastRef.current.highlightProgressRef.current,
+        );
+        if (replaySnap) {
+          const rb = replayBotScratchRef.current;
+          rb.x = replaySnap.x;
+          rb.z = replaySnap.z;
+          rb.yaw = replaySnap.yaw;
+          rb.vx = replaySnap.vx;
+          rb.vz = replaySnap.vz;
+          rb.omega = replaySnap.omega;
+          rb.speedLevel = L.opts.speedLevel;
+          rb.boostEnergy = replaySnap.boostEnergy;
+          rb.boosting = replaySnap.boosting;
+          scene.updateFrame(
+            rb,
+            [],
+            finishReplayWallsRef.current,
+            {},
+            true,
+            finishReplayTrailRef.current,
+            dt,
+            false,
+          );
+        } else {
+          scene.updateFrame(
+            res.state,
+            res.sensors,
+            res.discovered,
+            res.lastHitTimes,
+            res.finishDiscovered,
+            res.trail,
+            dt,
+            playing && !auto && res.bumpedThisStep,
+          );
+        }
+      } else {
+        scene.updateFrame(
+          res.state,
+          res.sensors,
+          res.discovered,
+          res.lastHitTimes,
+          res.finishDiscovered,
+          res.trail,
+          dt,
+          playing && !auto && res.bumpedThisStep,
+        );
+      }
 
       // Subtle red edge-vignette bump flash (zero React re-renders)
       if (playing && !auto && res.bumpedThisStep) {
@@ -2825,13 +2990,35 @@ export function MazeBotGame() {
         hudForceRef.current = true;
         sfx.current?.setBoost(false);
         if (L.opts.soundFx) sfx.current?.win();
+
+        const frozen = replayBufferRef.current.freezeForPlayback(5000);
+        frozenReplayRef.current = frozen;
+        finishReplayTrailRef.current = res.trail.slice();
+        finishReplayWallsRef.current = new Set(res.discovered);
+
         finishRunWithOutcome(
           'win',
           L.run?.kind === 'pvp' ? 'You Won!' : 'Finish Reached!',
           undefined,
           res.stats,
         );
+
         const maze = mazeRef.current;
+        setPendingFinishModal(true);
+        broadcastRef.current.startEndSequence({
+          outcome: L.run?.kind === 'pvp' ? 'win' : 'finish',
+          outcomeSubtitle: `CLEAR TIME ${fmtTime(res.stats.elapsedMs)} · ${mappedPct(res.stats)}% MAPPED`,
+          focusX: maze?.finish.x ?? res.state.x,
+          focusZ: maze?.finish.z ?? res.state.z,
+          voiceLine: L.run?.kind === 'pvp' ? 'Finish. You win.' : 'Finish. Maze cleared.',
+          hasHighlight: frozen.length >= 2,
+          bannerDurationMs: 2500,
+          highlightDurationMs: 5000,
+          onComplete: () => {
+            setPendingFinishModal(false);
+          },
+        });
+
         if (maze) {
           const heat: Heat = {
             name: sanitizePlayerName(L.name, 'Player 1'),
@@ -3445,8 +3632,11 @@ export function MazeBotGame() {
   /* ── keep in-game tournament READY_GATE / COUNTDOWN / LIVE strictly synchronized ── */
   useEffect(() => {
     if (screen !== 'play' || run?.kind !== 'tournament' || !tournSnapshot) return;
+    const tournKey = `${tournSnapshot.tournamentId}:${tournSnapshot.seed}`;
     if (tournSnapshot.phase === 'READY_GATE') {
       prevTournCountdownRef.current = null;
+      tournIntroStartedKeyRef.current = '';
+      broadcastRef.current.resetSequence();
       if (live.current.readyStage !== 'standby') {
         setReadyStage('standby');
         live.current.readyStage = 'standby';
@@ -3458,11 +3648,33 @@ export function MazeBotGame() {
         setReadyStage('countdown');
         live.current.readyStage = 'countdown';
       }
+      if (tournIntroStartedKeyRef.current !== tournKey) {
+        tournIntroStartedKeyRef.current = tournKey;
+        unlockRobotAnnouncer();
+        const baseStakes = deriveStakesBanner({
+          gameType: 'mazebot',
+          isTournament: true,
+          roundTitle: tournSnapshot.eventName || 'SPEEDRUN QUALIFIER',
+          matchStakes: 'FASTEST TIME WINS',
+        });
+        broadcastRef.current.startIntro({
+          gameType: 'mazebot',
+          stakes: {
+            ...baseStakes,
+            headline: 'SPEEDRUN QUALIFIER',
+            subline: tournSnapshot.eventName
+              ? `${tournSnapshot.eventName.toUpperCase()} · FASTEST TIME WINS`
+              : 'FASTEST TIME WINS',
+          },
+        });
+      }
       const nextCd = tournSnapshot.countdown;
       setReadyCountdown(nextCd);
       if (nextCd !== null && nextCd !== prevTournCountdownRef.current) {
         prevTournCountdownRef.current = nextCd;
-        if (live.current.opts.soundFx) sfx.current?.countdown(nextCd === 0);
+        if (live.current.opts.soundFx && !broadcastRef.current.isIntroActive) {
+          sfx.current?.countdown(nextCd === 0);
+        }
       }
       syncHostPhase('READY');
     } else if (tournSnapshot.phase === 'LIVE') {
@@ -4118,6 +4330,13 @@ export function MazeBotGame() {
     setMenuView('tournament');
     setPaused(false);
     setRunOutcome(null);
+    setPendingFinishModal(false);
+    replayBufferRef.current.clear();
+    frozenReplayRef.current = [];
+    wheelDistRef.current = 0;
+    tournIntroStartedKeyRef.current = '';
+    broadcastRef.current.resetSequence();
+    sceneRef.current?.setCinematicOverride(null);
     setReadyStage('live');
     live.current.readyStage = 'live';
     setReadyCountdown(null);
@@ -4874,6 +5093,7 @@ export function MazeBotGame() {
           {(run.kind === 'practice' || run.kind === 'pvp') &&
             readyStage === 'countdown' &&
             readyCountdown !== null &&
+            !broadcast.isIntroActive &&
             !paused &&
             !runOutcome && (
               <div
@@ -5007,6 +5227,7 @@ export function MazeBotGame() {
           {run.kind === 'tournament' &&
             (readyStage === 'countdown' || tournSnapshot?.phase === 'COUNTDOWN') &&
             (readyCountdown ?? tournSnapshot?.countdown) !== null &&
+            !broadcast.isIntroActive &&
             !paused &&
             !runOutcome && (
               <div
@@ -6444,7 +6665,21 @@ export function MazeBotGame() {
         </Modal>
       )}
 
-      {runOutcome && screen === 'play' && (
+      {screen === 'play' && run && run.kind !== 'spectator' && (
+        <MatchBroadcastOverlay
+          phase={broadcast.phase}
+          gameType="mazebot"
+          stakes={broadcast.stakes}
+          homeName={effectivePlayerName}
+          outcome={broadcast.outcome}
+          outcomeSubtitle={broadcast.outcomeSubtitle}
+          scoreText={stats ? fmtTime(stats.elapsedMs) : undefined}
+          highlightProgress={broadcast.highlightProgress}
+          onSkipHighlight={broadcast.skipHighlight}
+        />
+      )}
+
+      {runOutcome && screen === 'play' && !pendingFinishModal && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#020408]/85 p-3" role="dialog" aria-modal="true" aria-label={runOutcome.title}>
           <div className="flex max-h-[92dvh] w-full max-w-[740px] flex-col gap-3 overflow-y-auto rounded-xl border border-white/10 bg-[#060D19] p-4 shadow-2xl">
             <div>
