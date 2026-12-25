@@ -124,6 +124,10 @@ const checks = [
       if (!portal.includes('destroy({ silent: true })') || !portal.includes('onHostReplaced')) {
         return 'TournamentTeamPortal.tsx lost silent failover handback on Management reopen';
       }
+      const outcomeModal = read('src/soccer-arena/tournament/TournamentOutcomeBracketModal.tsx');
+      if (outcomeModal.includes("outcome === 'win' && onEnterNextRoom")) {
+        return 'TournamentOutcomeBracketModal.tsx regressed: hides Go to Next Room button on placement/consolation losses';
+      }
       return null;
     },
   },

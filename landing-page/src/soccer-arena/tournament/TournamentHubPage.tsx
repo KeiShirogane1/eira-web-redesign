@@ -9599,6 +9599,8 @@ export function TournamentHubPage({
           waitingForOpponent: false,
           roomLabel: sourceRt.label,
           allowPlayerPause: true,
+          tournamentStarted: tournamentStatusRef.current === 'STARTED',
+          tournamentCountdown: tournamentCountdownRef.current,
         });
       }
 
@@ -9625,6 +9627,7 @@ export function TournamentHubPage({
       {
         const latestState = buildCurrentSavedState();
         latestState.bracket = bracketRef.current;
+        lastRoomCodesSigRef.current = JSON.stringify(latestState.roomCodesByMatchId ?? {});
         lastSelfBroadcastAtRef.current = Date.now();
         mgmtHubServerRef.current?.broadcastState(latestState);
         saveAndBroadcastTournamentState(latestState, tournamentId);
@@ -9635,15 +9638,20 @@ export function TournamentHubPage({
       const freshBracket = buildBracketDirectory(nextBracket, roomsRef.current);
       const nowMetaAt = performance.now();
 
-      // Immediately push updated bracket + live room directory to destRt (cached even if 0 peers yet!)
+      // Immediately push updated bracket + live room directory to destRt AND loserDestRt (cached even if 0 peers yet!)
       // and to every other active room with connected players/spectators so waiting Bracket Hub players see results live!
       if (destRt) {
         destRt.lastMetaBroadcastAt = nowMetaAt;
         destRt.lastMetaVersion = metaVersionRef.current;
         destRt.host.broadcastTournamentMeta(freshDirectory, freshBracket);
       }
+      if (loserDestRt) {
+        loserDestRt.lastMetaBroadcastAt = nowMetaAt;
+        loserDestRt.lastMetaVersion = metaVersionRef.current;
+        loserDestRt.host.broadcastTournamentMeta(freshDirectory, freshBracket);
+      }
       for (const rt of roomsRef.current.values()) {
-        if (rt === destRt) continue;
+        if (rt === destRt || rt === loserDestRt) continue;
         if (rt.host.getTotalConnectionCount() > 0) {
           rt.lastMetaBroadcastAt = nowMetaAt;
           rt.lastMetaVersion = metaVersionRef.current;
@@ -9679,11 +9687,12 @@ export function TournamentHubPage({
         for (const r of loserDestRt.match.robots) {
           r.isReady = Boolean(loserDestRt.cpuFilledSlots[r.slot]);
         }
+        loserDestRt.label = updatedLoserDest.label;
         loserDestRt.host.resetReadyStates();
         const loserStakes = describeMatchStakes(updatedLoserDest, nextBracket);
         loserDestRt.host.updateLobbyMeta(loserDestRt.match.mode, loserDestRt.teamNames, 'READY', {
           waitingForOpponent: loserDestRt.waitingForOpponent,
-          roomLabel: loserDestRt.label,
+          roomLabel: updatedLoserDest.label,
           matchTitle: loserStakes.title,
           matchStakes: loserStakes.stakesLine,
           matchTone: loserStakes.tone,
@@ -9701,6 +9710,7 @@ export function TournamentHubPage({
           : `⚔️ ${loserStakes.title} — ${loserStakes.stakesLine}. Standby in ${updatedLoserDest.label}!`;
 
         const loserTransferMeta: TransferSlotMeta = {
+          silentDirectSwitch: false,
           sourceMatchId: finishedMatch.id,
           destMatchId: updatedLoserDest.id,
           winnerSide: winner,
@@ -10497,33 +10507,44 @@ export function TournamentHubPage({
           }
         }
 
-        // Sync broken robot slots to connected phones whenever a breakdown/repair state changes
+        // Sync broken robot slots to connected phones ONLY when a robot is broken or clearing a prior breakdown (zero per-frame alloc/JSON!)
         {
-          const nextBroken: Partial<
-            Record<PlayerSlot, { stage: 'wheels' | 'battery'; wheelL: boolean; wheelR: boolean; bat1: boolean; bat2: boolean }>
-          > = {};
+          let anyBroken = false;
           for (const r of rt.match.robots) {
             if (r.broken && !r.hidden) {
-              nextBroken[r.slot] = r.repairProgress ?? {
-                stage: 'wheels',
-                wheelL: false,
-                wheelR: false,
-                bat1: false,
-                bat2: false,
-              };
+              anyBroken = true;
+              break;
             }
           }
-          const bSig = JSON.stringify(nextBroken);
-          if (bSig !== (rt.lastBrokenSig ?? '{}')) {
-            rt.lastBrokenSig = bSig;
-            rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
-              waitingForOpponent: rt.waitingForOpponent,
-              roomLabel: rt.label,
-              allowPlayerPause: true,
-              tournamentStarted: tournamentStatusRef.current === 'STARTED',
-              tournamentCountdown: tournamentCountdownRef.current,
-              brokenSlots: nextBroken,
-            });
+          if (anyBroken || (rt.lastBrokenSig && rt.lastBrokenSig !== '{}')) {
+            const nextBroken: Partial<
+              Record<PlayerSlot, { stage: 'wheels' | 'battery'; wheelL: boolean; wheelR: boolean; bat1: boolean; bat2: boolean }>
+            > = {};
+            if (anyBroken) {
+              for (const r of rt.match.robots) {
+                if (r.broken && !r.hidden) {
+                  nextBroken[r.slot] = r.repairProgress ?? {
+                    stage: 'wheels',
+                    wheelL: false,
+                    wheelR: false,
+                    bat1: false,
+                    bat2: false,
+                  };
+                }
+              }
+            }
+            const bSig = anyBroken ? JSON.stringify(nextBroken) : '{}';
+            if (bSig !== (rt.lastBrokenSig ?? '{}')) {
+              rt.lastBrokenSig = bSig;
+              rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+                waitingForOpponent: rt.waitingForOpponent,
+                roomLabel: rt.label,
+                allowPlayerPause: true,
+                tournamentStarted: tournamentStatusRef.current === 'STARTED',
+                tournamentCountdown: tournamentCountdownRef.current,
+                brokenSlots: nextBroken,
+              });
+            }
           }
         }
 

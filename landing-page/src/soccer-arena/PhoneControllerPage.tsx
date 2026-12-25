@@ -1026,6 +1026,7 @@ export function PhoneControllerPage({
   const [pendingTransfer, setPendingTransfer] = useState<HostTransferPacket | null>(null);
   const [outcomeModal, setOutcomeModal] = useState<{
     outcome: 'win' | 'lose' | 'champion';
+    hasNextRoom?: boolean;
     myTeamName?: string;
     homeTeam?: string;
     awayTeam?: string;
@@ -2051,6 +2052,15 @@ export function PhoneControllerPage({
             const targetCode = sanitizeRoomCode(pkt.targetRoomCode);
             if (targetCode.length < 4) return;
             const fallbackCode = sanitizeRoomCode(roomInputRef.current);
+            // Already cleanly connected to the exact target room & slot — avoid redundant disconnect/reconnect flicker!
+            if (
+              targetCode === fallbackCode &&
+              connStateRef.current === 'connected' &&
+              pkt.targetSlot === profileRef.current.slot &&
+              !isReconnectingRef.current
+            ) {
+              return;
+            }
             const fallbackSlot = profileRef.current.slot;
             const fallbackLockedTeam = lockedTeamRef.current;
             const nextLockedSide: TeamSide = isHomeSlot(pkt.targetSlot, pkt.targetMode) ? 'home' : 'away';
@@ -2117,6 +2127,13 @@ export function PhoneControllerPage({
             return;
           }
 
+          // Snapshot previous room context BEFORE clearing state so placement/consolation drops show accurate outcome & scores
+          const prevSlot = profileRef.current.slot;
+          const prevMode = activeModeRef.current;
+          const prevSide: TeamSide = isHomeSlot(prevSlot, prevMode) ? 'home' : 'away';
+          const prevFrame = liveFrameRef.current;
+          const prevLobby = lobbyRef.current;
+
           // Invalidate old finished-room session immediately so stale close/frame events cannot fire during the switch
           connectSessionIdRef.current += 1;
           clientRef.current?.disconnect();
@@ -2144,7 +2161,34 @@ export function PhoneControllerPage({
           const srcMatchFromBracket = pkt.sourceMatchId
             ? liveBracket.find((b) => b.id === pkt.sourceMatchId)
             : undefined;
-          const destRoomLabel = destMatchFromBracket?.label || pkt.bannerText;
+          const destRoomLabel = destMatchFromBracket?.label || pkt.roomLabel || pkt.bannerText || 'Next Room';
+
+          const resolvedScoreHome = pkt.scoreHome ?? prevFrame?.scoreHome;
+          const resolvedScoreAway = pkt.scoreAway ?? prevFrame?.scoreAway;
+          const isConsolationDrop =
+            pkt.winnerSide !== undefined
+              ? pkt.winnerSide !== prevSide
+              : resolvedScoreHome !== undefined &&
+                  resolvedScoreAway !== undefined &&
+                  resolvedScoreHome !== resolvedScoreAway
+                ? prevSide === 'home'
+                  ? resolvedScoreHome < resolvedScoreAway
+                  : resolvedScoreAway < resolvedScoreHome
+                : /\b(5th|7th|3rd|consolation|placement)\b/i.test(destRoomLabel);
+          const transferOutcome: 'win' | 'lose' = isConsolationDrop ? 'lose' : 'win';
+          const fallbackHomeName =
+            srcMatchFromBracket?.homeTeam ||
+            prevFrame?.teamNames.home ||
+            prevLobby?.teamNames.home ||
+            pkt.winnerName;
+          const fallbackAwayName =
+            srcMatchFromBracket?.awayTeam ||
+            prevFrame?.teamNames.away ||
+            prevLobby?.teamNames.away ||
+            pkt.loserName;
+          const myTeamLabel = isConsolationDrop
+            ? pkt.loserName || (prevSide === 'home' ? fallbackHomeName : fallbackAwayName)
+            : pkt.winnerName || (prevSide === 'home' ? fallbackHomeName : fallbackAwayName);
 
           const nextCtx: PlayerBracketHubContext = {
             mode: 'winner_waiting',
@@ -2156,15 +2200,15 @@ export function PhoneControllerPage({
             loserSide: pkt.winnerSide ? (pkt.winnerSide === 'home' ? 'away' : 'home') : undefined,
             winnerName: pkt.winnerName,
             loserName: pkt.loserName,
-            scoreHome: pkt.scoreHome,
-            scoreAway: pkt.scoreAway,
+            scoreHome: resolvedScoreHome,
+            scoreAway: resolvedScoreAway,
             passedByeIds: pkt.passedByeIds,
-            myTeamName: pkt.winnerName,
+            myTeamName: myTeamLabel,
             bannerMessage: pkt.bannerText,
             opponentAlreadyHere: Boolean(pkt.opponentAlreadyHere),
           };
 
-          // Show unified YOU WIN! + Live Bracket (Green winner / Red X loser) modal cleanly on phone!
+          // Show unified WIN/LOSE + Live Bracket + Go to Next Room modal cleanly on phone!
           yourTurnTriggeredRef.current = false;
           bracketRevealUntilRef.current = Date.now() + 2700;
           bracketHubContextRef.current = nextCtx;
@@ -2172,16 +2216,22 @@ export function PhoneControllerPage({
           showBracketHubRef.current = false;
           setShowBracketHub(false);
           setOutcomeModal({
-            outcome: 'win',
-            myTeamName: pkt.winnerName,
-            homeTeam: srcMatchFromBracket?.homeTeam || pkt.winnerName,
-            awayTeam: srcMatchFromBracket?.awayTeam || pkt.loserName,
-            scoreHome: pkt.scoreHome,
-            scoreAway: pkt.scoreAway,
-            matchLabel: srcMatchFromBracket?.label,
-            nextRoomLabel: destMatchFromBracket?.label || 'Next Room',
+            outcome: transferOutcome,
+            hasNextRoom: true,
+            myTeamName: myTeamLabel,
+            homeTeam: fallbackHomeName,
+            awayTeam: fallbackAwayName,
+            scoreHome: resolvedScoreHome,
+            scoreAway: resolvedScoreAway,
+            matchLabel: srcMatchFromBracket?.label || prevLobby?.roomLabel,
+            nextRoomLabel: destRoomLabel,
             opponentAlreadyHere: Boolean(pkt.opponentAlreadyHere),
-            subtitle: pkt.bannerText,
+            subtitle:
+              pkt.bannerText && pkt.bannerText !== destRoomLabel
+                ? pkt.bannerText
+                : isConsolationDrop
+                  ? `Moving to ${destRoomLabel} — tap Go to Next Room to continue!`
+                  : `Advancing to ${destRoomLabel} — tap Go to Next Room to ready up!`,
             highlightMatchId: pkt.sourceMatchId,
             destMatchId: pkt.destMatchId,
             bracket: liveBracket,
@@ -5827,7 +5877,7 @@ export function PhoneControllerPage({
           highlightMatchId={outcomeModal.highlightMatchId}
           destMatchId={outcomeModal.destMatchId}
           onEnterNextRoom={
-            outcomeModal.outcome === 'win'
+            outcomeModal.outcome === 'win' || outcomeModal.hasNextRoom
               ? () => {
                   setOutcomeModal(null);
                   setJustEnteredTurnRoom(true);
@@ -5835,7 +5885,7 @@ export function PhoneControllerPage({
               : undefined
           }
           onWatchLive={
-            outcomeModal.outcome === 'lose' && bracketHubContext
+            outcomeModal.outcome === 'lose' && !outcomeModal.hasNextRoom && bracketHubContext
               ? () => {
                   setOutcomeModal(null);
                   showBracketHubRef.current = true;
@@ -5844,7 +5894,7 @@ export function PhoneControllerPage({
               : undefined
           }
           onExit={
-            outcomeModal.outcome !== 'win'
+            outcomeModal.outcome !== 'win' && !outcomeModal.hasNextRoom
               ? () => {
                   setOutcomeModal(null);
                   setChampionPacket(null);
@@ -5858,38 +5908,40 @@ export function PhoneControllerPage({
       )}
 
       {/* ===================================================================== */}
-      {/* VICTORY -> NEXT MATCH POPUP MODAL (Live 3...2...1... Auto-Countdown)  */}
+      {/* VICTORY / NEXT ROOM POPUP MODAL (Always on top of GAME_OVER!)         */}
       {/* ===================================================================== */}
       {pendingTransfer && !outcomeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
           <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-3xl border-2 border-emerald-400/70 bg-slate-900 p-6 text-center shadow-2xl">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400">
               <Trophy className="h-8 w-8" />
             </div>
             <div>
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-amber-300">
-                Match Victory
+                Next Tournament Match
               </p>
               <h2 className="mt-1 font-display text-3xl font-extrabold text-emerald-300">
-                YOU WIN!
+                {standaloneMyScore < standaloneOppScore ? 'NEXT ROOM READY' : 'YOU WIN!'}
               </h2>
               <p className="mt-1.5 font-mono text-xs text-slate-300">
-                {pendingTransfer.bannerText}
+                {pendingTransfer.roomLabel || pendingTransfer.bannerText}
               </p>
               {transferCountdown !== null && transferCountdown > 0 && (
                 <p className="mt-2 font-mono text-[11px] font-bold text-emerald-300">
-                  Auto-advancing in {transferCountdown}…
+                  Auto-entering in {transferCountdown}…
                 </p>
               )}
             </div>
             <button
               type="button"
               onClick={handleProceedNextMatch}
-              className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3.5 font-display text-base font-extrabold text-slate-950 shadow-xl transition-transform hover:bg-emerald-400 active:scale-95"
+              className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-500 px-4 py-3.5 font-display text-sm font-extrabold text-slate-950 shadow-xl transition-transform hover:bg-emerald-400 active:scale-95"
             >
-              Next Match
-              {transferCountdown !== null && transferCountdown > 0 ? ` (${transferCountdown})` : ''}
-              <ArrowRight className="h-5 w-5" />
+              <span>
+                Go to Next Room ({pendingTransfer.roomLabel || pendingTransfer.bannerText || 'Next Match'})
+                {transferCountdown !== null && transferCountdown > 0 ? ` · ${transferCountdown}s` : ''}
+              </span>
+              <ArrowRight className="h-5 w-5 shrink-0" />
             </button>
           </div>
         </div>
@@ -6097,6 +6149,27 @@ export function PhoneControllerPage({
                     className="w-full cursor-pointer rounded-2xl border border-slate-700 bg-slate-800/90 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
                   >
                     Main Menu
+                  </button>
+                </div>
+              ) : Boolean(
+                  lobby?.roomLabel ||
+                    lobby?.tournamentStarted !== undefined ||
+                    bracketItems.length > 0,
+                ) ? (
+                <div className="flex w-full flex-col gap-2.5">
+                  <div className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/12 px-3 py-2.5 font-mono text-xs font-extrabold text-amber-200">
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-amber-300" />
+                    <span>Waiting for Next Room…</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleLeaveToSetup();
+                      if (onBack) onBack();
+                    }}
+                    className="inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded-xl border border-slate-700 bg-slate-950 py-2 font-mono text-xs font-bold text-slate-300 transition-colors hover:border-slate-500 hover:bg-slate-800 hover:text-white"
+                  >
+                    Return to Menu
                   </button>
                 </div>
               ) : (() => {

@@ -145,7 +145,11 @@ export function TournamentOutcomeBracketModal({
                       ? nextRoomLabel
                         ? `Advancing to ${nextRoomLabel} — tap Ready in the next room to start!`
                         : 'Advancing to the next round!'
-                      : 'Eliminated from the bracket.')}
+                      : onEnterNextRoom
+                        ? nextRoomLabel
+                          ? `Moving to ${nextRoomLabel} — tap Go to Next Room to continue!`
+                          : 'Moving to placement match!'
+                        : 'Eliminated from the bracket.')}
               </p>
             </div>
           </div>
@@ -203,7 +207,9 @@ export function TournamentOutcomeBracketModal({
                         key={m.id}
                         className={`flex flex-col gap-1 rounded-xl border p-2 transition-all ${
                           isDest
-                            ? 'border-emerald-400/80 bg-emerald-500/10 shadow-lg shadow-emerald-500/15'
+                            ? isWin
+                              ? 'border-emerald-400/80 bg-emerald-500/10 shadow-lg shadow-emerald-500/15'
+                              : 'border-amber-400/80 bg-amber-500/10 shadow-lg shadow-amber-500/15'
                             : isSource
                               ? isWin
                                 ? 'border-emerald-400/60 bg-slate-900/95'
@@ -214,7 +220,13 @@ export function TournamentOutcomeBracketModal({
                         <div className="flex items-center justify-between gap-1 font-mono text-[9px] font-bold uppercase">
                           <span className="truncate text-slate-400">{m.label}</span>
                           {isDest ? (
-                            <span className="rounded bg-emerald-500/25 px-1.5 py-0.5 text-[8px] font-extrabold text-emerald-300">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[8px] font-extrabold ${
+                                isWin
+                                  ? 'bg-emerald-500/25 text-emerald-300'
+                                  : 'bg-amber-500/25 text-amber-300'
+                              }`}
+                            >
                               NEXT ROOM
                             </span>
                           ) : m.isBye ? (
@@ -344,16 +356,24 @@ export function TournamentOutcomeBracketModal({
 
         {/* BOTTOM ACTION BAR (Always visible, zero clipping!) */}
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-800 bg-slate-900/90 px-3 py-2 sm:px-5 sm:py-2.5">
-          {outcome === 'win' && onEnterNextRoom && (
+          {Boolean(onEnterNextRoom) && (
             <button
               type="button"
               onClick={onEnterNextRoom}
-              className="inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 font-display text-xs font-extrabold uppercase tracking-wider text-slate-950 shadow-lg shadow-emerald-500/25 transition-transform hover:bg-emerald-400 active:scale-[0.98] sm:flex-none sm:text-sm"
+              className={`inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 font-display text-xs font-extrabold uppercase tracking-wider text-slate-950 shadow-lg transition-transform active:scale-[0.98] sm:flex-none sm:text-sm ${
+                isWin
+                  ? 'bg-emerald-500 shadow-emerald-500/25 hover:bg-emerald-400'
+                  : 'bg-amber-400 shadow-amber-500/25 hover:bg-amber-300'
+              }`}
             >
               <span>
-                {opponentAlreadyHere
-                  ? `Enter ${nextRoomLabel || 'Next Room'} & Ready Up`
-                  : `Go to ${nextRoomLabel || 'Next Room'} (Waiting Area)`}
+                {isWin
+                  ? opponentAlreadyHere
+                    ? `Enter ${nextRoomLabel || 'Next Room'} & Ready Up`
+                    : `Go to ${nextRoomLabel || 'Next Room'} (Waiting Area)`
+                  : opponentAlreadyHere
+                    ? `Go to ${nextRoomLabel || 'Next Room'} & Ready Up`
+                    : `Go to ${nextRoomLabel || 'Next Room'}`}
               </span>
               <ArrowRight className="h-4 w-4" />
             </button>
