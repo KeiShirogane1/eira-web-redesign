@@ -3197,6 +3197,9 @@ export function TournamentTeamPortal({
               home: fMeta?.homeCpuDiff ?? 'hard',
               away: fMeta?.awayCpuDiff ?? 'hard',
             },
+            flippedOverheadSlots: duelFlippedOverheadRef.current
+              ? { p1: true, p2: true, p3: true, p4: true, p5: true, p6: true }
+              : {},
           },
         );
       }
@@ -3699,6 +3702,13 @@ export function TournamentTeamPortal({
     duelSceneRef.current?.setSpectateTarget(primarySlot);
     duelSceneRef.current?.setCameraMode(duelCameraMode);
     duelSceneRef.current?.setFlippedOverhead(duelFlippedOverhead);
+    if (mgmtSpecClientRef.current) {
+      mgmtSpecClientRef.current.sendAction(
+        primarySlot,
+        'flip_camera',
+        JSON.stringify({ flipped: duelFlippedOverhead }),
+      );
+    }
     if (mgmtClientRef.current && activeTeamNameRef.current) {
       mgmtClientRef.current.sendCommand({
         kind: 'relay_player_view',

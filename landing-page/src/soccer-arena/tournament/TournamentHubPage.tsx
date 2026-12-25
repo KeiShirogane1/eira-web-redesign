@@ -9219,6 +9219,24 @@ export function TournamentHubPage({
             }
             return;
           }
+          if (pkt.action === 'flip_camera') {
+            let nextFlip = !Boolean(rt.flippedSlots[pkt.slot]);
+            if (pkt.payload) {
+              try {
+                const parsed = JSON.parse(pkt.payload) as { flipped?: boolean };
+                if (typeof parsed.flipped === 'boolean') nextFlip = parsed.flipped;
+              } catch {
+                // toggle fallback
+              }
+            }
+            const side: 'home' | 'away' = teamSlotsForSide(rt.match.mode, 'away').includes(pkt.slot)
+              ? 'away'
+              : 'home';
+            for (const s of teamSlotsForSide(rt.match.mode, side)) {
+              rt.flippedSlots[s] = nextFlip;
+            }
+            return;
+          }
           // Allow any connected player in this room to Pause (in PLAYING, COUNTDOWN, or READY) or Resume (if not globally paused by Management)
           if (pkt.action !== 'pause') return;
           if (
@@ -12061,6 +12079,8 @@ export function TournamentHubPage({
       players?: string[];
       cpuDifficulty?: CpuDifficulty;
       isCpu: boolean;
+      sourceRoomId: number | null;
+      sourceSide: 'home' | 'away';
     };
 
     const targets: SlotRef[] = [];
@@ -12084,6 +12104,8 @@ export function TournamentHubPage({
           players: side === 'home' ? bm.homePlayers : bm.awayPlayers,
           cpuDifficulty: side === 'home' ? bm.homeCpuDifficulty : bm.awayCpuDifficulty,
           isCpu,
+          sourceRoomId: bm.roomId,
+          sourceSide: side,
         });
       }
     }
@@ -12105,6 +12127,31 @@ export function TournamentHubPage({
     const assignedByKey = new Map<string, TeamEntry>();
     targets.forEach((t, idx) => {
       assignedByKey.set(`${t.matchId}:${t.side}`, shuffled[idx]);
+    });
+
+    // Silently transfer any connected Phone Controllers whose team moved to a different room or side!
+    targets.forEach((dest, idx) => {
+      const entry = shuffled[idx];
+      if (!entry || entry.isCpu || entry.sourceRoomId === null || dest.roomId === null) return;
+      if (entry.sourceRoomId === dest.roomId && entry.sourceSide === dest.side) return;
+      const oldRt = roomsRef.current.get(entry.sourceRoomId);
+      const newRt = roomsRef.current.get(dest.roomId);
+      if (!oldRt || !newRt) return;
+      const oldSlots = teamSlotsForSide(oldRt.match.mode, entry.sourceSide);
+      const newSlots = teamSlotsForSide(newRt.match.mode, dest.side);
+      oldSlots.forEach((oldSlot, sIdx) => {
+        if (oldRt.status?.connectedSlots[oldSlot]) {
+          const targetSlot = newSlots[Math.min(sIdx, newSlots.length - 1)] ?? newSlots[0];
+          oldRt.host.transferSlot(
+            oldSlot,
+            newRt.host.roomCode,
+            targetSlot,
+            newRt.match.mode,
+            `Shuffled to ${newRt.label}`,
+            { silentDirectSwitch: true },
+          );
+        }
+      });
     });
 
     const nextBracket = bracketRef.current.map((bm) => {
