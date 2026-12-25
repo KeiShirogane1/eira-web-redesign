@@ -27,6 +27,7 @@ interface NavbarProps {
   onOpenAuth: (mode: 'login' | 'signup') => void;
   onOpenDashboard: () => void;
   onLogout: () => void;
+  onArenaOpenChange?: (open: boolean) => void;
   user: UserSession | null;
 }
 
@@ -39,11 +40,17 @@ export function Navbar({
   onOpenAuth,
   onOpenDashboard,
   onLogout,
+  onArenaOpenChange,
   user,
 }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [arenaOpen, setArenaOpen] = useState(false);
   const [logoError, setLogoError] = useState(false);
+
+  const setArenaModalOpen = (next: boolean) => {
+    setArenaOpen(next);
+    onArenaOpenChange?.(next);
+  };
 
   const handleSection = (id: string) => {
     setMobileOpen(false);
@@ -55,20 +62,31 @@ export function Navbar({
     onReplayStory();
   };
 
+  const brandSubAccent = darkMode ? 'text-[#FF8A4C]' : 'text-[#C2410C]';
+  const activeNavClass = darkMode
+    ? 'bg-[var(--sc-surface)] font-medium text-[#FF8A4C]'
+    : 'bg-[var(--sc-surface)] font-medium text-[#C2410C]';
+  const virtualGamesDesktopClass = darkMode
+    ? 'border-[#F05A1A]/55 bg-[#F05A1A]/15 text-[#FF8A4C] hover:border-[#F05A1A] hover:bg-[#C2410C] hover:text-white hover:shadow-[0_6px_22px_rgba(240,90,26,0.32)]'
+    : 'border-[#C2410C]/55 bg-[#FFF7ED] text-[#9A3412] hover:border-[#9A3412] hover:bg-[#C2410C] hover:text-white hover:shadow-[0_6px_20px_rgba(194,65,12,0.24)]';
+  const virtualGamesMobileClass = darkMode
+    ? 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#FF8A4C] hover:bg-[#F05A1A]/25'
+    : 'border-[#C2410C]/55 bg-[#FFF7ED] text-[#9A3412] hover:bg-[#FFEDD5]';
+
   return (
     <header
       data-eira-navbar
-      className="fixed inset-x-0 top-0 z-40 h-16 w-full border-b border-[var(--sc-hairline)] bg-[var(--sc-canvas)]/82 backdrop-blur-md transition-colors duration-200"
+      className="fixed inset-x-0 top-0 z-40 w-full border-b border-[var(--sc-hairline)] bg-[var(--sc-canvas)]/88 pt-[env(safe-area-inset-top)] backdrop-blur-md transition-colors duration-200"
     >
-      <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-2 px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-1.5 px-3 sm:gap-2 sm:px-6 xl:px-8">
         {/* Brand — Elevated EIRA / Erovoutika Credit Lockup */}
         <button
           type="button"
           onClick={() => handleSection('hero')}
-          className="group flex min-h-[44px] shrink-0 items-center gap-2.5 rounded-xl py-1 pr-2 text-left transition-opacity duration-150 hover:opacity-95 sm:gap-3"
+          className="group flex min-h-[44px] min-w-0 shrink items-center gap-2 rounded-xl py-1 pr-1 text-left transition-opacity duration-150 hover:opacity-95 sm:gap-2.5 sm:pr-2"
           aria-label="Erovoutika International Robotics Academy, back to top"
         >
-          <span className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)]/90 px-2 shadow-xs transition-colors duration-150 group-hover:border-[var(--sc-accent)]/60 sm:h-10 sm:px-2.5">
+          <span className="inline-flex h-8 shrink-0 items-center justify-center rounded-lg border border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)]/95 px-1.5 shadow-xs transition-colors duration-150 group-hover:border-[var(--sc-accent)]/60 min-[380px]:h-9 min-[380px]:px-2 sm:h-10 sm:px-2.5">
             {!logoError ? (
               <img
                 src={
@@ -78,39 +96,40 @@ export function Navbar({
                 }
                 alt="EIRA — Erovoutika International Robotics Academy"
                 onError={() => setLogoError(true)}
-                className="h-6 w-auto object-contain sm:h-7"
+                className="h-5 w-auto object-contain min-[380px]:h-6 sm:h-7"
               />
             ) : (
-              <span className="font-display text-base font-semibold tracking-tight text-[var(--sc-ink)]">
+              <span className="font-display text-sm font-semibold tracking-tight text-[var(--sc-ink)] sm:text-base">
                 EIRA
               </span>
             )}
           </span>
-          <span className="flex shrink-0 flex-col whitespace-nowrap leading-none">
-            <span className="font-display text-xs font-semibold tracking-tight text-[var(--sc-ink)] sm:text-sm">
+          <span className="flex min-w-0 flex-col whitespace-nowrap leading-none">
+            <span className="truncate font-display text-xs font-semibold tracking-tight text-[var(--sc-ink)] sm:text-sm">
               Erovoutika <span className="hidden 2xl:inline">International Academy</span>
             </span>
-            <span className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.11em] text-[var(--sc-accent)] sm:text-[10px]">
-              Robotics &amp; Automation
+            <span className={`mt-0.5 font-mono text-[8.5px] font-semibold uppercase tracking-[0.09em] min-[380px]:text-[9px] sm:text-[10px] sm:tracking-[0.11em] lg:hidden xl:inline ${brandSubAccent}`}>
+              <span className="min-[380px]:hidden">EIRA · PH</span>
+              <span className="hidden min-[380px]:inline">Robotics &amp; Automation</span>
             </span>
           </span>
         </button>
 
         {/* Desktop Nav */}
-        <nav className="hidden items-center gap-0.5 lg:flex 2xl:gap-1" aria-label="Primary navigation">
+        <nav className="hidden items-center gap-0.5 lg:flex xl:gap-1" aria-label="Primary navigation">
           <button
             type="button"
             onClick={handleReplayStory}
-            className="inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[13px] whitespace-nowrap text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)] 2xl:px-2.5 2xl:text-sm"
+            className="inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[12px] whitespace-nowrap text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)] xl:px-2 xl:text-[13px] 2xl:px-2.5 2xl:text-sm"
           >
             3D Story
           </button>
           <button
             type="button"
             onClick={() => handleSection('fleet')}
-            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 2xl:px-2.5 2xl:text-sm ${
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[12px] whitespace-nowrap transition-colors duration-150 xl:px-2 xl:text-[13px] 2xl:px-2.5 2xl:text-sm ${
               activeSection === 'fleet' || activeSection === 'lab'
-                ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
+                ? activeNavClass
                 : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
             }`}
           >
@@ -119,9 +138,9 @@ export function Navbar({
           <button
             type="button"
             onClick={() => handleSection('how-it-works')}
-            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 2xl:px-2.5 2xl:text-sm ${
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[12px] whitespace-nowrap transition-colors duration-150 xl:px-2 xl:text-[13px] 2xl:px-2.5 2xl:text-sm ${
               activeSection === 'how-it-works'
-                ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
+                ? activeNavClass
                 : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
             }`}
           >
@@ -130,9 +149,9 @@ export function Navbar({
           <button
             type="button"
             onClick={() => handleSection('catalog')}
-            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 2xl:px-2.5 2xl:text-sm ${
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[12px] whitespace-nowrap transition-colors duration-150 xl:px-2 xl:text-[13px] 2xl:px-2.5 2xl:text-sm ${
               activeSection === 'catalog' || activeSection === 'credentials'
-                ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
+                ? activeNavClass
                 : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
             }`}
           >
@@ -141,9 +160,9 @@ export function Navbar({
           <button
             type="button"
             onClick={() => handleSection('partners')}
-            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 2xl:px-2.5 2xl:text-sm ${
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[12px] whitespace-nowrap transition-colors duration-150 xl:px-2 xl:text-[13px] 2xl:px-2.5 2xl:text-sm ${
               activeSection === 'partners' || activeSection === 'ecosystem' || activeSection === 'community'
-                ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
+                ? activeNavClass
                 : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
             }`}
           >
@@ -152,9 +171,9 @@ export function Navbar({
           <button
             type="button"
             onClick={() => handleSection('contact')}
-            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 2xl:px-2.5 2xl:text-sm ${
+            className={`inline-flex h-9 cursor-pointer items-center rounded-lg px-1.5 text-[12px] whitespace-nowrap transition-colors duration-150 xl:px-2 xl:text-[13px] 2xl:px-2.5 2xl:text-sm ${
               activeSection === 'contact'
-                ? 'bg-[var(--sc-surface)] font-medium text-[var(--sc-accent)]'
+                ? activeNavClass
                 : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
             }`}
           >
@@ -162,10 +181,10 @@ export function Navbar({
           </button>
           <button
             type="button"
-            onClick={() => setArenaOpen(true)}
+            onClick={() => setArenaModalOpen(true)}
             aria-haspopup="dialog"
             aria-expanded={arenaOpen}
-            className="group relative inline-flex h-9 cursor-pointer items-center gap-1.5 overflow-hidden rounded-lg border border-[#F05A1A]/50 bg-[#F05A1A]/12 px-2.5 text-[13px] font-semibold whitespace-nowrap text-[#F05A1A] shadow-[0_0_0_rgba(240,90,26,0)] transition-all duration-200 hover:-translate-y-[1px] hover:border-[#F05A1A] hover:bg-[#F05A1A]/20 hover:text-white hover:shadow-[0_6px_22px_rgba(240,90,26,0.28)] active:scale-[0.97] 2xl:px-3.5 2xl:text-sm"
+            className={`group relative inline-flex h-9 cursor-pointer items-center gap-1.5 overflow-hidden rounded-lg border px-2 text-[12px] font-semibold whitespace-nowrap shadow-[0_0_0_rgba(240,90,26,0)] transition-all duration-200 hover:-translate-y-[1px] active:scale-[0.97] xl:px-2.5 xl:text-[13px] 2xl:px-3.5 2xl:text-sm ${virtualGamesDesktopClass}`}
           >
             <span
               aria-hidden="true"
@@ -182,7 +201,7 @@ export function Navbar({
             href="https://robocrabs.com/"
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex h-9 items-center gap-1 rounded-lg px-1.5 text-[13px] whitespace-nowrap text-[var(--sc-ink-muted)] transition-colors duration-150 hover:text-[var(--sc-ink)] 2xl:px-2.5 2xl:text-sm"
+            className="inline-flex h-9 items-center gap-1 rounded-lg px-1.5 text-[12px] whitespace-nowrap text-[var(--sc-ink-muted)] transition-colors duration-150 hover:text-[var(--sc-ink)] xl:px-2 xl:text-[13px] 2xl:px-2.5 2xl:text-sm"
           >
             CRABS
             <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -190,7 +209,7 @@ export function Navbar({
         </nav>
 
         {/* Quiet Actions */}
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={onToggleDark}
@@ -205,11 +224,11 @@ export function Navbar({
           </button>
 
           {user ? (
-            <div className="hidden items-center gap-2 sm:flex">
+            <div className="hidden items-center gap-1.5 sm:flex xl:gap-2">
               <button
                 type="button"
                 onClick={onOpenDashboard}
-                className="inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--sc-accent)] px-4 text-sm font-medium text-[var(--sc-accent-ink)] transition-colors duration-150 hover:bg-[var(--sc-accent-hover)] active:scale-[0.98]"
+                className="inline-flex h-9 items-center gap-2 rounded-lg bg-[#C2410C] px-3 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-[#9A3412] active:scale-[0.98] xl:px-4 xl:text-sm"
               >
                 <LayoutDashboard className="h-4 w-4" strokeWidth={1.5} />
                 Dashboard
@@ -224,18 +243,18 @@ export function Navbar({
               </button>
             </div>
           ) : (
-            <div className="hidden items-center gap-2 sm:flex">
+            <div className="hidden items-center gap-1.5 sm:flex xl:gap-2">
               <button
                 type="button"
                 onClick={() => onOpenAuth('login')}
-                className="inline-flex h-9 items-center rounded-lg px-3 text-sm whitespace-nowrap text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)]"
+                className="inline-flex h-9 items-center rounded-lg px-2 text-[12px] whitespace-nowrap text-[var(--sc-ink-soft)] transition-colors duration-150 hover:text-[var(--sc-ink)] xl:px-3 xl:text-sm"
               >
                 Log in
               </button>
               <button
                 type="button"
                 onClick={() => onOpenAuth('signup')}
-                className="inline-flex h-9 items-center rounded-lg bg-[var(--sc-accent)] px-4 text-sm font-medium whitespace-nowrap text-[var(--sc-accent-ink)] transition-colors duration-150 hover:bg-[var(--sc-accent-hover)] active:scale-[0.98]"
+                className="inline-flex h-9 items-center rounded-lg bg-[#C2410C] px-3 text-[12px] font-medium whitespace-nowrap text-white transition-colors duration-150 hover:bg-[#9A3412] active:scale-[0.98] xl:px-4 xl:text-sm"
               >
                 Start free trial
               </button>
@@ -309,10 +328,10 @@ export function Navbar({
               type="button"
               onClick={() => {
                 setMobileOpen(false);
-                setArenaOpen(true);
+                setArenaModalOpen(true);
               }}
               aria-haspopup="dialog"
-              className="flex min-h-[44px] w-full items-center justify-between rounded-lg border border-[#F05A1A]/45 bg-[#F05A1A]/12 px-3 text-sm font-semibold text-[#F05A1A] transition-colors hover:bg-[#F05A1A]/20 active:scale-[0.98]"
+              className={`flex min-h-[44px] w-full items-center justify-between rounded-lg border px-3 text-sm font-semibold transition-colors active:scale-[0.98] ${virtualGamesMobileClass}`}
             >
               <span className="inline-flex items-center gap-2">
                 <span className="h-2 w-2 animate-pulse rounded-full bg-[#F05A1A]" aria-hidden="true" />
@@ -332,7 +351,7 @@ export function Navbar({
             </a>
           </div>
 
-          <div className="mt-4 flex gap-2.5 border-t border-[var(--sc-hairline)] pt-4">
+          <div className="mt-4 flex flex-col gap-2.5 border-t border-[var(--sc-hairline)] pt-4 min-[360px]:flex-row">
             {user ? (
               <>
                 <button
@@ -341,7 +360,7 @@ export function Navbar({
                     setMobileOpen(false);
                     onOpenDashboard();
                   }}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg bg-[var(--sc-accent)] px-4 text-sm font-medium text-[var(--sc-accent-ink)]"
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg bg-[#C2410C] px-4 text-sm font-medium text-white transition-colors hover:bg-[#9A3412]"
                 >
                   Dashboard
                 </button>
@@ -374,7 +393,7 @@ export function Navbar({
                     setMobileOpen(false);
                     onOpenAuth('signup');
                   }}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg bg-[var(--sc-accent)] px-4 text-sm font-medium text-[var(--sc-accent-ink)]"
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg bg-[#C2410C] px-4 text-sm font-medium text-white transition-colors hover:bg-[#9A3412]"
                 >
                   Start free trial
                 </button>
@@ -383,7 +402,7 @@ export function Navbar({
           </div>
         </div>
       )}
-      <VirtualArenaModal open={arenaOpen} onClose={() => setArenaOpen(false)} />
+      <VirtualArenaModal open={arenaOpen} onClose={() => setArenaModalOpen(false)} />
     </header>
   );
 }

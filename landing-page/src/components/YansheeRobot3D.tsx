@@ -209,7 +209,11 @@ function disposeObject3D(root: THREE.Object3D) {
   });
 }
 
-export function YansheeRobot3D() {
+export interface YansheeRobot3DProps {
+  darkMode?: boolean;
+}
+
+export function YansheeRobot3D({ darkMode = true }: YansheeRobot3DProps = {}) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const orbitRef = useRef({
     dragging: false,
@@ -725,7 +729,9 @@ export function YansheeRobot3D() {
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const pointers = activePointersRef.current;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (e.pointerType !== 'touch') {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }
 
     const orb = orbitRef.current;
     orb.lastPointerTime = performance.now();
@@ -836,11 +842,23 @@ export function YansheeRobot3D() {
     <div className="relative flex w-full max-w-[440px] flex-col items-center">
       {/* Nameplate on top of the robot */}
       <div className="mb-0.5 flex flex-col items-center text-center sm:mb-1">
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#38bdf8]/35 bg-[#11151e]/80 px-2.5 py-0.5 font-mono text-[9.5px] uppercase tracking-[0.16em] text-[#38bdf8] backdrop-blur-xs sm:px-3 sm:text-[10px]">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#38bdf8]" />
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[9.5px] uppercase tracking-[0.16em] backdrop-blur-xs sm:px-3 sm:text-[10px] ${
+            darkMode
+              ? 'border-[#38bdf8]/35 bg-[#11151e]/80 text-[#38bdf8]'
+              : 'border-[#2563EB]/30 bg-[#F7F7F5] text-[#1D4ED8]'
+          }`}
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${darkMode ? 'bg-[#38bdf8]' : 'bg-[#2563EB]'}`}
+          />
           EROBOT · 17-DOF HUMANOID
         </span>
-        <h2 className="mt-1 font-display text-base font-medium tracking-[0.06em] text-[#e9edf5] sm:mt-1.5 sm:text-xl">
+        <h2
+          className={`mt-1 font-display text-base font-semibold tracking-[0.06em] sm:mt-1.5 sm:text-xl ${
+            darkMode ? 'text-[#e9edf5]' : 'text-[#05070B]'
+          }`}
+        >
           YANSHEE ROBOT
         </h2>
       </div>
@@ -848,6 +866,7 @@ export function YansheeRobot3D() {
       {/* Clean, Uncluttered 3D Spherical Orbit Viewport */}
       <div
         ref={mountRef}
+        data-pan-y-canvas
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -855,7 +874,7 @@ export function YansheeRobot3D() {
         onDoubleClick={handleDoubleClick}
         role="img"
         aria-label="Interactive 3D Yanshee Humanoid Robot — drag to rotate, pinch or use zoom controls to zoom"
-        style={{ touchAction: 'none' }}
+        style={{ touchAction: 'pan-y' }}
         className="relative h-[clamp(210px,33dvh,320px)] w-full cursor-grab select-none active:cursor-grabbing sm:h-[360px] lg:h-[420px]"
       >
         <div

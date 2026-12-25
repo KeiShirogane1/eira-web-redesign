@@ -1,7 +1,22 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
 import { Check, ChevronDown, Copy, ExternalLink, Mail, MapPin, Phone, Send } from 'lucide-react';
 import { CONTACT_TOPICS, type LegalDocKey, type ProgramTab } from '../data/eiraData';
 import { ScrollReveal } from './ScrollReveal';
+
+const DARK_CURTAIN_VARS = {
+  '--sc-canvas': '#07162E',
+  '--sc-surface': '#0E2347',
+  '--sc-raised': '#153263',
+  '--sc-ink': '#F8FAFC',
+  '--sc-ink-soft': '#CBD5E1',
+  '--sc-ink-muted': '#94A3B8',
+  '--sc-accent': '#C2410C',
+  '--sc-accent-text': '#FF8A4C',
+  '--sc-accent-hover': '#9A3412',
+  '--sc-accent-ink': '#FFFFFF',
+  '--sc-hairline': 'rgba(148, 163, 184, 0.22)',
+  '--sc-hairline-strong': 'rgba(56, 189, 248, 0.34)',
+} as CSSProperties;
 
 export interface JoinContactFooterProps {
   selectedTopic: string;
@@ -22,7 +37,7 @@ export function JoinContactFooter({
   onScrollTo,
   onOpenLegal,
   onStartTrial,
-  darkMode,
+  darkMode: _darkMode,
 }: JoinContactFooterProps) {
   const [copiedEmail, setCopiedEmail] = useState(false);
   const [firstName, setFirstName] = useState('');
@@ -76,14 +91,14 @@ export function JoinContactFooter({
   };
 
   return (
-    <>
+    <div style={DARK_CURTAIN_VARS} className="bg-[#07162E] text-[#F8FAFC]">
       {/* Closing Commitment Band (3-Color Orange · White · Cobalt Blue — no leftover spotlight blob) */}
       <section className="overflow-hidden border-b border-[var(--sc-hairline)] bg-transparent py-12 sm:py-20">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-10">
           <div
             data-sc-in
             data-sc-stagger="60"
-            className="relative isolate overflow-hidden rounded-[24px] border border-[#2563eb]/30 bg-[linear-gradient(125deg,#0b1d42_0%,#12316b_52%,#0d224a_100%)] px-6 py-12 shadow-[0_24px_60px_-24px_rgba(11,29,66,0.45)] sm:px-10 sm:py-16 lg:px-14"
+            className="relative isolate overflow-hidden rounded-[24px] border border-[#2563eb]/30 bg-[linear-gradient(125deg,#0b1d42_0%,#12316b_52%,#0d224a_100%)] px-5 py-10 shadow-[0_24px_60px_-24px_rgba(11,29,66,0.45)] sm:px-10 sm:py-16 lg:px-14"
           >
             {/* Top 3-color specular hairline (cobalt blue -> crisp white -> EIRA orange) */}
             <div
@@ -190,15 +205,18 @@ export function JoinContactFooter({
             {/* Foreground Content */}
             <ScrollReveal y={18} className="relative z-10 flex flex-col items-start justify-between gap-8 lg:flex-row lg:items-center">
               <div className="max-w-2xl">
-                <p className="text-xs font-medium tracking-wide text-[#93c5fd]">
-                  Erovoutika International Robotics Academy
+                <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[#FF8A4C]">
+                  START FREE TRIAL · EROVOUTIKA INTERNATIONAL ROBOTICS ACADEMY
                 </p>
-                <h2 className="mt-3 font-display text-3xl font-medium tracking-tight text-white sm:text-4xl">
+                <h2 className="mt-3 font-display text-[clamp(1.65rem,4vw,2.45rem)] font-medium leading-tight tracking-tight text-white">
                   Step onto the competition floor
                 </h2>
-                <p className="mt-3 text-base leading-relaxed text-[#cbd8ee]">
+                <p className="mt-3 text-sm leading-relaxed text-[#cbd8ee] sm:text-base">
                   Start with a free trial of AI Robotics &amp; Electronics Level II, try our
                   hands-on labs, or register your school team for the next eROBOLUTION qualifier.
+                </p>
+                <p className="mt-4 font-mono text-[10px] uppercase tracking-[0.11em] text-[#93c5fd] sm:text-[11px]">
+                  56,000+ Learners · 170+ Instructors · 25+ Years · 61 Partner Schools · CompTIA Authorized · PRC CPD ECE-2022-014
                 </p>
               </div>
 
@@ -206,7 +224,7 @@ export function JoinContactFooter({
                 <button
                   type="button"
                   onClick={onStartTrial}
-                  className="inline-flex h-11 min-h-[44px] w-full cursor-pointer items-center justify-center rounded-[10px] bg-[#ea580c] px-6 text-sm font-medium text-white shadow-[0_10px_24px_-8px_rgba(234,88,12,0.65)] transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#f97316] active:translate-y-0 sm:w-auto"
+                  className="inline-flex h-11 min-h-[44px] w-full cursor-pointer items-center justify-center rounded-[10px] bg-[#C2410C] px-6 text-sm font-medium text-white shadow-[0_10px_24px_-8px_rgba(194,65,12,0.65)] transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#9A3412] active:translate-y-0 sm:w-auto"
                 >
                   Start free trial
                 </button>
@@ -229,16 +247,16 @@ export function JoinContactFooter({
         data-sc-act="flow"
         className="border-b border-[var(--sc-hairline)] bg-[var(--sc-surface)]/50 py-14 sm:py-24"
       >
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-10">
           <div
             data-sc-in
             data-sc-stagger="60"
             className="grid grid-cols-1 gap-8 lg:grid-cols-12"
           >
             {/* Left Office & Direct Contact Card */}
-            <ScrollReveal y={18} className="flex flex-col justify-between rounded-[16px] border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] p-6 sm:p-8 lg:col-span-5">
+            <ScrollReveal y={18} className="flex flex-col justify-between rounded-[16px] border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] p-5 sm:p-8 lg:col-span-5">
               <div>
-                <h2 className="font-display text-3xl font-medium tracking-tight text-[var(--sc-ink)]">
+                <h2 className="font-display text-[clamp(1.6rem,3.6vw,2rem)] font-medium tracking-tight text-[var(--sc-ink)]">
                   Talk to our Makati team
                 </h2>
                 <p className="mt-3 text-sm leading-relaxed text-[var(--sc-ink-soft)]">
@@ -247,17 +265,17 @@ export function JoinContactFooter({
                 </p>
 
                 <div className="mt-8 space-y-5 text-sm">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-3">
                       <Mail
                         className="mt-0.5 h-4 w-4 shrink-0 text-[var(--sc-ink-muted)]"
                         strokeWidth={1.5}
                       />
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-xs text-[var(--sc-ink-muted)]">Email</div>
                         <a
                           href="mailto:erovoutika@gmail.com"
-                          className="inline-flex min-h-[44px] items-center font-medium text-[var(--sc-ink)] hover:underline sm:min-h-0"
+                          className="inline-flex min-h-[44px] items-center break-all font-medium text-[var(--sc-ink)] hover:underline sm:min-h-0"
                         >
                           erovoutika@gmail.com
                         </a>
@@ -315,7 +333,7 @@ export function JoinContactFooter({
                         href="https://maps.google.com/?q=Parc+House+Building+II+Guadalupe+Nuevo+Makati+City"
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="mt-1 inline-flex min-h-[44px] items-center gap-1 text-xs font-medium text-[var(--sc-accent)] hover:underline sm:mt-1.5 sm:min-h-0"
+                        className="mt-1 inline-flex min-h-[44px] items-center gap-1 text-xs font-medium text-[var(--sc-accent-text)] hover:underline sm:mt-1.5 sm:min-h-0"
                       >
                         Open in Google Maps
                         <ExternalLink className="h-3 w-3" strokeWidth={1.5} />
@@ -331,7 +349,7 @@ export function JoinContactFooter({
             </ScrollReveal>
 
             {/* Right Contact Form */}
-            <ScrollReveal delay={0.1} y={18} className="rounded-[16px] border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] p-6 sm:p-8 lg:col-span-7">
+            <ScrollReveal delay={0.1} y={18} className="rounded-[16px] border border-[var(--sc-hairline)] bg-[var(--sc-canvas)] p-5 sm:p-8 lg:col-span-7">
               <h3 className="font-display text-xl font-medium text-[var(--sc-ink)]">
                 Send a message
               </h3>
@@ -488,28 +506,24 @@ export function JoinContactFooter({
         </div>
       </section>
 
-      {/* Compact Footer */}
-      <footer className="bg-[var(--sc-canvas)]/75 pb-[calc(6rem+env(safe-area-inset-bottom))] pt-14 text-[var(--sc-ink-soft)]">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+      {/* Compact Footer Links inside Marine Navy Curtain Cap (single copyright lives in CurtainLiftFinale below) */}
+      <div className="bg-[#07162E] pb-[max(2.5rem,env(safe-area-inset-bottom))] pt-14 text-[var(--sc-ink-soft)]">
+        <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-10">
           <div className="grid grid-cols-1 gap-10 md:grid-cols-12">
             <div className="md:col-span-4">
               <div className="flex items-center gap-3">
                 <span className="inline-flex h-11 shrink-0 items-center justify-center rounded-xl border border-[var(--sc-hairline-strong)] bg-[var(--sc-surface)] px-3 shadow-xs">
                   <img
-                    src={
-                      darkMode
-                        ? 'https://eira.erovoutika.ph/eiraLogoWhite.png'
-                        : 'https://eira.erovoutika.ph/eiralogo.png'
-                    }
+                    src="https://eira.erovoutika.ph/eiraLogoWhite.png"
                     alt="EIRA — Erovoutika International Robotics Academy"
                     className="h-7 w-auto object-contain"
                   />
                 </span>
-                <div className="flex flex-col leading-tight">
+                <div className="flex min-w-0 flex-col leading-tight">
                   <span className="font-display text-sm font-semibold tracking-tight text-[var(--sc-ink)]">
                     Erovoutika International Academy
                   </span>
-                  <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--sc-accent)]">
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--sc-accent-text)]">
                     Erovoutika Robotics &amp; Automation
                   </span>
                 </div>
@@ -648,10 +662,9 @@ export function JoinContactFooter({
             </div>
           </div>
 
-          <div className="mt-12 flex flex-col items-start justify-between gap-4 border-t border-[var(--sc-hairline)] pt-6 text-xs text-[var(--sc-ink-muted)] sm:flex-row sm:items-center">
-            <p>
-              © 2026 Erovoutika International Robotics Academy (EIRA) · Powered by Erovoutika
-              Robotics &amp; Automation Solutions. All rights reserved.
+          <div className="mt-10 flex flex-col items-start justify-between gap-4 border-t border-[var(--sc-hairline)] pt-6 text-xs text-[var(--sc-ink-muted)] sm:flex-row sm:items-center">
+            <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94A3B8]">
+              SCROLL PAST CURTAIN FOR CAD TITLE-BLOCK ↓
             </p>
             <div className="flex flex-wrap gap-x-5 gap-y-1">
               <button
@@ -678,7 +691,7 @@ export function JoinContactFooter({
             </div>
           </div>
         </div>
-      </footer>
-    </>
+      </div>
+    </div>
   );
 }

@@ -394,11 +394,12 @@ export function RobotFleet3D({ darkMode }: RobotFleet3DProps) {
   const hairline = darkMode ? 'rgba(233, 237, 245, 0.12)' : 'rgba(11, 19, 36, 0.11)';
   const cardBg = darkMode ? 'rgba(15, 23, 42, 0.72)' : 'rgba(255, 255, 255, 0.9)';
   const inkSecondary = darkMode ? '#94A3B8' : '#475569';
+  const accentTextClass = darkMode ? 'text-[#FF8A4C]' : 'text-[#C2410C]';
 
   return (
     <div ref={hostRef} className="mx-auto w-full max-w-6xl">
       <div className="text-center lg:text-left">
-        <p className="text-sm font-medium text-[#F05A1A]">
+        <p className={`text-sm font-medium ${accentTextClass}`}>
           Erovoutika hardware fleet
         </p>
         <h2 className="mt-2 font-display text-2xl font-medium tracking-tight sm:text-4xl">
@@ -413,6 +414,7 @@ export function RobotFleet3D({ darkMode }: RobotFleet3DProps) {
         <div className="grid grid-cols-1 lg:grid-cols-2">
           {/* LEFT: Interactive 3D Robot Stage */}
           <div
+            data-pan-y-canvas
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
@@ -441,7 +443,7 @@ export function RobotFleet3D({ darkMode }: RobotFleet3DProps) {
               style={{ borderColor: hairline, backgroundColor: cardBg }}
               className="pointer-events-none absolute left-3 top-3 max-w-[calc(100%-7.5rem)] rounded-lg border px-3 py-1.5 backdrop-blur-sm"
             >
-              <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#F05A1A]">
+              <span className={`font-mono text-[10px] font-semibold uppercase tracking-[0.12em] ${accentTextClass}`}>
                 {activeRobot.code} / {String(FLEET_ROBOTS.length).padStart(2, '0')}
               </span>
               <p className="truncate font-display text-xs font-semibold leading-tight sm:text-sm">
@@ -514,7 +516,7 @@ export function RobotFleet3D({ darkMode }: RobotFleet3DProps) {
           className="flex flex-col items-center justify-between gap-2 border-t px-4 py-3.5 text-center sm:flex-row sm:px-5 sm:text-left"
         >
           <div>
-            <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#F05A1A]">
+            <span className={`font-mono text-[10px] font-semibold uppercase tracking-[0.16em] ${accentTextClass}`}>
               {activeRobot.category}
             </span>
             <p className="font-display text-base font-medium sm:text-lg">{activeRobot.name}</p>

@@ -10,6 +10,8 @@ import {
   sampleStoryColorGrade,
   stepHyperframeProgress,
 } from './storyTimeline';
+import { StoryCinemaHud } from './StoryCinemaHud';
+import { smoothCinemaScrollTo } from '../components/SmoothCinemaScroll';
 
 export interface YansheeAvelonStoryProps {
   darkMode?: boolean;
@@ -1070,9 +1072,18 @@ const MANIFESTO_WORDS =
 
 const IMPACT_STATS = [
   { value: '25+ Years', label: 'Philippine robotics & automation engineering' },
-  { value: '56,000+', label: 'Learners trained across Luzon, Visayas & Mindanao' },
+  { value: '56,000+', label: 'Learners trained by 170+ instructors nationwide' },
   { value: '61 Schools', label: 'Partner universities, colleges & STEM academies' },
   { value: 'CompTIA & PRC', label: 'Authorized Partner · PRC CPD ECE-2022-014' },
+] as const;
+
+const MANIFESTO_CREDITS = [
+  '25+ Years',
+  '56,000+ Learners',
+  '170+ Instructors',
+  '61 Schools',
+  'CompTIA Authorized',
+  'PRC CPD ECE-2022-014',
 ] as const;
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -1623,6 +1634,8 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
   const scrollPRef = useRef(0);
   const selectedModelIdxRef = useRef(0);
   const dragOrbitRef = useRef({ dragging: false, lastX: 0, yawOffset: 0, targetYawOffset: 0 });
+  const touchOrbitLockRef = useRef<'none' | 'horizontal' | 'vertical'>('none');
+  const touchOrbitStartRef = useRef({ x: 0, y: 0 });
   const pointerRef = useRef({ nx: 0, ny: 0, targetNx: 0, targetNy: 0 });
 
   const [scrollP, setScrollP] = useState(0);
@@ -1660,6 +1673,16 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       mq.removeEventListener('change', onMotion);
     };
   }, []);
+
+  // Lock background scroll cleanly while specifications modal is open
+  useEffect(() => {
+    if (!specsOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [specsOpen]);
 
   // Keyboard switching for Ch 8 showcase & Escape for specifications dialog
   useEffect(() => {
@@ -1721,13 +1744,15 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
   const jumpToProgress = (targetP: number) => {
     const track = trackRef.current;
     if (!track) return;
-    jumpUntilRef.current = performance.now() + 1400;
+    jumpUntilRef.current = performance.now() + 2600;
     const maxScroll = Math.max(0, track.offsetHeight - window.innerHeight);
+    const destY = Math.round(maxScroll * clamp(targetP, 0, 1));
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    window.scrollTo({
-      top: Math.round(maxScroll * clamp(targetP, 0, 1)),
-      behavior: reduced ? 'auto' : 'smooth',
-    });
+    if (reduced) {
+      window.scrollTo({ top: destY, behavior: 'auto' });
+    } else {
+      smoothCinemaScrollTo(destY);
+    }
   };
 
   const handleStepShowcaseModel = (delta: number) => {
@@ -1767,6 +1792,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
+    renderer.domElement.style.touchAction = 'pan-y';
     host.innerHTML = '';
     host.appendChild(renderer.domElement);
 
@@ -2540,9 +2566,10 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
       lastNow = now;
       const damp = reducedMotion ? 1 : 1 - Math.exp(-dt * 4.8);
+      const isGovernedScroll = document.documentElement.classList.contains('eira-cinema-scroll');
       smoothP = stepHyperframeProgress(smoothP, scrollPRef.current, dt, reducedMotion, {
-        isTouch: !finePointer,
-        isJump: now < jumpUntilRef.current,
+        isTouch: !finePointer && !isGovernedScroll,
+        isJump: now < jumpUntilRef.current || isGovernedScroll,
       });
 
       // 100% locked 3D / DOM hyperframe synchronization
@@ -3764,24 +3791,26 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     };
   }, []);
 
-  // Chapter transition curves across 6600vh (13 continuous chapters — Ch 6 ERO-MAZEBOT V1 Maze -> Ch 7 Robolutions LineBot)
-  const heroOverlayOpacity = 1 - smoothstep(0.010, 0.044, scrollP);
-  const heroOverlayBlur = smoothstep(0.010, 0.044, scrollP) * 8;
+  // Chapter transition curves across 5000..5600svh (13 continuous chapters — crisp 1.0 opacity across active narrative windows)
+  const heroOverlayOpacity = 1 - smoothstep(0.014, 0.046, scrollP);
+  const heroOverlayBlur = smoothstep(0.014, 0.046, scrollP) * 8;
 
-  const ch2Opacity = smoothstep(0.056, 0.072, scrollP) * (1 - smoothstep(0.096, 0.108, scrollP));
+  const ch2Opacity = smoothstep(0.054, 0.062, scrollP) * (1 - smoothstep(0.100, 0.106, scrollP));
 
   // Continuous 13-chapter film-LUT color grading & active chapter metadata
   const colorGrade = sampleStoryColorGrade(scrollP);
   const activeChapter = getActiveStoryChapter(scrollP);
   const isLightTheme = colorGrade.isLight;
 
-  // Ch10 -> Ch11 White Impact Flash peaking at p = 0.780 before cutting cleanly to Pure Black at 0.785
+  // Ch10 -> Ch11 White Impact Flash peaking at p = 0.780 before cutting cleanly to Stadium Midnight Navy at 0.785
   const impactFlashOpacity = prefersReducedMotion
     ? 0
     : smoothstep(0.772, 0.780, scrollP) * (1 - smoothstep(0.780, 0.788, scrollP));
 
   // Joby-inspired sculptural curved-bottom mask morph during Ch3 (0.106..0.158)
   const cardMorph = smoothstep(0.106, 0.130, scrollP) * (1 - smoothstep(0.146, 0.166, scrollP));
+  const ch3CalloutOpacity =
+    smoothstep(0.112, 0.122, scrollP) * (1 - smoothstep(0.149, 0.157, scrollP));
   const stageScale = 1 - cardMorph * (isMobile ? 0.06 : 0.12);
   const stageRadius = Math.round(cardMorph * 40);
 
@@ -3789,41 +3818,48 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
   const navCollapsed = scrollP >= 0.028;
 
   // 3-Plane Z-Depth Architectural Watermark (RoiHeads / Noomo / Zipline pattern: drifts BEHIND 3D canvas at z-[4])
-  const CHAPTER_WATERMARKS: readonly string[] = [
-    'YANSHEE',
-    'ENGINEERED',
-    '17-DOF',
-    'MANIFESTO',
-    'THE FLEET',
-    'SOLVE',
-    'TRACE',
-    'LOCK ON',
-    'BULLSEYE',
-    'CLASH',
-    'CROQUETA',
-    'IMPACT',
-    'EROVOUTIKA',
-  ];
   const chapterLocalT = clamp(
     (scrollP - activeChapter.startP) / Math.max(0.001, activeChapter.endP - activeChapter.startP),
     0,
     1,
   );
-  const watermarkWord = CHAPTER_WATERMARKS[activeChapter.index] ?? 'EROVOUTIKA';
-  const watermarkShiftX = prefersReducedMotion ? 0 : (0.5 - chapterLocalT) * (isMobile ? 28 : 96);
-  const watermarkShiftY = prefersReducedMotion ? 0 : (0.5 - chapterLocalT) * (isMobile ? 12 : 24);
+  const watermarkWord = activeChapter.watermark;
+  const watermarkShiftX = prefersReducedMotion ? 0 : (0.5 - chapterLocalT) * (isMobile ? 24 : 96);
+  const watermarkShiftY = prefersReducedMotion ? 0 : (0.5 - chapterLocalT) * (isMobile ? 10 : 24);
+
+  // Opposing horizontal kinetic magazine motion tied to chapterLocalT (clamped strictly on <640px for 0px overflow)
+  const kineticHeadingX = prefersReducedMotion
+    ? 0
+    : (0.5 - chapterLocalT) * (isMobile ? 10 : 28);
+  const kineticSubtitleX = prefersReducedMotion
+    ? 0
+    : -(0.5 - chapterLocalT) * (isMobile ? 8 : 22);
+  const kineticHeadingTransform =
+    Math.abs(kineticHeadingX) > 0.1
+      ? `translate3d(${kineticHeadingX.toFixed(1)}px, 0, 0)`
+      : 'none';
+  const kineticSubtitleTransform =
+    Math.abs(kineticSubtitleX) > 0.1
+      ? `translate3d(${kineticSubtitleX.toFixed(1)}px, 0, 0)`
+      : 'none';
+
+  // Invisible edge-faded readability halo behind centered top headlines when 3D geometry sweeps near the top
+  const bgAlpha = (alpha: number) =>
+    colorGrade.bgCss.replace('rgb(', 'rgba(').replace(')', `, ${alpha})`);
+  const topHeadlineHaloBg = `radial-gradient(66% 74% at 50% 38%, ${bgAlpha(0.92)} 0%, ${bgAlpha(0.76)} 46%, ${bgAlpha(0)} 80%)`;
+
   const cadCoordX = (scrollP * 1440).toFixed(1).padStart(6, '0');
   const cadCoordY = ((1 - chapterLocalT) * 900).toFixed(1).padStart(5, '0');
   const ch2WordProgress = clamp((scrollP - 0.056) / 0.026, 0, 1);
   const CH2_HEADLINE_WORDS = ['Built', 'by', 'practicing', 'engineers', 'for', 'real', 'classrooms.'];
 
-  // Ch4 Manifesto word-by-word blur reveal (0.158..0.210)
+  // Ch4 Manifesto word-by-word scroll illumination (0.158..0.210)
   const manifestoOpacity =
-    smoothstep(0.158, 0.174, scrollP) * (1 - smoothstep(0.198, 0.212, scrollP));
-  const manifestoWordProgress = clamp((scrollP - 0.164) / 0.036, 0, 1);
+    smoothstep(0.160, 0.168, scrollP) * (1 - smoothstep(0.203, 0.210, scrollP));
+  const manifestoWordProgress = clamp((scrollP - 0.164) / 0.032, 0, 1);
 
   // Ch5 5-Platform Forward Parade (0.210..0.275)
-  const paradeOpacity = smoothstep(0.212, 0.228, scrollP) * (1 - smoothstep(0.262, 0.275, scrollP));
+  const paradeOpacity = smoothstep(0.212, 0.220, scrollP) * (1 - smoothstep(0.268, 0.274, scrollP));
   const paradeT = clamp((scrollP - 0.210) / 0.065, 0, 1);
   let activeParadeIdx = 0;
   let minParadeDist = Infinity;
@@ -3835,30 +3871,32 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
     }
   });
 
-  // Ch6 ERO-MAZEBOT V1 Autonomous 4x3 Maze -> Open-Ended Black Goal Box -> LineBot Handoff (0.275..0.365, 594vh)
-  const mazeOpacity = smoothstep(0.279, 0.294, scrollP) * (1 - smoothstep(0.351, 0.363, scrollP));
+  // Ch6 ERO-MAZEBOT V1 Autonomous 4x3 Maze -> Open-Ended Black Goal Box -> LineBot Handoff (0.275..0.365)
+  // Tightened shoulders hold crisp 1.0 opacity from 0.285 through 0.357 (full handoff headline legibility!)
+  const mazeOpacity = smoothstep(0.277, 0.285, scrollP) * (1 - smoothstep(0.357, 0.364, scrollP));
 
-  // Ch7 5-Sector Robolutions Line-Follower Course -> Lock on E-Archery V1 (0.365..0.495, 858vh)
-  // Fade out cleanly before E-Archery lock/zoom (by p = 0.468) so bow tip never overlaps headline
-  const trackRunOpacity = smoothstep(0.369, 0.384, scrollP) * (1 - smoothstep(0.454, 0.468, scrollP));
+  // Ch7 5-Sector Robolutions Line-Follower Course -> Lock on E-Archery V1 (0.365..0.495)
+  // Holds crisp 1.0 across all 3 beats (0.375..0.466), fading cleanly before E-Archery base zoom (0.476..0.495)
+  const trackRunOpacity = smoothstep(0.367, 0.375, scrollP) * (1 - smoothstep(0.466, 0.474, scrollP));
 
   // Ch8 Archer Recharge & Fire Sharpened Wooden Stick (0.495..0.565)
-  const archerOpacity = smoothstep(0.499, 0.514, scrollP) * (1 - smoothstep(0.553, 0.565, scrollP));
+  const archerOpacity = smoothstep(0.497, 0.504, scrollP) * (1 - smoothstep(0.558, 0.564, scrollP));
 
   // Ch9 Flying Wooden Stick -> Bullseye Target Impact (0.565..0.620)
-  const targetHitOpacity = smoothstep(0.569, 0.583, scrollP) * (1 - smoothstep(0.608, 0.620, scrollP));
+  const targetHitOpacity = smoothstep(0.567, 0.574, scrollP) * (1 - smoothstep(0.613, 0.619, scrollP));
 
   // Ch10 E-MEGA SUMO V1 Drop + Smoke -> Face-Off -> Zoom Out -> 3 Head-On Slams & Pushing Battle -> Flash (0.620..0.785)
-  const sumoPovOpacity = smoothstep(0.634, 0.648, scrollP) * (1 - smoothstep(0.766, 0.776, scrollP));
+  const sumoPovOpacity = smoothstep(0.630, 0.638, scrollP) * (1 - smoothstep(0.768, 0.776, scrollP));
 
   // Ch11 Dark Pitch E-SoccerBot V1 "La Croqueta" -> Chase -> GOAL! (0.785..0.915)
-  const soccerOpacity = smoothstep(0.790, 0.805, scrollP) * (1 - smoothstep(0.902, 0.915, scrollP));
+  const soccerOpacity = smoothstep(0.787, 0.795, scrollP) * (1 - smoothstep(0.908, 0.915, scrollP));
+  const pSoc = lerp(0.745, 0.915, clamp((scrollP - 0.785) / 0.130, 0, 1));
 
   // Ch12 Obsidian Contrast Impact Band — Solo Yanshee (0.915..0.960)
-  const impactOpacity = smoothstep(0.919, 0.931, scrollP) * (1 - smoothstep(0.949, 0.960, scrollP));
+  const impactOpacity = smoothstep(0.917, 0.924, scrollP) * (1 - smoothstep(0.953, 0.960, scrollP));
 
   // Ch13 Bottom Avelon 6-Model Bento Bar (0.960..1.000)
-  const bentoReveal = smoothstep(0.960, 0.982, scrollP);
+  const bentoReveal = smoothstep(0.960, 0.974, scrollP);
   const activeShowcase = SHOWCASE_MODELS[selectedModelIdx] ?? SHOWCASE_MODELS[0];
 
   const activeChapterNum = activeChapter.num;
@@ -3877,16 +3915,37 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     dragOrbitRef.current.dragging = true;
     dragOrbitRef.current.lastX = e.clientX;
+    if (e.pointerType === 'touch') {
+      touchOrbitLockRef.current = 'none';
+      touchOrbitStartRef.current = { x: e.clientX, y: e.clientY };
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
+    if (rect.width > 0 && rect.height > 0 && e.pointerType !== 'touch') {
       pointerRef.current.targetNx = clamp(((e.clientX - rect.left) / rect.width) * 2 - 1, -1, 1);
       pointerRef.current.targetNy = clamp(((e.clientY - rect.top) / rect.height) * 2 - 1, -1, 1);
     }
     if (!dragOrbitRef.current.dragging) return;
+    if (e.pointerType === 'touch') {
+      if (touchOrbitLockRef.current === 'vertical') return;
+      if (touchOrbitLockRef.current === 'none') {
+        const totalDx = Math.abs(e.clientX - touchOrbitStartRef.current.x);
+        const totalDy = Math.abs(e.clientY - touchOrbitStartRef.current.y);
+        if (Math.hypot(totalDx, totalDy) < 8) return;
+        if (totalDx > totalDy * 1.15) {
+          touchOrbitLockRef.current = 'horizontal';
+          dragOrbitRef.current.lastX = e.clientX;
+        } else {
+          touchOrbitLockRef.current = 'vertical';
+          dragOrbitRef.current.dragging = false;
+          return;
+        }
+      }
+    }
     const dx = e.clientX - dragOrbitRef.current.lastX;
     dragOrbitRef.current.lastX = e.clientX;
     dragOrbitRef.current.targetYawOffset += dx * 0.0085;
@@ -3898,9 +3957,10 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
   };
 
   const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    touchOrbitLockRef.current = 'none';
     if (!dragOrbitRef.current.dragging) return;
     dragOrbitRef.current.dragging = false;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+    if (e.pointerType !== 'touch' && e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
   };
@@ -3920,31 +3980,31 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       {/* Top Editorial Navbar -> Collapsing Floating Pill Dock on Scroll (Daylight / Parker craft) */}
       <header
         className={`pointer-events-none fixed inset-x-0 z-40 flex justify-center transition-all duration-300 ease-out ${
-          navCollapsed ? 'top-3 px-4 sm:top-4' : 'top-0 px-0'
+          navCollapsed ? 'top-3 px-3 sm:top-4 sm:px-4' : 'top-0 px-0'
         }`}
       >
         <div
           style={{
-            color: isLightTheme ? '#0A0A0A' : '#FFFFFF',
+            color: isLightTheme ? '#07162E' : '#FFFFFF',
             backgroundColor: navCollapsed
               ? isLightTheme
-                ? 'rgba(255, 255, 255, 0.86)'
-                : 'rgba(8, 12, 22, 0.78)'
+                ? 'rgba(255, 255, 255, 0.90)'
+                : 'rgba(6, 19, 41, 0.84)'
               : isLightTheme
-                ? 'rgba(248, 250, 252, 0.68)'
-                : 'rgba(5, 8, 15, 0.42)',
-            borderColor: isLightTheme ? 'rgba(10, 10, 10, 0.10)' : 'rgba(255, 255, 255, 0.12)',
+                ? 'rgba(251, 246, 238, 0.78)'
+                : 'rgba(6, 19, 41, 0.56)',
+            borderColor: isLightTheme ? 'rgba(7, 22, 46, 0.14)' : 'rgba(255, 255, 255, 0.14)',
           }}
           className={`pointer-events-auto flex items-center justify-between backdrop-blur-md transition-all duration-300 ease-out ${
             navCollapsed
-              ? 'h-12 w-full max-w-[740px] rounded-full border px-3.5 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.28)] sm:h-[52px] sm:px-5'
-              : 'h-16 w-full max-w-[1440px] border-b px-5 sm:h-[72px] sm:px-8 lg:px-10'
+              ? 'h-12 w-full max-w-[740px] rounded-full border px-3 shadow-[0_10px_30px_-10px_rgba(6,19,41,0.28)] sm:h-[52px] sm:px-5'
+              : 'h-16 w-full max-w-[1440px] border-b px-4 sm:h-[72px] sm:px-8 lg:px-10'
           }`}
         >
           <button
             type="button"
             onClick={() => jumpToProgress(0)}
-            className="flex min-h-[44px] cursor-pointer items-center gap-2.5 text-left transition-opacity hover:opacity-80"
+            className="flex min-h-[44px] cursor-pointer items-center gap-2 text-left transition-opacity hover:opacity-80 sm:gap-2.5"
             aria-label="Erovoutika International Academy top"
           >
             <img
@@ -3970,8 +4030,13 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                 style={{ backgroundColor: colorGrade.accentHex }}
                 className="h-1.5 w-1.5 rounded-full"
               />
-              <span className="font-mono opacity-55 tabular-nums">{activeChapter.num} / 13</span>
-              <span className="opacity-30">·</span>
+              <span
+                style={{ color: colorGrade.accentTextHex }}
+                className="font-mono font-semibold tabular-nums"
+              >
+                {activeChapter.num} / 13
+              </span>
+              <span aria-hidden="true" className="opacity-70">·</span>
               <span className="tracking-tight">{activeChapter.title}</span>
             </div>
           ) : (
@@ -3995,7 +4060,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                     type="button"
                     onClick={() => jumpToProgress(item.p)}
                     className={`cursor-pointer py-1 transition-opacity duration-200 ${
-                      active ? 'opacity-100' : 'opacity-45 hover:opacity-80'
+                      active ? 'opacity-100' : 'opacity-70 hover:opacity-100'
                     }`}
                   >
                     {item.label}
@@ -4009,14 +4074,14 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             type="button"
             data-testid="enter-eira-nav"
             onClick={handleEnter}
-            style={{
-              backgroundColor: isLightTheme ? '#0A0A0A' : '#FFFFFF',
-              color: isLightTheme ? '#FFFFFF' : '#0A0A0A',
-            }}
-            className={`inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium tracking-[-0.01em] transition-all duration-200 hover:-translate-y-0.5 hover:opacity-90 active:translate-y-0 sm:text-[13px] ${
+            className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-xs font-medium tracking-[-0.01em] text-white transition-all duration-200 hover:-translate-y-0.5 active:translate-y-0 sm:text-[13px] ${
+              isLightTheme
+                ? 'bg-[#07162E] hover:bg-[#0F274D]'
+                : 'bg-[#C2410C] hover:bg-[#9A3412]'
+            } ${
               navCollapsed
-                ? 'h-9 min-h-[38px] rounded-full px-4'
-                : 'h-10 min-h-[44px] rounded-[10px] px-4 sm:h-10 sm:min-h-0 sm:px-5'
+                ? 'h-9 min-h-[38px] rounded-full px-3.5 sm:px-4'
+                : 'h-10 min-h-[44px] rounded-[10px] px-3.5 sm:h-10 sm:min-h-0 sm:px-5'
             }`}
           >
             <span>Enter EIRA</span>
@@ -4032,6 +4097,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
       >
         {/* Morphing Studio Frame holding Unified Three.js Canvas */}
         <div
+          data-pan-y-canvas
           onPointerDown={handleStagePointerDown}
           onPointerMove={handleStagePointerMove}
           onPointerUp={handleStagePointerUp}
@@ -4042,7 +4108,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             borderRadius: `${stageRadius}px`,
             border:
               cardMorph > 0.04
-                ? `1px solid ${isLightTheme ? 'rgba(10, 10, 10,' : 'rgba(255, 255, 255,'} ${(cardMorph * 0.1).toFixed(3)})`
+                ? `1px solid ${isLightTheme ? 'rgba(7, 22, 46,' : 'rgba(255, 255, 255,'} ${(cardMorph * 0.14).toFixed(3)})`
                 : '1px solid transparent',
             backgroundColor: colorGrade.bgCss,
             touchAction: 'pan-y',
@@ -4072,8 +4138,8 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             aria-hidden="true"
             style={{
               backgroundImage: isLightTheme
-                ? 'linear-gradient(to right, rgba(10, 10, 10, 0.036) 1px, transparent 1px), linear-gradient(to bottom, rgba(10, 10, 10, 0.036) 1px, transparent 1px)'
-                : 'linear-gradient(to right, rgba(255, 255, 255, 0.028) 1px, transparent 1px), linear-gradient(to bottom, rgba(255, 255, 255, 0.028) 1px, transparent 1px)',
+                ? 'linear-gradient(to right, rgba(7, 22, 46, 0.042) 1px, transparent 1px), linear-gradient(to bottom, rgba(7, 22, 46, 0.042) 1px, transparent 1px)'
+                : 'linear-gradient(to right, rgba(255, 255, 255, 0.032) 1px, transparent 1px), linear-gradient(to bottom, rgba(255, 255, 255, 0.032) 1px, transparent 1px)',
               backgroundSize: '64px 64px',
             }}
             className="pointer-events-none absolute inset-0 z-[3]"
@@ -4086,8 +4152,8 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           >
             <span
               style={{
-                color: isLightTheme ? '#0A0A0A' : '#FFFFFF',
-                opacity: isLightTheme ? 0.042 : 0.055,
+                color: isLightTheme ? '#07162E' : '#F8FAFC',
+                opacity: isLightTheme ? 0.055 : 0.065,
                 transform: `translate3d(${watermarkShiftX.toFixed(1)}px, ${watermarkShiftY.toFixed(1)}px, 0)`,
               }}
               className="whitespace-nowrap font-display text-[clamp(5.25rem,17vw,16.5rem)] font-bold leading-none tracking-[-0.055em] will-change-transform"
@@ -4102,7 +4168,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           {!modelReady && !webglFailed && (
             <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
               <span
-                style={{ color: isLightTheme ? '#71717A' : '#A1A1AA' }}
+                style={{ color: isLightTheme ? '#334155' : '#CBD5E1' }}
                 className="text-xs font-medium tracking-wide"
               >
                 Loading Erovoutika 3D studio…
@@ -4112,12 +4178,21 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
 
           {webglFailed && (
             <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center px-6 text-center">
-              <p style={{ color: isLightTheme ? '#52525B' : '#A1A1AA' }} className="text-sm">
+              <p style={{ color: isLightTheme ? '#334155' : '#CBD5E1' }} className="text-sm">
                 3D studio preview unavailable on this device. Click Enter EIRA above to continue.
               </p>
             </div>
           )}
         </div>
+
+        {/* PLANE 3 (z-[14..24]): Bilateral Story Cinema HUD (Optical Servo Ring, Folio, Credit Card, Caliper, Gimbals, Seam Pulse) */}
+        <StoryCinemaHud
+          scrollP={scrollP}
+          activeChapter={activeChapter}
+          colorGrade={colorGrade}
+          prefersReducedMotion={prefersReducedMotion}
+          isMobile={isMobile}
+        />
 
         {/* Interactive Right-Edge 13-Chapter Progress Spine (Desktop & Tablet) */}
         <nav
@@ -4126,14 +4201,14 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         >
           <div className="mb-1.5 flex flex-col items-end text-right">
             <span
-              style={{ color: isLightTheme ? '#0A0A0A' : '#FFFFFF' }}
+              style={{ color: isLightTheme ? '#07162E' : '#FFFFFF' }}
               className="font-mono text-[10px] font-semibold tracking-wider tabular-nums"
             >
               {activeChapterNum} / 13
             </span>
             <span
               style={{
-                color: isLightTheme ? 'rgba(10, 10, 10, 0.58)' : 'rgba(255, 255, 255, 0.62)',
+                color: isLightTheme ? '#334155' : 'rgba(255, 255, 255, 0.80)',
               }}
               className="max-w-[112px] truncate text-[10px] font-medium tracking-tight"
             >
@@ -4152,14 +4227,14 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                     onClick={() => jumpToProgress(ch.focusP)}
                     aria-label={`Jump to Chapter ${ch.num}: ${ch.title}`}
                     aria-current={isActive ? 'step' : undefined}
-                    className="group relative flex h-6 w-6 cursor-pointer items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F05A1A]"
+                    className="group relative flex h-6 w-6 cursor-pointer items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C2410C]"
                   >
                     <span
                       style={{
                         backgroundColor: isLightTheme
-                          ? 'rgba(10, 10, 10, 0.88)'
-                          : 'rgba(255, 255, 255, 0.94)',
-                        color: isLightTheme ? '#FFFFFF' : '#0A0A0A',
+                          ? 'rgba(7, 22, 46, 0.94)'
+                          : 'rgba(255, 255, 255, 0.96)',
+                        color: isLightTheme ? '#FFFFFF' : '#07162E',
                       }}
                       className="pointer-events-none absolute right-7 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium opacity-0 shadow-sm transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
                     >
@@ -4170,8 +4245,8 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                         backgroundColor: isActive
                           ? colorGrade.accentHex
                           : isLightTheme
-                            ? 'rgba(10, 10, 10, 0.24)'
-                            : 'rgba(255, 255, 255, 0.28)',
+                            ? 'rgba(7, 22, 46, 0.28)'
+                            : 'rgba(255, 255, 255, 0.34)',
                         transform: isActive ? 'scale(1.35)' : 'scale(1)',
                       }}
                       className="block h-1.5 w-1.5 rounded-full transition-transform duration-150 group-hover:scale-125"
@@ -4185,8 +4260,8 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
               aria-hidden="true"
               style={{
                 backgroundColor: isLightTheme
-                  ? 'rgba(10, 10, 10, 0.12)'
-                  : 'rgba(255, 255, 255, 0.16)',
+                  ? 'rgba(7, 22, 46, 0.14)'
+                  : 'rgba(255, 255, 255, 0.18)',
               }}
               className="relative h-[300px] w-[2px] overflow-hidden rounded-full"
             >
@@ -4208,14 +4283,14 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             aria-label="Mobile chapter navigation"
             style={{
               backgroundColor: isLightTheme
-                ? 'rgba(255, 255, 255, 0.86)'
-                : 'rgba(8, 12, 22, 0.82)',
+                ? 'rgba(255, 255, 255, 0.92)'
+                : 'rgba(6, 19, 41, 0.88)',
               borderColor: isLightTheme
-                ? 'rgba(10, 10, 10, 0.12)'
-                : 'rgba(255, 255, 255, 0.16)',
-              color: isLightTheme ? '#0A0A0A' : '#FFFFFF',
+                ? 'rgba(7, 22, 46, 0.16)'
+                : 'rgba(255, 255, 255, 0.18)',
+              color: isLightTheme ? '#07162E' : '#FFFFFF',
             }}
-            className="pointer-events-auto fixed bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-1.5 py-1 shadow-lg backdrop-blur-md sm:hidden"
+            className="pointer-events-auto fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-30 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-1.5 rounded-full border px-1.5 py-1 shadow-lg backdrop-blur-md sm:hidden"
           >
             <button
               type="button"
@@ -4229,23 +4304,28 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
               <ChevronLeft className="h-4 w-4" />
             </button>
 
-            <div className="flex flex-col items-center gap-1 px-1.5">
+            <div className="flex min-w-0 flex-col items-center gap-1 px-1.5">
               <div className="flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap">
                 <span
                   aria-hidden="true"
                   style={{ backgroundColor: colorGrade.accentHex }}
-                  className="h-1.5 w-1.5 rounded-full"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
                 />
-                <span className="font-mono tabular-nums">{activeChapter.num}/13</span>
-                <span className="opacity-45">·</span>
-                <span className="max-w-[128px] truncate">{activeChapter.shortLabel}</span>
+                <span
+                  style={{ color: colorGrade.accentTextHex }}
+                  className="font-mono font-semibold tabular-nums"
+                >
+                  {activeChapter.num}/13
+                </span>
+                <span aria-hidden="true" className="opacity-70">·</span>
+                <span className="max-w-[118px] truncate">{activeChapter.shortLabel}</span>
               </div>
               <div
                 aria-hidden="true"
                 style={{
                   backgroundColor: isLightTheme
-                    ? 'rgba(10, 10, 10, 0.10)'
-                    : 'rgba(255, 255, 255, 0.14)',
+                    ? 'rgba(7, 22, 46, 0.12)'
+                    : 'rgba(255, 255, 255, 0.16)',
                 }}
                 className="h-[2px] w-full overflow-hidden rounded-full"
               >
@@ -4283,16 +4363,16 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           </nav>
         )}
 
-        {/* Live CAD Coordinate Drafting Readout (Tile.pt / Aurora perimeter HUD — clean chapters only) */}
+        {/* Live CAD Coordinate Drafting Readout (Tile.pt / Aurora perimeter HUD — aligned cleanly under StoryCinemaHud credit card) */}
         {scrollP > 0.045 && scrollP < 0.945 && paradeOpacity < 0.05 && soccerOpacity < 0.05 && (
           <div
             aria-hidden="true"
             style={{
-              color: isLightTheme ? 'rgba(10, 10, 10, 0.56)' : 'rgba(255, 255, 255, 0.58)',
+              color: isLightTheme ? '#334155' : 'rgba(255, 255, 255, 0.72)',
             }}
-            className="pointer-events-none fixed bottom-4 left-6 z-20 hidden items-center gap-3 font-mono text-[10px] tracking-[0.14em] tabular-nums sm:flex lg:left-10"
+            className="pointer-events-none fixed bottom-4 left-6 z-20 hidden items-center gap-3 font-mono text-[10px] tracking-[0.14em] tabular-nums sm:flex xl:left-10"
           >
-            <span style={{ color: colorGrade.accentHex }} className="font-semibold">
+            <span style={{ color: colorGrade.accentTextHex }} className="font-semibold">
               CH {activeChapterNum}/13
             </span>
             <span className="opacity-35">|</span>
@@ -4303,7 +4383,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           </div>
         )}
 
-        {/* CHAPTER 1: Pure Black Head Zoom Hero + Aurora Bottom Hairline Telemetry Strip */}
+        {/* CHAPTER 1: Deep Marine Navy Head Zoom Hero + Aurora Bottom Hairline Telemetry Strip */}
         {heroOverlayOpacity > 0.01 && (
           <div
             style={{
@@ -4315,15 +4395,15 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             {/* Bottom gradient scrim so white hero typography & telemetry stay crisp over bright white armor */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/95 via-black/62 to-transparent"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-[#061329]/95 via-[#061329]/68 to-transparent"
             />
-            <div className="relative mx-auto flex h-full max-w-[1360px] flex-col justify-between px-5 pb-16 pt-20 sm:px-8 sm:pb-7 sm:pt-24 lg:px-10">
+            <div className="relative mx-auto flex h-full max-w-[1360px] flex-col justify-between px-5 pb-20 pt-20 sm:px-8 sm:pb-7 sm:pt-24 lg:px-10">
               <div className="mt-0.5 max-w-[270px] sm:my-auto sm:max-w-[300px]">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 py-1.5 text-xs font-medium text-white/95 backdrop-blur-md">
-                  <MapPin className="h-3.5 w-3.5 text-[#F05A1A]" strokeWidth={2} />
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/18 bg-[#061329]/72 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md">
+                  <MapPin className="h-3.5 w-3.5 text-[#FF8A4C]" strokeWidth={2} />
                   <span>Makati, Philippines</span>
                 </span>
-                <p className="mt-3 text-[13px] leading-[1.52] text-white/88 drop-shadow-sm sm:mt-4 sm:text-[14.5px] sm:leading-[1.58]">
+                <p className="mt-3 text-pretty text-[13px] leading-[1.52] text-white/90 drop-shadow-sm sm:mt-4 sm:text-[14.5px] sm:leading-[1.58]">
                   17-DOF humanoids &amp; six competition platforms engineered in Makati — trusted
                   across 61 Philippine schools.
                 </p>
@@ -4331,7 +4411,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
 
               <div className="flex flex-col gap-5">
                 <div className="flex items-end justify-between gap-4">
-                  <div className="inline-flex items-center gap-2 font-mono text-[11px] font-medium tracking-[0.14em] text-white/90 uppercase drop-shadow-[0_1px_8px_rgba(0,0,0,0.8)]">
+                  <div className="inline-flex items-center gap-2 font-mono text-[11px] font-medium tracking-[0.14em] text-white/92 uppercase drop-shadow-[0_1px_8px_rgba(0,0,0,0.8)]">
                     <span>Scroll to explore</span>
                     <ArrowDown
                       style={
@@ -4339,15 +4419,15 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                           ? undefined
                           : { animation: 'eiraScrollGlide 2.5s ease-in-out infinite' }
                       }
-                      className="h-3.5 w-3.5 text-[#F05A1A]"
+                      className="h-3.5 w-3.5 text-[#FF8A4C]"
                     />
                   </div>
 
                   <div className="flex items-end gap-3 text-right drop-shadow-[0_4px_20px_rgba(0,0,0,0.75)] sm:gap-5">
-                    <span className="hidden font-display text-[clamp(1.6rem,3.6vw,3.4rem)] font-medium leading-[0.95] tracking-[-0.035em] text-white/72 sm:inline">
+                    <span className="hidden font-display text-[clamp(1.6rem,3.6vw,3.4rem)] font-medium leading-[0.95] tracking-[-0.035em] text-white/78 sm:inline">
                       Humanoid
                     </span>
-                    <h1 className="font-display text-[clamp(2.1rem,5.4vw,4.8rem)] font-medium leading-[0.92] tracking-[-0.045em] text-white">
+                    <h1 className="text-balance font-display text-[clamp(2.1rem,5.4vw,4.8rem)] font-medium leading-[0.92] tracking-[-0.045em] text-white">
                       Robotics
                       <br />
                       Academy
@@ -4356,7 +4436,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                 </div>
 
                 {/* Aurora-style 4-column hairline bottom telemetry strip (Desktop/Tablet) */}
-                <dl className="hidden grid-cols-4 gap-6 border-t border-white/14 pt-3.5 sm:grid">
+                <dl className="hidden grid-cols-4 gap-6 border-t border-white/16 pt-3.5 sm:grid">
                   {[
                     ['ACTUATION', '17-DOF Digital Servos'],
                     ['COMPUTE', 'Raspberry Pi 4B · ROS'],
@@ -4364,10 +4444,10 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                     ['REACH', '56,000+ Trained Learners'],
                   ].map(([k, val]) => (
                     <div key={k} className="flex flex-col gap-0.5">
-                      <dt className="font-mono text-[10px] tracking-[0.14em] text-white/45 uppercase">
+                      <dt className="font-mono text-[10px] tracking-[0.14em] text-white/72 uppercase">
                         {k}
                       </dt>
-                      <dd className="font-display text-[13px] font-medium tracking-[-0.01em] text-white/90">
+                      <dd className="font-display text-[13px] font-medium tracking-[-0.01em] text-white/95">
                         {val}
                       </dd>
                     </div>
@@ -4386,24 +4466,35 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           >
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-[58svh] bg-gradient-to-t from-[#05070B] via-[#05070B]/92 via-55% to-transparent sm:hidden"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[58svh] bg-gradient-to-t from-[#081B38] via-[#081B38]/92 via-55% to-transparent sm:hidden"
             />
-            <div className="relative mx-auto flex h-full max-w-[1360px] items-end px-5 pb-16 sm:items-center sm:px-8 sm:pb-0 lg:px-10">
+            <div className="relative mx-auto flex h-full max-w-[1360px] items-end px-5 pb-20 sm:items-center sm:px-8 sm:pb-0 lg:px-10">
               <div className="max-w-md sm:max-w-[380px] lg:max-w-[420px]">
                 <div className="flex items-center gap-2.5 text-xs font-medium">
-                  <span className="font-mono text-white/45 tabular-nums">02 / 13</span>
-                  <span className="font-mono text-[11px] tracking-[0.12em] text-[#F05A1A] uppercase">
+                  <span className="font-mono text-white/75 tabular-nums">02 / 13</span>
+                  <span
+                    style={{ color: colorGrade.accentTextHex }}
+                    className="font-mono text-[11px] font-semibold tracking-[0.12em] uppercase"
+                  >
                     What Erovoutika builds
                   </span>
                 </div>
-                <h2 className="mt-2.5 font-display text-2xl font-medium leading-[1.02] tracking-[-0.035em] text-white sm:text-4xl">
+                <h2
+                  style={{
+                    transform:
+                      kineticHeadingX > 0.1
+                        ? `translate3d(${Math.min(12, kineticHeadingX).toFixed(1)}px, 0, 0)`
+                        : 'none',
+                  }}
+                  className="mt-2.5 text-balance font-display text-2xl font-medium leading-[1.02] tracking-[-0.035em] text-white will-change-transform sm:text-4xl"
+                >
                   {CH2_HEADLINE_WORDS.map((word, idx) => {
                     const start = (idx / CH2_HEADLINE_WORDS.length) * 0.72;
                     const wt = prefersReducedMotion ? 1 : clamp((ch2WordProgress - start) / 0.28, 0, 1);
                     return (
                       <span
                         key={`${word}-${idx}`}
-                        style={{ opacity: Number((0.24 + wt * 0.76).toFixed(3)) }}
+                        style={{ opacity: Number((0.28 + wt * 0.72).toFixed(3)) }}
                         className="mr-[0.24em] inline-block"
                       >
                         {word}
@@ -4411,7 +4502,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                     );
                   })}
                 </h2>
-                <p className="mt-3.5 text-sm leading-[1.58] text-white/75 sm:text-[15px]">
+                <p className="mt-3.5 text-pretty text-sm leading-[1.58] text-white/84 sm:text-[15px]">
                   Erovoutika designs academic hardware kits, programmable humanoids, and
                   PRC-accredited lab curricula so Filipino learners wire, code, and compete on real
                   metal from day one.
@@ -4421,38 +4512,43 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           </div>
         )}
 
-        {/* CHAPTER 3: Full-Body 3/4 Orbital Crane Sweep — Clean Editorial Spec Callouts (Right-Rail Safe Zone) */}
-        {cardMorph > 0.12 && (
+        {/* CHAPTER 3: Full-Body 3/4 Orbital Crane Sweep — Clean Editorial Spec Callouts (Right-Rail & Mobile-Bar Safe Zone) */}
+        {ch3CalloutOpacity > 0.01 && (
           <div
-            style={{ opacity: cardMorph }}
-            className="pointer-events-none absolute inset-0 z-20 mx-auto flex max-w-[1360px] flex-col justify-end px-5 pb-8 sm:flex-row sm:items-center sm:justify-between sm:pl-10 sm:pr-24 sm:pb-0 lg:pl-16 lg:pr-28"
+            style={{ opacity: ch3CalloutOpacity }}
+            className="pointer-events-none absolute inset-0 z-20 mx-auto flex max-w-[1360px] flex-col justify-end px-5 pb-20 sm:flex-row sm:items-center sm:justify-between sm:pl-10 sm:pr-24 sm:pb-0 lg:pl-16 lg:pr-28"
           >
             {/* Left Studio Callout (Desktop) */}
             <div className="hidden max-w-[230px] flex-col gap-5 sm:flex">
               <div
                 style={{
-                  borderColor: isLightTheme ? 'rgba(10,10,10,0.14)' : 'rgba(255,255,255,0.18)',
+                  borderTopColor: isLightTheme ? 'rgba(7,22,46,0.18)' : 'rgba(255,255,255,0.20)',
                 }}
                 className="border-t pt-3 transition-colors duration-300"
               >
                 <div className="flex items-center gap-2 text-[11px] font-medium">
                   <span
-                    style={{ color: isLightTheme ? 'rgba(10,10,10,0.4)' : 'rgba(255,255,255,0.45)' }}
+                    style={{ color: isLightTheme ? '#334155' : 'rgba(255,255,255,0.75)' }}
                     className="font-mono tabular-nums"
                   >
                     03 / 13
                   </span>
-                  <span className="text-[#F05A1A]">Hardware Architecture</span>
+                  <span
+                    style={{ color: colorGrade.accentTextHex }}
+                    className="font-semibold"
+                  >
+                    Hardware Architecture
+                  </span>
                 </div>
                 <p
-                  style={{ color: isLightTheme ? '#0A0A0A' : '#FFFFFF' }}
+                  style={{ color: isLightTheme ? '#07162E' : '#FFFFFF' }}
                   className="mt-1.5 font-display text-lg font-medium tracking-[-0.025em] transition-colors duration-300"
                 >
                   17-DOF Servo Frame
                 </p>
                 <p
-                  style={{ color: isLightTheme ? '#52525B' : 'rgba(255,255,255,0.68)' }}
-                  className="mt-1 text-xs leading-relaxed transition-colors duration-300"
+                  style={{ color: isLightTheme ? '#334155' : 'rgba(255,255,255,0.78)' }}
+                  className="mt-1 text-pretty text-xs leading-relaxed transition-colors duration-300"
                 >
                   Anodized aluminum shell with smart digital bus actuators.
                 </p>
@@ -4463,75 +4559,89 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
             <div className="hidden max-w-[230px] flex-col gap-5 text-right sm:flex">
               <div
                 style={{
-                  borderColor: isLightTheme ? 'rgba(10,10,10,0.14)' : 'rgba(255,255,255,0.18)',
+                  borderTopColor: isLightTheme ? 'rgba(7,22,46,0.18)' : 'rgba(255,255,255,0.20)',
                 }}
                 className="border-t pt-3 transition-colors duration-300"
               >
                 <p
-                  style={{ color: isLightTheme ? '#0A0A0A' : '#FFFFFF' }}
+                  style={{ color: isLightTheme ? '#07162E' : '#FFFFFF' }}
                   className="font-display text-base font-medium tracking-[-0.02em] transition-colors duration-300"
                 >
                   Python · ROS · OpenCV
                 </p>
                 <p
-                  style={{ color: isLightTheme ? '#52525B' : 'rgba(255,255,255,0.68)' }}
-                  className="mt-1 text-xs leading-relaxed transition-colors duration-300"
+                  style={{ color: isLightTheme ? '#334155' : 'rgba(255,255,255,0.78)' }}
+                  className="mt-1 text-pretty text-xs leading-relaxed transition-colors duration-300"
                 >
                   Open-source SDK for vision, kinematics, and classroom labs.
                 </p>
               </div>
               <div
                 style={{
-                  borderColor: isLightTheme ? 'rgba(10,10,10,0.14)' : 'rgba(255,255,255,0.18)',
+                  borderTopColor: isLightTheme ? 'rgba(7,22,46,0.18)' : 'rgba(255,255,255,0.20)',
                 }}
                 className="border-t pt-3 transition-colors duration-300"
               >
                 <p
-                  style={{ color: isLightTheme ? '#0A0A0A' : '#FFFFFF' }}
+                  style={{ color: isLightTheme ? '#07162E' : '#FFFFFF' }}
                   className="font-display text-base font-medium tracking-[-0.02em] transition-colors duration-300"
                 >
                   Raspberry Pi 4 Core
                 </p>
                 <p
-                  style={{ color: isLightTheme ? '#52525B' : 'rgba(255,255,255,0.68)' }}
-                  className="mt-1 text-xs leading-relaxed transition-colors duration-300"
+                  style={{ color: isLightTheme ? '#334155' : 'rgba(255,255,255,0.78)' }}
+                  className="mt-1 text-pretty text-xs leading-relaxed transition-colors duration-300"
                 >
                   Paired with STM32 co-processor, HD camera, and 9-axis IMU.
                 </p>
               </div>
             </div>
 
-            {/* Compact Mobile Callout Strip (Cleanly below Yanshee) */}
+            {/* Compact Mobile Callout Strip (Cleanly above mobile bottom chapter pill) */}
             <div
               style={{
-                backgroundColor: isLightTheme ? 'rgba(244,244,245,0.9)' : 'rgba(10,10,10,0.82)',
-                color: isLightTheme ? '#0A0A0A' : '#FFFFFF',
-                borderColor: isLightTheme ? 'rgba(10,10,10,0.08)' : 'rgba(255,255,255,0.12)',
+                backgroundColor: isLightTheme ? 'rgba(255,255,255,0.92)' : 'rgba(6,19,41,0.88)',
+                color: isLightTheme ? '#07162E' : '#FFFFFF',
+                borderColor: isLightTheme ? 'rgba(7,22,46,0.14)' : 'rgba(255,255,255,0.16)',
               }}
-              className="mx-auto flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-full border px-4 py-2 text-[11px] font-medium backdrop-blur-md sm:hidden"
+              className="mx-auto flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 rounded-full border px-3.5 py-1.5 text-[11px] font-medium backdrop-blur-md sm:hidden"
             >
               <span>17-DOF Servo Frame</span>
-              <span className="opacity-35">·</span>
+              <span aria-hidden="true" className="opacity-70">·</span>
               <span>Python · ROS · OpenCV</span>
-              <span className="opacity-35">·</span>
+              <span aria-hidden="true" className="opacity-70">·</span>
               <span>Raspberry Pi 4</span>
             </div>
           </div>
         )}
 
-        {/* CHAPTER 4: Centered Scroll-Scrubbed Editorial Manifesto (Zero-Blur 120fps Opacity + Lift) */}
+        {/* CHAPTER 4: Centered Scroll-Scrubbed Editorial Manifesto + Prominent Verified Erovoutika Credits */}
         {manifestoOpacity > 0.01 && (
           <div
             style={{ opacity: manifestoOpacity }}
-            className="pointer-events-none absolute inset-x-0 top-[76px] z-20 mx-auto max-w-3xl px-6 text-center sm:top-[84px]"
+            className="pointer-events-none absolute inset-x-0 top-[74px] z-20 mx-auto max-w-3xl px-5 text-center sm:top-[84px] sm:px-6"
           >
-            <p className="font-display text-[clamp(1.2rem,2.15vw,1.95rem)] font-medium leading-[1.22] tracking-[-0.03em] text-[#0A0A0A]">
+            <div
+              aria-hidden="true"
+              style={{ background: topHeadlineHaloBg }}
+              className="pointer-events-none absolute -inset-x-6 -inset-y-4 -z-10"
+            />
+            <div className="mb-2 inline-flex items-center gap-2.5 text-xs font-medium">
+              <span className="font-mono text-[#334155] tabular-nums">04 / 13</span>
+              <span
+                style={{ color: colorGrade.accentTextHex }}
+                className="font-mono text-[11px] font-semibold tracking-[0.12em] uppercase"
+              >
+                Engineering Manifesto
+              </span>
+            </div>
+            <p className="text-balance font-display text-[clamp(1.12rem,2.1vw,1.9rem)] font-medium leading-[1.2] tracking-[-0.03em] text-[#07162E]">
               {MANIFESTO_WORDS.map((word, idx) => {
                 const wordStart = (idx / MANIFESTO_WORDS.length) * 0.82;
                 const wordT = prefersReducedMotion
                   ? 1
                   : clamp((manifestoWordProgress - wordStart) / 0.18, 0, 1);
-                const opacity = 0.16 + wordT * 0.84;
+                const opacity = 0.20 + wordT * 0.80;
                 const liftPx = (1 - wordT) * 6;
                 return (
                   <span
@@ -4547,6 +4657,25 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                 );
               })}
             </p>
+            <div
+              aria-label="Erovoutika verified credentials"
+              className="mx-auto mt-3 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 border-t border-[#07162E]/14 pt-2.5 font-mono text-[10px] font-semibold tracking-[0.08em] text-[#07162E] uppercase sm:gap-x-3 sm:text-[11px]"
+            >
+              {MANIFESTO_CREDITS.map((credit, idx) => (
+                <span key={credit} className="inline-flex items-center gap-2.5 sm:gap-3">
+                  {idx > 0 && (
+                    <span
+                      aria-hidden="true"
+                      style={{ color: colorGrade.accentTextHex }}
+                      className="font-bold"
+                    >
+                      ·
+                    </span>
+                  )}
+                  <span>{credit}</span>
+                </span>
+              ))}
+            </div>
           </div>
         )}
 
@@ -4554,38 +4683,55 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         {paradeOpacity > 0.01 && (
           <div
             style={{ opacity: paradeOpacity }}
-            className="pointer-events-none absolute inset-x-0 top-[76px] z-20 mx-auto flex max-w-[1360px] flex-col items-center px-5 text-center sm:px-8 sm:top-[84px] lg:px-10"
+            className="pointer-events-none absolute inset-x-0 top-[76px] z-20 mx-auto flex max-w-[1360px] flex-col items-center px-5 text-center sm:top-[88px] sm:px-8 lg:px-10"
           >
-            <div className="max-w-2xl">
+            <div className="relative max-w-2xl">
+              <div
+                aria-hidden="true"
+                style={{ background: topHeadlineHaloBg }}
+                className="pointer-events-none absolute -inset-x-8 -inset-y-4 -z-10"
+              />
               <div className="inline-flex items-center gap-2.5 text-xs font-medium">
-                <span className="font-mono text-[#0A0A0A]/45 tabular-nums">05 / 13</span>
-                <span className="font-mono text-[11px] tracking-[0.12em] text-[#F05A1A] uppercase">
+                <span className="font-mono text-[#334155] tabular-nums">05 / 13</span>
+                <span
+                  style={{ color: colorGrade.accentTextHex }}
+                  className="font-mono text-[11px] font-semibold tracking-[0.12em] uppercase"
+                >
                   Erovoutika Hardware Fleet
                 </span>
               </div>
-              <h2 className="mt-2 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#0A0A0A] sm:text-4xl">
+              <h2
+                style={{ transform: kineticHeadingTransform }}
+                className="mt-2 text-balance font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#07162E] will-change-transform sm:text-4xl"
+              >
                 Engineered in Makati. Built to compete.
               </h2>
-              <p className="mx-auto mt-2 max-w-xl text-sm leading-[1.55] text-[#52525B] sm:text-[15px]">
+              <p
+                style={{ transform: kineticSubtitleTransform }}
+                className="mx-auto mt-2 max-w-xl text-pretty text-sm leading-[1.55] text-[#334155] will-change-transform sm:text-[15px]"
+              >
                 Five autonomous robotics platforms programmed by students nationwide.
               </p>
             </div>
 
-            <div className="mt-4 flex flex-col items-center gap-2">
-              <span className="font-mono text-[10px] font-semibold tracking-[0.18em] text-[#F05A1A] uppercase">
+            <div className="mt-3.5 flex flex-col items-center gap-2">
+              <span
+                style={{ color: colorGrade.accentTextHex }}
+                className="font-mono text-[10px] font-semibold tracking-[0.18em] uppercase"
+              >
                 &lt; Scroll down to pan fleet → &gt;
               </span>
-              <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-[#0A0A0A]/10 bg-white/88 px-2.5 py-1 shadow-xs backdrop-blur-md">
+              <div className="flex flex-wrap items-center justify-center gap-1 rounded-full border border-[#07162E]/14 bg-white/92 px-2 py-1 shadow-xs backdrop-blur-md sm:gap-1.5 sm:px-2.5">
                 {PARADE_ORDER.map((item, idx) => {
                   const isActive = idx === activeParadeIdx;
                   return (
                     <span
                       key={item.id}
                       style={{
-                        backgroundColor: isActive ? '#0A0A0A' : 'transparent',
-                        color: isActive ? '#FFFFFF' : '#52525B',
+                        backgroundColor: isActive ? '#07162E' : 'transparent',
+                        color: isActive ? '#FFFFFF' : '#334155',
                       }}
-                      className="rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors duration-200"
+                      className="rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors duration-200 sm:text-xs"
                     >
                       {item.label}
                     </span>
@@ -4600,108 +4746,188 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
         {mazeOpacity > 0.01 && (
           <div
             style={{ opacity: mazeOpacity }}
-            className="pointer-events-none absolute inset-x-0 top-[78px] z-20 mx-auto max-w-2xl px-6 text-center sm:top-[88px]"
+            className="pointer-events-none absolute inset-x-0 top-[76px] z-20 mx-auto max-w-2xl px-5 text-center sm:top-[90px] sm:px-6"
           >
+            <div
+              aria-hidden="true"
+              style={{ background: topHeadlineHaloBg }}
+              className="pointer-events-none absolute -inset-x-6 -inset-y-4 -z-10"
+            />
             <div className="inline-flex items-center gap-2.5 text-xs font-medium">
-              <span className="font-mono text-[#0A0A0A]/40 tabular-nums">06 / 13</span>
-              <span className="text-[#F05A1A]">ERO-MAZEBOT V1</span>
+              <span className="font-mono text-[#334155] tabular-nums">06 / 13</span>
+              <span
+                style={{ color: colorGrade.accentTextHex }}
+                className="font-mono text-[11px] font-semibold tracking-[0.12em] uppercase"
+              >
+                ERO-MAZEBOT V1
+              </span>
             </div>
-            <h2 className="mt-1.5 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#0A0A0A] sm:text-4xl">
+            <h2
+              style={{ transform: kineticHeadingTransform }}
+              className="mt-1.5 text-balance font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#07162E] will-change-transform sm:text-4xl"
+            >
               {scrollP < 0.305
                 ? 'Flood-fill navigation at full speed'
-                : scrollP < 0.344
+                : scrollP < 0.340
                   ? '5× Sharp IR wall-mapping precision'
                   : 'Maze solved — handing off to line tracing'}
             </h2>
-            <p className="mx-auto mt-1.5 max-w-lg text-sm leading-[1.5] text-[#52525B]">
+            <p
+              style={{ transform: kineticSubtitleTransform }}
+              className="mx-auto mt-1.5 max-w-lg text-pretty text-sm leading-[1.52] text-[#334155] will-change-transform"
+            >
               {scrollP < 0.305
                 ? 'ERO-MAZEBOT V1 maps dead-ends in real time and locks onto the optimal competition corridor.'
-                : scrollP < 0.344
+                : scrollP < 0.340
                   ? 'GY-521 6-axis IMU and 7-hole gripper wheels execute razor-sharp 90° turns with zero wall contact.'
                   : 'Clearing the open-ended black goal box hands the course directly to E-LineBot V1 on the start line.'}
             </p>
           </div>
         )}
 
-        {/* CHAPTER 7: 5-Sector Robolutions Competition Course -> Lock on E-Archery V1 (Upper Clean White Space) */}
+        {/* CHAPTER 7: 5-Sector Robolutions Competition Course -> Lock on E-Archery V1 */}
         {trackRunOpacity > 0.01 && (
           <div
             style={{ opacity: trackRunOpacity }}
-            className="pointer-events-none absolute inset-x-0 top-[78px] z-20 mx-auto max-w-2xl px-6 text-center sm:top-[88px]"
+            className="pointer-events-none absolute inset-x-0 top-[76px] z-20 mx-auto max-w-2xl px-5 text-center sm:top-[90px] sm:px-6"
           >
+            <div
+              aria-hidden="true"
+              style={{ background: topHeadlineHaloBg }}
+              className="pointer-events-none absolute -inset-x-6 -inset-y-4 -z-10"
+            />
             <div className="inline-flex items-center gap-2.5 text-xs font-medium">
-              <span className="font-mono text-[#0A0A0A]/40 tabular-nums">07 / 13</span>
-              <span className="text-[#F05A1A]">Autonomous Line Tracing</span>
+              <span className="font-mono text-[#334155] tabular-nums">07 / 13</span>
+              <span
+                style={{ color: colorGrade.accentTextHex }}
+                className="font-mono text-[11px] font-semibold tracking-[0.12em] uppercase"
+              >
+                Autonomous Line Tracing
+              </span>
             </div>
-            <h2 className="mt-1.5 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#0A0A0A] sm:text-4xl">
-              {scrollP < 0.408
+            <h2
+              style={{ transform: kineticHeadingTransform }}
+              className="mt-1.5 text-balance font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#07162E] will-change-transform sm:text-4xl"
+            >
+              {scrollP < 0.404
                 ? '15-channel IR precision at race pace'
-                : scrollP < 0.452
+                : scrollP < 0.438
                   ? '90° chicane & cross-junction lock'
                   : 'Inverted-line sensor tracking'}
             </h2>
-            <p className="mx-auto mt-1.5 max-w-lg text-sm leading-[1.5] text-[#52525B]">
-              {scrollP < 0.408
+            <p
+              style={{ transform: kineticSubtitleTransform }}
+              className="mx-auto mt-1.5 max-w-lg text-pretty text-sm leading-[1.52] text-[#334155] will-change-transform"
+            >
+              {scrollP < 0.404
                 ? 'E-LineBot V1 launches out of the open black goal box and carves the opening S-chicane.'
-                : scrollP < 0.452
+                : scrollP < 0.438
                   ? 'PID steering snaps through 90° hairpins and holds straight across decoy T-branches.'
                   : 'Automatic polarity inversion locks the white line across the charcoal tile past E-Archery V1.'}
             </p>
           </div>
         )}
 
-        {/* CHAPTER 8: E-Archery V1 Bottom-to-Top Tilt -> Recharge & Launch (Upper Clean White Space) */}
+        {/* CHAPTER 8: E-Archery V1 Bottom-to-Top Tilt -> Recharge & Launch */}
         {archerOpacity > 0.01 && (
           <div
             style={{ opacity: archerOpacity }}
-            className="pointer-events-none absolute inset-x-0 top-[86px] z-20 mx-auto max-w-2xl px-6 text-center sm:top-[96px]"
+            className="pointer-events-none absolute inset-x-0 top-[78px] z-20 mx-auto max-w-2xl px-5 text-center sm:top-[92px] sm:px-6"
           >
+            <div
+              aria-hidden="true"
+              style={{ background: topHeadlineHaloBg }}
+              className="pointer-events-none absolute -inset-x-6 -inset-y-4 -z-10"
+            />
             <div className="inline-flex items-center gap-2.5 text-xs font-medium">
-              <span className="font-mono text-[#0A0A0A]/40 tabular-nums">08 / 13</span>
-              <span className="text-[#F05A1A]">E-Archery V1 Launcher</span>
+              <span className="font-mono text-[#334155] tabular-nums">08 / 13</span>
+              <span
+                style={{ color: colorGrade.accentTextHex }}
+                className="font-mono text-[11px] font-semibold tracking-[0.12em] uppercase"
+              >
+                E-Archery V1 Launcher
+              </span>
             </div>
-            <h2 className="mt-2 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#0A0A0A] sm:text-4xl">
-              {scrollP < 0.551 ? 'Draw tension. Lock elevation.' : 'Release. Straight on target.'}
+            <h2
+              style={{ transform: kineticHeadingTransform }}
+              className="mt-2 text-balance font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#07162E] will-change-transform sm:text-4xl"
+            >
+              {scrollP < 0.544 ? 'Draw tension. Lock elevation.' : 'Release. Straight on target.'}
             </h2>
-            <p className="mx-auto mt-2 max-w-lg text-sm leading-[1.55] text-[#52525B]">
+            <p
+              style={{ transform: kineticSubtitleTransform }}
+              className="mx-auto mt-2 max-w-lg text-pretty text-sm leading-[1.55] text-[#334155] will-change-transform"
+            >
               MG996R elevation control and ultrasonic rangefinding prime the recurve elastic band before launch.
             </p>
           </div>
         )}
 
-        {/* CHAPTER 9: Follow Flying Wooden Stick -> Bullseye Target Impact (Upper Clean White Space) */}
+        {/* CHAPTER 9: Follow Flying Wooden Stick -> Bullseye Target Impact */}
         {targetHitOpacity > 0.01 && (
           <div
             style={{ opacity: targetHitOpacity }}
-            className="pointer-events-none absolute inset-x-0 top-[86px] z-20 mx-auto max-w-2xl px-6 text-center sm:top-[96px]"
+            className="pointer-events-none absolute inset-x-0 top-[78px] z-20 mx-auto max-w-2xl px-5 text-center sm:top-[92px] sm:px-6"
           >
+            <div
+              aria-hidden="true"
+              style={{ background: topHeadlineHaloBg }}
+              className="pointer-events-none absolute -inset-x-6 -inset-y-4 -z-10"
+            />
             <div className="inline-flex items-center gap-2.5 text-xs font-medium">
-              <span className="font-mono text-[#0A0A0A]/40 tabular-nums">09 / 13</span>
-              <span className="text-[#F05A1A]">National Arenas</span>
+              <span className="font-mono text-[#334155] tabular-nums">09 / 13</span>
+              <span
+                style={{ color: colorGrade.accentTextHex }}
+                className="font-mono text-[11px] font-semibold tracking-[0.12em] uppercase"
+              >
+                National Arenas
+              </span>
             </div>
-            <h2 className="mt-2 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#0A0A0A] sm:text-4xl">
-              {scrollP < 0.604 ? 'Robolutions, ERamps & CRABS' : 'Dead-center bullseye accuracy'}
+            <h2
+              style={{ transform: kineticHeadingTransform }}
+              className="mt-2 text-balance font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#07162E] will-change-transform sm:text-4xl"
+            >
+              {scrollP < 0.600 ? 'Robolutions, ERamps & CRABS' : 'Dead-center bullseye accuracy'}
             </h2>
-            <p className="mx-auto mt-2 max-w-lg text-sm leading-[1.55] text-[#52525B]">
+            <p
+              style={{ transform: kineticSubtitleTransform }}
+              className="mx-auto mt-2 max-w-lg text-pretty text-sm leading-[1.55] text-[#334155] will-change-transform"
+            >
               Student teams calibrate sensors, actuators, and firmware across 20+ official competition categories.
             </p>
           </div>
         )}
 
-        {/* CHAPTER 10: E-MEGA SUMO V1 Drop -> Standby Face-Off -> Pushing Battle (Upper Clean White Space) */}
+        {/* CHAPTER 10: E-MEGA SUMO V1 Drop -> Standby Face-Off -> Pushing Battle */}
         {sumoPovOpacity > 0.01 && (
           <div
             style={{ opacity: sumoPovOpacity }}
-            className="pointer-events-none absolute inset-x-0 top-[86px] z-20 mx-auto max-w-2xl px-6 text-center sm:top-[96px]"
+            className="pointer-events-none absolute inset-x-0 top-[78px] z-20 mx-auto max-w-2xl px-5 text-center sm:top-[92px] sm:px-6"
           >
+            <div
+              aria-hidden="true"
+              style={{ background: topHeadlineHaloBg }}
+              className="pointer-events-none absolute -inset-x-6 -inset-y-4 -z-10"
+            />
             <div className="inline-flex items-center gap-2.5 text-xs font-medium">
-              <span className="font-mono text-[#0A0A0A]/40 tabular-nums">10 / 13</span>
-              <span className="text-[#F05A1A]">E-MEGA SUMO V1</span>
+              <span className="font-mono text-[#334155] tabular-nums">10 / 13</span>
+              <span
+                style={{ color: colorGrade.accentTextHex }}
+                className="font-mono text-[11px] font-semibold tracking-[0.12em] uppercase"
+              >
+                E-MEGA SUMO V1
+              </span>
             </div>
-            <h2 className="mt-2 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#0A0A0A] sm:text-4xl">
+            <h2
+              style={{ transform: kineticHeadingTransform }}
+              className="mt-2 text-balance font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-[#07162E] will-change-transform sm:text-4xl"
+            >
               {scrollP < 0.697 ? 'Heavy-traction 4WD. Built for the dojo.' : 'Steel to steel. Full-torque clash.'}
             </h2>
-            <p className="mx-auto mt-2 max-w-lg text-sm leading-[1.55] text-[#52525B]">
+            <p
+              style={{ transform: kineticSubtitleTransform }}
+              className="mx-auto mt-2 max-w-lg text-pretty text-sm leading-[1.55] text-[#334155] will-change-transform"
+            >
               Low-clearance angled steel plow and 3-facet Sharp IR opponent detection array.
             </p>
           </div>
@@ -4716,53 +4942,74 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           />
         )}
 
-        {/* CHAPTER 11: Pure Black Dark Pitch — E-SoccerBot V1 "La Croqueta" + Aurora Telemetry Strip */}
+        {/* CHAPTER 11: Stadium Midnight Navy Dark Pitch — E-SoccerBot V1 "La Croqueta" + Aurora Telemetry Strip */}
         {soccerOpacity > 0.01 && (
           <div
             style={{ opacity: soccerOpacity }}
-            className="pointer-events-none absolute inset-0 z-20 mx-auto flex max-w-[1360px] flex-col items-center justify-between px-6 pb-16 pt-[78px] text-center sm:px-8 sm:pb-12 sm:pt-[88px] lg:px-10"
+            className="pointer-events-none absolute inset-0 z-20"
           >
-            <div className="max-w-2xl">
-              <div className="inline-flex items-center gap-2.5 text-xs font-medium">
-                <span className="font-mono text-white/45 tabular-nums">11 / 13</span>
-                <span className="font-mono text-[11px] tracking-[0.12em] text-[#F05A1A] uppercase">
-                  eROBOLUTION Robot Soccer
-                </span>
-              </div>
-              <h2 className="mt-2 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-white sm:text-4xl">
-                {scrollP < 0.779
-                  ? 'Ball control at arena speed.'
-                  : scrollP < 0.818
-                    ? 'La Croqueta. Past two defenders.'
-                    : scrollP < 0.855
-                      ? 'Breakaway sprint to the box.'
-                      : scrollP < 0.886
-                        ? 'Kicker scoop fires.'
-                        : 'GOAL.'}
-              </h2>
-              <p className="mx-auto mt-2 max-w-lg text-sm leading-[1.55] text-white/70">
-                Dual TT gearmotors, reinforced front kicker scoop, and 2×18650 power engineered for autonomous arena play.
-              </p>
-            </div>
-
-            <dl className="hidden w-full max-w-3xl grid-cols-3 gap-6 border-t border-white/14 pt-3 text-left sm:grid">
-              {[
-                ['DRIVETRAIN', 'Dual TT High-Torque Motors'],
-                ['TELEMETRY', '2.4GHz Wireless Control'],
-                ['COMPETITION', 'Live 3v3 Arena Brackets'],
-              ].map(([k, val]) => (
-                <div key={k} className="flex flex-col gap-0.5">
-                  <dt className="font-mono text-[10px] tracking-[0.14em] text-white/45 uppercase">
-                    {k}
-                  </dt>
-                  <dd className="font-display text-[13px] font-medium text-white/90">{val}</dd>
+            {/* Subtle edge-faded stadium navy floor scrim so bottom telemetry stays razor-crisp over foreground cars */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 hidden h-44 bg-gradient-to-t from-[#05132B]/92 via-[#05132B]/64 to-transparent sm:block"
+            />
+            <div className="relative mx-auto flex h-full max-w-[1360px] flex-col items-center justify-between px-5 pb-20 pt-[76px] text-center sm:px-8 sm:pb-12 sm:pt-[90px] lg:px-10">
+              <div className="relative max-w-2xl">
+                <div
+                  aria-hidden="true"
+                  style={{ background: topHeadlineHaloBg }}
+                  className="pointer-events-none absolute -inset-x-8 -inset-y-4 -z-10"
+                />
+                <div className="inline-flex items-center gap-2.5 text-xs font-medium">
+                  <span className="font-mono text-white/75 tabular-nums">11 / 13</span>
+                  <span
+                    style={{ color: colorGrade.accentTextHex }}
+                    className="font-mono text-[11px] font-semibold tracking-[0.12em] uppercase"
+                  >
+                    eROBOLUTION Robot Soccer
+                  </span>
                 </div>
-              ))}
-            </dl>
+                <h2
+                  style={{ transform: kineticHeadingTransform }}
+                  className="mt-2 text-balance font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-white will-change-transform sm:text-4xl"
+                >
+                  {pSoc < 0.779
+                    ? 'Ball control at arena speed.'
+                    : pSoc < 0.818
+                      ? 'La Croqueta. Past two defenders.'
+                      : pSoc < 0.855
+                        ? 'Breakaway sprint to the box.'
+                        : pSoc < 0.886
+                          ? 'Kicker scoop fires.'
+                          : 'GOAL.'}
+                </h2>
+                <p
+                  style={{ transform: kineticSubtitleTransform }}
+                  className="mx-auto mt-2 max-w-lg text-pretty text-sm leading-[1.55] text-white/82 will-change-transform"
+                >
+                  Dual TT gearmotors, reinforced front kicker scoop, and 2×18650 power engineered for autonomous arena play.
+                </p>
+              </div>
+
+              <dl className="hidden w-full max-w-2xl grid-cols-3 gap-6 rounded-xl border border-white/14 bg-[#05132B]/80 px-5 py-3 text-left shadow-[0_12px_32px_-12px_rgba(5,19,43,0.75)] backdrop-blur-sm sm:grid">
+                {[
+                  ['DRIVETRAIN', 'Dual TT High-Torque Motors'],
+                  ['TELEMETRY', '2.4GHz Wireless Control'],
+                  ['COMPETITION', 'Live 3v3 Arena Brackets'],
+                ].map(([k, val]) => (
+                  <div key={k} className="flex flex-col gap-0.5">
+                    <dt className="font-mono text-[10px] tracking-[0.14em] text-white/78 uppercase">
+                      {k}
+                    </dt>
+                    <dd className="font-display text-[13px] font-medium text-white">{val}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
           </div>
         )}
 
-        {/* CHAPTER 12: Monumental Obsidian Impact Band — Unboxed Architectural Credentials */}
+        {/* CHAPTER 12: Monumental Obsidian Marine Navy Impact Band — Unboxed Architectural Credentials */}
         {impactOpacity > 0.01 && (
           <div
             style={{ opacity: impactOpacity }}
@@ -4770,26 +5017,37 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           >
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-[62svh] bg-gradient-to-t from-[#05070B] via-[#05070B]/92 via-58% to-transparent sm:inset-y-0 sm:left-auto sm:right-0 sm:h-auto sm:w-[48%] sm:bg-gradient-to-l sm:from-black/78 sm:via-black/38 sm:to-transparent"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[62svh] bg-gradient-to-t from-[#061329] via-[#061329]/92 via-58% to-transparent sm:inset-y-0 sm:left-auto sm:right-0 sm:h-auto sm:w-[48%] sm:bg-gradient-to-l sm:from-[#061329]/86 sm:via-[#061329]/45 sm:to-transparent"
             />
-            <div className="relative mx-auto flex h-full max-w-[1360px] items-end justify-end px-5 pb-16 sm:items-center sm:pl-8 sm:pr-20 sm:pb-0 lg:pl-12 lg:pr-24">
+            <div className="relative mx-auto flex h-full max-w-[1360px] items-end justify-end px-5 pb-20 sm:items-center sm:pl-8 sm:pr-20 sm:pb-0 lg:pl-12 lg:pr-24">
               <div className="w-full max-w-md">
                 <div className="flex items-center gap-2.5 text-xs font-medium">
-                  <span className="font-mono text-white/45 tabular-nums">12 / 13</span>
-                  <span className="font-mono text-[11px] tracking-[0.12em] text-[#F05A1A] uppercase">
+                  <span className="font-mono text-white/75 tabular-nums">12 / 13</span>
+                  <span
+                    style={{ color: colorGrade.accentTextHex }}
+                    className="font-mono text-[11px] font-semibold tracking-[0.12em] uppercase"
+                  >
                     Verified credentials &amp; reach
                   </span>
                 </div>
-                <h2 className="mt-2.5 font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-white sm:text-4xl">
+                <h2
+                  style={{
+                    transform:
+                      kineticSubtitleX < -0.1
+                        ? `translate3d(${Math.max(-12, kineticSubtitleX).toFixed(1)}px, 0, 0)`
+                        : 'none',
+                  }}
+                  className="mt-2.5 text-balance font-display text-2xl font-medium leading-[1.04] tracking-[-0.035em] text-white will-change-transform sm:text-4xl"
+                >
                   Trusted by schools and employers nationwide
                 </h2>
-                <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-5 border-t border-white/14 pt-5">
+                <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-5 border-t border-white/16 pt-5">
                   {IMPACT_STATS.map((s) => (
-                    <div key={s.value} className="border-l border-white/14 pl-3.5">
+                    <div key={s.value} className="border-l border-white/18 pl-3.5">
                       <dt className="font-display text-lg font-medium tracking-tight text-white tabular-nums sm:text-2xl">
                         {s.value}
                       </dt>
-                      <dd className="mt-1 text-xs leading-snug text-white/65">
+                      <dd className="mt-1 text-pretty text-xs leading-snug text-white/80">
                         {s.label}
                       </dd>
                     </div>
@@ -4807,29 +5065,29 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
               opacity: bentoReveal,
               transform: `translate3d(0, ${((1 - bentoReveal) * 32).toFixed(1)}px, 0)`,
             }}
-            className="pointer-events-none absolute inset-x-0 bottom-0 z-30 mx-auto w-full max-w-[1360px] px-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-8 sm:pb-5 lg:px-10"
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-30 mx-auto w-full max-w-[1360px] px-4 pb-[max(0.85rem,env(safe-area-inset-bottom))] sm:px-8 sm:pb-5 lg:px-10"
           >
             <div className="pointer-events-auto grid grid-cols-1 gap-2.5 md:grid-cols-[56px_minmax(0,1fr)_auto_auto_56px] md:items-stretch">
               <button
                 type="button"
                 aria-label="Previous 3D robot model"
                 onClick={() => handleStepShowcaseModel(-1)}
-                className="hidden cursor-pointer items-center justify-center rounded-2xl border border-[#0A0A0A]/8 bg-[#F4F4F5] text-[#0A0A0A] transition-colors hover:bg-[#E4E4E7] active:scale-[0.98] md:flex"
+                className="hidden cursor-pointer items-center justify-center rounded-2xl border border-[#07162E]/14 bg-white/92 text-[#07162E] shadow-xs backdrop-blur-md transition-colors hover:bg-[#EFE8DC] active:scale-[0.98] md:flex"
               >
                 <ChevronLeft className="h-5 w-5" strokeWidth={1.75} />
               </button>
 
-              <div className="flex flex-col justify-between gap-3 rounded-2xl border border-[#0A0A0A]/8 bg-[#F4F4F5] p-4 sm:flex-row sm:items-end sm:p-5">
+              <div className="flex flex-col justify-between gap-3 rounded-2xl border border-[#07162E]/14 bg-white/92 p-4 shadow-xs backdrop-blur-md sm:flex-row sm:items-end sm:p-5">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-display text-xl font-medium tracking-[-0.025em] text-[#0A0A0A] sm:text-2xl">
+                    <h2 className="text-balance font-display text-xl font-medium tracking-[-0.025em] text-[#07162E] sm:text-2xl">
                       {activeShowcase.name}
                     </h2>
-                    <span className="rounded-full bg-[#E4E4E7] px-2.5 py-0.5 text-xs font-medium text-[#3F3F46]">
+                    <span className="rounded-full bg-[#EFE8DC] px-2.5 py-0.5 text-xs font-medium text-[#07162E]">
                       {activeShowcase.tag}
                     </span>
                   </div>
-                  <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[#52525B] sm:text-sm">
+                  <p className="mt-1.5 max-w-md text-pretty text-xs leading-relaxed text-[#334155] sm:text-sm">
                     {activeShowcase.summary}
                   </p>
                 </div>
@@ -4839,7 +5097,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                     type="button"
                     aria-label="Previous 3D robot model"
                     onClick={() => handleStepShowcaseModel(-1)}
-                    className="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl bg-[#E4E4E7] text-[#0A0A0A] md:hidden"
+                    className="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl bg-[#EFE8DC] text-[#07162E] md:hidden"
                   >
                     <ChevronLeft className="h-4 w-4" />
                   </button>
@@ -4847,34 +5105,34 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                     type="button"
                     aria-label="Next 3D robot model"
                     onClick={() => handleStepShowcaseModel(1)}
-                    className="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl bg-[#E4E4E7] text-[#0A0A0A] md:hidden"
+                    className="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl bg-[#EFE8DC] text-[#07162E] md:hidden"
                   >
                     <ChevronRight className="h-4 w-4" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setSpecsOpen(true)}
-                    className="inline-flex h-11 min-h-[44px] cursor-pointer items-center justify-center rounded-xl bg-[#E4E4E7] px-4 text-xs font-medium text-[#0A0A0A] transition-colors hover:bg-[#D4D4D8] sm:h-9 sm:min-h-0"
+                    className="inline-flex h-11 min-h-[44px] cursor-pointer items-center justify-center rounded-xl bg-[#07162E] px-4 text-xs font-medium text-white transition-colors hover:bg-[#0F274D] sm:h-9 sm:min-h-0"
                   >
                     Specifications
                   </button>
                 </div>
               </div>
 
-              <div className="hidden flex-col items-center justify-center gap-2 rounded-2xl border border-[#0A0A0A]/8 bg-[#F4F4F5] px-5 py-4 md:flex">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E4E4E7] px-3 py-1 text-xs font-medium text-[#0A0A0A]">
-                  <MapPin className="h-3 w-3 text-[#F05A1A]" />
+              <div className="hidden flex-col items-center justify-center gap-2 rounded-2xl border border-[#07162E]/14 bg-white/92 px-5 py-4 shadow-xs backdrop-blur-md md:flex">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EFE8DC] px-3 py-1 text-xs font-medium text-[#07162E]">
+                  <MapPin className="h-3 w-3 text-[#C2410C]" />
                   <span>Philippines</span>
                 </span>
-                <span className="rounded-full bg-[#E4E4E7] px-3 py-1 text-xs font-medium text-[#52525B] tabular-nums">
+                <span className="rounded-full bg-[#EFE8DC] px-3 py-1 text-xs font-medium text-[#334155] tabular-nums">
                   {selectedModelIdx + 1} / {SHOWCASE_MODELS.length} Models
                 </span>
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#0A0A0A]/8 bg-[#F4F4F5] px-5 py-3.5 md:flex-col md:justify-center md:gap-2">
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#07162E]/14 bg-white/92 px-5 py-3.5 shadow-xs backdrop-blur-md md:flex-col md:justify-center md:gap-2">
                 <div className="text-left md:text-center">
-                  <div className="text-xs font-medium text-[#52525B]">Start learning</div>
-                  <div className="font-display text-lg font-medium tracking-tight text-[#0A0A0A] sm:text-xl">
+                  <div className="text-xs font-medium text-[#334155]">Start learning</div>
+                  <div className="font-display text-lg font-medium tracking-tight text-[#07162E] sm:text-xl">
                     Free Trial
                   </div>
                 </div>
@@ -4882,7 +5140,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                   type="button"
                   data-testid="enter-eira-bento"
                   onClick={handleEnter}
-                  className="inline-flex h-11 min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#0A0A0A] px-5 text-xs font-medium text-white transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#27272A] active:translate-y-0 sm:h-10 sm:min-h-0"
+                  className="inline-flex h-11 min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#C2410C] px-5 text-xs font-medium text-white transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#9A3412] active:translate-y-0 sm:h-10 sm:min-h-0"
                 >
                   <span>Enter EIRA</span>
                   <ArrowUpRight className="h-3.5 w-3.5" />
@@ -4893,17 +5151,19 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                 type="button"
                 aria-label="Next 3D robot model"
                 onClick={() => handleStepShowcaseModel(1)}
-                className="hidden cursor-pointer items-center justify-center rounded-2xl border border-[#0A0A0A]/8 bg-[#F4F4F5] text-[#0A0A0A] transition-colors hover:bg-[#E4E4E7] active:scale-[0.98] md:flex"
+                className="hidden cursor-pointer items-center justify-center rounded-2xl border border-[#07162E]/14 bg-white/92 text-[#07162E] shadow-xs backdrop-blur-md transition-colors hover:bg-[#EFE8DC] active:scale-[0.98] md:flex"
               >
                 <ChevronRight className="h-5 w-5" strokeWidth={1.75} />
               </button>
             </div>
 
-            {/* Tile.pt Architectural CAD Title-Block Strip */}
-            <div className="mt-2.5 hidden items-center justify-between border-t border-[#0A0A0A]/12 pt-2 font-mono text-[10px] tracking-[0.14em] text-[#52525B] uppercase sm:flex">
-              <span>DRAWN BY EROVOUTIKA · MAKATI, PH</span>
-              <span>SHEET 01 / 01 · SCALE 1:1 · 6 LIVE PLATFORMS</span>
-              <span>COMPTIA AUTHORIZED · PRC CPD ECE-2022-014</span>
+            {/* Tile.pt Architectural CAD Title-Block Strip — Full Verified Erovoutika Credentials */}
+            <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t border-[#07162E]/16 pt-2 font-mono text-[9.5px] font-medium tracking-[0.11em] text-[#334155] uppercase sm:justify-between sm:text-[10px] sm:tracking-[0.13em]">
+              <span>25+ YEARS · 56,000+ LEARNERS · 170+ INSTRUCTORS · 61 SCHOOLS</span>
+              <span className="hidden lg:inline">SHEET 01 / 01 · SCALE 1:1 · 6 LIVE PLATFORMS</span>
+              <span style={{ color: '#9A3412' }} className="font-semibold">
+                COMPTIA AUTHORIZED · PRC CPD ECE-2022-014
+              </span>
             </div>
           </div>
         )}
@@ -4916,18 +5176,18 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
           aria-modal="true"
           aria-label={`${activeShowcase.name} specifications`}
           onClick={() => setSpecsOpen(false)}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-4 backdrop-blur-xs sm:items-center"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[#061329]/55 p-4 backdrop-blur-xs sm:items-center"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-white p-6 text-[#0A0A0A] shadow-2xl"
+            className="max-h-[88svh] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-[#07162E]/12 bg-white p-6 text-[#07162E] shadow-2xl"
           >
             <div className="flex items-center justify-between gap-4">
               <div>
-                <h3 className="font-display text-xl font-medium tracking-tight">
+                <h3 className="font-display text-xl font-medium tracking-tight text-[#07162E]">
                   {activeShowcase.name}
                 </h3>
-                <p className="mt-0.5 text-xs text-[#71717A]">
+                <p className="mt-0.5 text-xs text-[#334155]">
                   Erovoutika International Robotics Academy
                 </p>
               </div>
@@ -4935,17 +5195,17 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                 type="button"
                 aria-label="Close specifications"
                 onClick={() => setSpecsOpen(false)}
-                className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl bg-[#F4F4F5] text-[#0A0A0A] hover:bg-[#E4E4E7]"
+                className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl bg-[#EFE8DC] text-[#07162E] hover:bg-[#E5DCCD]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <dl className="mt-5 divide-y divide-[#E4E4E7] border-y border-[#E4E4E7]">
+            <dl className="mt-5 divide-y divide-[#07162E]/10 border-y border-[#07162E]/10">
               {activeShowcase.specs.map((row) => (
                 <div key={row.label} className="flex items-center justify-between gap-4 py-3 text-xs sm:text-sm">
-                  <dt className="text-[#71717A]">{row.label}</dt>
-                  <dd className="text-right font-medium text-[#0A0A0A]">{row.value}</dd>
+                  <dt className="text-[#334155]">{row.label}</dt>
+                  <dd className="text-right font-medium text-[#07162E]">{row.value}</dd>
                 </div>
               ))}
             </dl>
@@ -4954,7 +5214,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
               <button
                 type="button"
                 onClick={() => setSpecsOpen(false)}
-                className="h-10 cursor-pointer rounded-xl bg-[#F4F4F5] px-4 text-xs font-medium text-[#0A0A0A] hover:bg-[#E4E4E7]"
+                className="h-10 cursor-pointer rounded-xl bg-[#07162E] px-4 text-xs font-medium text-white hover:bg-[#0F274D]"
               >
                 Close
               </button>
@@ -4964,7 +5224,7 @@ export function YansheeAvelonStory({ onEnterAcademy }: YansheeAvelonStoryProps) 
                   setSpecsOpen(false);
                   handleEnter();
                 }}
-                className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-[#0A0A0A] px-5 text-xs font-medium text-white hover:bg-[#27272A]"
+                className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-[#C2410C] px-5 text-xs font-medium text-white hover:bg-[#9A3412]"
               >
                 <span>Enter EIRA</span>
                 <ArrowUpRight className="h-3.5 w-3.5" />

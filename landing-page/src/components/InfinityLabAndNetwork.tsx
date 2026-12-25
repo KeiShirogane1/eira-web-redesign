@@ -338,8 +338,8 @@ function InfinityDepthCanvas() {
     if (!el) return;
     const syncDims = () => {
       setStageDims({
-        w: Math.max(300, el.clientWidth),
-        h: Math.max(240, el.clientHeight),
+        w: Math.max(260, el.clientWidth),
+        h: Math.max(220, el.clientHeight),
       });
     };
     syncDims();
@@ -375,8 +375,8 @@ function InfinityDepthCanvas() {
         if (!panel) continue;
         const relRad = ((i * stepDeg + a) * Math.PI) / 180;
         const cosVal = Math.cos(relRad);
-        // Show only the concave front arc facing the viewer; cleanly fade out rear cylinder panels
-        const opacity = cosVal <= 0.12 ? 0 : Math.min(1, (cosVal - 0.12) / 0.45);
+        // Show only the concave front arc facing the viewer; cleanly fade out side/rear panels before edge clip
+        const opacity = cosVal <= 0.34 ? 0 : Math.min(1, (cosVal - 0.34) / 0.38);
         panel.style.opacity = opacity.toFixed(3);
       }
     };
@@ -487,7 +487,7 @@ function InfinityDepthCanvas() {
       role="region"
       aria-label="Continuous 3D panoramic loop of 10 EIRA robotics lab scenes"
       style={{ perspective: `${perspectivePx}px`, touchAction: 'pan-y' }}
-      className="relative h-[270px] w-full cursor-grab select-none overflow-hidden rounded-[20px] border border-[var(--sc-hairline-strong)] bg-[#0b0e15] active:cursor-grabbing sm:h-[360px] lg:h-[410px]"
+      className="relative h-[270px] w-full cursor-grab select-none overflow-hidden rounded-sm border border-[var(--sc-hairline-strong)] bg-[#07162E] active:cursor-grabbing sm:h-[360px] lg:h-[410px]"
     >
       {/* Concave 3D Cylindrical Rotunda Drum */}
       <div
@@ -509,7 +509,7 @@ function InfinityDepthCanvas() {
               transform: `translate(-50%, -50%) rotateY(${i * stepDeg}deg) translateZ(${-radius}px)`,
               backfaceVisibility: 'hidden',
             }}
-            className="absolute overflow-hidden rounded-[14px] border border-white/12 bg-[#141925] shadow-[0_18px_36px_rgba(0,0,0,0.45)]"
+            className="absolute overflow-hidden rounded-sm border border-white/14 bg-[#0D1320] shadow-[0_18px_36px_rgba(0,0,0,0.45)]"
           >
             <img
               src={tile.src}
@@ -518,13 +518,6 @@ function InfinityDepthCanvas() {
               loading="lazy"
               className="h-full w-full select-none object-cover"
             />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/75 via-black/30 to-transparent"
-            />
-            <figcaption className="pointer-events-none absolute inset-x-3 bottom-2.5 truncate font-mono text-[11px] font-medium tracking-[0.04em] text-white/95">
-              {tile.caption}
-            </figcaption>
           </figure>
         ))}
       </div>
@@ -532,11 +525,11 @@ function InfinityDepthCanvas() {
       {/* Subtle left/right cinema edge fades */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 left-0 z-20 w-10 bg-gradient-to-r from-[#0b0e15] to-transparent sm:w-20"
+        className="pointer-events-none absolute inset-y-0 left-0 z-20 w-16 bg-gradient-to-r from-[#07162E] via-[#07162E]/70 to-transparent sm:w-28"
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 right-0 z-20 w-10 bg-gradient-to-l from-[#0b0e15] to-transparent sm:w-20"
+        className="pointer-events-none absolute inset-y-0 right-0 z-20 w-16 bg-gradient-to-l from-[#07162E] via-[#07162E]/70 to-transparent sm:w-28"
       />
 
       {/* Quiet bottom drag indicator */}
@@ -606,7 +599,7 @@ function PartnerLogoCard({
     <div
       title={partner.name}
       tabIndex={0}
-      className="flex h-36 w-48 shrink-0 flex-col items-center justify-between gap-2 rounded-[14px] border border-[var(--sc-hairline)] bg-white px-3 py-3 text-[#111827] shadow-xs sm:w-60"
+      className="flex h-36 w-[184px] shrink-0 flex-col items-center justify-between gap-2 rounded-[14px] border border-[var(--sc-hairline)] bg-white px-3 py-3 text-[#111827] shadow-xs sm:w-60"
     >
       <div className="flex h-[76px] w-[88%] items-center justify-center">
         {displaySrc && !imgFailed ? (
@@ -670,53 +663,9 @@ function CountUpStat({
   target: number;
   suffix?: string;
 }) {
-  const spanRef = useRef<HTMLSpanElement | null>(null);
-  const [val, setVal] = useState(0);
-  const startedRef = useRef(false);
-
-  useEffect(() => {
-    const el = spanRef.current;
-    if (!el || startedRef.current) return;
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduced) {
-      startedRef.current = true;
-      setVal(target);
-      return;
-    }
-
-    let rafId = 0;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry?.isIntersecting || startedRef.current) return;
-        startedRef.current = true;
-        observer.disconnect();
-        const start = performance.now();
-        const duration = 850;
-        const step = (now: number) => {
-          const t = Math.min(1, (now - start) / duration);
-          const eased = 1 - Math.pow(1 - t, 3);
-          setVal(Math.round(target * eased));
-          if (t < 1) {
-            rafId = window.requestAnimationFrame(step);
-          } else {
-            setVal(target);
-          }
-        };
-        rafId = window.requestAnimationFrame(step);
-      },
-      { threshold: 0.15 },
-    );
-
-    observer.observe(el);
-    return () => {
-      observer.disconnect();
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
-  }, [target]);
-
   return (
-    <span ref={spanRef}>
-      {val.toLocaleString()}
+    <span>
+      {target.toLocaleString()}
       {suffix}
     </span>
   );
@@ -781,12 +730,12 @@ export function InfinityLabAndNetwork() {
     <section
       id="partners"
       data-sc-act="flow"
-      className="overflow-x-clip border-b border-[var(--sc-hairline)] bg-[var(--sc-surface)]/50 py-16 sm:py-20 lg:py-24"
+      className="overflow-x-clip border-b border-[var(--sc-hairline)] bg-transparent py-16 sm:py-20 lg:py-24"
     >
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-10">
         {/* Live Labs & National Network */}
         <div data-sc-in className="max-w-2xl">
-          <p className="text-sm font-medium text-[var(--sc-accent)]">
+          <p className="text-sm font-medium text-[var(--sc-accent-text,var(--sc-accent))]">
             Live labs &amp; national network
           </p>
           <h2 className="mt-2 font-display text-2xl font-medium leading-tight tracking-tight text-[var(--sc-ink)] sm:text-3xl lg:text-4xl">
@@ -846,12 +795,12 @@ export function InfinityLabAndNetwork() {
         <div
           data-sc-in
           data-sc-stagger="50"
-          className="mt-8 grid grid-cols-1 gap-3 border-b border-[var(--sc-hairline)] pb-10 sm:grid-cols-2 sm:pb-12 lg:grid-cols-5"
+          className="mt-8 grid grid-cols-1 divide-y divide-[var(--sc-hairline)] border border-[var(--sc-hairline)] sm:grid-cols-2 lg:grid-cols-5 lg:divide-x lg:divide-y-0"
         >
           {ACCREDITATIONS.map((item) => (
             <div
               key={item.id}
-              className="flex flex-col justify-between rounded-[12px] border border-[var(--sc-hairline)] bg-[var(--sc-raised)] p-4"
+              className="flex flex-col justify-between bg-[var(--sc-surface)] p-4"
             >
               <div>
                 <div className="flex items-baseline justify-between gap-2">
@@ -860,7 +809,7 @@ export function InfinityLabAndNetwork() {
                     {item.code ?? 'Active'}
                   </span>
                 </div>
-                <p className="mt-1 text-xs font-medium leading-snug text-[var(--sc-accent)]">
+                <p className="mt-1 text-xs font-medium leading-snug text-[var(--sc-accent-text,var(--sc-accent))]">
                   {item.title}
                 </p>
               </div>
@@ -899,42 +848,42 @@ export function InfinityLabAndNetwork() {
                   role="tab"
                   aria-selected={activeGroup === 'schools'}
                   onClick={() => setActiveGroup('schools')}
-                  className={`inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded-[7px] px-1.5 text-[11px] font-medium transition-colors duration-150 sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs ${
+                  className={`inline-flex min-h-[44px] min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[7px] px-1.5 text-[11px] font-medium transition-colors duration-150 sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs ${
                     activeGroup === 'schools'
                       ? 'bg-[var(--sc-accent)] text-[var(--sc-accent-ink)]'
                       : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
                   }`}
                 >
                   <GraduationCap className="hidden h-3.5 w-3.5 shrink-0 sm:inline-block" strokeWidth={1.5} />
-                  <span>{PARTNER_COUNTS.schools} Schools</span>
+                  <span className="truncate">{PARTNER_COUNTS.schools} Schools</span>
                 </button>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={activeGroup === 'industry'}
                   onClick={() => setActiveGroup('industry')}
-                  className={`inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded-[7px] px-1.5 text-[11px] font-medium transition-colors duration-150 sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs ${
+                  className={`inline-flex min-h-[44px] min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[7px] px-1.5 text-[11px] font-medium transition-colors duration-150 sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs ${
                     activeGroup === 'industry'
                       ? 'bg-[var(--sc-accent)] text-[var(--sc-accent-ink)]'
                       : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
                   }`}
                 >
                   <Building2 className="hidden h-3.5 w-3.5 shrink-0 sm:inline-block" strokeWidth={1.5} />
-                  <span>{PARTNER_COUNTS.industry} Industry</span>
+                  <span className="truncate">{PARTNER_COUNTS.industry} Industry</span>
                 </button>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={activeGroup === 'sponsors'}
                   onClick={() => setActiveGroup('sponsors')}
-                  className={`inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded-[7px] px-1.5 text-[11px] font-medium transition-colors duration-150 sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs ${
+                  className={`inline-flex min-h-[44px] min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[7px] px-1.5 text-[11px] font-medium transition-colors duration-150 sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-3 sm:text-xs ${
                     activeGroup === 'sponsors'
                       ? 'bg-[var(--sc-accent)] text-[var(--sc-accent-ink)]'
                       : 'text-[var(--sc-ink-soft)] hover:text-[var(--sc-ink)]'
                   }`}
                 >
                   <Handshake className="hidden h-3.5 w-3.5 shrink-0 sm:inline-block" strokeWidth={1.5} />
-                  <span>{PARTNER_COUNTS.sponsors} Sponsors</span>
+                  <span className="truncate">{PARTNER_COUNTS.sponsors} Sponsors</span>
                 </button>
               </div>
 
@@ -971,7 +920,7 @@ export function InfinityLabAndNetwork() {
                     <button
                       type="button"
                       onClick={() => setQuery('')}
-                      className="inline-flex min-h-[44px] cursor-pointer items-center px-2 font-medium text-[var(--sc-accent)] underline"
+                      className="inline-flex min-h-[44px] cursor-pointer items-center px-2 font-medium text-[var(--sc-accent-text,var(--sc-accent))] underline"
                     >
                       Clear search
                     </button>
@@ -981,8 +930,8 @@ export function InfinityLabAndNetwork() {
             ) : (
               <div className="relative mt-8">
                 {/* Edge Fades */}
-                <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-12 bg-gradient-to-r from-[var(--sc-surface)] to-transparent sm:w-24" />
-                <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-12 bg-gradient-to-l from-[var(--sc-surface)] to-transparent sm:w-24" />
+                <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-12 bg-gradient-to-r from-[var(--sc-canvas)] to-transparent sm:w-24" />
+                <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-12 bg-gradient-to-l from-[var(--sc-canvas)] to-transparent sm:w-24" />
 
                 {activeGroup === 'schools' && (
                   <div className="space-y-3">

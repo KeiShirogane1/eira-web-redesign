@@ -374,3 +374,31 @@ body.eira-lab-fullscreen [data-sc-progress] {
 .eira-roster-scroll::-webkit-scrollbar-thumb:hover {
   background-color: var(--sc-accent);
 }
+
+/* Active SmoothCinemaScroll governor: disable CSS smooth-scroll fighting per-frame rAF */
+html.eira-cinema-scroll {
+  scroll-behavior: auto !important;
+  overscroll-behavior-y: none;
+}
+
+html.eira-cinema-scroll body {
+  overscroll-behavior-y: none;
+}
+
+/* Mobile safe-area & overscroll containment utilities (iOS notch + Android gesture bar) */
+.eira-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.eira-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.eira-safe-x {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.eira-overscroll-none {
+  overscroll-behavior-y: none;
+}

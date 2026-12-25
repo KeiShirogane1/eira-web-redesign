@@ -8,6 +8,11 @@ import {
   ProgramDetailModal,
 } from './components/Modals';
 import { Navbar, type UserSession } from './components/Navbar';
+import { CurtainLiftFinale } from './components/ScrollytellingLayers';
+import {
+  SmoothCinemaScroll,
+  smoothCinemaScrollTo,
+} from './components/SmoothCinemaScroll';
 import { Toast } from './components/Toast';
 import type { LegalDocKey, ProgramItem, ProgramTab } from './data/eiraData';
 import { IS_SOCCER_ONLY } from './shared/buildConfig';
@@ -47,6 +52,7 @@ const LANDING_SECTIONS = [
   { id: 'hero', label: 'Home' },
   { id: 'story', label: 'Mission' },
   { id: 'pillars', label: 'Pillars' },
+  { id: 'editorial-reel', label: 'Archive Reel' },
   { id: 'fleet', label: '3D Fleet' },
   { id: 'lab', label: 'Robotics Lab' },
   { id: 'how-it-works', label: 'How It Works' },
@@ -118,10 +124,15 @@ export default function App() {
   const [pendingEnrollProgram, setPendingEnrollProgram] = useState<ProgramItem | null>(null);
   const [dashboardOpen, setDashboardOpen] = useState(false);
   const [legalDoc, setLegalDoc] = useState<LegalDocKey | null>(null);
+  const [virtualArenaOpen, setVirtualArenaOpen] = useState(false);
 
   const [user, setUser] = useState<UserSession | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<string>('hero');
+
+  const modalOpen = Boolean(
+    authModal || selectedProgram || dashboardOpen || legalDoc || virtualArenaOpen,
+  );
 
   useEffect(() => {
     const root = document.documentElement;
@@ -299,13 +310,26 @@ export default function App() {
 
   const scrollTo = (id: string) => {
     if (id === 'hero') {
-      smoothScrollTo(0);
+      if (stage === 'landing') {
+        cancelSmoothScroll();
+        smoothCinemaScrollTo(0);
+      } else {
+        smoothScrollTo(0);
+      }
       return;
     }
     const el = document.getElementById(id);
     if (!el) return;
-    const targetY = Math.round(el.getBoundingClientRect().top + window.scrollY - NAVBAR_OFFSET_PX);
-    smoothScrollTo(targetY);
+    const targetY = Math.max(
+      0,
+      Math.round(el.getBoundingClientRect().top + window.scrollY - NAVBAR_OFFSET_PX),
+    );
+    if (stage === 'landing') {
+      cancelSmoothScroll();
+      smoothCinemaScrollTo(targetY);
+    } else {
+      smoothScrollTo(targetY);
+    }
   };
 
   const handleEnterAcademyFromStory = () => {
@@ -407,6 +431,10 @@ export default function App() {
           }`}
         />
 
+        <SmoothCinemaScroll
+          enabled={(stage === 'landing' || stage === 'story') && !modalOpen}
+        />
+
         {stage === 'controller' ? (
           <Suspense fallback={<div className="fixed inset-0 bg-[#060d19]" />}>
             <PhoneControllerPage
@@ -487,6 +515,7 @@ export default function App() {
                 setUser(null);
                 setToast('Signed out of EIRA');
               }}
+              onArenaOpenChange={setVirtualArenaOpen}
               user={user}
             />
 
@@ -513,15 +542,34 @@ export default function App() {
                 />
               </Suspense>
 
-              <JoinContactFooter
-                selectedTopic={contactTopic}
-                onTopicChange={setContactTopic}
-                onShowToast={setToast}
-                onNavigateProgram={navigateProgram}
-                onScrollTo={scrollTo}
-                onOpenLegal={setLegalDoc}
-                onStartTrial={handleStartTrial}
-                darkMode={darkMode}
+              <CurtainLiftFinale
+                id="finale"
+                stageTheme="cream"
+                curtainTheme="navy"
+                eyebrow="EROVOUTIKA INTERNATIONAL ROBOTICS ACADEMY · MAKATI, PH"
+                headline="Built for real hardware, live arenas, and industry certification."
+                wordmark="EROVOUTIKA"
+                ctas={[
+                  { label: 'Start free trial', onClick: handleStartTrial, variant: 'primary' },
+                  {
+                    label: 'Explore programs',
+                    onClick: () => scrollTo('catalog'),
+                    variant: 'secondary',
+                  },
+                ]}
+                copyright="© 2026 Erovoutika International Robotics Academy (EIRA) · Powered by Erovoutika Robotics & Automation Solutions. All rights reserved."
+                curtainContent={
+                  <JoinContactFooter
+                    selectedTopic={contactTopic}
+                    onTopicChange={setContactTopic}
+                    onShowToast={setToast}
+                    onNavigateProgram={navigateProgram}
+                    onScrollTo={scrollTo}
+                    onOpenLegal={setLegalDoc}
+                    onStartTrial={handleStartTrial}
+                    darkMode={darkMode}
+                  />
+                }
               />
             </main>
 
