@@ -6359,7 +6359,7 @@ export function TournamentHubPage({
           window.clearTimeout(rt.autoStartTimer);
           rt.autoStartTimer = null;
         }
-        rt.host.destroy();
+        rt.host.destroy({ silent: true });
       }
       roomsRef.current.clear();
       savedLiveSnapshotsRef.current = nextState.liveRoomSnapshotsByMatchId
@@ -8853,6 +8853,7 @@ export function TournamentHubPage({
 
       const roomId = m.roomId;
       const persistedRoomCode =
+        initialSaved.current.roomCodesByMatchId?.[m.id] ||
         loadSavedTournamentState(7, tournamentId)?.roomCodesByMatchId?.[m.id];
       rt.host = createArenaWirelessHost({
         ...(persistedRoomCode ? { roomCode: persistedRoomCode } : {}),
@@ -10003,7 +10004,7 @@ export function TournamentHubPage({
       if (!hostedRoomIds.has(id)) {
         clearTransferTimer(id);
         if (rt.autoStartTimer !== null) window.clearTimeout(rt.autoStartTimer);
-        rt.host.destroy();
+        rt.host.destroy({ silent: true });
         roomsRef.current.delete(id);
       }
     }
@@ -10076,7 +10077,7 @@ export function TournamentHubPage({
       clearAllTransferTimers();
       for (const rt of roomsRef.current.values()) {
         if (rt.autoStartTimer !== null) window.clearTimeout(rt.autoStartTimer);
-        rt.host.destroy();
+        rt.host.destroy({ silent: true });
       }
       roomsRef.current.clear();
     };

@@ -545,7 +545,7 @@ export interface ArenaWirelessHost {
   kickExtraSlotsForMode(newMode: GameMode, message: string): void;
   resetReadyStates(): void;
   disconnectSlot(slot: PlayerSlot): void;
-  destroy(): void;
+  destroy(opts?: { silent?: boolean }): void;
 }
 
 export interface PhoneControllerClient {
@@ -958,8 +958,11 @@ export function createArenaWirelessHost(callbacks: {
   onProfileChange: (profile: PlayerProfile) => void;
   onDrive: (packet: ControllerDrivePacket) => void;
   onAction: (packet: ControllerActionPacket) => void;
+  /** Called when a newer host (e.g. reopened Management) replaces this host on the same roomCode */
+  onHostReplaced?: () => void;
 }): ArenaWirelessHost {
   const roomCode = sanitizeRoomCode(callbacks.roomCode || generateRoomCode());
+  let replacedByNewerHost = false;
 
   let currentMode: GameMode = callbacks.initialMode;
   let currentMatchPhase: MatchPhase = callbacks.initialMatchPhase ?? 'READY';
@@ -1517,7 +1520,11 @@ export function createArenaWirelessHost(callbacks: {
       hostReady = false;
       emitStatus();
       // Do NOT infinite-loop reconnect if a newer host explicitly took over this room
-      if (ev.reason === 'host_replaced') return;
+      if (ev.reason === 'host_replaced') {
+        replacedByNewerHost = true;
+        callbacks.onHostReplaced?.();
+        return;
+      }
       if (reconnectTimer === null) {
         const delayMs = Math.min(10000, 1500 * Math.pow(2, Math.min(reconnectAttempt, 3)));
         reconnectAttempt += 1;
@@ -1819,17 +1826,20 @@ export function createArenaWirelessHost(callbacks: {
         handleClientDrop(cid);
       }
     },
-    destroy() {
-      // Immediately notify every connected phone controller so it disconnects cleanly when host leaves the game!
-      for (const cid of Array.from(allClients)) {
-        const assignedSlot: PlayerSlot =
-          clientLockedSlot.get(cid) ??
-          (ALL_SLOTS.find((s) => slotClients[s] === cid) ?? 'p1');
-        sendToClient(cid, {
-          kind: 'rejected',
-          slot: assignedSlot,
-          reason: 'HOST_DISCONNECTED',
-        });
+    destroy(opts?: { silent?: boolean }) {
+      // Only send HOST_DISCONNECTED when explicitly ending a standalone room — NEVER during
+      // silent Management close/failover or host_replaced handback (which would kick phones over WebRTC!).
+      if (!opts?.silent && !replacedByNewerHost) {
+        for (const cid of Array.from(allClients)) {
+          const assignedSlot: PlayerSlot =
+            clientLockedSlot.get(cid) ??
+            (ALL_SLOTS.find((s) => slotClients[s] === cid) ?? 'p1');
+          sendToClient(cid, {
+            kind: 'rejected',
+            slot: assignedSlot,
+            reason: 'HOST_DISCONNECTED',
+          });
+        }
       }
       destroyed = true;
       window.clearInterval(staleCheckTimer);
@@ -2875,7 +2885,7 @@ export type ManagementHubCommand =
 export interface ManagementHubServer {
   peerId: string;
   broadcastState(state: unknown): void;
-  destroy(): void;
+  destroy(opts?: { silent?: boolean }): void;
 }
 
 export function createManagementHubServer(callbacks: {

@@ -2430,7 +2430,8 @@ export function TournamentTeamPortal({
       }
       if (failoverHostRef.current) {
         try {
-          failoverHostRef.current.destroy();
+          // ALWAYS silent: a Failover Host must NEVER send HOST_DISCONNECTED to kick phones when handing back to Management!
+          failoverHostRef.current.destroy({ silent: true });
         } catch {
           // ignore
         }
@@ -2709,6 +2710,13 @@ export function TournamentTeamPortal({
           if (pkt.action === 'pause') {
             toggleFailoverPause();
           }
+        },
+        onHostReplaced: () => {
+          // Management reopened on the exact same roomCode! Seamlessly hand hosting back to Management
+          // silently (without sending HOST_DISCONNECTED over WebRTC) and reconnect spectator stream.
+          if (cancelled) return;
+          stopFailoverHost();
+          connectStream();
         },
       });
       fHost.updateLobbyMeta(resolvedMode, teamNames, m.phase, {

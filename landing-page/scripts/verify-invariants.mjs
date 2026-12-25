@@ -121,6 +121,9 @@ const checks = [
       if (!hasCountdownAutoTick) {
         return 'TournamentTeamPortal.tsx lost local tournamentCountdown auto-tick / clear logic for failover';
       }
+      if (!portal.includes('destroy({ silent: true })') || !portal.includes('onHostReplaced')) {
+        return 'TournamentTeamPortal.tsx lost silent failover handback on Management reopen';
+      }
       return null;
     },
   },
