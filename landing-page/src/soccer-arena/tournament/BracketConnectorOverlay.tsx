@@ -18,28 +18,28 @@ interface BracketConnectorOverlayProps {
   layoutKey?: string;
 }
 
-function getLocalRect(
+function getRelativeRect(
   el: HTMLElement,
-  ancestor: HTMLElement,
+  ancestorRect: DOMRect,
+  scaleX: number,
+  scaleY: number,
 ): { x: number; y: number; w: number; h: number } | null {
-  let x = 0;
-  let y = 0;
-  let cur: HTMLElement | null = el;
-  let guard = 0;
-  while (cur && cur !== ancestor && guard < 20) {
-    x += cur.offsetLeft;
-    y += cur.offsetTop;
-    cur = cur.offsetParent as HTMLElement | null;
-    guard++;
-  }
-  if (cur !== ancestor) return null;
-  return { x, y, w: el.offsetWidth, h: el.offsetHeight };
+  const r = el.getBoundingClientRect();
+  if (r.width === 0 && r.height === 0) return null;
+  const sx = scaleX > 0.01 ? scaleX : 1;
+  const sy = scaleY > 0.01 ? scaleY : 1;
+  return {
+    x: (r.left - ancestorRect.left) / sx,
+    y: (r.top - ancestorRect.top) / sy,
+    w: r.width / sx,
+    h: r.height / sy,
+  };
 }
 
 /**
  * Renders crisp orthogonal tournament bracket lines connecting each match card
  * (`data-bracket-match-id="<id>"`) to its `nextMatchId` destination box.
- * Uses local offset coordinates so it scales & pans with CSS transforms at 0fps cost.
+ * Uses transform-invariant local coordinates so it scales & pans with CSS transforms at 0fps cost.
  */
 export function BracketConnectorOverlay({
   containerRef,
@@ -54,16 +54,21 @@ export function BracketConnectorOverlay({
     if (!container) return;
 
     const measure = () => {
-      const w = container.scrollWidth || container.offsetWidth;
-      const h = container.scrollHeight || container.offsetHeight;
+      const w = container.offsetWidth || container.scrollWidth;
+      const h = container.offsetHeight || container.scrollHeight;
+      if (w === 0 || h === 0) return;
       setSize({ w, h });
+
+      const cRect = container.getBoundingClientRect();
+      const scaleX = w > 0 ? cRect.width / w : 1;
+      const scaleY = h > 0 ? cRect.height / h : 1;
 
       const cards = container.querySelectorAll<HTMLElement>('[data-bracket-match-id]');
       const rects = new Map<string, { x: number; y: number; w: number; h: number }>();
       cards.forEach((el) => {
         const id = el.dataset.bracketMatchId;
         if (!id) return;
-        const r = getLocalRect(el, container);
+        const r = getRelativeRect(el, cRect, scaleX, scaleY);
         if (r) rects.set(id, r);
       });
 
@@ -127,11 +132,16 @@ export function BracketConnectorOverlay({
     };
 
     measure();
-    const raf = window.requestAnimationFrame(measure);
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      measure();
+      raf2 = window.requestAnimationFrame(measure);
+    });
     const ro = new ResizeObserver(measure);
     ro.observe(container);
     return () => {
-      window.cancelAnimationFrame(raf);
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
       ro.disconnect();
     };
   }, [containerRef, matches, layoutKey]);
@@ -141,10 +151,11 @@ export function BracketConnectorOverlay({
   return (
     <svg
       aria-hidden="true"
+      data-bracket-connectors="true"
       width={size.w}
       height={size.h}
       viewBox={`0 0 ${size.w} ${size.h}`}
-      className="pointer-events-none absolute left-0 top-0 overflow-visible"
+      className="pointer-events-none absolute left-0 top-0 z-[2] overflow-visible"
     >
       {paths.map((p) => (
         <g key={p.id}>

@@ -1464,9 +1464,17 @@ export function createSumoArenaScene(
       curCamPos.lerp(targetCamPos, damp);
       curLookAt.lerp(targetLookAt, damp);
 
-      const sx = state.shakeIntensity > 0.002 ? (Math.random() - 0.5) * state.shakeIntensity : 0;
+      const suppressReplayShake =
+        cinematicOverride?.mode === 'highlight_track' ||
+        cinematicOverride?.mode === 'winner_closeup';
+      const sx =
+        !suppressReplayShake && state.shakeIntensity > 0.002
+          ? (Math.random() - 0.5) * state.shakeIntensity
+          : 0;
       const sy =
-        state.shakeIntensity > 0.002 ? (Math.random() - 0.5) * state.shakeIntensity * 0.7 : 0;
+        !suppressReplayShake && state.shakeIntensity > 0.002
+          ? (Math.random() - 0.5) * state.shakeIntensity * 0.7
+          : 0;
       camera.position.set(curCamPos.x + sx, curCamPos.y + sy, curCamPos.z);
       camera.lookAt(curLookAt);
       renderer.render(scene, camera);

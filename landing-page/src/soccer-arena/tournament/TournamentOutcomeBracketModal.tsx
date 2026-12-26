@@ -1,22 +1,13 @@
-import { ArrowRight, Check, Crown, Eye, LogOut, Trophy, X } from 'lucide-react';
-import type { SpectatorBracketItem } from '../wirelessLink';
+import { useMemo } from 'react';
+import { ArrowRight, Crown, Eye, LogOut, Trophy, X } from 'lucide-react';
 import { ChampionConfetti } from './ChampionConfetti';
-import type { BracketMatch } from './tournamentTypes';
+import {
+  isConsolationPlacementNode,
+  ManagementStyleBracket,
+  type ManagementBracketNode,
+} from './ManagementStyleBracket';
 
-export type OutcomeBracketNode = Pick<
-  BracketMatch | SpectatorBracketItem,
-  | 'id'
-  | 'roundIndex'
-  | 'roundTitle'
-  | 'label'
-  | 'homeTeam'
-  | 'awayTeam'
-  | 'scoreHome'
-  | 'scoreAway'
-  | 'isBye'
-  | 'status'
-  | 'winner'
->;
+export type OutcomeBracketNode = ManagementBracketNode;
 
 export interface TournamentOutcomeBracketModalProps {
   outcome: 'win' | 'lose' | 'champion';
@@ -32,6 +23,7 @@ export interface TournamentOutcomeBracketModalProps {
   bracket: OutcomeBracketNode[];
   highlightMatchId?: string;
   destMatchId?: string;
+  showPlacementSection?: boolean;
   onEnterNextRoom?: () => void;
   onWatchLive?: () => void;
   onDismiss?: () => void;
@@ -52,6 +44,7 @@ export function TournamentOutcomeBracketModal({
   bracket,
   highlightMatchId,
   destMatchId,
+  showPlacementSection = true,
   onEnterNextRoom,
   onWatchLive,
   onDismiss,
@@ -59,29 +52,31 @@ export function TournamentOutcomeBracketModal({
 }: TournamentOutcomeBracketModalProps) {
   const isWin = outcome === 'win' || outcome === 'champion';
   const isChampion = outcome === 'champion';
-  const cleanMyTeam = myTeamName?.trim().toUpperCase() || '';
 
-  // Group bracket matches by roundIndex
-  const roundMap = new Map<number, OutcomeBracketNode[]>();
-  for (const m of bracket) {
-    const arr = roundMap.get(m.roundIndex) ?? [];
-    arr.push(m);
-    roundMap.set(m.roundIndex, arr);
-  }
-  const rounds = Array.from(roundMap.entries())
-    .sort((a, b) => a[0] - b[0])
-    .map(([, list]) => list);
+  const mainRoundCount = useMemo(() => {
+    const roundSet = new Set<number>();
+    for (const m of bracket) {
+      if (!isConsolationPlacementNode(m)) {
+        roundSet.add(m.roundIndex);
+      }
+    }
+    return roundSet.size;
+  }, [bracket]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-2 backdrop-blur-md sm:p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/90 p-2 sm:p-4"
+    >
       {isChampion && <ChampionConfetti />}
       <div
-        className={`flex max-h-[96dvh] w-full flex-col overflow-hidden rounded-2xl border-2 bg-slate-950 shadow-2xl sm:rounded-3xl ${
-          rounds.length <= 1
-            ? 'max-w-lg'
-            : rounds.length === 2
-              ? 'max-w-2xl'
-              : 'max-w-4xl'
+        className={`flex max-h-[96dvh] w-full flex-col overflow-hidden rounded-2xl border-2 bg-[#070d19] shadow-2xl sm:rounded-3xl ${
+          mainRoundCount <= 1
+            ? 'max-w-xl'
+            : mainRoundCount === 2
+              ? 'max-w-3xl'
+              : 'max-w-5xl'
         } ${
           isChampion
             ? 'border-amber-400/85 shadow-amber-500/25'
@@ -90,14 +85,14 @@ export function TournamentOutcomeBracketModal({
               : 'border-rose-500/80 shadow-rose-500/25'
         }`}
       >
-        {/* TOP RESULT HEADER (Compact so mobile landscape 390px fits cleanly!) */}
+        {/* TOP RESULT HEADER (Compact so mobile landscape 390px fits cleanly) */}
         <div
           className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-5 sm:py-3 ${
             isChampion
-              ? 'border-amber-400/40 bg-gradient-to-r from-amber-500/20 via-emerald-500/15 to-slate-900'
+              ? 'border-amber-400/40 bg-gradient-to-r from-amber-500/20 via-emerald-500/15 to-[#070d19]'
               : isWin
-                ? 'border-emerald-400/40 bg-gradient-to-r from-emerald-500/20 via-slate-900 to-sky-500/10'
-                : 'border-rose-500/40 bg-gradient-to-r from-rose-600/25 via-slate-900 to-slate-950'
+                ? 'border-emerald-400/40 bg-gradient-to-r from-emerald-500/20 via-[#070d19] to-sky-500/10'
+                : 'border-rose-500/40 bg-gradient-to-r from-rose-600/25 via-[#070d19] to-[#040914]'
           }`}
         >
           <div className="flex min-w-0 items-center gap-2.5">
@@ -121,7 +116,7 @@ export function TournamentOutcomeBracketModal({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2
-                  className={`font-display text-xl font-black uppercase tracking-tight sm:text-3xl ${
+                  className={`font-display text-lg font-black uppercase tracking-tight sm:text-3xl ${
                     isChampion
                       ? 'text-amber-300'
                       : isWin
@@ -155,9 +150,9 @@ export function TournamentOutcomeBracketModal({
           </div>
 
           {homeTeam && awayTeam && scoreHome !== undefined && scoreAway !== undefined && (
-            <div className="flex shrink-0 items-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900/95 px-3 py-1.5 font-mono text-xs font-extrabold sm:text-sm">
+            <div className="flex shrink-0 items-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900/95 px-2.5 py-1 font-mono text-xs font-extrabold sm:px-3 sm:py-1.5 sm:text-sm">
               <span className="max-w-[90px] truncate text-white">{homeTeam}</span>
-              <span className="rounded bg-slate-800 px-2 py-0.5 text-amber-300">
+              <span className="rounded bg-slate-800 px-2 py-0.5 tabular-nums text-amber-300">
                 {scoreHome} – {scoreAway}
               </span>
               <span className="max-w-[90px] truncate text-white">{awayTeam}</span>
@@ -165,197 +160,24 @@ export function TournamentOutcomeBracketModal({
           )}
         </div>
 
-        {/* LIVE TOURNAMENT BRACKET (Green = Winner, Red X = Loser!) */}
-        <div className="min-h-0 flex-1 overflow-auto p-2.5 sm:p-4">
-          {rounds.length === 0 ? (
-            <div className="flex h-full items-center justify-center rounded-xl border border-slate-800 bg-slate-900/50 p-4 font-mono text-xs text-slate-400">
-              Match Complete
-            </div>
-          ) : (
-            <div
-              className="mx-auto grid min-w-max items-center justify-center gap-3 sm:gap-4"
-              style={{
-                gridTemplateColumns: `repeat(${rounds.length}, minmax(180px, ${rounds.length === 1 ? '290px' : '240px'}))`,
-              }}
-            >
-              {rounds.map((roundMatches, rIdx) => (
-                <div key={rIdx} className="flex flex-col justify-around gap-2.5">
-                  <div
-                    className={`text-center font-mono text-[10px] font-extrabold uppercase tracking-wider ${
-                      rIdx === rounds.length - 1 ? 'text-amber-300' : 'text-sky-300'
-                    }`}
-                  >
-                    {roundMatches[0]?.roundTitle || `Round ${rIdx + 1}`}
-                  </div>
-
-                  {roundMatches.map((m) => {
-                    const isSource = highlightMatchId === m.id;
-                    const isDest = destMatchId === m.id;
-                    const homeWon = m.status === 'FINISHED' && m.winner === 'home';
-                    const awayWon = m.status === 'FINISHED' && m.winner === 'away';
-                    const homeLost = m.status === 'FINISHED' && m.winner === 'away';
-                    const awayLost = m.status === 'FINISHED' && m.winner === 'home';
-                    const isMyHome = Boolean(
-                      cleanMyTeam && m.homeTeam.trim().toUpperCase() === cleanMyTeam,
-                    );
-                    const isMyAway = Boolean(
-                      cleanMyTeam && m.awayTeam.trim().toUpperCase() === cleanMyTeam,
-                    );
-
-                    return (
-                      <div
-                        key={m.id}
-                        className={`flex flex-col gap-1 rounded-xl border p-2 transition-all ${
-                          isDest
-                            ? isWin
-                              ? 'border-emerald-400/80 bg-emerald-500/10 shadow-lg shadow-emerald-500/15'
-                              : 'border-amber-400/80 bg-amber-500/10 shadow-lg shadow-amber-500/15'
-                            : isSource
-                              ? isWin
-                                ? 'border-emerald-400/60 bg-slate-900/95'
-                                : 'border-rose-500/70 bg-rose-950/25'
-                              : 'border-slate-800 bg-slate-900/85'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1 font-mono text-[9px] font-bold uppercase">
-                          <span className="truncate text-slate-400">{m.label}</span>
-                          {isDest ? (
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-[8px] font-extrabold ${
-                                isWin
-                                  ? 'bg-emerald-500/25 text-emerald-300'
-                                  : 'bg-amber-500/25 text-amber-300'
-                              }`}
-                            >
-                              NEXT ROOM
-                            </span>
-                          ) : m.isBye ? (
-                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[8px] text-amber-300">
-                              BYE
-                            </span>
-                          ) : m.status === 'FINISHED' ? (
-                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[8px] text-slate-300">
-                              FINAL
-                            </span>
-                          ) : (
-                            <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[8px] text-sky-300">
-                              {m.status}
-                            </span>
-                          )}
-                        </div>
-
-                        {/* HOME TEAM ROW */}
-                        <div
-                          className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 font-mono text-[11px] font-extrabold ${
-                            homeWon
-                              ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100'
-                              : homeLost
-                                ? 'border-rose-500/80 bg-rose-500/20 text-rose-200'
-                                : isMyHome
-                                  ? 'border-sky-400/60 bg-sky-500/15 text-white'
-                                  : 'border-slate-800 bg-slate-950/90 text-slate-200'
-                          }`}
-                        >
-                          <div className="flex min-w-0 items-center gap-1">
-                            {homeWon && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-300 stroke-[3]" />}
-                            {homeLost && <X className="h-3.5 w-3.5 shrink-0 text-rose-400 stroke-[3]" />}
-                            <span className={`truncate uppercase ${homeLost ? 'line-through decoration-rose-400' : ''}`}>
-                              {m.homeTeam}
-                            </span>
-                            {isMyHome && (
-                              <span className="shrink-0 rounded bg-sky-400/25 px-1 text-[8px] text-sky-200">
-                                YOU
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1">
-                            {homeWon && (
-                              <span className="rounded bg-emerald-500 px-1 py-0.5 text-[8px] font-black text-slate-950">
-                                WIN
-                              </span>
-                            )}
-                            {homeLost && (
-                              <span className="rounded bg-rose-500 px-1 py-0.5 text-[8px] font-black text-white">
-                                ✕
-                              </span>
-                            )}
-                            <span
-                              className={
-                                homeWon
-                                  ? 'text-emerald-300'
-                                  : homeLost
-                                    ? 'text-rose-300'
-                                    : 'text-slate-400'
-                              }
-                            >
-                              {m.scoreHome}
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* AWAY TEAM ROW */}
-                        <div
-                          className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 font-mono text-[11px] font-extrabold ${
-                            m.isBye
-                              ? 'border-dashed border-amber-500/40 bg-amber-500/10 text-amber-300'
-                              : awayWon
-                                ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100'
-                                : awayLost
-                                  ? 'border-rose-500/80 bg-rose-500/20 text-rose-200'
-                                  : isMyAway
-                                    ? 'border-sky-400/60 bg-sky-500/15 text-white'
-                                    : 'border-slate-800 bg-slate-950/90 text-slate-200'
-                          }`}
-                        >
-                          <div className="flex min-w-0 items-center gap-1">
-                            {awayWon && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-300 stroke-[3]" />}
-                            {awayLost && <X className="h-3.5 w-3.5 shrink-0 text-rose-400 stroke-[3]" />}
-                            <span className={`truncate uppercase ${awayLost ? 'line-through decoration-rose-400' : ''}`}>
-                              {m.isBye ? 'BYE · AUTO-ADVANCE' : m.awayTeam}
-                            </span>
-                            {isMyAway && !m.isBye && (
-                              <span className="shrink-0 rounded bg-sky-400/25 px-1 text-[8px] text-sky-200">
-                                YOU
-                              </span>
-                            )}
-                          </div>
-                          {!m.isBye && (
-                            <div className="flex shrink-0 items-center gap-1">
-                              {awayWon && (
-                                <span className="rounded bg-emerald-500 px-1 py-0.5 text-[8px] font-black text-slate-950">
-                                  WIN
-                                </span>
-                              )}
-                              {awayLost && (
-                                <span className="rounded bg-rose-500 px-1 py-0.5 text-[8px] font-black text-white">
-                                  ✕
-                                </span>
-                              )}
-                              <span
-                                className={
-                                  awayWon
-                                    ? 'text-emerald-300'
-                                    : awayLost
-                                      ? 'text-rose-300'
-                                      : 'text-slate-400'
-                                }
-                              >
-                                {m.scoreAway}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ))}
-            </div>
-          )}
+        {/* MANAGEMENT-STYLE TOURNAMENT BRACKET (SVG Connectors + WIN/LOSE + Placement Matches) */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2 sm:p-3.5">
+          <ManagementStyleBracket
+            nodes={bracket}
+            myTeamName={myTeamName}
+            highlightMatchId={highlightMatchId}
+            destMatchId={destMatchId}
+            destTone={isWin ? 'emerald' : 'amber'}
+            showPlacementSection={showPlacementSection}
+            compact
+            emptyMessage="Match Complete"
+            className="min-h-[200px] flex-1 sm:min-h-[280px]"
+            layoutKey={`outcome-${outcome}-${bracket.length}-${highlightMatchId ?? ''}-${destMatchId ?? ''}`}
+          />
         </div>
 
-        {/* BOTTOM ACTION BAR (Always visible, zero clipping!) */}
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-800 bg-slate-900/90 px-3 py-2 sm:px-5 sm:py-2.5">
+        {/* BOTTOM ACTION BAR (Always visible, zero clipping) */}
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-800 bg-[#040914] px-3 py-2 sm:px-5 sm:py-2.5">
           {Boolean(onEnterNextRoom) && (
             <button
               type="button"

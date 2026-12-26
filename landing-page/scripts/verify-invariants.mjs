@@ -350,6 +350,116 @@ const checks = [
       return null;
     },
   },
+  {
+    name: 'Replay camera shake suppressed (soccer + sumo) and replays interpolate at render rate (no 30Hz stepping)',
+    run() {
+      const scene = read('src/soccer-arena/scene.ts');
+      if (!/override\.mode === 'highlight_track' \|\| override\.mode === 'winner_closeup'/.test(scene)) {
+        return "scene.ts must define suppressReplayShake for 'highlight_track' || 'winner_closeup' overrides";
+      }
+      if (!/!suppressReplayShake && cameraTrauma > 0\.005/.test(scene)) {
+        return 'scene.ts replay camera must skip cameraTrauma shake while suppressReplayShake is set';
+      }
+      if (!/if \(isReplayOrCloseup\) \{\s*cameraTrauma = 0;/.test(scene)) {
+        return 'scene.ts must zero cameraTrauma accumulation during highlight_track / winner_closeup';
+      }
+      const sumoScene = read('src/sumo-arena/sumoScene.ts');
+      if (
+        !/cinematicOverride\?\.mode === 'highlight_track' \|\|\s*cinematicOverride\?\.mode === 'winner_closeup'/.test(
+          sumoScene,
+        ) ||
+        !/!suppressReplayShake && state\.shakeIntensity > 0\.002/.test(sumoScene)
+      ) {
+        return 'sumoScene.ts must suppress state.shakeIntensity camera shake during highlight_track / winner_closeup';
+      }
+      const types = read('src/shared/cinematics/matchBroadcastTypes.ts');
+      if (
+        !/export function sampleReplayFramePair</.test(types) ||
+        !/export function lerpAngle\(/.test(types)
+      ) {
+        return 'matchBroadcastTypes.ts must export sampleReplayFramePair and lerpAngle';
+      }
+      const portal = read('src/soccer-arena/tournament/TournamentTeamPortal.tsx');
+      if (!portal.includes('sampleReplayFramePair(') || !portal.includes('lerpAngle(')) {
+        return 'TournamentTeamPortal.tsx end_highlight replay must interpolate via sampleReplayFramePair + lerpAngle';
+      }
+      if (portal.includes('sampleReplayFrameAt(')) {
+        return 'TournamentTeamPortal.tsx regressed to stepped 30Hz sampleReplayFrameAt replay sampling';
+      }
+      return null;
+    },
+  },
+  {
+    name: 'Soccer goalposts are solid (resolved before goal scoring) and C-arm uses continuous capsule collision',
+    run() {
+      const src = read('src/soccer-arena/physics.ts');
+      if (!/const GOAL_POST_RADIUS = /.test(src)) {
+        return 'physics.ts missing GOAL_POST_RADIUS constant';
+      }
+      if (!/function resolveSegmentBallCollision\(/.test(src)) {
+        return 'physics.ts missing continuous segment/capsule resolveSegmentBallCollision';
+      }
+      if (!/resolveSegmentBallCollision\(\s*ax,/.test(src)) {
+        return 'physics.ts C-arm rails must collide through resolveSegmentBallCollision (continuous capsule)';
+      }
+      const guardFn = src.indexOf('function enforceBallArenaAndGoalposts(');
+      const guardBody = guardFn >= 0 ? src.slice(guardFn, src.indexOf('function stepBallPhysics(')) : '';
+      if (!/resolveCircleBallCollision\(\s*px,\s*pz,\s*GOAL_POST_RADIUS/.test(guardBody)) {
+        return 'physics.ts enforceBallArenaAndGoalposts must resolve all 4 solid goalposts with GOAL_POST_RADIUS';
+      }
+      const stepIdx = src.indexOf('function stepBallPhysics(');
+      const stepBody = stepIdx >= 0 ? src.slice(stepIdx, src.indexOf('export interface StepMatchPhysicsOptions')) : '';
+      const enforceIdx = stepBody.indexOf('enforceBallArenaAndGoalposts(');
+      const scoreIdx = stepBody.indexOf("return 'home'");
+      if (enforceIdx < 0 || scoreIdx < 0 || enforceIdx > scoreIdx) {
+        return 'physics.ts stepBallPhysics must call enforceBallArenaAndGoalposts BEFORE goal-scoring checks';
+      }
+      return null;
+    },
+  },
+  {
+    name: 'Every bracket surface reuses Management-style bracket; Finished tournaments never show Active',
+    run() {
+      const bracket = read('src/soccer-arena/tournament/ManagementStyleBracket.tsx');
+      if (!bracket.includes('<BracketConnectorOverlay') || !bracket.includes('isGrandFinalNode')) {
+        return 'ManagementStyleBracket.tsx must render BracketConnectorOverlay and classify Grand Final';
+      }
+      if (!/if \(isGrandFinalNode\(node\)\) return false;/.test(bracket)) {
+        return 'ManagementStyleBracket.tsx isConsolationPlacementNode must exclude Grand Final from the placement strip';
+      }
+      const consumers = [
+        'src/shared/PlayerHistoryModal.tsx',
+        'src/soccer-arena/tournament/TournamentOutcomeBracketModal.tsx',
+        'src/soccer-arena/tournament/PlayerBracketHub.tsx',
+        'src/soccer-arena/tournament/TournamentTeamPortal.tsx',
+      ];
+      for (const f of consumers) {
+        const src = read(f);
+        if (!src.includes("ManagementStyleBracket'") || !src.includes('<ManagementStyleBracket')) {
+          return `${f} must import and render <ManagementStyleBracket />`;
+        }
+      }
+      const portal = read('src/soccer-arena/tournament/TournamentTeamPortal.tsx');
+      if (portal.includes('grid grid-cols-1 gap-4 md:grid-cols-3')) {
+        return 'TournamentTeamPortal.tsx regressed to the legacy 3-column bracket grid';
+      }
+      for (const f of ['src/pages/ERobotSoccerPage.tsx', 'src/pages/ESumoPage.tsx']) {
+        const src = read(f);
+        if (!src.includes("entryModalTab === 'finished'") || !src.includes('completed room')) {
+          return `${f} must derive isFinishedTab and show completed rooms for finished tournaments`;
+        }
+        const activeBadge = src.search(/^\s*Active\s*$/m);
+        if (activeBadge >= 0 && !src.slice(Math.max(0, activeBadge - 900), activeBadge).includes('isFinishedTab')) {
+          return `${f} Active badge must be guarded by isFinishedTab`;
+        }
+        const activeRooms = src.indexOf("'active room'");
+        if (activeRooms >= 0 && !src.slice(Math.max(0, activeRooms - 2000), activeRooms).includes('isFinishedTab')) {
+          return `${f} "active rooms" label must be guarded by isFinishedTab`;
+        }
+      }
+      return null;
+    },
+  },
 ];
 
 let failed = 0;

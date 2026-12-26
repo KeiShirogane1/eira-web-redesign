@@ -20,6 +20,7 @@ import {
   type PersonalHistoryGame,
   type PersonalTournamentHistoryEntry,
 } from './playerTournamentHistory';
+import { ManagementStyleBracket } from '../soccer-arena/tournament/ManagementStyleBracket';
 
 export interface PlayerHistoryModalProps {
   open: boolean;
@@ -393,7 +394,7 @@ export function PlayerHistoryModal({
 
       {/* SoccerBot-Parity Official Results & PDF Export Modal (opens when clicking View) */}
       {selectedEntry && (() => {
-        const isSoccer = selectedEntry.game === 'soccer' || selectedEntry.game === 'sumo';
+        const isBracketGame = selectedEntry.game === 'soccer' || selectedEntry.game === 'sumo';
         const isSumo = selectedEntry.game === 'sumo';
         const placement =
           typeof selectedEntry.placement === 'number' && selectedEntry.placement > 0
@@ -401,18 +402,7 @@ export function PlayerHistoryModal({
             : null;
         const standings = Array.isArray(selectedEntry.standings) ? selectedEntry.standings : [];
         const bracketNodes = Array.isArray(selectedEntry.bracket) ? selectedEntry.bracket : [];
-        const mainBracketNodes = bracketNodes.filter((m) => !m.isPlacementMatch);
-        const placementNodes = bracketNodes.filter((m) => m.isPlacementMatch);
-        const roundMap = new Map<number, typeof mainBracketNodes>();
-        for (const m of mainBracketNodes) {
-          const arr = roundMap.get(m.roundIndex) ?? [];
-          arr.push(m);
-          roundMap.set(m.roundIndex, arr);
-        }
-        const bracketRounds = Array.from(roundMap.entries())
-          .sort((a, b) => a[0] - b[0])
-          .map(([, list]) => list);
-        const cleanMyTeam = selectedEntry.playerName.trim().toUpperCase();
+        const canShowBracket = isBracketGame || bracketNodes.length > 0;
 
         return (
           <div
@@ -420,14 +410,16 @@ export function PlayerHistoryModal({
             aria-modal="true"
             aria-labelledby="player-result-detail-title"
             onClick={() => setSelectedEntry(null)}
-            className="fixed inset-0 z-[85] flex items-center justify-center bg-[#020612]/90 p-3 sm:p-5"
+            className="fixed inset-0 z-[85] flex items-center justify-center bg-[#020612]/90 p-2.5 sm:p-5"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="flex max-h-[90dvh] w-full max-w-[860px] flex-col overflow-hidden rounded-2xl border border-[#F59E0B]/55 bg-[#070d19] text-[#f1f5fb] shadow-[0_24px_80px_rgba(0,0,0,0.8)]"
+              className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-2xl border border-[#F59E0B]/55 bg-[#070d19] text-[#f1f5fb] shadow-[0_24px_80px_rgba(0,0,0,0.8)] ${
+                detailTab === 'bracket' ? 'max-w-[1020px]' : 'max-w-[860px]'
+              }`}
             >
               {/* Header */}
-              <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] bg-[#040914] px-5 py-4">
+              <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] bg-[#040914] px-4 py-3.5 sm:px-5 sm:py-4">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-wider text-[#F59E0B]">
                     <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
@@ -436,17 +428,17 @@ export function PlayerHistoryModal({
                       className={`rounded border px-1.5 py-0.5 text-[9.5px] font-extrabold ${
                         isSumo
                           ? 'border-[#E11D48]/45 bg-[#E11D48]/14 text-[#fda4af]'
-                          : isSoccer
+                          : isBracketGame
                             ? 'border-[#F05A1A]/45 bg-[#F05A1A]/14 text-[#fdba74]'
                             : 'border-cyan-400/45 bg-cyan-500/14 text-cyan-200'
                       }`}
                     >
-                      {isSumo ? 'E-Sumo' : isSoccer ? 'E-Robot Soccer' : 'Ero-MazeBot'}
+                      {isSumo ? 'E-Sumo' : isBracketGame ? 'E-Robot Soccer' : 'Ero-MazeBot'}
                     </span>
                   </div>
                   <h2
                     id="player-result-detail-title"
-                    className="mt-1 font-display text-[22px] font-semibold tracking-[-0.02em] text-white"
+                    className="mt-1 font-display text-lg font-semibold tracking-[-0.02em] text-white sm:text-[22px]"
                   >
                     {selectedEntry.eventName}
                   </h2>
@@ -469,9 +461,9 @@ export function PlayerHistoryModal({
               </div>
 
               {/* Body */}
-              <div className="flex-1 space-y-4 overflow-y-auto p-5">
+              <div className="flex-1 space-y-4 overflow-y-auto p-3.5 sm:p-5">
                 {/* Export PDF Bar (SoccerBot Official Style — PDF Only for Players) */}
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.1] bg-[#040914] px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.1] bg-[#040914] px-3.5 py-2.5 sm:px-4 sm:py-3">
                   <span className="font-mono text-xs text-slate-300">
                     Download your official Erovoutika tournament standings report:
                   </span>
@@ -509,7 +501,7 @@ export function PlayerHistoryModal({
                   </div>
                   <div className="rounded-xl border border-white/[0.1] bg-[#040914] px-3.5 py-3">
                     <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#8da2bf]">
-                      {isSoccer ? 'Team' : 'Player'}
+                      {isBracketGame ? 'Team' : 'Player'}
                     </div>
                     <div className="mt-1 truncate font-display text-base font-bold text-white">
                       {selectedEntry.playerName}
@@ -539,7 +531,7 @@ export function PlayerHistoryModal({
                     >
                       Official Standings ({standings.length})
                     </button>
-                    {isSoccer && (
+                    {canShowBracket && (
                       <button
                         type="button"
                         onClick={() => setDetailTab('bracket')}
@@ -555,142 +547,17 @@ export function PlayerHistoryModal({
                     )}
                   </div>
 
-                  {detailTab === 'bracket' && isSoccer ? (
-                    <div className="overflow-x-auto rounded-xl border border-white/[0.1] bg-[#040914] p-4">
-                      {bracketRounds.length === 0 ? (
-                        <div className="p-6 text-center font-mono text-xs text-slate-400">
-                          No bracket tree was saved for this older tournament record. Future E-Robot Soccer tournaments automatically save the full visual bracket.
-                        </div>
-                      ) : (
-                        <div className="space-y-4">
-                          <div className="flex min-w-max items-stretch gap-5">
-                            {bracketRounds.map((roundList, rIdx) => (
-                              <div key={`round-${rIdx}`} className="flex w-52 shrink-0 flex-col justify-around gap-3">
-                                <div className="text-center font-mono text-[10px] font-extrabold uppercase tracking-widest text-cyan-300">
-                                  {roundList[0]?.roundTitle || `Round ${rIdx + 1}`}
-                                </div>
-                                <div className="flex flex-1 flex-col justify-around gap-3">
-                                  {roundList.map((m) => {
-                                    const homeIsMe = m.homeTeam.trim().toUpperCase() === cleanMyTeam;
-                                    const awayIsMe = m.awayTeam.trim().toUpperCase() === cleanMyTeam;
-                                    const involvesMe = homeIsMe || awayIsMe;
-                                    return (
-                                      <div
-                                        key={m.id}
-                                        className={`overflow-hidden rounded-xl border bg-[#060D19] font-mono text-[11px] ${
-                                          involvesMe
-                                            ? 'border-cyan-400/75 ring-1 ring-cyan-400/35'
-                                            : 'border-white/[0.1]'
-                                        }`}
-                                      >
-                                        <div className="flex items-center justify-between border-b border-white/[0.06] bg-[#081224] px-2.5 py-1 text-[9.5px] font-bold uppercase text-slate-400">
-                                          <span>{m.label}</span>
-                                          <span
-                                            className={
-                                              m.status === 'FINISHED'
-                                                ? 'text-emerald-300'
-                                                : m.status === 'LIVE'
-                                                  ? 'text-amber-300'
-                                                  : 'text-slate-500'
-                                            }
-                                          >
-                                            {m.isBye ? 'BYE' : m.status === 'FINISHED' ? 'DONE' : m.status}
-                                          </span>
-                                        </div>
-                                        <div
-                                          className={`flex items-center justify-between gap-2 border-b border-white/[0.05] px-2.5 py-1.5 ${
-                                            m.winner === 'home'
-                                              ? 'bg-emerald-500/12 font-extrabold text-emerald-200'
-                                              : homeIsMe
-                                                ? 'bg-cyan-500/10 font-bold text-cyan-200'
-                                                : 'text-slate-300'
-                                          }`}
-                                        >
-                                          <span className="truncate">
-                                            {m.homeTeam || 'TBD'}
-                                            {homeIsMe ? ' (YOU)' : ''}
-                                          </span>
-                                          <span className="shrink-0 tabular-nums font-extrabold">
-                                            {m.isBye ? '—' : m.scoreHome}
-                                          </span>
-                                        </div>
-                                        <div
-                                          className={`flex items-center justify-between gap-2 px-2.5 py-1.5 ${
-                                            m.winner === 'away'
-                                              ? 'bg-emerald-500/12 font-extrabold text-emerald-200'
-                                              : awayIsMe
-                                                ? 'bg-cyan-500/10 font-bold text-cyan-200'
-                                                : 'text-slate-300'
-                                          }`}
-                                        >
-                                          <span className="truncate">
-                                            {m.awayTeam || 'TBD'}
-                                            {awayIsMe ? ' (YOU)' : ''}
-                                          </span>
-                                          <span className="shrink-0 tabular-nums font-extrabold">
-                                            {m.isBye ? '—' : m.scoreAway}
-                                          </span>
-                                        </div>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-
-                          {placementNodes.length > 0 && (
-                            <div className="border-t border-white/[0.08] pt-3">
-                              <div className="mb-2 font-mono text-[10px] font-extrabold uppercase tracking-widest text-amber-300">
-                                Placement Matches
-                              </div>
-                              <div className="flex flex-wrap gap-3">
-                                {placementNodes.map((m) => {
-                                  const homeIsMe = m.homeTeam.trim().toUpperCase() === cleanMyTeam;
-                                  const awayIsMe = m.awayTeam.trim().toUpperCase() === cleanMyTeam;
-                                  return (
-                                    <div
-                                      key={m.id}
-                                      className={`w-52 overflow-hidden rounded-xl border bg-[#060D19] font-mono text-[11px] ${
-                                        homeIsMe || awayIsMe
-                                          ? 'border-cyan-400/75 ring-1 ring-cyan-400/35'
-                                          : 'border-amber-400/35'
-                                      }`}
-                                    >
-                                      <div className="border-b border-white/[0.06] bg-[#081224] px-2.5 py-1 text-[9.5px] font-bold uppercase text-amber-300">
-                                        {m.placementTitle || m.label}
-                                      </div>
-                                      <div
-                                        className={`flex items-center justify-between border-b border-white/[0.05] px-2.5 py-1.5 ${
-                                          m.winner === 'home' ? 'bg-emerald-500/12 font-extrabold text-emerald-200' : 'text-slate-300'
-                                        }`}
-                                      >
-                                        <span className="truncate">
-                                          {m.homeTeam || 'TBD'}
-                                          {homeIsMe ? ' (YOU)' : ''}
-                                        </span>
-                                        <span className="tabular-nums font-extrabold">{m.scoreHome}</span>
-                                      </div>
-                                      <div
-                                        className={`flex items-center justify-between px-2.5 py-1.5 ${
-                                          m.winner === 'away' ? 'bg-emerald-500/12 font-extrabold text-emerald-200' : 'text-slate-300'
-                                        }`}
-                                      >
-                                        <span className="truncate">
-                                          {m.awayTeam || 'TBD'}
-                                          {awayIsMe ? ' (YOU)' : ''}
-                                        </span>
-                                        <span className="tabular-nums font-extrabold">{m.scoreAway}</span>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                  {detailTab === 'bracket' && canShowBracket ? (
+                    <ManagementStyleBracket
+                      nodes={bracketNodes}
+                      myTeamName={selectedEntry.playerName}
+                      showPlacementSection
+                      emptyMessage={`No bracket tree was saved for this older tournament record. Future ${
+                        isSumo ? 'E-Sumo' : 'E-Robot Soccer'
+                      } tournaments automatically save the full visual bracket.`}
+                      className="min-h-[320px] sm:min-h-[400px]"
+                      layoutKey={`${selectedEntry.id}-${bracketNodes.length}`}
+                    />
                   ) : (
                   <div className="overflow-x-auto rounded-xl border border-white/[0.1] bg-[#040914]">
                     {standings.length === 0 ? (
@@ -702,7 +569,7 @@ export function PlayerHistoryModal({
                         <thead className="border-b border-white/[0.08] bg-[#060d19] text-[10px] uppercase tracking-wider text-slate-400">
                           <tr>
                             <th className="px-3.5 py-2.5">#</th>
-                            <th className="px-3.5 py-2.5">{isSoccer ? 'Team / Player' : 'Player'}</th>
+                            <th className="px-3.5 py-2.5">{isBracketGame ? 'Team / Player' : 'Player'}</th>
                             <th className="px-3.5 py-2.5">Result</th>
                             <th className="px-3.5 py-2.5 text-right">Status</th>
                           </tr>

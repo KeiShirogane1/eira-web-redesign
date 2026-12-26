@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   deriveStakesBanner,
+  lerpAngle,
   ReplayRingBuffer,
   sampleReplayFrameAt,
+  sampleReplayFramePair,
+  type ReplayFrame,
+  type ReplayFramePair,
 } from './matchBroadcastTypes';
 import {
   announceFight,
@@ -219,6 +223,87 @@ describe('ReplayRingBuffer', () => {
     ring.record(100, () => 20);
     expect(ring.size).toBe(1);
     expect(ring.freezeForPlayback(5000).map((f) => f.data)).toEqual([20]);
+  });
+});
+
+describe('sampleReplayFramePair & lerpAngle (60fps replay interpolation)', () => {
+  it('handles empty, single-frame, and boundary progress values safely', () => {
+    expect(sampleReplayFramePair([], 0.5)).toBeNull();
+
+    const single: ReplayFrame<number>[] = [{ tMs: 1000, data: 42 }];
+    expect(sampleReplayFramePair(single, 0)).toEqual({ a: 42, b: 42, alpha: 0 });
+    expect(sampleReplayFramePair(single, 0.5)).toEqual({ a: 42, b: 42, alpha: 0 });
+    expect(sampleReplayFramePair(single, 1)).toEqual({ a: 42, b: 42, alpha: 0 });
+
+    const frames: ReplayFrame<number>[] = [
+      { tMs: 0, data: 10 },
+      { tMs: 100, data: 20 },
+      { tMs: 200, data: 30 },
+    ];
+    expect(sampleReplayFramePair(frames, 0)).toEqual({ a: 10, b: 20, alpha: 0 });
+    expect(sampleReplayFramePair(frames, -0.5)).toEqual({ a: 10, b: 20, alpha: 0 });
+    expect(sampleReplayFramePair(frames, Number.NaN)).toEqual({ a: 10, b: 20, alpha: 0 });
+    expect(sampleReplayFramePair(frames, 1)).toEqual({ a: 30, b: 30, alpha: 0 });
+    expect(sampleReplayFramePair(frames, 1.5)).toEqual({ a: 30, b: 30, alpha: 0 });
+  });
+
+  it('computes accurate midpoint and uneven-timestamp alphas with optional zero-GC scratch reuse', () => {
+    const frames: ReplayFrame<number>[] = [
+      { tMs: 1000, data: 0 },
+      { tMs: 1200, data: 20 },
+      { tMs: 2000, data: 100 },
+    ];
+
+    // progress = 0.1 -> targetMs = 1100 (exact midpoint of [1000, 1200])
+    const mid1 = sampleReplayFramePair(frames, 0.1);
+    expect(mid1).not.toBeNull();
+    expect(mid1!.a).toBe(0);
+    expect(mid1!.b).toBe(20);
+    expect(mid1!.alpha).toBeCloseTo(0.5, 6);
+
+    // progress = 0.5 -> targetMs = 1500 (300/800 = 0.375 across [1200, 2000])
+    const scratch: ReplayFramePair<number> = { a: -1, b: -1, alpha: -1 };
+    const mid2 = sampleReplayFramePair(frames, 0.5, scratch);
+    expect(mid2).toBe(scratch);
+    expect(scratch.a).toBe(20);
+    expect(scratch.b).toBe(100);
+    expect(scratch.alpha).toBeCloseTo(0.375, 6);
+
+    // Degenerate identical timestamps still interpolate without NaN
+    const flat: ReplayFrame<number>[] = [
+      { tMs: 500, data: 1 },
+      { tMs: 500, data: 2 },
+    ];
+    const flatMid = sampleReplayFramePair(flat, 0.5);
+    expect(flatMid).toEqual({ a: 1, b: 2, alpha: 0.5 });
+  });
+
+  it('lerpAngle interpolates along the shortest arc including wraparound across +/-PI', () => {
+    expect(lerpAngle(0, Math.PI * 0.5, 0)).toBeCloseTo(0, 6);
+    expect(lerpAngle(0, Math.PI * 0.5, 0.5)).toBeCloseTo(Math.PI * 0.25, 6);
+    expect(lerpAngle(0, Math.PI * 0.5, 1)).toBeCloseTo(Math.PI * 0.5, 6);
+
+    // Wraparound across +PI -> -PI: shortest arc is +0.2 rad through PI (NOT -6.08 rad through 0!)
+    const wrapPosMid = lerpAngle(Math.PI - 0.1, -Math.PI + 0.1, 0.5);
+    expect(Math.abs(wrapPosMid)).toBeCloseTo(Math.PI, 6);
+    expect(Math.cos(wrapPosMid)).toBeCloseTo(-1, 6);
+    expect(Math.sin(wrapPosMid)).toBeCloseTo(0, 6);
+
+    // Reverse wraparound -PI -> +PI: shortest arc is -0.2 rad through -PI
+    const wrapNegMid = lerpAngle(-Math.PI + 0.1, Math.PI - 0.1, 0.5);
+    expect(Math.abs(wrapNegMid)).toBeCloseTo(Math.PI, 6);
+    expect(Math.cos(wrapNegMid)).toBeCloseTo(-1, 6);
+
+    // Asymmetric wraparound across +/-PI: +3.0 -> -2.8 (shortest delta = +0.4832 rad)
+    const asymEnd = lerpAngle(3.0, -2.8, 1);
+    expect(asymEnd).toBeCloseTo(-2.8, 6);
+    const asymMid = lerpAngle(3.0, -2.8, 0.5);
+    expect(Math.cos(asymMid)).toBeLessThan(-0.99);
+
+    // Clamps t outside [0, 1] and handles NaN safely
+    expect(lerpAngle(0.4, 1.2, -1)).toBeCloseTo(0.4, 6);
+    expect(lerpAngle(0.4, 1.2, 2)).toBeCloseTo(1.2, 6);
+    expect(Number.isFinite(lerpAngle(Number.NaN, 0.5, 0.5))).toBe(true);
   });
 });
 

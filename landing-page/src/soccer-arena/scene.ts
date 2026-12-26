@@ -2934,6 +2934,11 @@ export function createSoccerArenaScene(
   const CHASE_BOOST_FOV_BONUS = 4;
   let cameraTrauma = 0;
   let prevGoalBannerTimer = 0;
+  let lastReplaySparkClock = -Infinity;
+  let lastReplayGoalSparkClock = -Infinity;
+  let lastReplayEventType = '';
+  let lastReplayEventX = Number.NaN;
+  let lastReplayEventZ = Number.NaN;
   let smoothChaseFov = BASE_CAM_FOV;
   let smoothChaseFovP2 = BASE_CAM_FOV;
   let cinematicOverride: BroadcastCameraOverride | null = null;
@@ -3443,7 +3448,9 @@ export function createSoccerArenaScene(
     }
 
     camera.position.copy(camPos);
-    if (cameraTrauma > 0.005) {
+    const suppressReplayShake =
+      override.mode === 'highlight_track' || override.mode === 'winner_closeup';
+    if (!suppressReplayShake && cameraTrauma > 0.005) {
       const shake = cameraTrauma * cameraTrauma * 0.085;
       camera.position.x += Math.sin(animClock * 47.3) * shake;
       camera.position.y += Math.cos(animClock * 61.7) * shake * 0.6;
@@ -3660,17 +3667,25 @@ export function createSoccerArenaScene(
       const activeCinematic = cinematicOverride;
       const activeCinematicMode = activeCinematic?.mode ?? null;
       const isShotCut = activeCinematicMode !== lastCinematicMode;
+      const isReplayOrCloseup =
+        activeCinematicMode === 'highlight_track' || activeCinematicMode === 'winner_closeup';
       const enteredOrExitedReplay =
         isShotCut &&
         (activeCinematicMode === 'highlight_track' || lastCinematicMode === 'highlight_track');
       lastCinematicMode = activeCinematicMode;
 
-      if (enteredOrExitedReplay) {
+      if (enteredOrExitedReplay || (isShotCut && activeCinematicMode === 'winner_closeup')) {
         lastBallX = state.ball.x;
         lastBallZ = state.ball.z;
         prevGoalBannerTimer = state.goalBannerTimer ?? 0;
         prevGoalRespawnTimer = state.goalRespawnTimer ?? 0;
         ballPopTimer = 0;
+        cameraTrauma = 0;
+        lastReplaySparkClock = -Infinity;
+        lastReplayGoalSparkClock = -Infinity;
+        lastReplayEventType = '';
+        lastReplayEventX = Number.NaN;
+        lastReplayEventZ = Number.NaN;
         for (let i = 0; i < TRAIL_SEGMENTS; i++) trailPts[i].alpha = 0;
         trailMesh.visible = false;
       }
@@ -3799,36 +3814,80 @@ export function createSoccerArenaScene(
         isIntro: isIntroCinematic,
       });
 
-      // Consume typed physics events for camera trauma shake & 1-draw-call instanced sparks
-      if (state.events && state.events.length > 0) {
-        for (let i = 0; i < state.events.length; i++) {
-          const ev = state.events[i];
-          if (ev.type === 'post_hit') {
-            cameraTrauma = Math.min(1, cameraTrauma + 0.24 + ev.intensity * 0.34);
-            spawnSparkBurst(ev.x, 0.16, ev.z, 6, 0xfef08a, 0.8 + ev.intensity * 0.6);
-          } else if (ev.type === 'robot_clash') {
-            if (ev.intensity > 0.32) {
-              cameraTrauma = Math.min(1, cameraTrauma + ev.intensity * 0.34);
-              spawnSparkBurst(ev.x, 0.14, ev.z, 6, 0xfdba74, 0.7 + ev.intensity * 0.6);
+      // Consume typed physics events for camera trauma shake & 1-draw-call instanced sparks.
+      // During 'highlight_track' and 'winner_closeup', 30Hz replay snapshots repeat at 60-120Hz:
+      // suppress all cameraTrauma accumulation and throttle/dedupe replay spark bursts.
+      if (isReplayOrCloseup) {
+        cameraTrauma = 0;
+        if (activeCinematicMode === 'highlight_track') {
+          if (state.events && state.events.length > 0 && animClock - lastReplaySparkClock >= 0.22) {
+            const firstEv = state.events[0];
+            const isSameEvent =
+              firstEv.type === lastReplayEventType &&
+              Math.abs(firstEv.x - lastReplayEventX) < 1e-4 &&
+              Math.abs(firstEv.z - lastReplayEventZ) < 1e-4;
+            if (!isSameEvent) {
+              lastReplayEventType = firstEv.type;
+              lastReplayEventX = firstEv.x;
+              lastReplayEventZ = firstEv.z;
+              lastReplaySparkClock = animClock;
+              for (let i = 0; i < state.events.length; i++) {
+                const ev = state.events[i];
+                if (ev.type === 'post_hit') {
+                  spawnSparkBurst(ev.x, 0.16, ev.z, 6, 0xfef08a, 0.8 + ev.intensity * 0.6);
+                } else if (ev.type === 'robot_clash' && ev.intensity > 0.32) {
+                  spawnSparkBurst(ev.x, 0.14, ev.z, 6, 0xfdba74, 0.7 + ev.intensity * 0.6);
+                } else if (ev.type === 'breakdown_strain') {
+                  spawnSparkBurst(ev.x, 0.16, ev.z, 4, 0xf59e0b, 0.75);
+                } else if (ev.type === 'breakdown') {
+                  spawnSparkBurst(ev.x, 0.18, ev.z, 12, 0xef4444, 1.25);
+                } else if (ev.type === 'ball_kick' && ev.intensity > 0.72) {
+                  spawnSparkBurst(ev.x, 0.12, ev.z, 3, 0x38bdf8, 0.65);
+                }
+              }
             }
-          } else if (ev.type === 'breakdown_strain') {
-            spawnSparkBurst(ev.x, 0.16, ev.z, 4, 0xf59e0b, 0.75);
-          } else if (ev.type === 'breakdown') {
-            cameraTrauma = Math.min(1, cameraTrauma + 0.56);
-            spawnSparkBurst(ev.x, 0.18, ev.z, 12, 0xef4444, 1.25);
-          } else if (ev.type === 'ball_kick' && ev.intensity > 0.72) {
-            cameraTrauma = Math.min(1, cameraTrauma + 0.1);
-            spawnSparkBurst(ev.x, 0.12, ev.z, 3, 0x38bdf8, 0.65);
+          }
+          if (
+            state.goalBannerTimer > 1.2 &&
+            state.goalBannerTimer > prevGoalBannerTimer + 0.35 &&
+            animClock - lastReplayGoalSparkClock >= 0.8
+          ) {
+            lastReplayGoalSparkClock = animClock;
+            const goalSparkColor = state.lastScorer === 'home' ? 0xf97316 : 0x38bdf8;
+            spawnSparkBurst(state.ball.x, 0.22, state.ball.z, 14, goalSparkColor, 1.35);
           }
         }
-      }
-      if (state.goalBannerTimer > 1.2 && state.goalBannerTimer > prevGoalBannerTimer + 0.35) {
-        cameraTrauma = Math.min(1, cameraTrauma + 0.65);
-        const goalSparkColor = state.lastScorer === 'home' ? 0xf97316 : 0x38bdf8;
-        spawnSparkBurst(state.ball.x, 0.22, state.ball.z, 14, goalSparkColor, 1.35);
+      } else {
+        if (state.events && state.events.length > 0) {
+          for (let i = 0; i < state.events.length; i++) {
+            const ev = state.events[i];
+            if (ev.type === 'post_hit') {
+              cameraTrauma = Math.min(1, cameraTrauma + 0.24 + ev.intensity * 0.34);
+              spawnSparkBurst(ev.x, 0.16, ev.z, 6, 0xfef08a, 0.8 + ev.intensity * 0.6);
+            } else if (ev.type === 'robot_clash') {
+              if (ev.intensity > 0.32) {
+                cameraTrauma = Math.min(1, cameraTrauma + ev.intensity * 0.34);
+                spawnSparkBurst(ev.x, 0.14, ev.z, 6, 0xfdba74, 0.7 + ev.intensity * 0.6);
+              }
+            } else if (ev.type === 'breakdown_strain') {
+              spawnSparkBurst(ev.x, 0.16, ev.z, 4, 0xf59e0b, 0.75);
+            } else if (ev.type === 'breakdown') {
+              cameraTrauma = Math.min(1, cameraTrauma + 0.56);
+              spawnSparkBurst(ev.x, 0.18, ev.z, 12, 0xef4444, 1.25);
+            } else if (ev.type === 'ball_kick' && ev.intensity > 0.72) {
+              cameraTrauma = Math.min(1, cameraTrauma + 0.1);
+              spawnSparkBurst(ev.x, 0.12, ev.z, 3, 0x38bdf8, 0.65);
+            }
+          }
+        }
+        if (state.goalBannerTimer > 1.2 && state.goalBannerTimer > prevGoalBannerTimer + 0.35) {
+          cameraTrauma = Math.min(1, cameraTrauma + 0.65);
+          const goalSparkColor = state.lastScorer === 'home' ? 0xf97316 : 0x38bdf8;
+          spawnSparkBurst(state.ball.x, 0.22, state.ball.z, 14, goalSparkColor, 1.35);
+        }
+        cameraTrauma = Math.max(0, cameraTrauma - clampedDt * 2.1);
       }
       prevGoalBannerTimer = state.goalBannerTimer ?? 0;
-      cameraTrauma = Math.max(0, cameraTrauma - clampedDt * 2.1);
 
       // Sync active robots and hide any unused robot visuals from previous modes (zero-GC pre-allocated Set)
       const hideCloseUpSprites =

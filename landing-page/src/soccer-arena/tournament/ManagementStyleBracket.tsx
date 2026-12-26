@@ -1,0 +1,899 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type JSX,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react';
+import { Crown } from 'lucide-react';
+import type { GameMode } from '../types';
+import { BracketConnectorOverlay } from './BracketConnectorOverlay';
+import type { BracketMatch } from './tournamentTypes';
+
+export interface ManagementBracketNode {
+  id: string;
+  roundIndex: number;
+  roundTitle: string;
+  label: string;
+  mode?: GameMode;
+  targetScore?: number | null;
+  homeTeam: string;
+  awayTeam: string;
+  scoreHome: number;
+  scoreAway: number;
+  isBye?: boolean;
+  status: string;
+  winner: 'home' | 'away' | null;
+  nextMatchId?: string | null;
+  nextSide?: 'home' | 'away' | null;
+  placementTier?: string | null;
+  placementBadge?: string;
+  placementGroup?: string;
+  placementTitle?: string;
+  isPlacementMatch?: boolean;
+  roomCode?: string | null;
+  homeStatusDot?: 'ready' | 'registered' | 'not-ready' | null;
+  awayStatusDot?: 'ready' | 'registered' | 'not-ready' | null;
+}
+
+export interface ManagementBracketStatusBadge {
+  label: string;
+  tone: 'emerald' | 'amber' | 'orange' | 'sky' | 'red' | 'slate';
+}
+
+export interface ManagementStyleBracketProps {
+  nodes: ManagementBracketNode[];
+  myTeamName?: string;
+  highlightMatchId?: string;
+  destMatchId?: string;
+  destTone?: 'emerald' | 'amber';
+  passedByeIds?: string[];
+  getStatusBadge?: (node: ManagementBracketNode) => ManagementBracketStatusBadge | null;
+  renderCardFooter?: (node: ManagementBracketNode) => ReactNode;
+  onCardClick?: (node: ManagementBracketNode) => void;
+  onCardRef?: (id: string, el: HTMLDivElement | null) => void;
+  getCardClassName?: (node: ManagementBracketNode) => string;
+  showPlacementSection?: boolean;
+  placementHeading?: string;
+  emptyMessage?: string;
+  compact?: boolean;
+  initialZoom?: number;
+  className?: string;
+  layoutKey?: string;
+}
+
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 2.0;
+
+function clampZoom(z: number): number {
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number(z.toFixed(3))));
+}
+
+function normalizeTeam(name: string | undefined | null): string {
+  return (name ?? '').trim().toUpperCase();
+}
+
+function isPlaceholderTeam(name: string | undefined | null): boolean {
+  const u = normalizeTeam(name);
+  return !u || u === 'TBD' || u === 'WAITING' || u === 'OPEN';
+}
+
+function modeShortLabel(mode: GameMode): string {
+  if (mode === '5v5-cpu') return '5v5';
+  if (mode === '3v3-cpu') return '3v3';
+  if (mode === '2v2-cpu') return '2v2';
+  return '1v1';
+}
+
+function normalizeMatchStatus(status: string): 'WAITING' | 'POSITIONING' | 'LIVE' | 'FINISHED' {
+  const u = (status || '').trim().toUpperCase();
+  if (u === 'FINISHED' || u === 'DONE' || u === 'FINAL' || u === 'COMPLETE') return 'FINISHED';
+  if (u === 'LIVE' || u === 'PLAYING' || u === 'IN_PROGRESS') return 'LIVE';
+  if (u === 'POSITIONING' || u === 'READY') return 'POSITIONING';
+  return 'WAITING';
+}
+
+/**
+ * Returns true if a node represents the Grand Final / Championship match.
+ * Grand Final MUST always render in the main horizontal knockout tree on the right,
+ * never inside the lower Placement Matches section.
+ */
+export function isGrandFinalNode(node: ManagementBracketNode): boolean {
+  if (node.placementTier === 'grand-final') return true;
+  if (/grand\s*final/i.test(node.label || '')) return true;
+  if (/grand\s*final/i.test(node.roundTitle || '')) return true;
+  if (node.placementTitle && /grand\s*final/i.test(node.placementTitle)) return true;
+  if (node.placementBadge && /^1ST\s*\/\s*2ND$/i.test(node.placementBadge.trim())) return true;
+  return false;
+}
+
+/**
+ * Returns true ONLY for true consolation/placement matches (3rd place, 5th place, 5th SF, 7th place, etc.).
+ * Strictly excludes Grand Final even on legacy snapshots where `isPlacementMatch` was set from `Boolean(placementTier)`.
+ */
+export function isConsolationPlacementNode(node: ManagementBracketNode): boolean {
+  if (isGrandFinalNode(node)) return false;
+  if (node.placementTier && node.placementTier !== 'grand-final') return true;
+  if (node.isPlacementMatch) return true;
+  if (/^placement-/i.test(node.id || '')) return true;
+  if (
+    /placement|consolation|classification|\b(?:2nd|3rd|4th|5th|6th|7th|8th|9th|\d+th)\s*(?:place|sf|decider|playoff|–|-)/i.test(
+      node.roundTitle || '',
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(?:2nd|3rd|4th|5th|6th|7th|8th|9th|\d+th)\s*(?:place|sf|decider|playoff)|placement|consolation/i.test(
+      node.label || '',
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function inferPlacementMeta(node: ManagementBracketNode): {
+  tier: string;
+  badge: string;
+  group: string;
+} {
+  const combined = `${node.placementTier || ''} ${node.id || ''} ${node.placementTitle || ''} ${node.label || ''} ${node.roundTitle || ''}`;
+  let tier = node.placementTier || '';
+  if (!tier) {
+    if (/\b2nd\s*place\b|2nd-place/i.test(combined)) tier = '2nd-place';
+    else if (/\b3rd\s*place\b|3rd-place|placement-3rd/i.test(combined)) tier = '3rd-place';
+    else if (/5th.*(?:sf|playoff)|5th-sf/i.test(combined)) tier = '5th-sf';
+    else if (/\b5th\s*place\b|5th-place|placement-5th/i.test(combined)) tier = '5th-place';
+    else if (/\b7th\s*place\b|7th-place|placement-7th/i.test(combined)) tier = '7th-place';
+    else tier = 'classification-final';
+  }
+
+  let badge = node.placementBadge?.trim() || '';
+  if (!badge) {
+    if (tier === '2nd-place') badge = '2ND / 3RD';
+    else if (tier === '3rd-place') badge = '3RD / 4TH';
+    else if (tier === '5th-place') badge = '5TH / 6TH';
+    else if (tier === '5th-sf') badge = '5TH PLAYOFF';
+    else if (tier === '7th-place') badge = '7TH / 8TH';
+    else badge = node.placementTitle?.trim() || node.label || 'PLACEMENT';
+  }
+
+  let group = node.placementGroup?.trim() || '';
+  if (!group) {
+    if (tier === '2nd-place') group = '2ND / 3RD';
+    else if (tier === '3rd-place') group = '3RD / 4TH';
+    else if (tier === '5th-place' || tier === '5th-sf' || tier === '7th-place') group = '5TH – 8TH';
+    else group = badge || 'PLACEMENT';
+  }
+
+  return { tier, badge, group };
+}
+
+/**
+ * Deterministically infers `nextMatchId` and `nextSide` across main elimination rounds
+ * when historical or spectator bracket items omit explicit tree links, ensuring
+ * `BracketConnectorOverlay` SVG elbow lines ALWAYS connect rounds cleanly.
+ */
+export function inferBracketLinks(nodes: ManagementBracketNode[]): ManagementBracketNode[] {
+  if (nodes.length === 0) return [];
+
+  const mainNodes = nodes.filter((n) => !isConsolationPlacementNode(n));
+  const mainIdSet = new Set(mainNodes.map((n) => n.id));
+  const byRound = new Map<number, ManagementBracketNode[]>();
+  for (const n of mainNodes) {
+    const r = Number.isFinite(n.roundIndex) ? n.roundIndex : 0;
+    const arr = byRound.get(r) ?? [];
+    arr.push(n);
+    byRound.set(r, arr);
+  }
+
+  const sortedRoundKeys = Array.from(byRound.keys()).sort((a, b) => a - b);
+  const inferred = new Map<string, { nextMatchId: string; nextSide: 'home' | 'away' }>();
+
+  for (let idx = 0; idx < sortedRoundKeys.length - 1; idx++) {
+    const curRound = byRound.get(sortedRoundKeys[idx]) ?? [];
+    const nextRound = byRound.get(sortedRoundKeys[idx + 1]) ?? [];
+    if (nextRound.length === 0) continue;
+
+    for (let i = 0; i < curRound.length; i++) {
+      const node = curRound[i];
+      if (node.nextMatchId && mainIdSet.has(node.nextMatchId)) continue;
+      const targetIdx = Math.min(Math.floor(i / 2), nextRound.length - 1);
+      const target = nextRound[targetIdx];
+      if (!target || target.id === node.id) continue;
+      inferred.set(node.id, {
+        nextMatchId: target.id,
+        nextSide: i % 2 === 0 ? 'home' : 'away',
+      });
+    }
+  }
+
+  return nodes.map((n) => {
+    const link = inferred.get(n.id);
+    if (!link) return n;
+    return {
+      ...n,
+      nextMatchId: link.nextMatchId,
+      nextSide: n.nextSide ?? link.nextSide,
+    };
+  });
+}
+
+function toConnectorBracketMatch(node: ManagementBracketNode): BracketMatch {
+  return {
+    id: node.id,
+    roundIndex: node.roundIndex,
+    roundTitle: node.roundTitle,
+    roomId: null,
+    label: node.label,
+    mode: node.mode ?? '2p-1v1',
+    targetScore: node.targetScore ?? null,
+    homeTeam: node.homeTeam,
+    awayTeam: node.awayTeam,
+    scoreHome: node.scoreHome,
+    scoreAway: node.scoreAway,
+    isBye: Boolean(node.isBye),
+    status: normalizeMatchStatus(node.status),
+    winner: node.winner,
+    nextMatchId: node.nextMatchId ?? null,
+    nextSide: node.nextSide ?? null,
+    placementTier: node.placementTier ?? null,
+    placementBadge: node.placementBadge,
+    placementGroup: node.placementGroup,
+  };
+}
+
+function statusPillClasses(tone: ManagementBracketStatusBadge['tone']): string {
+  switch (tone) {
+    case 'emerald':
+      return 'bg-emerald-500/20 text-emerald-300';
+    case 'amber':
+      return 'bg-amber-500/20 text-amber-300';
+    case 'orange':
+      return 'bg-[#F05A1A]/25 text-[#F05A1A]';
+    case 'red':
+      return 'bg-red-500/25 text-red-200 ring-1 ring-red-400/50';
+    case 'sky':
+      return 'bg-sky-500/20 text-sky-300';
+    default:
+      return 'bg-slate-800 text-slate-300';
+  }
+}
+
+export function ManagementStyleBracket({
+  nodes,
+  myTeamName,
+  highlightMatchId,
+  destMatchId,
+  destTone = 'emerald',
+  passedByeIds,
+  getStatusBadge,
+  renderCardFooter,
+  onCardClick,
+  onCardRef,
+  getCardClassName,
+  showPlacementSection = true,
+  placementHeading,
+  emptyMessage = 'No bracket matches available yet.',
+  compact = false,
+  initialZoom = 1,
+  className = '',
+  layoutKey = '',
+}: ManagementStyleBracketProps): JSX.Element {
+  const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+
+  const [zoom, setZoom] = useState<number>(() => clampZoom(initialZoom));
+  const zoomRef = useRef<number>(zoom);
+  zoomRef.current = zoom;
+
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [dragging, setDragging] = useState<boolean>(false);
+  const dragRef = useRef<{
+    active: boolean;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  }>({
+    active: false,
+    pointerId: -1,
+    startX: 0,
+    startY: 0,
+    scrollLeft: 0,
+    scrollTop: 0,
+  });
+
+  const cleanMyTeam = normalizeTeam(myTeamName);
+  const passedByeSet = useMemo(() => new Set(passedByeIds ?? []), [passedByeIds]);
+
+  const linkedNodes = useMemo(() => inferBracketLinks(nodes), [nodes]);
+
+  const { rounds, placementGroups, connectorMatches, grandFinalRoundIdx } = useMemo(() => {
+    const mainList: ManagementBracketNode[] = [];
+    const placementList: ManagementBracketNode[] = [];
+
+    for (const n of linkedNodes) {
+      if (isConsolationPlacementNode(n)) {
+        placementList.push(n);
+      } else {
+        mainList.push(n);
+      }
+    }
+
+    const roundMap = new Map<number, ManagementBracketNode[]>();
+    for (const m of mainList) {
+      const r = Number.isFinite(m.roundIndex) ? m.roundIndex : 0;
+      const arr = roundMap.get(r) ?? [];
+      arr.push(m);
+      roundMap.set(r, arr);
+    }
+
+    const sortedRounds = Array.from(roundMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([, list]) => list);
+
+    const gfRoundIdx = sortedRounds.findIndex((list) => list.some((m) => isGrandFinalNode(m)));
+
+    const groupsMap = new Map<
+      string,
+      Array<{ node: ManagementBracketNode; tier: string; badge: string }>
+    >();
+    for (const pm of placementList) {
+      if (pm.isBye) continue;
+      const meta = inferPlacementMeta(pm);
+      const arr = groupsMap.get(meta.group) ?? [];
+      arr.push({ node: pm, tier: meta.tier, badge: meta.badge });
+      groupsMap.set(meta.group, arr);
+    }
+
+    return {
+      rounds: sortedRounds,
+      placementGroups: Array.from(groupsMap.entries()),
+      connectorMatches: mainList.map(toConnectorBracketMatch),
+      grandFinalRoundIdx: gfRoundIdx,
+    };
+  }, [linkedNodes]);
+
+  // Measure untransformed natural content dimensions so scaled wrapper scrolls cleanly on desktop & mobile
+  useLayoutEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+    const update = () => {
+      const w = el.offsetWidth;
+      const h = el.offsetHeight;
+      setNaturalSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [rounds.length, placementGroups.length, linkedNodes.length, compact, layoutKey]);
+
+  // Ctrl/Cmd + Wheel zoom anchored around pointer inside scrollable viewport
+  useEffect(() => {
+    const el = viewportEl;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const prevZoom = zoomRef.current;
+      const factor = Math.exp(-e.deltaY * 0.0022);
+      const nextZoom = clampZoom(prevZoom * factor);
+      if (nextZoom === prevZoom) return;
+
+      const rect = el.getBoundingClientRect();
+      const pointerX = e.clientX - rect.left;
+      const pointerY = e.clientY - rect.top;
+      const contentX = (el.scrollLeft + pointerX) / prevZoom;
+      const contentY = (el.scrollTop + pointerY) / prevZoom;
+
+      zoomRef.current = nextZoom;
+      setZoom(nextZoom);
+
+      window.requestAnimationFrame(() => {
+        el.scrollLeft = Math.max(0, contentX * nextZoom - pointerX);
+        el.scrollTop = Math.max(0, contentY * nextZoom - pointerY);
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [viewportEl]);
+
+  const stepZoom = useCallback((delta: number) => {
+    setZoom((prev) => {
+      const next = clampZoom(prev + delta);
+      zoomRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const resetView = useCallback(() => {
+    zoomRef.current = 1;
+    setZoom(1);
+    if (viewportEl) {
+      viewportEl.scrollTo({ left: 0, top: 0, behavior: 'smooth' });
+    }
+  }, [viewportEl]);
+
+  // Mouse drag-to-pan on desktop while preserving native smooth touch scrolling on phones/tablets
+  const handlePointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, select, textarea, [data-bracket-interactive="true"]')) {
+      return;
+    }
+    const el = e.currentTarget;
+    dragRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      scrollLeft: el.scrollLeft,
+      scrollTop: el.scrollTop,
+    };
+    setDragging(true);
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore pointer capture failures
+    }
+  }, []);
+
+  const handlePointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current.active) return;
+    const el = e.currentTarget;
+    el.scrollLeft = dragRef.current.scrollLeft - (e.clientX - dragRef.current.startX);
+    el.scrollTop = dragRef.current.scrollTop - (e.clientY - dragRef.current.startY);
+  }, []);
+
+  const handlePointerEnd = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current.active) return;
+    dragRef.current.active = false;
+    setDragging(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const renderMatchCard = (m: ManagementBracketNode) => {
+    const statusNorm = normalizeMatchStatus(m.status);
+    const isFinished = statusNorm === 'FINISHED';
+    const isLive = statusNorm === 'LIVE';
+    const isBye = Boolean(m.isBye);
+    const isDest = Boolean(destMatchId && m.id === destMatchId);
+    const isHighlight = Boolean(highlightMatchId && m.id === highlightMatchId);
+    const isPassedBye = passedByeSet.has(m.id);
+
+    const homeWon = isFinished && m.winner === 'home';
+    const awayWon = isFinished && m.winner === 'away';
+    const homeLost = isFinished && m.winner === 'away';
+    const awayLost = isFinished && m.winner === 'home';
+
+    const homeIsBye = isBye && normalizeTeam(m.homeTeam) === 'BYE';
+    const awayIsBye = isBye && (!homeIsBye || normalizeTeam(m.awayTeam) === 'BYE');
+    const homeDisplay = homeIsBye ? 'BYE' : m.homeTeam || 'TBD';
+    const awayDisplay = awayIsBye ? 'BYE' : m.awayTeam || 'TBD';
+
+    const isMyHome = Boolean(
+      cleanMyTeam && !homeIsBye && normalizeTeam(homeDisplay) === cleanMyTeam,
+    );
+    const isMyAway = Boolean(
+      cleanMyTeam && !awayIsBye && normalizeTeam(awayDisplay) === cleanMyTeam,
+    );
+
+    const customBadge = getStatusBadge?.(m) ?? null;
+    const badge: ManagementBracketStatusBadge = customBadge ?? (
+      isDest
+        ? { label: 'NEXT ROOM', tone: destTone === 'amber' ? 'amber' : 'emerald' }
+        : isPassedBye
+          ? { label: 'BYE PASS', tone: 'amber' }
+          : isBye
+            ? { label: 'BYE', tone: 'amber' }
+            : isFinished
+              ? { label: 'DONE', tone: 'emerald' }
+              : isLive
+                ? { label: 'LIVE', tone: 'orange' }
+                : statusNorm === 'POSITIONING'
+                  ? { label: 'READY', tone: 'sky' }
+                  : { label: 'WAITING', tone: 'sky' }
+    );
+
+    const showFormatRow = !isBye && (m.mode !== undefined || m.targetScore !== undefined);
+    const extraCardClass = getCardClassName?.(m) ?? '';
+    const cardFooter = renderCardFooter?.(m) ?? null;
+
+    const baseCardTone = isBye
+      ? 'border-amber-500/40 bg-amber-500/5'
+      : isDest
+        ? destTone === 'amber'
+          ? 'border-amber-400 bg-amber-500/10 ring-1 ring-amber-400/45'
+          : 'border-emerald-400 bg-emerald-500/10 ring-1 ring-emerald-400/45'
+        : isPassedBye
+          ? 'border-amber-400 bg-amber-500/15'
+          : isHighlight
+            ? 'border-sky-400 bg-sky-500/10'
+            : isLive
+              ? 'border-[#F05A1A]/75 bg-slate-900/95'
+              : isFinished
+                ? 'border-emerald-500/40 bg-slate-900/75'
+                : 'border-slate-700/80 bg-slate-900/90';
+
+    const renderTeamRow = (side: 'home' | 'away') => {
+      const isHome = side === 'home';
+      const display = isHome ? homeDisplay : awayDisplay;
+      const isByeRow = isHome ? homeIsBye : awayIsBye;
+      const won = isHome ? homeWon : awayWon;
+      const lost = isHome ? homeLost : awayLost;
+      const isMe = isHome ? isMyHome : isMyAway;
+      const score = isHome ? m.scoreHome : m.scoreAway;
+      const dot = isHome ? m.homeStatusDot : m.awayStatusDot;
+      const isTbd = !isByeRow && isPlaceholderTeam(display);
+
+      const rowClasses = isByeRow
+        ? 'border-dashed border-amber-500/40 bg-amber-500/10'
+        : won
+          ? 'border-emerald-400 bg-emerald-500/25'
+          : lost
+            ? 'border-red-500/80 bg-red-500/20'
+            : dot === 'ready'
+              ? 'border-emerald-400/90 bg-emerald-500/[0.12]'
+              : dot === 'registered'
+                ? 'border-amber-400/85 bg-amber-500/[0.10]'
+                : dot === 'not-ready'
+                  ? 'border-rose-500/90 bg-rose-500/[0.12]'
+                  : isMe
+                    ? 'border-sky-400/75 bg-sky-500/15'
+                    : 'border-slate-800 bg-slate-950/80';
+
+      if (isBye && !isHome && !homeIsBye) {
+        return (
+          <div className="flex items-center justify-between gap-1.5 rounded-lg border border-dashed border-amber-500/40 bg-amber-500/10 px-2 py-1">
+            <span className="truncate font-mono text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+              BYE · Auto-Advances
+            </span>
+          </div>
+        );
+      }
+
+      return (
+        <div
+          className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${rowClasses}`}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            {dot && !isFinished && !isByeRow && (
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  dot === 'ready'
+                    ? 'bg-emerald-400'
+                    : dot === 'registered'
+                      ? 'bg-amber-400'
+                      : 'bg-rose-500'
+                }`}
+                aria-hidden="true"
+              />
+            )}
+            <span
+              className={`min-w-0 truncate font-mono text-[11px] font-bold uppercase ${
+                isByeRow
+                  ? 'text-amber-300'
+                  : won
+                    ? 'text-emerald-200'
+                    : lost
+                      ? 'text-red-200 line-through decoration-red-400/70'
+                      : isTbd
+                        ? 'text-slate-500'
+                        : 'text-white'
+              }`}
+              title={display}
+            >
+              {display}
+            </span>
+            {isMe && (
+              <span className="shrink-0 rounded bg-sky-500/25 px-1 py-0.5 font-mono text-[8px] font-extrabold uppercase text-sky-200">
+                YOU
+              </span>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {won && (
+              <span className="rounded bg-emerald-500 px-1 py-0.5 font-mono text-[8px] font-extrabold text-slate-950">
+                WIN
+              </span>
+            )}
+            {lost && (
+              <span className="rounded bg-red-500/85 px-1 py-0.5 font-mono text-[8px] font-extrabold text-white">
+                LOSE
+              </span>
+            )}
+            {!isBye && (
+              <span
+                className={`font-mono text-xs font-extrabold tabular-nums ${
+                  won
+                    ? 'text-emerald-300'
+                    : lost
+                      ? 'text-red-300'
+                      : isHome
+                        ? 'text-sky-300'
+                        : 'text-[#F05A1A]'
+                }`}
+              >
+                {score}
+              </span>
+            )}
+          </div>
+        </div>
+      );
+    };
+
+    return (
+      <div
+        key={m.id}
+        ref={onCardRef ? (el) => onCardRef(m.id, el) : undefined}
+        data-bracket-match-id={m.id}
+        data-bracket-interactive={onCardClick ? 'true' : undefined}
+        onClick={onCardClick ? () => onCardClick(m) : undefined}
+        className={`flex flex-col gap-1.5 rounded-xl border transition-colors ${
+          compact ? 'p-2' : 'p-2.5'
+        } ${baseCardTone} ${
+          onCardClick ? 'cursor-pointer hover:border-sky-400/75' : ''
+        } ${extraCardClass}`}
+      >
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {isLive && (
+                <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#F05A1A] opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-[#F05A1A]" />
+                </span>
+              )}
+              <span className="truncate whitespace-nowrap font-mono text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
+                {m.label}
+              </span>
+            </div>
+            <span
+              className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${statusPillClasses(badge.tone)}`}
+            >
+              {badge.label}
+            </span>
+          </div>
+
+          {showFormatRow && (
+            <div className="flex items-center gap-1">
+              {m.mode !== undefined && (
+                <span className="whitespace-nowrap rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#F05A1A]">
+                  {modeShortLabel(m.mode)}
+                </span>
+              )}
+              {m.targetScore !== undefined && (
+                <span className="whitespace-nowrap rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-300">
+                  {m.targetScore === null ? 'DM 3:00' : `FT ${m.targetScore}`}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        {renderTeamRow('home')}
+        {renderTeamRow('away')}
+
+        {isBye && (
+          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-mono text-[8.5px] font-bold leading-tight text-amber-200">
+            BYE · Distributed to this stage after the next room game
+          </div>
+        )}
+
+        {cardFooter && <div data-bracket-interactive="true">{cardFooter}</div>}
+      </div>
+    );
+  };
+
+  if (rounds.length === 0 && placementGroups.length === 0) {
+    return (
+      <div
+        className={`flex items-center justify-center rounded-xl border border-white/[0.06] bg-[#060b16]/80 p-6 text-center font-mono text-xs text-slate-400 ${className}`}
+      >
+        {emptyMessage}
+      </div>
+    );
+  }
+
+  const colMin = compact ? '176px' : '188px';
+  const colMax = rounds.length === 1 ? (compact ? '250px' : '270px') : compact ? '210px' : '224px';
+  const scaledW = naturalSize.w > 0 ? Math.ceil(naturalSize.w * zoom) : undefined;
+  const scaledH = naturalSize.h > 0 ? Math.ceil(naturalSize.h * zoom) : undefined;
+
+  return (
+    <div
+      className={`relative flex flex-col overflow-hidden rounded-xl border border-white/[0.06] bg-[#060b16]/80 ${className}`}
+    >
+      {/* Scrollable + Desktop Drag-Pan + Ctrl+Scroll Zoom Viewport */}
+      <div
+        ref={setViewportEl}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
+        onDoubleClick={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('button, a, input, [data-bracket-interactive="true"]')) return;
+          resetView();
+        }}
+        title="Ctrl + Scroll to zoom · Drag to pan · Double-click to reset"
+        className={`relative flex min-h-0 flex-1 overflow-auto overscroll-contain ${
+          dragging ? 'cursor-grabbing select-none' : 'cursor-grab'
+        }`}
+      >
+        <div
+          className="relative m-auto shrink-0 overflow-hidden"
+          style={
+            scaledW && scaledH
+              ? { width: `${scaledW}px`, height: `${scaledH}px` }
+              : undefined
+          }
+        >
+          <div
+            ref={contentRef}
+            className={`inline-flex w-max flex-col items-center ${
+              compact ? 'gap-4 p-3 pb-12 sm:p-4 sm:pb-12' : 'gap-5 p-4 pb-12 sm:p-5 sm:pb-12'
+            }`}
+            style={{
+              position: scaledW && scaledH ? 'absolute' : 'relative',
+              left: 0,
+              top: 0,
+              transform: `scale(${zoom})`,
+              transformOrigin: 'top left',
+            }}
+          >
+            {/* MAIN HORIZONTAL KNOCKOUT TREE WITH SVG ELBOW CONNECTORS */}
+            {rounds.length > 0 && (
+              <div
+                ref={stageRef}
+                className={`relative grid items-center justify-center ${
+                  compact ? 'gap-x-8 gap-y-2.5' : 'gap-x-10 gap-y-3'
+                }`}
+                style={{
+                  gridTemplateColumns: `repeat(${Math.max(rounds.length, 1)}, minmax(${colMin}, ${colMax}))`,
+                }}
+              >
+                <BracketConnectorOverlay
+                  containerRef={stageRef}
+                  matches={connectorMatches}
+                  layoutKey={`${rounds.length}-${connectorMatches.length}-${naturalSize.w}x${naturalSize.h}-${compact ? 'c' : 'f'}-${layoutKey}`}
+                />
+                {rounds.map((roundMatches, rIdx) => {
+                  const isFinalCol =
+                    rIdx === rounds.length - 1 || (grandFinalRoundIdx >= 0 && rIdx === grandFinalRoundIdx);
+                  const colTitle =
+                    roundMatches.find((m) => isGrandFinalNode(m))?.roundTitle ||
+                    roundMatches[0]?.roundTitle ||
+                    `Round ${rIdx + 1}`;
+                  return (
+                    <div
+                      key={`round-${rIdx}`}
+                      className="relative z-10 flex flex-col justify-around gap-3"
+                    >
+                      <div className="flex items-center justify-center gap-1">
+                        {isFinalCol && (
+                          <Crown className="h-3 w-3 shrink-0 text-amber-400" aria-hidden="true" />
+                        )}
+                        <span
+                          className={`text-center font-mono text-[10px] font-bold uppercase tracking-wider ${
+                            isFinalCol ? 'text-amber-400' : 'text-slate-400'
+                          }`}
+                        >
+                          {colTitle}
+                        </span>
+                      </div>
+                      {roundMatches.map(renderMatchCard)}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* LOWER PLACEMENT MATCHES (Consolation matches ONLY — Grand Final never appears here) */}
+            {showPlacementSection && placementGroups.length > 0 && (
+              <div className="flex w-full flex-col items-center gap-4 border-t border-white/[0.08] pt-5">
+                <span className="font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300/90">
+                  {placementHeading || 'Placement Matches'}
+                </span>
+                <div className="flex w-full flex-col items-center gap-4">
+                  {placementGroups.map(([groupLabel, items]) => {
+                    const showGroupHeader =
+                      items.length > 1 ||
+                      (items[0] &&
+                        items[0].badge.trim().toUpperCase() !== groupLabel.trim().toUpperCase());
+                    return (
+                      <div
+                        key={groupLabel}
+                        className="flex w-full flex-col items-center gap-2 rounded-2xl border border-white/[0.06] bg-[#070d19]/70 px-4 py-3"
+                      >
+                        {showGroupHeader && (
+                          <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
+                            {groupLabel}
+                          </span>
+                        )}
+                        <div className="flex flex-wrap items-start justify-center gap-3">
+                          {items.map(({ node: pm, tier, badge }) => (
+                            <div key={pm.id} className="flex w-[210px] flex-col gap-1.5">
+                              <span
+                                className={`text-center font-display text-xs font-black uppercase tracking-wider ${
+                                  tier === '2nd-place'
+                                    ? 'text-amber-300'
+                                    : tier === '3rd-place'
+                                      ? 'text-orange-400'
+                                      : tier === '5th-place' || tier === '5th-sf'
+                                        ? 'text-emerald-400'
+                                        : 'text-sky-400'
+                                }`}
+                              >
+                                {badge}
+                              </span>
+                              {renderMatchCard(pm)}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Floating Zoom Pill Bar (Solid obsidian — zero backdrop-blur, works cleanly on Desktop & Mobile!) */}
+      <div
+        data-bracket-interactive="true"
+        onPointerDown={(e) => e.stopPropagation()}
+        className="pointer-events-auto absolute bottom-2 right-2 z-20 flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#0b1324] p-1 font-mono text-[10px] text-[#cbd5e1] shadow-lg"
+      >
+        <span className="hidden px-1.5 text-[9.5px] text-[#7e93b0] sm:inline">
+          Ctrl+Scroll · Drag
+        </span>
+        <button
+          type="button"
+          onClick={() => stepZoom(-0.15)}
+          aria-label="Zoom out bracket"
+          title="Zoom out bracket"
+          className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] font-bold text-white transition-colors hover:bg-white/[0.1] sm:h-6 sm:w-6"
+        >
+          −
+        </button>
+        <button
+          type="button"
+          onClick={resetView}
+          aria-label="Reset bracket zoom to 100%"
+          title="Reset bracket zoom to 100%"
+          className="inline-flex h-7 min-w-[44px] cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] px-1.5 font-bold tabular-nums text-[#fcd34d] transition-colors hover:bg-white/[0.1] sm:h-6"
+        >
+          {Math.round(zoom * 100)}%
+        </button>
+        <button
+          type="button"
+          onClick={() => stepZoom(0.15)}
+          aria-label="Zoom in bracket"
+          title="Zoom in bracket"
+          className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] font-bold text-white transition-colors hover:bg-white/[0.1] sm:h-6 sm:w-6"
+        >
+          +
+        </button>
+      </div>
+    </div>
+  );
+}

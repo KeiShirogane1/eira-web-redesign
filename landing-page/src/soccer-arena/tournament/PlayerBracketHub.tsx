@@ -17,12 +17,10 @@ import {
   Eye,
   Gamepad2,
   Loader2,
-  Lock,
   LogOut,
   Pause,
   Radio,
   RefreshCw,
-  Sparkles,
   Trophy,
   Volume2,
   VolumeX,
@@ -31,6 +29,11 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import {
+  ManagementStyleBracket,
+  type ManagementBracketNode,
+  type ManagementBracketStatusBadge,
+} from './ManagementStyleBracket';
 import { createInitialMatchState } from '../physics';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from '../scene';
 import {
@@ -874,7 +877,7 @@ function InlineSpectatorViewer({
   return (
     <div className="fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col bg-[#060d19] text-slate-100">
       {/* Compact Inline Spectator Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-white/10 bg-slate-950/95 px-2.5 py-1.5 backdrop-blur-md sm:px-4 sm:py-2">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-white/10 bg-[#040914] px-2.5 py-1.5 sm:px-4 sm:py-2">
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             type="button"
@@ -1002,8 +1005,8 @@ function InlineSpectatorViewer({
 
         {/* Initial Connecting / Reconnect Pill */}
         {!frameHud && !hardDisconnected && (
-          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[2px]">
-            <div className="flex items-center gap-2.5 rounded-2xl border border-sky-400/45 bg-slate-950/90 px-5 py-3 font-mono text-xs font-bold text-sky-200 shadow-2xl">
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[#020612]/70 p-4">
+            <div className="flex items-center gap-2.5 rounded-2xl border border-sky-400/45 bg-[#040914] px-5 py-3 font-mono text-xs font-bold text-sky-200 shadow-2xl">
               <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
               <span>{statusMsg}</span>
             </div>
@@ -1013,7 +1016,7 @@ function InlineSpectatorViewer({
         {/* Reconnecting Banner */}
         {frameHud && reconnectAttempt > 0 && !hardDisconnected && (
           <div className="pointer-events-none absolute inset-x-0 top-16 z-30 flex justify-center px-3">
-            <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/60 bg-slate-950/90 px-3.5 py-1.5 font-mono text-[11px] font-extrabold text-amber-200 shadow-xl backdrop-blur-md">
+            <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/60 bg-[#040914] px-3.5 py-1.5 font-mono text-[11px] font-extrabold text-amber-200 shadow-xl">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-300" />
               <span>
                 Reconnecting to {cleanRoomCode}… ({reconnectAttempt}/3)
@@ -1024,7 +1027,7 @@ function InlineSpectatorViewer({
 
         {/* Hard Disconnect Recovery Modal */}
         {hardDisconnected && (
-          <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#020612]/88 p-4">
             <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-3xl border border-slate-700 bg-slate-900 p-5 text-center shadow-2xl">
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-red-500/15 text-red-400">
                 <WifiOff className="h-5 w-5" />
@@ -1063,7 +1066,7 @@ function InlineSpectatorViewer({
               onClick={() => handleStepRoom(-1)}
               aria-label="Previous Room"
               title="Previous Room (←)"
-              className="absolute left-2.5 top-1/2 z-20 hidden h-11 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-2xl border border-white/15 bg-slate-950/75 text-white shadow-xl backdrop-blur-md transition-all hover:scale-105 hover:border-sky-400 hover:bg-slate-900 sm:flex"
+              className="absolute left-2.5 top-1/2 z-20 hidden h-11 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-2xl border border-white/15 bg-slate-950/90 text-white shadow-xl transition-all hover:scale-105 hover:border-sky-400 hover:bg-slate-900 sm:flex"
             >
               <ChevronLeft className="h-5 w-5" />
             </button>
@@ -1072,7 +1075,7 @@ function InlineSpectatorViewer({
               onClick={() => handleStepRoom(1)}
               aria-label="Next Room"
               title="Next Room (→)"
-              className="absolute right-2.5 top-1/2 z-20 hidden h-11 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-2xl border border-white/15 bg-slate-950/75 text-white shadow-xl backdrop-blur-md transition-all hover:scale-105 hover:border-sky-400 hover:bg-slate-900 sm:flex"
+              className="absolute right-2.5 top-1/2 z-20 hidden h-11 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-2xl border border-white/15 bg-slate-950/90 text-white shadow-xl transition-all hover:scale-105 hover:border-sky-400 hover:bg-slate-900 sm:flex"
             >
               <ChevronRight className="h-5 w-5" />
             </button>
@@ -1083,10 +1086,10 @@ function InlineSpectatorViewer({
         {frameHud && (
           <div className="pointer-events-none absolute inset-x-0 top-2.5 z-20 flex items-start justify-between gap-2 px-3 sm:px-6">
             <div
-              className={`inline-flex max-w-[34%] items-center gap-1.5 rounded-xl border px-2.5 py-1 font-mono text-xs font-extrabold shadow-lg backdrop-blur-md sm:gap-2 sm:px-3.5 sm:py-1.5 sm:text-base ${
+              className={`inline-flex max-w-[34%] items-center gap-1.5 rounded-xl border px-2.5 py-1 font-mono text-xs font-extrabold shadow-lg sm:gap-2 sm:px-3.5 sm:py-1.5 sm:text-base ${
                 homeIsBlue
-                  ? 'border-sky-400/40 bg-sky-950/85 text-sky-300'
-                  : 'border-[#F05A1A]/45 bg-[#26120b]/85 text-[#F05A1A]'
+                  ? 'border-sky-400/40 bg-sky-950/92 text-sky-300'
+                  : 'border-[#F05A1A]/45 bg-[#26120b]/92 text-[#F05A1A]'
               }`}
             >
               <span
@@ -1099,26 +1102,26 @@ function InlineSpectatorViewer({
             <div className="flex flex-col items-center gap-0.5">
               <div className="flex items-center gap-1.5">
                 <div
-                  className={`rounded-xl border px-3 py-1 font-mono text-sm font-extrabold tracking-widest shadow-lg backdrop-blur-md transition-colors sm:px-4 sm:py-1.5 sm:text-lg ${
+                  className={`rounded-xl border px-3 py-1 font-mono text-sm font-extrabold tracking-widest shadow-lg transition-colors sm:px-4 sm:py-1.5 sm:text-lg ${
                     isOvertimePlaying
-                      ? 'animate-pulse border-amber-400 bg-amber-950/90 text-amber-300 shadow-[0_0_24px_rgba(245,158,11,0.45)]'
+                      ? 'animate-pulse border-amber-400 bg-amber-950/95 text-amber-300 shadow-[0_0_24px_rgba(245,158,11,0.45)]'
                       : isFinalTen
-                        ? 'animate-pulse border-red-500/85 bg-red-950/90 text-red-200 shadow-[0_0_24px_rgba(239,68,68,0.55)]'
-                        : 'border-white/15 bg-slate-950/90 text-white'
+                        ? 'animate-pulse border-red-500/85 bg-red-950/95 text-red-200 shadow-[0_0_24px_rgba(239,68,68,0.55)]'
+                        : 'border-white/15 bg-slate-950/95 text-white'
                   }`}
                 >
                   {isOvertimePlaying ? 'OT' : formatClock(frameHud.matchTimeRemaining)}
                 </div>
 
                 {isOvertimePlaying && (
-                  <span className="hidden animate-pulse items-center gap-1 rounded-full border border-amber-400/80 bg-amber-500/25 px-2.5 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider text-amber-200 shadow-lg backdrop-blur-md sm:inline-flex">
+                  <span className="hidden animate-pulse items-center gap-1 rounded-full border border-amber-400/80 bg-amber-950/95 px-2.5 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider text-amber-200 shadow-lg sm:inline-flex">
                     <Zap className="h-3 w-3 text-amber-300" />
                     OT · GOLDEN GOAL
                   </span>
                 )}
               </div>
 
-              <span className="rounded-full border border-white/10 bg-slate-950/80 px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-amber-300">
+              <span className="rounded-full border border-white/10 bg-slate-950/90 px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-amber-300">
                 {isOvertimePlaying
                   ? 'OT · Golden Goal'
                   : frameHud.targetScore !== null
@@ -1128,10 +1131,10 @@ function InlineSpectatorViewer({
             </div>
 
             <div
-              className={`inline-flex max-w-[34%] items-center gap-1.5 rounded-xl border px-2.5 py-1 font-mono text-xs font-extrabold shadow-lg backdrop-blur-md sm:gap-2 sm:px-3.5 sm:py-1.5 sm:text-base ${
+              className={`inline-flex max-w-[34%] items-center gap-1.5 rounded-xl border px-2.5 py-1 font-mono text-xs font-extrabold shadow-lg sm:gap-2 sm:px-3.5 sm:py-1.5 sm:text-base ${
                 homeIsBlue
-                  ? 'border-[#F05A1A]/45 bg-[#26120b]/85 text-[#F05A1A]'
-                  : 'border-sky-400/40 bg-sky-950/85 text-sky-300'
+                  ? 'border-[#F05A1A]/45 bg-[#26120b]/92 text-[#F05A1A]'
+                  : 'border-sky-400/40 bg-sky-950/92 text-sky-300'
               }`}
             >
               <span className="shrink-0 text-white">{frameHud.scoreAway}</span>
@@ -1149,7 +1152,7 @@ function InlineSpectatorViewer({
           !frameHud.waitingForOpponent &&
           reconnectAttempt === 0 && (
             <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4 sm:top-20">
-              <div className="inline-flex items-center gap-2 rounded-full border border-sky-400/45 bg-slate-950/85 px-3.5 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider text-sky-200 shadow-xl backdrop-blur-md sm:text-[11px]">
+              <div className="inline-flex items-center gap-2 rounded-full border border-sky-400/45 bg-slate-950/92 px-3.5 py-1 font-mono text-[10px] font-extrabold uppercase tracking-wider text-sky-200 shadow-xl sm:text-[11px]">
                 <span
                   className={`h-2 w-2 rounded-full ${
                     warmupTotalCount > 0 && warmupReadyCount >= warmupTotalCount
@@ -1167,7 +1170,7 @@ function InlineSpectatorViewer({
         {/* WAITING FOR NEXT OPPONENTS Banner */}
         {frameHud && frameHud.waitingForOpponent && frameHud.phase === 'READY' && (
           <div className="pointer-events-none absolute inset-x-0 top-20 z-20 flex justify-center px-4 sm:top-24">
-            <div className="rounded-2xl border-2 border-amber-400/80 bg-slate-950/90 px-5 py-3 text-center shadow-2xl backdrop-blur-md sm:rounded-3xl sm:px-7 sm:py-4">
+            <div className="rounded-2xl border-2 border-amber-400/80 bg-slate-950/95 px-5 py-3 text-center shadow-2xl sm:rounded-3xl sm:px-7 sm:py-4">
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-sky-300 sm:text-xs">
                 {frameHud.roomLabel || 'WAITING ROOM'}
               </p>
@@ -1198,7 +1201,7 @@ function InlineSpectatorViewer({
 
         {/* Match Paused Overlay */}
         {frameHud && frameHud.phase === 'PAUSED' && (
-          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]">
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-[#020612]/70 p-4">
             <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-amber-400/70 bg-slate-950/92 px-7 py-5 text-center shadow-2xl">
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300">
                 <Pause className="h-5 w-5" />
@@ -1253,7 +1256,7 @@ function InlineSpectatorViewer({
         {/* BALL LOCKED [1/2/3] */}
         {frameHud && frameHud.phase === 'PLAYING' && frameHud.deadlockCount !== null && (
           <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4 sm:top-20">
-            <div className="flex items-center gap-2 rounded-full border border-[#F05A1A]/70 bg-slate-950/90 px-3.5 py-1 font-mono text-xs font-bold tracking-wider text-white shadow-xl backdrop-blur-md">
+            <div className="flex items-center gap-2 rounded-full border border-[#F05A1A]/70 bg-slate-950/95 px-3.5 py-1 font-mono text-xs font-bold tracking-wider text-white shadow-xl">
               <span className="text-amber-300">BALL LOCKED</span>
               <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#F05A1A] font-display text-xs font-extrabold text-white">
                 {frameHud.deadlockCount}
@@ -1268,7 +1271,7 @@ function InlineSpectatorViewer({
           frameHud.deadlockCount === null &&
           frameHud.idleCountdown !== null && (
             <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4 sm:top-20">
-              <div className="rounded-full border border-amber-400/60 bg-slate-950/90 px-3.5 py-1 font-mono text-xs font-bold text-amber-300 shadow-lg backdrop-blur-md">
+              <div className="rounded-full border border-amber-400/60 bg-slate-950/95 px-3.5 py-1 font-mono text-xs font-bold text-amber-300 shadow-lg">
                 IDLE RESET — {frameHud.idleCountdown.toFixed(1)}s
               </div>
             </div>
@@ -1276,7 +1279,7 @@ function InlineSpectatorViewer({
 
         {/* Grand Final Champion Overlay */}
         {isGrandFinalChampion && !dismissedChampion && frameHud && (
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#020612]/85 p-4">
             <div className="relative flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border-2 border-amber-400/85 bg-gradient-to-b from-amber-950/90 via-slate-950/95 to-slate-950/95 px-6 py-5 text-center shadow-[0_0_70px_rgba(245,158,11,0.4)]">
               <button
                 type="button"
@@ -1347,7 +1350,7 @@ function InlineSpectatorViewer({
         {/* Auto-Follow Spectator Toast */}
         {transferToast && (
           <div className="pointer-events-none absolute inset-x-0 bottom-20 z-30 flex justify-center px-4">
-            <div className="rounded-full border border-emerald-400/60 bg-emerald-500/20 px-4 py-1.5 font-mono text-xs font-extrabold text-emerald-200 shadow-xl backdrop-blur-md">
+            <div className="rounded-full border border-emerald-400/60 bg-emerald-950/95 px-4 py-1.5 font-mono text-xs font-extrabold text-emerald-200 shadow-xl">
               {transferToast}
             </div>
           </div>
@@ -1357,10 +1360,10 @@ function InlineSpectatorViewer({
         <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex flex-col items-center gap-2 px-3">
           {mode === 'winner_waiting' && (
             <div
-              className={`inline-flex max-w-full items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[10px] font-extrabold shadow-2xl backdrop-blur-md sm:text-xs ${
+              className={`inline-flex max-w-full items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[10px] font-extrabold shadow-2xl sm:text-xs ${
                 ownRoomConnected
-                  ? 'border-emerald-400/65 bg-slate-950/90 text-emerald-200 shadow-[0_0_24px_rgba(16,185,129,0.28)]'
-                  : 'border-amber-400/65 bg-slate-950/90 text-amber-200 shadow-[0_0_24px_rgba(245,158,11,0.28)]'
+                  ? 'border-emerald-400/65 bg-slate-950/95 text-emerald-200 shadow-[0_0_24px_rgba(16,185,129,0.28)]'
+                  : 'border-amber-400/65 bg-slate-950/95 text-amber-200 shadow-[0_0_24px_rgba(245,158,11,0.28)]'
               }`}
             >
               <span
@@ -1378,7 +1381,7 @@ function InlineSpectatorViewer({
           )}
 
           {cameraMode === 'chase' && frameHud && (
-            <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/15 bg-slate-950/90 p-1.5 shadow-2xl backdrop-blur-md">
+            <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/15 bg-slate-950/95 p-1.5 shadow-2xl">
               <span className="px-1 font-mono text-[10px] font-bold uppercase text-slate-400">
                 POV:
               </span>
@@ -1602,19 +1605,42 @@ export function PlayerBracketHub(props: PlayerBracketHubProps): JSX.Element {
     return map;
   }, [liveRooms]);
 
-  // Group bracket items by roundIndex
-  const bracketRounds = useMemo(() => {
-    if (liveBracket.length === 0) return [] as SpectatorBracketItem[][];
-    const maxRound = liveBracket.reduce((acc, m) => Math.max(acc, m.roundIndex), 0);
-    const rounds: SpectatorBracketItem[][] = [];
-    for (let r = 0; r <= maxRound; r++) {
-      const items = liveBracket.filter((m) => m.roundIndex === r);
-      if (items.length > 0) {
-        rounds.push(items);
-      }
-    }
-    return rounds;
-  }, [liveBracket]);
+  // Enrich live bracket items with real-time room scores, live phase, and source-match winner state
+  const enrichedBracketNodes = useMemo<ManagementBracketNode[]>(() => {
+    return liveBracket.map((m) => {
+      const code = m.roomCode ? sanitizeRoomCode(m.roomCode) : '';
+      const dir = code ? roomDirByCode.get(code) : undefined;
+      const isSourceMatch = Boolean(context.sourceMatchId && m.id === context.sourceMatchId);
+      const effectiveWinner: 'home' | 'away' | null =
+        m.winner ??
+        (isSourceMatch
+          ? context.winnerSide ??
+            (context.loserSide
+              ? context.loserSide === 'home'
+                ? 'away'
+                : 'home'
+              : null)
+          : null);
+      const isMatchFinished =
+        m.status === 'FINISHED' || (isSourceMatch && effectiveWinner !== null);
+      const isLiveRoom = !isMatchFinished && (m.status === 'LIVE' || (dir ? isLivePhase(dir.phase) : false));
+
+      return {
+        ...m,
+        scoreHome: dir?.scoreHome ?? m.scoreHome,
+        scoreAway: dir?.scoreAway ?? m.scoreAway,
+        status: isMatchFinished ? 'FINISHED' : isLiveRoom ? 'LIVE' : m.status,
+        winner: isSourceMatch && revealStage < 1 ? null : effectiveWinner,
+      };
+    });
+  }, [
+    context.loserSide,
+    context.sourceMatchId,
+    context.winnerSide,
+    liveBracket,
+    revealStage,
+    roomDirByCode,
+  ]);
 
   const destMatchObj = useMemo(
     () => (context.destMatchId ? liveBracket.find((b) => b.id === context.destMatchId) : undefined),
@@ -1692,11 +1718,152 @@ export function PlayerBracketHub(props: PlayerBracketHubProps): JSX.Element {
     [watchableRooms],
   );
 
-  const myTeamUpper = normalizeTeamName(context.myTeamName || context.winnerName);
   const winnerDisplay = context.winnerName || context.myTeamName || 'YOUR TEAM';
   const loserDisplay = context.loserName || 'OPPONENT';
   const hasMatchScore =
     typeof context.scoreHome === 'number' && typeof context.scoreAway === 'number';
+
+  const getMatchInteraction = useCallback(
+    (m: ManagementBracketNode) => {
+      const code = m.roomCode ? sanitizeRoomCode(m.roomCode) : '';
+      const dir = code ? roomDirByCode.get(code) : undefined;
+      const isBothTbd = isTbdTeam(m.homeTeam) && isTbdTeam(m.awayTeam);
+      const isDestMatch = Boolean(
+        context.mode === 'winner_waiting' &&
+          ((context.destMatchId && m.id === context.destMatchId) ||
+            (ownDestCode && code === ownDestCode)),
+      );
+      const isOwnWaitingRoom = Boolean(
+        context.mode === 'winner_waiting' && ((ownDestCode && code === ownDestCode) || isDestMatch),
+      );
+      const isMatchFinished = m.status === 'FINISHED';
+      const isLiveRoom = !isMatchFinished && (m.status === 'LIVE' || (dir ? isLivePhase(dir.phase) : false));
+      const isActiveNonFinished =
+        !isMatchFinished &&
+        (m.status === 'LIVE' || m.status === 'WAITING' || m.status === 'POSITIONING');
+      const canWatchRoom = Boolean(code && !m.isBye && !isBothTbd && !isOwnWaitingRoom);
+      const canViewFinished = Boolean(canWatchRoom && isMatchFinished && dir);
+      return {
+        code,
+        isBothTbd,
+        isDestMatch,
+        isOwnWaitingRoom,
+        isMatchFinished,
+        isLiveRoom,
+        isActiveNonFinished,
+        canWatchRoom,
+        canViewFinished,
+      };
+    },
+    [context.destMatchId, context.mode, ownDestCode, roomDirByCode],
+  );
+
+  const getHubStatusBadge = useCallback(
+    (m: ManagementBracketNode): ManagementBracketStatusBadge | null => {
+      const info = getMatchInteraction(m);
+      const showByePassHighlight = passedByeSet.has(m.id) && revealStage >= 2;
+      if (info.isOwnWaitingRoom) return { label: 'YOUR ROOM', tone: 'emerald' };
+      if (showByePassHighlight) return { label: 'BYE PASS', tone: 'amber' };
+      if (m.isBye) return { label: 'BYE', tone: 'amber' };
+      if (info.isLiveRoom) return { label: 'LIVE', tone: 'orange' };
+      if (info.isBothTbd || !info.code) return { label: 'UPCOMING', tone: 'slate' };
+      if (info.isMatchFinished) return { label: 'DONE', tone: 'emerald' };
+      return { label: 'WAITING', tone: 'sky' };
+    },
+    [getMatchInteraction, passedByeSet, revealStage],
+  );
+
+  const getHubCardClassName = useCallback(
+    (m: ManagementBracketNode): string => {
+      const info = getMatchInteraction(m);
+      const showAdvanceHighlight = info.isDestMatch && revealStage >= 2;
+      const isSourceMatch = Boolean(context.sourceMatchId && m.id === context.sourceMatchId);
+      if (showAdvanceHighlight) return 'pbh-advance-glow';
+      if (isSourceMatch && context.mode === 'eliminated') return 'border-red-500/75';
+      if (info.isBothTbd && !info.isOwnWaitingRoom) return 'opacity-70';
+      return '';
+    },
+    [context.mode, context.sourceMatchId, getMatchInteraction, revealStage],
+  );
+
+  const handleHubCardClick = useCallback(
+    (m: ManagementBracketNode) => {
+      const info = getMatchInteraction(m);
+      if ((info.canWatchRoom && info.isActiveNonFinished) || info.canViewFinished) {
+        unlockAudio();
+        setWatchingRoomCode(info.code);
+      }
+    },
+    [getMatchInteraction],
+  );
+
+  const renderHubCardFooter = useCallback(
+    (m: ManagementBracketNode) => {
+      const info = getMatchInteraction(m);
+      if (info.isOwnWaitingRoom) {
+        return (
+          <div className="mt-0.5 flex items-center justify-between gap-2 rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-2 py-1 font-mono text-[9.5px] font-bold text-emerald-200">
+            <span className="truncate">
+              {ownRoomConnected ? '● Waiting here for opponent' : '◌ Linking slot…'}
+            </span>
+            {onWarmUpCar && !yourTurn && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onWarmUpCar();
+                }}
+                className="shrink-0 cursor-pointer rounded-md bg-emerald-400/20 px-2 py-0.5 text-[9.5px] font-extrabold text-emerald-100 hover:bg-emerald-400/35"
+              >
+                Warm Up
+              </button>
+            )}
+          </div>
+        );
+      }
+
+      if (info.canWatchRoom && info.isActiveNonFinished) {
+        return (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              unlockAudio();
+              setWatchingRoomCode(info.code);
+            }}
+            className={`mt-0.5 inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 font-mono text-[10px] font-extrabold uppercase tracking-wider transition-colors active:scale-[0.98] ${
+              info.isLiveRoom
+                ? 'bg-sky-400 text-slate-950 hover:bg-sky-300'
+                : 'border border-sky-400/50 bg-sky-500/15 text-sky-200 hover:border-sky-300 hover:bg-sky-500/25 hover:text-white'
+            }`}
+          >
+            <Eye className="h-3.5 w-3.5" />
+            <span>Watch Live</span>
+          </button>
+        );
+      }
+
+      if (info.canViewFinished) {
+        return (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              unlockAudio();
+              setWatchingRoomCode(info.code);
+            }}
+            className="mt-0.5 inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 font-mono text-[9.5px] font-bold uppercase tracking-wider text-slate-300 transition-colors hover:border-slate-500 hover:bg-slate-800 hover:text-white"
+          >
+            <Eye className="h-3 w-3" />
+            <span>View Room</span>
+          </button>
+        );
+      }
+
+      return null;
+    },
+    [getMatchInteraction, onWarmUpCar, ownRoomConnected, yourTurn],
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden bg-[#060d19] text-slate-100">
@@ -1757,10 +1924,10 @@ export function PlayerBracketHub(props: PlayerBracketHubProps): JSX.Element {
 
       {/* 1. CLEAR TOP STATUS BANNER */}
       <header
-        className={`relative z-10 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 backdrop-blur-md sm:px-5 sm:py-3 ${
+        className={`relative z-10 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-5 sm:py-3 ${
           context.mode === 'winner_waiting'
-            ? 'border-emerald-500/35 bg-gradient-to-r from-emerald-950/75 via-slate-950/95 to-slate-950/95'
-            : 'border-red-500/35 bg-gradient-to-r from-red-950/75 via-slate-950/95 to-slate-950/95'
+            ? 'border-emerald-500/35 bg-gradient-to-r from-emerald-950/85 via-[#070d19] to-[#040914]'
+            : 'border-red-500/35 bg-gradient-to-r from-red-950/85 via-[#070d19] to-[#040914]'
         }`}
       >
         {context.mode === 'winner_waiting' ? (
@@ -1902,7 +2069,7 @@ export function PlayerBracketHub(props: PlayerBracketHubProps): JSX.Element {
       </div>
 
       {/* 2. QUICK-BAR OF LIVE / ACTIVE ROOMS RIGHT ABOVE BRACKET */}
-      <div className="relative z-10 flex items-center gap-2 border-b border-white/10 bg-slate-900/70 px-3 py-2 backdrop-blur-sm sm:px-5">
+      <div className="relative z-10 flex items-center gap-2 border-b border-white/10 bg-[#081020] px-3 py-2 sm:px-5">
         <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
           <Radio
             className={`h-3.5 w-3.5 ${
@@ -1963,374 +2130,29 @@ export function PlayerBracketHub(props: PlayerBracketHubProps): JSX.Element {
         </div>
       </div>
 
-      {/* 3. ANIMATED HORIZONTAL SCROLLABLE BRACKET COLUMNS */}
-      <main className="relative z-10 min-h-0 flex-1 overflow-auto p-3 sm:p-5">
-        {bracketRounds.length > 0 ? (
-          <div
-            className="mx-auto grid min-h-full max-w-6xl items-center gap-4 sm:gap-6"
-            style={{
-              gridTemplateColumns: `repeat(${bracketRounds.length}, minmax(225px, 1fr))`,
-            }}
-          >
-            {bracketRounds.map((roundList, rIdx) => {
-              const isGrandFinalCol = rIdx === bracketRounds.length - 1;
-              return (
-                <div key={rIdx} className="flex flex-col justify-around gap-3.5 sm:gap-4">
-                  <div className="flex items-center justify-center gap-1.5">
-                    {isGrandFinalCol && <Crown className="h-3.5 w-3.5 text-amber-400" />}
-                    <span
-                      className={`font-mono text-[11px] font-extrabold uppercase tracking-[0.18em] ${
-                        isGrandFinalCol ? 'text-amber-300' : 'text-slate-400'
-                      }`}
-                    >
-                      {roundList[0]?.roundTitle ?? `Round ${rIdx + 1}`}
-                    </span>
-                  </div>
-
-                  {roundList.map((m) => {
-                    const code = m.roomCode ? sanitizeRoomCode(m.roomCode) : '';
-                    const dir = code ? roomDirByCode.get(code) : undefined;
-                    const isBothTbd = isTbdTeam(m.homeTeam) && isTbdTeam(m.awayTeam);
-                    const isSourceMatch = Boolean(
-                      context.sourceMatchId && m.id === context.sourceMatchId,
-                    );
-                    const isDestMatch = Boolean(
-                      context.mode === 'winner_waiting' &&
-                        ((context.destMatchId && m.id === context.destMatchId) ||
-                          (ownDestCode && code === ownDestCode)),
-                    );
-                    const isPassedBye = passedByeSet.has(m.id);
-                    const isOwnWaitingRoom = Boolean(
-                      context.mode === 'winner_waiting' &&
-                        ((ownDestCode && code === ownDestCode) || isDestMatch),
-                    );
-
-                    const effectiveWinner: 'home' | 'away' | null =
-                      m.winner ??
-                      (isSourceMatch
-                        ? context.winnerSide ??
-                          (context.loserSide
-                            ? context.loserSide === 'home'
-                              ? 'away'
-                              : 'home'
-                            : null)
-                        : null);
-
-                    const isMatchFinished = m.status === 'FINISHED' || (isSourceMatch && effectiveWinner !== null);
-                    const showSourceStampNow = !isSourceMatch || revealStage >= 1;
-                    const animateSourceStamp = isSourceMatch && revealStage >= 1;
-                    const showAdvanceHighlight = isDestMatch && revealStage >= 2;
-                    const showByePassHighlight = isPassedBye && revealStage >= 2;
-
-                    // Determine which slot in destMatchId is the player's advancing team
-                    const homeIsMyAdvancingSlot =
-                      showAdvanceHighlight &&
-                      Boolean(myTeamUpper) &&
-                      normalizeTeamName(m.homeTeam) === myTeamUpper;
-                    const awayIsMyAdvancingSlot =
-                      showAdvanceHighlight &&
-                      !homeIsMyAdvancingSlot &&
-                      Boolean(myTeamUpper) &&
-                      normalizeTeamName(m.awayTeam) === myTeamUpper;
-
-                    const isLiveRoom =
-                      m.status === 'LIVE' || (dir ? isLivePhase(dir.phase) : false);
-                    const isActiveNonFinished =
-                      !isMatchFinished &&
-                      (m.status === 'LIVE' ||
-                        m.status === 'WAITING' ||
-                        m.status === 'POSITIONING');
-
-                    const canWatchRoom = Boolean(
-                      code && !m.isBye && !isBothTbd && !isOwnWaitingRoom,
-                    );
-                    const canViewFinished = Boolean(canWatchRoom && isMatchFinished && dir);
-
-                    const liveHomeScore = dir?.scoreHome ?? m.scoreHome;
-                    const liveAwayScore = dir?.scoreAway ?? m.scoreAway;
-
-                    const renderTeamRow = (side: 'home' | 'away') => {
-                      const rawTeam = side === 'home' ? m.homeTeam : m.awayTeam;
-                      const score = side === 'home' ? liveHomeScore : liveAwayScore;
-                      const isByeSlot = side === 'away' && m.isBye;
-                      const isWinner =
-                        isMatchFinished && effectiveWinner === side && showSourceStampNow;
-                      const isLoser =
-                        isMatchFinished &&
-                        effectiveWinner !== null &&
-                        effectiveWinner !== side &&
-                        showSourceStampNow;
-                      const isMyNextSlot =
-                        side === 'home' ? homeIsMyAdvancingSlot : awayIsMyAdvancingSlot;
-                      const isEmptyTbd = !isByeSlot && isTbdTeam(rawTeam);
-
-                      return (
-                        <div
-                          className={`relative flex items-center justify-between gap-2 overflow-hidden rounded-xl border px-2.5 py-2 font-mono text-[11px] font-bold transition-all ${
-                            isByeSlot
-                              ? 'border-dashed border-amber-500/45 bg-amber-500/10 text-amber-300'
-                              : isMyNextSlot
-                                ? 'pbh-advance-glow border-emerald-400 bg-gradient-to-r from-emerald-500/25 via-emerald-950/70 to-[#F05A1A]/20 text-white'
-                                : isWinner
-                                  ? 'border-emerald-400/80 bg-emerald-500/20 text-emerald-100'
-                                  : isLoser
-                                    ? `${
-                                        animateSourceStamp ? 'pbh-row-flash' : ''
-                                      } border-red-500/85 bg-red-500/20 text-red-200/85`
-                                    : isEmptyTbd
-                                      ? 'border-slate-800/75 bg-slate-950/65 text-slate-500'
-                                      : 'border-slate-800 bg-slate-950/90 text-white'
-                          }`}
-                        >
-                          <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                            {isLoser && (
-                              <span
-                                className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-red-600 text-white shadow-[0_0_12px_rgba(239,68,68,0.85)] ${
-                                  animateSourceStamp ? 'pbh-stamp-slam' : ''
-                                }`}
-                                aria-label="Eliminated"
-                              >
-                                <svg
-                                  viewBox="0 0 24 24"
-                                  className="h-3.5 w-3.5 stroke-current"
-                                  fill="none"
-                                  strokeWidth="3.5"
-                                  strokeLinecap="round"
-                                >
-                                  <line x1="5" y1="5" x2="19" y2="19" />
-                                  <line x1="19" y1="5" x2="5" y2="19" />
-                                </svg>
-                              </span>
-                            )}
-
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <span
-                                  className={`truncate uppercase ${
-                                    isLoser ? 'text-red-300/90 line-through decoration-red-500 decoration-2' : ''
-                                  }`}
-                                >
-                                  {isByeSlot ? 'BYE' : rawTeam}
-                                </span>
-                              </div>
-                              {isMyNextSlot && (
-                                <span className="mt-0.5 inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-wider text-emerald-300">
-                                  ▲ YOUR TEAM · NEXT STAGE
-                                </span>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {isWinner && (
-                              <span className="rounded bg-emerald-500/25 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-emerald-300">
-                                WIN
-                              </span>
-                            )}
-                            {isLoser && (
-                              <span
-                                className={`rounded border border-red-400/70 bg-red-600/35 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-red-200 ${
-                                  animateSourceStamp ? 'pbh-stamp-slam' : ''
-                                }`}
-                              >
-                                ✕ LOSE
-                              </span>
-                            )}
-                            {!m.isBye && (
-                              <span
-                                className={`min-w-[16px] text-right font-extrabold ${
-                                  isWinner
-                                    ? 'text-emerald-200'
-                                    : isLoser
-                                      ? 'text-red-300/80'
-                                      : 'text-white'
-                                }`}
-                              >
-                                {score}
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Dramatic translucent red cross overlay on sourceMatchId loser stamp */}
-                          {isLoser && isSourceMatch && (
-                            <div
-                              aria-hidden="true"
-                              className="pbh-stamp-slam pointer-events-none absolute right-9 top-1/2 -translate-y-1/2 opacity-30"
-                            >
-                              <svg
-                                viewBox="0 0 36 36"
-                                className="h-8 w-8 text-red-500 drop-shadow-[0_0_8px_rgba(239,68,68,0.9)]"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="4.5"
-                                strokeLinecap="round"
-                              >
-                                <line x1="6" y1="6" x2="30" y2="30" />
-                                <line x1="30" y1="6" x2="6" y2="30" />
-                              </svg>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    };
-
-                    return (
-                      <div
-                        key={m.id}
-                        ref={(el) => setCardRef(m.id, el)}
-                        className={`relative flex flex-col gap-2 rounded-2xl border p-3 transition-all ${
-                          showAdvanceHighlight
-                            ? 'pbh-advance-glow border-emerald-400 bg-gradient-to-b from-emerald-950/60 via-slate-900/95 to-slate-950/95'
-                            : showByePassHighlight
-                              ? 'border-amber-400 bg-amber-500/15 shadow-[0_0_24px_rgba(245,158,11,0.35)]'
-                              : isSourceMatch
-                                ? context.mode === 'eliminated'
-                                  ? 'border-red-500/75 bg-slate-900/95 shadow-[0_0_24px_rgba(239,68,68,0.22)]'
-                                  : 'border-emerald-400/65 bg-slate-900/95 shadow-[0_0_20px_rgba(16,185,129,0.2)]'
-                                : isLiveRoom
-                                  ? 'border-sky-400/75 bg-slate-900/95 shadow-[0_0_22px_rgba(56,189,248,0.22)]'
-                                  : m.isBye
-                                    ? 'border-amber-500/40 bg-amber-500/5'
-                                    : isBothTbd || !code
-                                      ? 'border-slate-800/80 bg-slate-900/45 opacity-60'
-                                      : 'border-slate-700/90 bg-slate-900/90'
-                        }`}
-                      >
-                        {/* Card Header */}
-                        <div className="flex items-center justify-between gap-1.5">
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            {isLiveRoom && (
-                              <span className="relative flex h-2 w-2 shrink-0">
-                                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-80" />
-                                <span className="relative inline-flex h-2 w-2 rounded-full bg-red-500" />
-                              </span>
-                            )}
-                            <span className="truncate font-mono text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
-                              {m.label}
-                            </span>
-                          </div>
-
-                          <span
-                            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[9px] font-extrabold uppercase ${
-                              isOwnWaitingRoom
-                                ? 'border border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
-                                : showByePassHighlight
-                                  ? 'border border-amber-300/80 bg-amber-400/25 text-amber-200'
-                                  : m.isBye
-                                    ? 'bg-amber-500/20 text-amber-300'
-                                    : isLiveRoom
-                                      ? 'bg-red-500/25 text-red-200 ring-1 ring-red-400/60'
-                                      : isBothTbd || !code
-                                        ? 'bg-slate-800/90 text-slate-500'
-                                        : isMatchFinished
-                                          ? 'bg-emerald-500/15 text-emerald-300'
-                                          : 'bg-sky-500/15 text-sky-300'
-                            }`}
-                          >
-                            {isOwnWaitingRoom ? (
-                              <>
-                                <Sparkles className="h-2.5 w-2.5" />
-                                YOUR ROOM
-                              </>
-                            ) : showByePassHighlight ? (
-                              'BYE PASS'
-                            ) : m.isBye ? (
-                              'BYE'
-                            ) : isLiveRoom ? (
-                              'LIVE'
-                            ) : isBothTbd || !code ? (
-                              <>
-                                <Lock className="h-2.5 w-2.5" />
-                                UPCOMING
-                              </>
-                            ) : (
-                              m.status
-                            )}
-                          </span>
-                        </div>
-
-                        {/* Format & Win Rule Mini-Badges */}
-                        {!m.isBye && (
-                          <div className="flex items-center justify-between gap-1">
-                            <div className="flex items-center gap-1">
-                              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#F05A1A]">
-                                {m.mode === '3v3-cpu' ? '3v3' : m.mode === '2v2-cpu' ? '2v2' : '1v1'}
-                              </span>
-                              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-300">
-                                {m.targetScore === null ? 'DM 3:00' : `FT ${m.targetScore}`}
-                              </span>
-                            </div>
-
-                            {showAdvanceHighlight && !homeIsMyAdvancingSlot && !awayIsMyAdvancingSlot && (
-                              <span className="font-mono text-[9px] font-extrabold text-emerald-300">
-                                ▲ YOUR TEAM · NEXT STAGE
-                              </span>
-                            )}
-                          </div>
-                        )}
-
-                        {/* Home & Away Team Rows */}
-                        <div className="flex flex-col gap-1.5">
-                          {renderTeamRow('home')}
-                          {renderTeamRow('away')}
-                        </div>
-
-                        {/* Card Footer Action: Watch Live / View / Own Room Status */}
-                        {isOwnWaitingRoom ? (
-                          <div className="mt-0.5 flex items-center justify-between gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/10 px-2.5 py-1.5 font-mono text-[10px] font-bold text-emerald-200">
-                            <span className="truncate">
-                              {ownRoomConnected ? '● Waiting here for opponent' : '◌ Linking slot…'}
-                            </span>
-                            {onWarmUpCar && !yourTurn && (
-                              <button
-                                type="button"
-                                onClick={onWarmUpCar}
-                                className="shrink-0 cursor-pointer rounded-lg bg-emerald-400/20 px-2 py-0.5 text-[10px] font-extrabold text-emerald-100 hover:bg-emerald-400/35"
-                              >
-                                Warm Up
-                              </button>
-                            )}
-                          </div>
-                        ) : canWatchRoom && isActiveNonFinished ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              unlockAudio();
-                              setWatchingRoomCode(code);
-                            }}
-                            className={`mt-0.5 inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3 py-2 font-mono text-[11px] font-extrabold uppercase tracking-wider transition-all active:scale-[0.98] ${
-                              isLiveRoom
-                                ? 'bg-gradient-to-r from-sky-400 to-cyan-300 text-slate-950 shadow-[0_0_18px_rgba(56,189,248,0.4)] hover:from-sky-300 hover:to-cyan-200'
-                                : 'border border-sky-400/50 bg-sky-500/15 text-sky-200 hover:border-sky-300 hover:bg-sky-500/25 hover:text-white'
-                            }`}
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            <span>Watch Live</span>
-                          </button>
-                        ) : canViewFinished ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              unlockAudio();
-                              setWatchingRoomCode(code);
-                            }}
-                            className="mt-0.5 inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/75 px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-300 transition-colors hover:border-slate-500 hover:bg-slate-800 hover:text-white"
-                          >
-                            <Eye className="h-3 w-3" />
-                            <span>View Room</span>
-                          </button>
-                        ) : isMatchFinished ? (
-                          <div className="mt-0.5 text-center font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                            Finished
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
+      {/* 3. MANAGEMENT-STYLE INTERACTIVE BRACKET WITH SVG CONNECTORS & WATCH LIVE */}
+      <main className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden p-2.5 sm:p-4">
+        {enrichedBracketNodes.length > 0 ? (
+          <ManagementStyleBracket
+            nodes={enrichedBracketNodes}
+            myTeamName={context.myTeamName || context.winnerName}
+            highlightMatchId={context.sourceMatchId}
+            destMatchId={
+              context.mode === 'winner_waiting' && revealStage >= 2
+                ? context.destMatchId
+                : undefined
+            }
+            destTone="emerald"
+            passedByeIds={revealStage >= 2 ? context.passedByeIds : undefined}
+            showPlacementSection
+            onCardRef={setCardRef}
+            getStatusBadge={getHubStatusBadge}
+            getCardClassName={getHubCardClassName}
+            onCardClick={handleHubCardClick}
+            renderCardFooter={renderHubCardFooter}
+            className="min-h-0 flex-1"
+            layoutKey={`hub-${context.mode}-${revealStage}-${enrichedBracketNodes.length}`}
+          />
         ) : (
           /* Fallback Card while waiting for first tournament_meta bracket snapshot */
           <div className="flex h-full items-center justify-center p-4">
@@ -2375,7 +2197,7 @@ export function PlayerBracketHub(props: PlayerBracketHubProps): JSX.Element {
 
       {/* 5. "IT'S YOUR TURN!" AUTO-TRANSITION MODAL OVERLAY */}
       {yourTurn && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[#020612]/90 p-4">
           <div className="pbh-turn-pop relative flex w-full max-w-md flex-col items-center gap-3.5 overflow-hidden rounded-3xl border-2 border-amber-400 bg-gradient-to-b from-amber-950/90 via-slate-950/98 to-slate-950 px-6 py-6 text-center shadow-[0_0_90px_rgba(245,158,11,0.45)]">
             <div className="flex h-16 w-16 items-center justify-center rounded-2xl border-2 border-amber-300/80 bg-amber-400/20 shadow-[0_0_32px_rgba(251,191,36,0.55)]">
               <Zap className="h-9 w-9 animate-pulse text-amber-300" />

@@ -127,6 +127,7 @@ import {
 } from './tournamentEngine';
 import { ChampionConfetti, FinalTenCountdown } from './ChampionConfetti';
 import { TournamentOutcomeBracketModal } from './TournamentOutcomeBracketModal';
+import { ManagementStyleBracket, type ManagementBracketNode } from './ManagementStyleBracket';
 import { PlayerHistoryModal } from '../../shared/PlayerHistoryModal';
 import { savePlayerTournamentHistory } from '../../shared/playerTournamentHistory';
 import {
@@ -134,11 +135,13 @@ import {
   useMatchBroadcastSequence,
   deriveStakesBanner,
   ReplayRingBuffer,
-  sampleReplayFrameAt,
+  sampleReplayFramePair,
+  lerpAngle,
   announceNextBattle,
   unlockRobotAnnouncer,
   type BroadcastCameraOverride,
   type ReplayFrame,
+  type ReplayFramePair,
 } from '../../shared/cinematics';
 
 interface PortalReplaySnapshot {
@@ -153,6 +156,41 @@ interface PortalReplaySnapshot {
     wheelAngleRight: number;
     hidden: boolean;
   }>;
+}
+
+function blendReplaySnapshot(
+  out: PortalReplaySnapshot,
+  a: PortalReplaySnapshot,
+  b: PortalReplaySnapshot,
+  alpha: number,
+): PortalReplaySnapshot {
+  out.ballX = a.ballX + (b.ballX - a.ballX) * alpha;
+  out.ballZ = a.ballZ + (b.ballZ - a.ballZ) * alpha;
+  const n = a.robots.length;
+  while (out.robots.length < n) out.robots.push({ ...a.robots[out.robots.length] });
+  out.robots.length = n;
+  for (let i = 0; i < n; i += 1) {
+    const ra = a.robots[i];
+    let rb = b.robots[i];
+    if (!rb || rb.slot !== ra.slot) {
+      rb = ra;
+      for (let j = 0; j < b.robots.length; j += 1) {
+        if (b.robots[j].slot === ra.slot) {
+          rb = b.robots[j];
+          break;
+        }
+      }
+    }
+    const o = out.robots[i];
+    o.slot = ra.slot;
+    o.x = ra.x + (rb.x - ra.x) * alpha;
+    o.z = ra.z + (rb.z - ra.z) * alpha;
+    o.heading = lerpAngle(ra.heading, rb.heading, alpha);
+    o.wheelAngleLeft = ra.wheelAngleLeft + (rb.wheelAngleLeft - ra.wheelAngleLeft) * alpha;
+    o.wheelAngleRight = ra.wheelAngleRight + (rb.wheelAngleRight - ra.wheelAngleRight) * alpha;
+    o.hidden = alpha < 0.5 ? ra.hidden : rb.hidden;
+  }
+  return out;
 }
 
 export interface TournamentTeamPortalProps {
@@ -791,6 +829,7 @@ export function TournamentTeamPortal({
   );
   const [duelFullscreen, setDuelFullscreen] = useState<boolean>(false);
   const [duelSettingsOpen, setDuelSettingsOpen] = useState<boolean>(false);
+  const [duelSettingsTab, setDuelSettingsTab] = useState<'team' | 'camera' | 'phone'>('team');
   const [duelTeamNameDraft, setDuelTeamNameDraft] = useState<string>('');
   const [duelBodyColor, setDuelBodyColor] = useState<string>('#F05A1A');
   const [duelArmColor, setDuelArmColor] = useState<string>('#F8FAFC');
@@ -4278,15 +4317,29 @@ export function TournamentTeamPortal({
       setCinematicOverride?: (override: BroadcastCameraOverride | null) => void;
     };
 
+    const replayPairOut: ReplayFramePair<PortalReplaySnapshot> = {
+      a: { ballX: 0, ballZ: 0, robots: [] },
+      b: { ballX: 0, ballZ: 0, robots: [] },
+      alpha: 0,
+    };
+    const replayBlend: PortalReplaySnapshot = { ballX: 0, ballZ: 0, robots: [] };
+
     const applySnapshotToReplayMatch = (
       target: MatchState,
       snap: PortalReplaySnapshot,
     ) => {
       target.ball.x = snap.ballX;
       target.ball.z = snap.ballZ;
+      (target as MatchState & { shakeIntensity?: number }).shakeIntensity = 0;
       for (let i = 0; i < target.robots.length; i += 1) {
         const r = target.robots[i];
-        const sr = snap.robots.find((item) => item.slot === r.slot);
+        let sr: PortalReplaySnapshot['robots'][number] | undefined;
+        for (let j = 0; j < snap.robots.length; j += 1) {
+          if (snap.robots[j].slot === r.slot) {
+            sr = snap.robots[j];
+            break;
+          }
+        }
         if (sr) {
           r.x = sr.x;
           r.z = sr.z;
@@ -4331,10 +4384,17 @@ export function TournamentTeamPortal({
         frozenHighlightRef.current.length > 0
       ) {
         const rMatch = replayRenderMatchRef.current;
-        const sampled =
-          bc.phase === 'end_highlight'
-            ? sampleReplayFrameAt(frozenHighlightRef.current, bc.highlightProgressRef.current)
-            : frozenHighlightRef.current[frozenHighlightRef.current.length - 1]?.data ?? null;
+        let sampled: PortalReplaySnapshot | null = null;
+        if (bc.phase === 'end_highlight') {
+          const pair = sampleReplayFramePair(
+            frozenHighlightRef.current,
+            bc.highlightProgressRef.current,
+            replayPairOut,
+          );
+          if (pair) sampled = blendReplaySnapshot(replayBlend, pair.a, pair.b, pair.alpha);
+        } else {
+          sampled = frozenHighlightRef.current[frozenHighlightRef.current.length - 1]?.data ?? null;
+        }
         if (sampled) {
           applySnapshotToReplayMatch(rMatch, sampled);
           if (camOverride && bc.phase === 'end_highlight') {
@@ -5617,7 +5677,7 @@ export function TournamentTeamPortal({
       }`}
     >
       {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/90 px-4 py-2 backdrop-blur-md">
+      <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/90 px-4 py-2">
         {(() => {
           const isOnActiveTeamScreen =
             step === 'screen' || (step === 'duel1v1' && Boolean(activeTeamName));
@@ -6951,7 +7011,7 @@ export function TournamentTeamPortal({
                       if (!mTitle) return null;
                       return (
                         <div
-                          className={`flex max-w-[440px] flex-col items-center rounded-lg border px-2.5 py-0.5 text-center shadow-lg backdrop-blur-sm ${
+                          className={`flex max-w-[440px] flex-col items-center rounded-lg border px-2.5 py-0.5 text-center shadow-lg ${
                             mTone === 'gold'
                               ? 'border-amber-400/50 bg-slate-950/90 text-amber-200'
                               : mTone === 'bronze'
@@ -7152,31 +7212,61 @@ export function TournamentTeamPortal({
               return (
               <div
                 onClick={() => setDuelSettingsOpen(false)}
-                className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/85 p-3 sm:p-4"
+                className="fixed inset-0 z-[85] flex items-center justify-center bg-[#060b16]/92 p-3 sm:p-4"
               >
                 <div
                   onClick={(e) => e.stopPropagation()}
-                  className="flex max-h-[92dvh] w-full max-w-md flex-col gap-3.5 overflow-y-auto rounded-3xl border border-sky-400/45 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5"
+                  className="flex max-h-[92dvh] w-full max-w-md flex-col gap-3.5 overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0b1324] p-4 text-slate-100 shadow-2xl sm:p-5"
                 >
                   <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
                     <div className="flex items-center gap-2">
                       <Settings className="h-4 w-4 text-[#F05A1A]" />
                       <h3 className="font-display text-base font-extrabold text-white">
-                        Screen Settings &amp; Phone QR
+                        Screen Settings
                       </h3>
                     </div>
                     <button
                       type="button"
                       onClick={() => setDuelSettingsOpen(false)}
                       aria-label="Close Screen Settings"
-                      className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-300 hover:bg-slate-800"
+                      className="cursor-pointer rounded-lg border border-white/[0.12] p-1 text-slate-300 hover:bg-white/[0.08]"
                     >
                       <X className="h-4 w-4" />
                     </button>
                   </div>
 
+                  <div
+                    role="tablist"
+                    aria-label="Screen Settings sections"
+                    className="grid grid-cols-3 gap-1 rounded-xl border border-white/[0.08] bg-[#070d19] p-1 font-mono text-[11px] font-bold"
+                  >
+                    {(
+                      [
+                        { id: 'team', label: 'Team & Car' },
+                        { id: 'camera', label: 'Camera & Audio' },
+                        { id: 'phone', label: 'Phone QR' },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={`duel-settings-tab-${tab.id}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={duelSettingsTab === tab.id}
+                        onClick={() => setDuelSettingsTab(tab.id)}
+                        className={`min-h-[34px] cursor-pointer rounded-lg px-2 transition-colors ${
+                          duelSettingsTab === tab.id
+                            ? 'bg-[#F05A1A] text-white'
+                            : 'text-slate-400 hover:bg-white/[0.06] hover:text-white'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
                   {/* Team Name & Car Color (Live-Synced to 3D Robot, Management Bracket & Phones) */}
-                  <div className="flex flex-col gap-2.5 rounded-2xl border border-slate-800 bg-slate-950/90 p-3">
+                  {duelSettingsTab === 'team' && (
+                  <div className="flex flex-col gap-2.5 rounded-xl border border-white/[0.08] bg-[#070d19] p-3">
                     <div className="flex flex-col gap-1">
                       <label
                         htmlFor="portal-settings-team-name"
@@ -7286,7 +7376,9 @@ export function TournamentTeamPortal({
                       )}
                     </div>
                   </div>
+                  )}
 
+                  {duelSettingsTab === 'camera' && (
                   <div className="grid grid-cols-2 gap-2 font-mono text-xs">
                     <button
                       type="button"
@@ -7315,9 +7407,16 @@ export function TournamentTeamPortal({
                       </span>
                     </button>
                   </div>
+                  )}
 
-                  {qrDataUrl && (
-                    <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-slate-800 bg-slate-950/85 p-3.5">
+                  {duelSettingsTab === 'phone' && !qrDataUrl && (
+                    <div className="rounded-xl border border-dashed border-white/[0.12] bg-[#070d19] p-5 text-center font-mono text-[11px] text-slate-400">
+                      Phone QR appears here once your arena room is open.
+                    </div>
+                  )}
+
+                  {duelSettingsTab === 'phone' && qrDataUrl && (
+                    <div className="flex flex-col items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#070d19] p-3.5">
                       <div className="flex w-full flex-wrap items-center justify-between gap-2 font-mono text-[10.5px]">
                         <span className="font-bold uppercase text-slate-300">
                           Room Code: <strong className="text-[#F05A1A]">{activeRoomCode || '----'}</strong>
@@ -7368,7 +7467,7 @@ export function TournamentTeamPortal({
                   <button
                     type="button"
                     onClick={() => setDuelSettingsOpen(false)}
-                    className="w-full cursor-pointer rounded-xl bg-emerald-500 py-2 font-display text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
+                    className="w-full cursor-pointer rounded-xl bg-[#F05A1A] py-2 font-display text-sm font-extrabold text-white hover:bg-[#d94e12]"
                   >
                     Done
                   </button>
@@ -7457,7 +7556,7 @@ export function TournamentTeamPortal({
               (progress?.isChampion ||
                 (progress?.currentMatch?.status === 'FINISHED' &&
                   progress.currentMatch.winner === progress.mySide)) ? (
-              <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+              <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4">
                 {progress?.isChampion && <ChampionConfetti />}
                 <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border-2 border-emerald-400/80 bg-slate-900/95 px-8 py-7 text-center shadow-2xl shadow-emerald-500/20">
                   <Crown className="h-12 w-12 text-amber-400" />
@@ -7502,7 +7601,7 @@ export function TournamentTeamPortal({
                 </div>
               </div>
             ) : !broadcast.isEndActive && progress?.isEliminated ? (
-              <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+              <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/80 p-4">
                 <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border-2 border-rose-500/80 bg-slate-900/95 px-8 py-7 text-center shadow-2xl shadow-rose-500/20">
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-rose-300">
                     Eliminated from Bracket
@@ -7555,7 +7654,7 @@ export function TournamentTeamPortal({
             ) : (progress?.waitingForOpponent ?? true) ? (
               isByeTeam && tournamentState.tournamentStatus === 'STARTED' ? (
                 byeAiChoice === 'prompt' ? (
-                  <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+                  <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/80 p-4">
                     <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border-2 border-amber-400/75 bg-slate-900/95 px-7 py-6 text-center shadow-2xl shadow-amber-500/15">
                       <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-500/15 px-3 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300">
                         BYE ROUND · AUTO-ADVANCE
@@ -7589,7 +7688,7 @@ export function TournamentTeamPortal({
                     </div>
                   </div>
                 ) : byeAiChoice === 'ai' && liveDuelPhase === 'GAME_OVER' ? (
-                  <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+                  <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/80 p-4">
                     <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border-2 border-emerald-400/75 bg-slate-900/95 px-7 py-6 text-center shadow-2xl">
                       <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-500/15 px-3 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300">
                         STILL BYE · BRACKET SAFE
@@ -7679,7 +7778,7 @@ export function TournamentTeamPortal({
       {step === 'screen' && !teamArenaOpen && progress && (
         <main className="relative mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-2.5 overflow-hidden px-4 py-2.5">
           {tournamentState.tournamentStatus === 'PAUSED' && (
-            <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+            <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4">
               <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-amber-400/80 bg-slate-900/95 px-10 py-7 text-center shadow-2xl shadow-amber-500/20">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-3 py-0.5 font-mono text-xs font-extrabold uppercase tracking-[0.22em] text-amber-300">
                   <Pause className="h-3.5 w-3.5" />
@@ -8116,7 +8215,7 @@ export function TournamentTeamPortal({
             role="dialog"
             aria-modal="true"
             onClick={() => setLeaveConfirmOpen(false)}
-            className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+            className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/85 p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -8237,7 +8336,7 @@ export function TournamentTeamPortal({
             aria-modal="true"
             aria-labelledby="rejoin-modal-title"
             onClick={() => setRejoinModalOpen(false)}
-            className="fixed inset-0 z-[92] flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md sm:p-4"
+            className="fixed inset-0 z-[92] flex items-center justify-center bg-slate-950/85 p-3 sm:p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -8463,7 +8562,7 @@ export function TournamentTeamPortal({
         return (
           <div
             onClick={() => setBracketModalOpen(false)}
-            className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md sm:p-4"
+            className="fixed inset-0 z-[80] flex items-center justify-center bg-[#060b16]/92 p-3 sm:p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -8533,7 +8632,9 @@ export function TournamentTeamPortal({
                         { id: '2v2-cpu', label: '2v2', active: 'bg-emerald-500 text-slate-950' },
                         { id: '3v3-cpu', label: '3v3', active: 'bg-[#F05A1A] text-white' },
                       ] as const
-                    ).map((cat) => (
+                    )
+                      .filter((cat) => !isSumoPortal || cat.id === 'all' || cat.id === '2p-1v1')
+                      .map((cat) => (
                       <button
                         key={`portal-cat-${cat.id}`}
                         type="button"
@@ -8879,101 +8980,49 @@ export function TournamentTeamPortal({
                       </div>
                     );
                   }
-                  const maxRound = filteredMatches.reduce(
-                    (acc, m) => Math.max(acc, m.roundIndex),
-                    0,
-                  );
-                  const rounds: BracketMatch[][] = [];
-                  for (let r = 0; r <= maxRound; r++) {
-                    const list = filteredMatches.filter((m) => m.roundIndex === r);
-                    if (list.length > 0) rounds.push(list);
-                  }
+                  const bracketNodes: ManagementBracketNode[] = filteredMatches.map((m) => ({
+                    ...m,
+                    roomCode: tournamentState.roomCodesByMatchId?.[m.id] ?? null,
+                  }));
                   return (
                     <div className="flex flex-col gap-4">
-                      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                        {rounds.map((roundList) => (
-                          <div key={roundList[0].roundIndex} className="flex flex-col gap-2.5">
-                            <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-sky-300">
-                              {roundList[0].roundTitle}
-                            </span>
-                            {roundList.map((m) => {
-                              const isCurrent = progress?.currentMatch?.id === m.id;
-                              const roomCode = tournamentState.roomCodesByMatchId?.[m.id];
-                              const canSpectate = Boolean(roomCode && !m.isBye);
-                              return (
-                                <div
-                                  key={m.id}
-                                  className={`flex flex-col gap-1.5 rounded-2xl border p-3 font-mono text-xs ${
-                                    isCurrent
-                                      ? 'border-[#F05A1A] bg-[#F05A1A]/15'
-                                      : m.status === 'FINISHED'
-                                        ? 'border-emerald-500/35 bg-emerald-950/20'
-                                        : 'border-slate-800 bg-slate-950/85'
-                                  }`}
-                                >
-                                  <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400">
-                                    <span className="truncate font-bold text-white">
-                                      {m.label} {isCurrent ? '· YOU' : ''}
-                                    </span>
-                                    <div className="flex shrink-0 items-center gap-1">
-                                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-bold text-[#F05A1A]">
-                                        {formatLabel(m.mode)}
-                                      </span>
-                                      {canSpectate && roomCode && (
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setInlineSpecCamera('overhead');
-                                            setInlineSpecFlipped(false);
-                                            setInlineSpectateTarget({
-                                              roomCode,
-                                              label: m.label,
-                                              mode: m.mode,
-                                              homeTeam: m.homeTeam,
-                                              awayTeam: m.awayTeam,
-                                            });
-                                          }}
-                                          className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sky-400/50 bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-extrabold text-sky-200 hover:bg-sky-500/35"
-                                          title={`Watch ${m.label} live in 3D`}
-                                        >
-                                          <Eye className="h-2.5 w-2.5" />
-                                          Spectate
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-                                  <div
-                                    className={`flex items-center justify-between rounded-lg px-2 py-1 ${
-                                      m.winner === 'home'
-                                        ? 'bg-emerald-500/20 text-emerald-300'
-                                        : m.winner === 'away'
-                                          ? 'bg-rose-500/15 text-rose-300 line-through'
-                                          : 'bg-slate-900 text-white'
-                                    }`}
-                                  >
-                                    <span className="truncate font-bold">{m.homeTeam}</span>
-                                    <span className="font-extrabold">{m.scoreHome}</span>
-                                  </div>
-                                  <div
-                                    className={`flex items-center justify-between rounded-lg px-2 py-1 ${
-                                      m.winner === 'away'
-                                        ? 'bg-emerald-500/20 text-emerald-300'
-                                        : m.winner === 'home'
-                                          ? 'bg-rose-500/15 text-rose-300 line-through'
-                                          : isPlaceholderTeamName(m.awayTeam)
-                                            ? 'bg-slate-900 text-amber-300'
-                                            : 'bg-slate-900 text-white'
-                                    }`}
-                                  >
-                                    <span className="truncate font-bold">{m.awayTeam}</span>
-                                    <span className="font-extrabold">{m.scoreAway}</span>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        ))}
-                      </div>
+                      <ManagementStyleBracket
+                        nodes={bracketNodes}
+                        myTeamName={activeTeamName || progress?.myTeamName}
+                        highlightMatchId={progress?.currentMatch?.id}
+                        layoutKey={`portal-${bracketCategoryTab}`}
+                        className="h-[58vh] min-h-[320px]"
+                        getStatusBadge={(node) =>
+                          progress?.currentMatch?.id === node.id && node.status !== 'FINISHED'
+                            ? { label: 'YOUR ROOM', tone: 'orange' }
+                            : null
+                        }
+                        renderCardFooter={(node) => {
+                          const roomCode = node.roomCode;
+                          if (!roomCode || node.isBye) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInlineSpecCamera('overhead');
+                                setInlineSpecFlipped(false);
+                                setInlineSpectateTarget({
+                                  roomCode,
+                                  label: node.label,
+                                  mode: node.mode ?? '2p-1v1',
+                                  homeTeam: node.homeTeam,
+                                  awayTeam: node.awayTeam,
+                                });
+                              }}
+                              className="inline-flex w-full cursor-pointer items-center justify-center gap-1 rounded-md border border-sky-400/50 bg-sky-500/20 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-sky-200 hover:bg-sky-500/35"
+                              title={`Watch ${node.label} live in 3D`}
+                            >
+                              <Eye className="h-2.5 w-2.5" />
+                              Spectate
+                            </button>
+                          );
+                        }}
+                      />
 
                       {/* Overall Tournament Leaderboard summary shown right below Bracket once a Champion is crowned */}
                       {crownedChampion && vis.showLeaderboard && leaderboardEntries.length > 0 && (
@@ -9036,7 +9085,7 @@ export function TournamentTeamPortal({
       {inlineSpectateTarget && (
         <div
           onClick={() => setInlineSpectateTarget(null)}
-          className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/90 p-3 backdrop-blur-md sm:p-5"
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/90 p-3 sm:p-5"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -9120,7 +9169,7 @@ export function TournamentTeamPortal({
               )}
 
               {inlineSpecHud?.phase === 'PAUSED' && (
-                <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-slate-950/65 backdrop-blur-[2px]">
+                <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-slate-950/65">
                   <div className="flex flex-col items-center gap-1.5 rounded-3xl border-2 border-amber-400/80 bg-slate-900/95 px-8 py-5 text-center shadow-2xl">
                     <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.22em] text-amber-300">
                       <Pause className="h-3.5 w-3.5" />
@@ -9240,7 +9289,7 @@ export function TournamentTeamPortal({
           {pcOutcomeModal.outcome === 'champion' &&
             (tournamentState.visibility?.showLeaderboard ?? true) && (
               <div className="pointer-events-none fixed inset-x-0 bottom-4 z-[60] flex justify-center px-3">
-                <div className="pointer-events-auto w-full max-w-xl rounded-2xl border border-amber-400/60 bg-slate-950/95 p-3 shadow-2xl backdrop-blur-md">
+                <div className="pointer-events-auto w-full max-w-xl rounded-2xl border border-amber-400/60 bg-slate-950/95 p-3 shadow-2xl">
                   <div className="mb-1.5 flex items-center justify-between">
                     <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
                       <Crown className="h-3.5 w-3.5" />

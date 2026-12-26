@@ -388,6 +388,91 @@ export class ReplayRingBuffer<T> {
   }
 }
 
+export interface ReplayFramePair<T> {
+  a: T;
+  b: T;
+  alpha: number;
+}
+
+const TWO_PI = Math.PI * 2;
+
+export function lerpAngle(a: number, b: number, t: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) {
+    return Number.isFinite(b) ? b : Number.isFinite(a) ? a : 0;
+  }
+  const clampedT = Number.isFinite(t) ? Math.max(0, Math.min(1, t)) : 0;
+  let diff = (b - a) % TWO_PI;
+  if (diff > Math.PI) diff -= TWO_PI;
+  else if (diff < -Math.PI) diff += TWO_PI;
+
+  let result = a + diff * clampedT;
+  if (result > Math.PI) result -= TWO_PI;
+  else if (result < -Math.PI) result += TWO_PI;
+  return result;
+}
+
+export function sampleReplayFramePair<T>(
+  frames: ReadonlyArray<ReplayFrame<T>>,
+  progress: number,
+  out?: ReplayFramePair<T>,
+): { a: T; b: T; alpha: number } | null {
+  const len = frames.length;
+  if (len === 0) return null;
+
+  let a: T;
+  let b: T;
+  let alpha = 0;
+
+  if (len === 1) {
+    a = frames[0].data;
+    b = frames[0].data;
+  } else {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+    const startMs = frames[0].tMs;
+    const endMs = frames[len - 1].tMs;
+
+    if (endMs <= startMs) {
+      const scaled = clamped * (len - 1);
+      const idx = Math.min(len - 1, Math.floor(scaled));
+      const nextIdx = Math.min(len - 1, idx + 1);
+      a = frames[idx].data;
+      b = frames[nextIdx].data;
+      alpha = nextIdx === idx ? 0 : scaled - idx;
+    } else {
+      const targetMs = startMs + (endMs - startMs) * clamped;
+      let lo = 0;
+      let hi = len - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (frames[mid].tMs <= targetMs) {
+          lo = mid;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      if (lo >= len - 1) {
+        a = frames[len - 1].data;
+        b = frames[len - 1].data;
+        alpha = 0;
+      } else {
+        const next = lo + 1;
+        const span = frames[next].tMs - frames[lo].tMs;
+        a = frames[lo].data;
+        b = frames[next].data;
+        alpha = span > 0 ? Math.max(0, Math.min(1, (targetMs - frames[lo].tMs) / span)) : 0;
+      }
+    }
+  }
+
+  if (out) {
+    out.a = a;
+    out.b = b;
+    out.alpha = alpha;
+    return out;
+  }
+  return { a, b, alpha };
+}
+
 export function sampleReplayFrameAt<T>(
   frames: ReadonlyArray<ReplayFrame<T>>,
   progress: number,

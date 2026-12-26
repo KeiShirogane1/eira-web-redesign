@@ -73,13 +73,16 @@ import {
   deriveStakesBanner,
   MatchBroadcastOverlay,
   ReplayRingBuffer,
-  sampleReplayFrameAt,
   unlockRobotAnnouncer,
   useMatchBroadcastSequence,
   type BroadcastCinematicPhase,
   type BroadcastOutcomeKind,
   type ReplayFrame,
 } from '../shared/cinematics';
+import {
+  lerpAngle,
+  sampleReplayFramePair,
+} from '../shared/cinematics/matchBroadcastTypes';
 import { createSoccerArenaScene, type SoccerArenaSceneController } from './scene';
 import {
   isSoundMuted,
@@ -396,78 +399,104 @@ function cloneSoccerReplaySnapshot(s: MatchState): SoccerReplaySnapshot {
   };
 }
 
-function hydrateReplayMatchState(target: MatchState, snap: SoccerReplaySnapshot): MatchState {
-  target.mode = snap.mode;
+function hydrateReplayMatchState(
+  target: MatchState,
+  snapA: SoccerReplaySnapshot,
+  snapB: SoccerReplaySnapshot,
+  alpha: number,
+): MatchState {
+  const t = Math.max(0, Math.min(1, alpha));
+  const pick = t >= 0.5 ? snapB : snapA;
+  target.mode = pick.mode;
   target.phase = 'PLAYING';
-  target.arenaBackdrop = snap.arenaBackdrop;
-  target.scoreHome = snap.scoreHome;
-  target.scoreAway = snap.scoreAway;
-  target.lastScorer = snap.lastScorer;
-  target.goalBannerTimer = snap.goalBannerTimer;
-  target.goalRespawnTimer = snap.goalRespawnTimer;
-  target.overtime = snap.overtime;
+  target.arenaBackdrop = pick.arenaBackdrop;
+  target.scoreHome = pick.scoreHome;
+  target.scoreAway = pick.scoreAway;
+  target.lastScorer = pick.lastScorer;
+  target.goalBannerTimer = pick.goalBannerTimer;
+  target.goalRespawnTimer = pick.goalRespawnTimer;
+  target.overtime = pick.overtime;
   target.deadlockCount = null;
   target.idleCountdown = null;
-  target.ball.x = snap.ballX;
-  target.ball.z = snap.ballZ;
-  target.ball.vx = snap.ballVx;
-  target.ball.vz = snap.ballVz;
-  target.ball.radius = snap.ballRadius;
+  target.ball.x = snapA.ballX + (snapB.ballX - snapA.ballX) * t;
+  target.ball.z = snapA.ballZ + (snapB.ballZ - snapA.ballZ) * t;
+  target.ball.vx = snapA.ballVx + (snapB.ballVx - snapA.ballVx) * t;
+  target.ball.vz = snapA.ballVz + (snapB.ballVz - snapA.ballVz) * t;
+  target.ball.radius = pick.ballRadius;
   if (target.events) target.events.length = 0;
 
   // Resize/reuse robot objects in-place (zero per-frame GC during 60fps replay playback)
-  while (target.robots.length > snap.robots.length) {
+  const robotsA = snapA.robots;
+  const robotsB = snapB.robots;
+  while (target.robots.length > robotsA.length) {
     target.robots.pop();
   }
-  for (let i = 0; i < snap.robots.length; i++) {
-    const src = snap.robots[i];
+  for (let i = 0; i < robotsA.length; i++) {
+    const ra = robotsA[i];
+    let rb = i < robotsB.length && robotsB[i].id === ra.id ? robotsB[i] : ra;
+    if (rb === ra && robotsB !== robotsA) {
+      for (let j = 0; j < robotsB.length; j++) {
+        if (robotsB[j].id === ra.id) {
+          rb = robotsB[j];
+          break;
+        }
+      }
+    }
+    const rPick = t >= 0.5 ? rb : ra;
+    const x = ra.x + (rb.x - ra.x) * t;
+    const z = ra.z + (rb.z - ra.z) * t;
+    const heading = lerpAngle(ra.heading, rb.heading, t);
+    const vx = ra.vx + (rb.vx - ra.vx) * t;
+    const vz = ra.vz + (rb.vz - ra.vz) * t;
+    const wheelAngleLeft = ra.wheelAngleLeft + (rb.wheelAngleLeft - ra.wheelAngleLeft) * t;
+    const wheelAngleRight = ra.wheelAngleRight + (rb.wheelAngleRight - ra.wheelAngleRight) * t;
     let dst = target.robots[i];
     if (!dst) {
       dst = {
-        id: src.id,
-        slot: src.slot,
-        team: src.team,
-        color: src.color,
-        armColor: src.armColor,
-        playerName: src.playerName,
-        hidden: src.hidden,
-        broken: src.broken,
+        id: rPick.id,
+        slot: rPick.slot,
+        team: rPick.team,
+        color: rPick.color,
+        armColor: rPick.armColor,
+        playerName: rPick.playerName,
+        hidden: rPick.hidden,
+        broken: rPick.broken,
         controller: 'cpu',
         role: 'striker',
-        homeX: src.x,
-        homeZ: src.z,
-        homeHeading: src.heading,
-        x: src.x,
-        z: src.z,
-        heading: src.heading,
-        vx: src.vx,
-        vz: src.vz,
+        homeX: x,
+        homeZ: z,
+        homeHeading: heading,
+        x,
+        z,
+        heading,
+        vx,
+        vz,
         omega: 0,
-        pwmLeft: src.pwmLeft,
-        pwmRight: src.pwmRight,
-        wheelAngleLeft: src.wheelAngleLeft,
-        wheelAngleRight: src.wheelAngleRight,
+        pwmLeft: rPick.pwmLeft,
+        pwmRight: rPick.pwmRight,
+        wheelAngleLeft,
+        wheelAngleRight,
       };
       target.robots.push(dst);
     } else {
-      dst.id = src.id;
-      dst.slot = src.slot;
-      dst.team = src.team;
-      dst.color = src.color;
-      dst.armColor = src.armColor;
-      dst.playerName = src.playerName;
-      dst.hidden = src.hidden;
-      dst.broken = src.broken;
+      dst.id = rPick.id;
+      dst.slot = rPick.slot;
+      dst.team = rPick.team;
+      dst.color = rPick.color;
+      dst.armColor = rPick.armColor;
+      dst.playerName = rPick.playerName;
+      dst.hidden = rPick.hidden;
+      dst.broken = rPick.broken;
       dst.isReady = false;
-      dst.x = src.x;
-      dst.z = src.z;
-      dst.heading = src.heading;
-      dst.vx = src.vx;
-      dst.vz = src.vz;
-      dst.pwmLeft = src.pwmLeft;
-      dst.pwmRight = src.pwmRight;
-      dst.wheelAngleLeft = src.wheelAngleLeft;
-      dst.wheelAngleRight = src.wheelAngleRight;
+      dst.x = x;
+      dst.z = z;
+      dst.heading = heading;
+      dst.vx = vx;
+      dst.vz = vz;
+      dst.pwmLeft = rPick.pwmLeft;
+      dst.pwmRight = rPick.pwmRight;
+      dst.wheelAngleLeft = wheelAngleLeft;
+      dst.wheelAngleRight = wheelAngleRight;
     }
   }
   return target;
@@ -586,7 +615,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const [customScoreInput, setCustomScoreInput] = useState<string>(
     DEFAULT_TARGET_SCORE !== null ? String(DEFAULT_TARGET_SCORE) : '5',
   );
-  const [glbReady, setGlbReady] = useState<boolean | null>(null);
+  const [, setGlbReady] = useState<boolean | null>(null);
   const [phoneModalOpen, setPhoneModalOpen] = useState(false);
   const [autoPerfToast, setAutoPerfToast] = useState(false);
   const qrAutoMinimizedForRoomRef = useRef<string | null>(null);
@@ -2587,15 +2616,20 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
         broadcastPhaseRef.current === 'end_highlight' &&
         frozenReplayFramesRef.current.length > 0
       ) {
-        const snap = sampleReplayFrameAt(
+        const pair = sampleReplayFramePair(
           frozenReplayFramesRef.current,
           broadcastHighlightProgressRef.current,
         );
-        if (snap) {
+        if (pair) {
           if (!replayStateScratchRef.current) {
-            replayStateScratchRef.current = createInitialMatchState(snap.mode, DEFAULT_SPEED_LEVEL);
+            replayStateScratchRef.current = createInitialMatchState(pair.a.mode, DEFAULT_SPEED_LEVEL);
           }
-          const replayState = hydrateReplayMatchState(replayStateScratchRef.current, snap);
+          const replayState = hydrateReplayMatchState(
+            replayStateScratchRef.current,
+            pair.a,
+            pair.b,
+            pair.alpha,
+          );
           sceneRef.current?.syncState(replayState, dt);
         } else {
           sceneRef.current?.syncState(matchRef.current, dt);
@@ -2840,7 +2874,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           {/* Live Telemetry Chip */}
           <div
             style={{ borderColor: hairline, backgroundColor: cardBg }}
-            className="inline-flex items-center gap-3 rounded-xl border px-3.5 py-2 font-mono text-[11px] backdrop-blur-md"
+            className="inline-flex items-center gap-3 rounded-xl border px-3.5 py-2 font-mono text-[11px]"
           >
             <span className="inline-flex items-center gap-1.5">
               <span
@@ -3001,284 +3035,288 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             )}
           </div>
 
-          {/* Action Controls — compact, zero duplicate buttons, zero horizontal overflow across all phone & desktop sizes */}
+          {/* Action Controls — unified Erovoutika button family, single orange primary CTA, zero rainbow border clutter */}
           <div
             className={`flex min-w-0 items-center gap-1 whitespace-nowrap sm:gap-1.5 ${
               fullscreen || isShortLandscape ? 'flex-nowrap overflow-x-auto' : 'flex-wrap sm:flex-nowrap'
             }`}
           >
-            <button
-              type="button"
-              title={isPlaying ? 'Pause match (P)' : 'Start or resume match (P)'}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleTogglePlay();
-              }}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#F05A1A] px-2 py-1 font-mono text-[10px] font-semibold text-white shadow-sm transition-opacity hover:opacity-90 sm:px-2.5 sm:text-[11px]"
-            >
-              {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-              <span>{isPlaying ? 'Pause' : 'Play'}</span>
-            </button>
+            {(() => {
+              const isDarkHud = darkMode || fullscreen;
+              const hudBtnBase = isDarkHud
+                ? 'border-white/[0.12] bg-white/[0.04] text-slate-200 hover:border-white/25 hover:bg-white/[0.09] hover:text-white'
+                : 'border-slate-900/15 bg-slate-900/[0.03] text-slate-800 hover:bg-slate-900/[0.08]';
+              const hudBtnActive = isDarkHud
+                ? 'border-[#F05A1A]/60 bg-[#F05A1A]/15 text-[#fdba74]'
+                : 'border-[#F05A1A]/50 bg-[#F05A1A]/12 text-[#c2410c]';
+              const connectedPhones = phoneHostStatus
+                ? Object.values(phoneHostStatus.connectedSlots).filter(Boolean).length
+                : 0;
+              return (
+                <>
+                  <button
+                    type="button"
+                    title={isPlaying ? 'Pause match (P)' : 'Start or resume match (P)'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleTogglePlay();
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#F05A1A] px-2.5 py-1 font-mono text-[10px] font-semibold text-white shadow-sm transition-colors hover:bg-[#d94e12] sm:px-3 sm:text-[11px]"
+                  >
+                    {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                    <span>{isPlaying ? 'Pause' : 'Play'}</span>
+                  </button>
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleReset();
-              }}
-              title="Reset and pick a new game mode"
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-1.5 py-1 font-mono text-[10px] transition-colors hover:bg-current/10 sm:px-2 sm:text-[11px]"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Reset</span>
-            </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleReset();
+                    }}
+                    title="Reset and pick a new game mode"
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] font-medium transition-colors sm:px-2 sm:text-[11px] ${hudBtnBase}`}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span className="hidden lg:inline">Reset</span>
+                  </button>
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleOpenModeSelect();
-              }}
-              title="Change game mode"
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/15 px-2 py-1 font-mono text-[10px] text-sky-400 transition-colors hover:bg-sky-500/25 sm:text-[11px]"
-            >
-              {hud.mode === '2p-1v1' ? (
-                <Users className="h-3.5 w-3.5" />
-              ) : isTeamPracticeMode(hud.mode) ? (
-                <Swords className="h-3.5 w-3.5" />
-              ) : (
-                <Bot className="h-3.5 w-3.5" />
-              )}
-              <span>
-                {hud.mode === '2p-1v1'
-                  ? practiceSolo
-                    ? '1v1'
-                    : '2P 1v1'
-                  : hud.mode === '2v2-cpu'
-                    ? practiceSolo
-                      ? '2v2 Solo'
-                      : '2v2'
-                    : hud.mode === '3v3-cpu'
-                      ? practiceSolo
-                        ? '3v3 Solo'
-                        : '3v3'
-                      : hud.mode === '5v5-cpu'
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenModeSelect();
+                    }}
+                    title="Change game mode"
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] font-semibold transition-colors sm:text-[11px] ${hudBtnBase}`}
+                  >
+                    {hud.mode === '2p-1v1' ? (
+                      <Users className="h-3.5 w-3.5 text-slate-300" />
+                    ) : isTeamPracticeMode(hud.mode) ? (
+                      <Swords className="h-3.5 w-3.5 text-slate-300" />
+                    ) : (
+                      <Bot className="h-3.5 w-3.5 text-slate-300" />
+                    )}
+                    <span>
+                      {hud.mode === '2p-1v1'
                         ? practiceSolo
-                          ? '5v5 Solo'
-                          : '5v5'
-                        : '1vCPU'}
-              </span>
-            </button>
+                          ? '1v1'
+                          : '2P 1v1'
+                        : hud.mode === '2v2-cpu'
+                          ? practiceSolo
+                            ? '2v2 Solo'
+                            : '2v2'
+                          : hud.mode === '3v3-cpu'
+                            ? practiceSolo
+                              ? '3v3 Solo'
+                              : '3v3'
+                            : hud.mode === '5v5-cpu'
+                              ? practiceSolo
+                                ? '5v5 Solo'
+                                : '5v5'
+                              : '1vCPU'}
+                    </span>
+                  </button>
 
-            {(hud.mode === '1v1-cpu' || isTeamPracticeMode(hud.mode)) && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const order: CpuDifficulty[] = ['easy', 'medium', 'hard'];
-                  const next = order[(order.indexOf(cpuDifficulty) + 1) % order.length];
-                  handleChangeCpuDifficulty(next);
-                }}
-                title="Click to cycle CPU Difficulty (Easy / Medium / Hard)"
-                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] font-bold uppercase transition-colors sm:text-[11px] ${
-                  cpuDifficulty === 'easy'
-                    ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                    : cpuDifficulty === 'hard'
-                      ? 'border-rose-400/55 bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'
-                      : 'border-amber-400/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
-                }`}
-              >
-                <Bot className="h-3.5 w-3.5" />
-                <span>{cpuDifficulty === 'medium' ? 'Med' : cpuDifficulty}</span>
-              </button>
-            )}
+                  {(hud.mode === '1v1-cpu' || isTeamPracticeMode(hud.mode)) && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const order: CpuDifficulty[] = ['easy', 'medium', 'hard'];
+                        const next = order[(order.indexOf(cpuDifficulty) + 1) % order.length];
+                        handleChangeCpuDifficulty(next);
+                      }}
+                      title="Click to cycle CPU Difficulty (Easy / Medium / Hard)"
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[10px] font-semibold uppercase transition-colors sm:text-[11px] ${hudBtnBase}`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          cpuDifficulty === 'easy'
+                            ? 'bg-emerald-400'
+                            : cpuDifficulty === 'hard'
+                              ? 'bg-rose-400'
+                              : 'bg-amber-400'
+                        }`}
+                      />
+                      <span>{cpuDifficulty === 'medium' ? 'Med' : cpuDifficulty}</span>
+                    </button>
+                  )}
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setCameraMode((m) => nextCameraMode(m));
-              }}
-              title={`Camera: ${cameraModeLabel(cameraMode)} — Click to cycle Overhead / Top View / Chase`}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-current/15 px-1.5 py-1 font-mono text-[10px] transition-colors hover:bg-current/10 sm:px-2 sm:text-[11px]"
-            >
-              <Camera className="h-3.5 w-3.5" />
-              {effectiveW >= 520 && <span>{cameraModeLabel(cameraMode)}</span>}
-            </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCameraMode((m) => nextCameraMode(m));
+                    }}
+                    title={`Camera: ${cameraModeLabel(cameraMode)} — Click to cycle Overhead / Top View / Chase`}
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] font-medium transition-colors sm:px-2 sm:text-[11px] ${hudBtnBase}`}
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    {effectiveW >= 520 && <span>{cameraModeLabel(cameraMode)}</span>}
+                  </button>
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setFlippedOverhead((f) => !f);
-              }}
-              title="Flip Overhead Camera Side (Mirror Left / Right)"
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] transition-colors sm:px-2 sm:text-[11px] ${
-                flippedOverhead
-                  ? 'border-sky-400/70 bg-sky-500/20 text-sky-300'
-                  : 'border-current/15 hover:bg-current/10'
-              }`}
-            >
-              <FlipHorizontal2 className="h-3.5 w-3.5" />
-              {effectiveW >= 640 && <span>Flip</span>}
-            </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setFlippedOverhead((f) => !f);
+                    }}
+                    title="Flip Overhead Camera Side (Mirror Left / Right)"
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] font-medium transition-colors sm:px-2 sm:text-[11px] ${
+                      flippedOverhead ? hudBtnActive : hudBtnBase
+                    }`}
+                  >
+                    <FlipHorizontal2 className="h-3.5 w-3.5" />
+                    {effectiveW >= 640 && <span>Flip</span>}
+                  </button>
 
-            {/* Connect Phone Controller via QR (PC Desktop only — available in Practice Match & Arena; NEVER rendered on Phones) */}
-            {!isMobileDevice && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleOpenPhoneHub();
-                }}
-                title="Scan QR Code to connect Phone Controller(s) to this PC"
-                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors ${
-                  phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean)
-                    ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
-                    : 'border-[#F05A1A]/45 bg-[#F05A1A]/15 text-[#F05A1A] hover:bg-[#F05A1A]/25'
-                }`}
-              >
-                <QrCode className="h-3.5 w-3.5" />
-                <span>
-                  {phoneHostStatus && Object.values(phoneHostStatus.connectedSlots).some(Boolean)
-                    ? `Phone QR (${Object.values(phoneHostStatus.connectedSlots).filter(Boolean).length})`
-                    : 'Phone QR'}
-                </span>
-              </button>
-            )}
+                  {/* Connect Phone Controller via QR (PC Desktop only — NEVER rendered on Phones) */}
+                  {!isMobileDevice && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenPhoneHub();
+                      }}
+                      title="Scan QR Code to connect Phone Controller(s) to this PC"
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[11px] font-medium transition-colors ${
+                        connectedPhones > 0
+                          ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/22'
+                          : hudBtnBase
+                      }`}
+                    >
+                      <QrCode className="h-3.5 w-3.5" />
+                      <span>{connectedPhones > 0 ? `Phone QR (${connectedPhones})` : 'Phone QR'}</span>
+                    </button>
+                  )}
 
-            {/* PC-Only Controls Button (NEVER rendered on Phone!) */}
-            {!isMobileDevice && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setKbControlsOpen(true);
-                }}
-                title="PC / Laptop Keyboard Controls & Settings"
-                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors ${
-                  kbControlsOpen
-                    ? 'border-sky-400/60 bg-sky-500/20 text-sky-300'
-                    : 'border-current/15 opacity-85 hover:bg-current/10 hover:opacity-100'
-                }`}
-              >
-                <Keyboard className="h-3.5 w-3.5" />
-                <span>PC Controls</span>
-              </button>
-            )}
+                  {/* PC-Only Controls Button (NEVER rendered on Phone!) */}
+                  {!isMobileDevice && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setKbControlsOpen(true);
+                      }}
+                      title="PC / Laptop Keyboard Controls & Settings"
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] font-medium transition-colors ${
+                        kbControlsOpen ? hudBtnActive : hudBtnBase
+                      }`}
+                    >
+                      <Keyboard className="h-3.5 w-3.5" />
+                      <span className="hidden xl:inline">PC Controls</span>
+                    </button>
+                  )}
 
-            {/* Phone-Only Control Switcher & Settings (NEVER rendered on PC!) */}
-            {isMobileDevice && hud.mode !== '2p-1v1' && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setTouchControlStyle((prev) => (prev === 'erovoutika' ? 'joystick' : 'erovoutika'));
-                }}
-                title="Switch touch control style (Erovoutika Pad vs Joystick)"
-                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] font-bold transition-colors sm:text-[11px] ${
-                  touchControlStyle === 'erovoutika'
-                    ? 'border-[#F05A1A]/60 bg-[#F05A1A]/20 text-[#F05A1A] hover:bg-[#F05A1A]/30'
-                    : 'border-sky-400/50 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
-                }`}
-              >
-                {touchControlStyle === 'erovoutika' ? (
-                  <>
-                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                    <span>{effectiveW < 420 ? 'Pad' : 'Erovoutika'}</span>
-                  </>
-                ) : (
-                  <>
-                    <Gamepad2 className="h-3.5 w-3.5" />
-                    <span>{effectiveW < 420 ? 'Stick' : 'Joystick'}</span>
-                  </>
-                )}
-              </button>
-            )}
+                  {/* Phone-Only Control Switcher & Settings (NEVER rendered on PC!) */}
+                  {isMobileDevice && hud.mode !== '2p-1v1' && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setTouchControlStyle((prev) => (prev === 'erovoutika' ? 'joystick' : 'erovoutika'));
+                      }}
+                      title="Switch touch control style (Erovoutika Pad vs Joystick)"
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] font-semibold transition-colors sm:text-[11px] ${hudBtnBase}`}
+                    >
+                      {touchControlStyle === 'erovoutika' ? (
+                        <>
+                          <SlidersHorizontal className="h-3.5 w-3.5 text-[#F05A1A]" />
+                          <span>{effectiveW < 420 ? 'Pad' : 'Erovoutika'}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Gamepad2 className="h-3.5 w-3.5 text-sky-400" />
+                          <span>{effectiveW < 420 ? 'Stick' : 'Joystick'}</span>
+                        </>
+                      )}
+                    </button>
+                  )}
 
-            {isMobileDevice && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const s = matchRef.current;
-                  if (s.phase === 'PLAYING' || s.phase === 'COUNTDOWN') {
-                    s.phase = 'PAUSED';
-                    pausedByPhoneSettingsRef.current = true;
-                    syncHudFromState();
-                  }
-                  clearTouchDriveInputs();
-                  setPhoneColorModalOpen(true);
-                }}
-                title="Customize Car Color"
-                aria-label="Customize Car Color"
-                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] font-bold transition-colors sm:px-2 sm:text-[11px] ${
-                  phoneColorModalOpen
-                    ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
-                    : 'border-current/15 opacity-95 hover:bg-current/10 hover:opacity-100'
-                }`}
-              >
-                <span
-                  className="h-3 w-3 shrink-0 rounded-full border border-white/70 shadow-sm"
-                  style={{
-                    backgroundColor: resolveRobotHex(
-                      customColors.p1?.body ?? getSlotsForMode(hud.mode)[0]?.body ?? 'orange',
-                    ),
-                  }}
-                />
-                <Palette className="h-3.5 w-3.5" />
-                {effectiveW >= 480 && <span>Color</span>}
-              </button>
-            )}
+                  {isMobileDevice && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const s = matchRef.current;
+                        if (s.phase === 'PLAYING' || s.phase === 'COUNTDOWN') {
+                          s.phase = 'PAUSED';
+                          pausedByPhoneSettingsRef.current = true;
+                          syncHudFromState();
+                        }
+                        clearTouchDriveInputs();
+                        setPhoneColorModalOpen(true);
+                      }}
+                      title="Customize Car Color"
+                      aria-label="Customize Car Color"
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] font-semibold transition-colors sm:px-2 sm:text-[11px] ${
+                        phoneColorModalOpen ? hudBtnActive : hudBtnBase
+                      }`}
+                    >
+                      <span
+                        className="h-3 w-3 shrink-0 rounded-full border border-white/70 shadow-sm"
+                        style={{
+                          backgroundColor: resolveRobotHex(
+                            customColors.p1?.body ?? getSlotsForMode(hud.mode)[0]?.body ?? 'orange',
+                          ),
+                        }}
+                      />
+                      <Palette className="h-3.5 w-3.5" />
+                      {effectiveW >= 480 && <span>Color</span>}
+                    </button>
+                  )}
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleOpenGameMenu();
-              }}
-              title="Game Menu & Settings"
-              aria-label="Game Menu & Settings"
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] font-bold transition-colors sm:px-2 sm:text-[11px] ${
-                gameMenuOpen
-                  ? 'border-[#F05A1A]/70 bg-[#F05A1A]/20 text-[#F05A1A]'
-                  : 'border-current/15 opacity-90 hover:bg-current/10 hover:opacity-100'
-              }`}
-            >
-              <Settings className="h-3.5 w-3.5" />
-              {effectiveW >= 520 && <span>Settings</span>}
-            </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenGameMenu();
+                    }}
+                    title="Game Options & Settings"
+                    aria-label="Game Options & Settings"
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] font-semibold transition-colors sm:px-2 sm:text-[11px] ${
+                      gameMenuOpen ? hudBtnActive : hudBtnBase
+                    }`}
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                    {effectiveW >= 520 && <span>Options</span>}
+                  </button>
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleToggleMute();
-              }}
-              title={muted ? 'Unmute Arena Sound FX' : 'Mute Arena Sound FX'}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] transition-colors sm:px-2 sm:text-[11px] ${
-                muted
-                  ? 'border-current/15 opacity-70 hover:opacity-100'
-                  : 'border-emerald-400/50 bg-emerald-500/15 text-emerald-400'
-              }`}
-            >
-              {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-            </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggleMute();
+                    }}
+                    title={muted ? 'Unmute Arena Sound FX' : 'Mute Arena Sound FX'}
+                    aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-[10px] transition-colors sm:px-2 sm:text-[11px] ${hudBtnBase}`}
+                  >
+                    {muted ? (
+                      <VolumeX className="h-3.5 w-3.5 text-slate-400" />
+                    ) : (
+                      <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                    )}
+                  </button>
 
-            {/* Top-right Fullscreen button (always visible in fullscreen & on landscape/desktop) */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleToggleFullscreen();
-              }}
-              title={fullscreen ? 'Exit Fullscreen' : 'Fullscreen Arena (Landscape on Mobile)'}
-              className={`${
-                fullscreen ? 'inline-flex' : 'hidden sm:inline-flex'
-              } cursor-pointer items-center gap-1 rounded-lg border border-current/20 px-1.5 py-1 font-mono text-xs transition-colors hover:bg-current/10 sm:px-2`}
-            >
-              {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-            </button>
+                  {/* Top-right Fullscreen button (always visible in fullscreen & on landscape/desktop) */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleToggleFullscreen();
+                    }}
+                    title={fullscreen ? 'Exit Fullscreen' : 'Fullscreen Arena (Landscape on Mobile)'}
+                    aria-label={fullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+                    className={`${
+                      fullscreen ? 'inline-flex' : 'hidden sm:inline-flex'
+                    } cursor-pointer items-center gap-1 rounded-lg border px-1.5 py-1 font-mono text-xs transition-colors sm:px-2 ${hudBtnBase}`}
+                  >
+                    {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                  </button>
+                </>
+              );
+            })()}
           </div>
         </div>
 
@@ -3482,15 +3520,11 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           {/* Start / Pre-Match Ready Overlay (hidden when Player Board is minimized for car positioning!) */}
           {hud.phase === 'READY' && !phoneModalOpen && !boardMinimized && (
             <div
-              className={`pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 overflow-y-auto bg-slate-950/35 p-2 text-center sm:p-4 ${
-                fullscreen ? '' : 'backdrop-blur-[1px]'
-              }`}
+              className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 overflow-y-auto bg-[#040812]/72 p-2 text-center sm:p-4"
             >
               {modePicked ? (
                 <div
-                  className={`pointer-events-auto my-auto flex max-h-full flex-col items-center overflow-y-auto rounded-2xl border border-white/15 bg-slate-950/92 shadow-2xl ${
-                    fullscreen ? '' : 'backdrop-blur-md'
-                  } ${
+                  className={`pointer-events-auto my-auto flex max-h-full flex-col items-center overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0b1324] shadow-2xl ${
                     isShortLandscape
                       ? 'w-[min(100%,580px)] gap-2 px-4 py-2.5'
                       : 'w-[min(100%,400px)] gap-2.5 px-4 py-3.5 sm:gap-3 sm:px-6 sm:py-4'
@@ -3846,9 +3880,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           {hud.phase === 'READY' && !phoneModalOpen && boardMinimized && (
             <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center px-3">
               <div
-                className={`pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-emerald-400/45 bg-slate-950/90 px-3.5 py-2 text-white shadow-2xl ${
-                  fullscreen ? '' : 'backdrop-blur-md'
-                }`}
+                className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-emerald-400/45 bg-[#0b1324]/95 px-3.5 py-2 text-white shadow-2xl"
               >
                 <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                   Position Your Cars ·{' '}
@@ -3893,27 +3925,25 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             </div>
           )}
 
-          {/* Mode Selection Modal (scrollable on short mobile screens) */}
+          {/* Mode Selection Modal (unified dark card family, zero backdrop-blur over WebGL) */}
           {hud.phase === 'MODE_SELECT' && (
-            <div
-              className={`pointer-events-auto absolute inset-0 z-30 flex items-start justify-center overflow-y-auto bg-slate-950/75 p-3 sm:items-center sm:p-5 ${
-                fullscreen ? '' : 'backdrop-blur-sm'
-              }`}
-            >
+            <div className="pointer-events-auto absolute inset-0 z-30 flex items-start justify-center overflow-y-auto bg-[#040812]/86 p-3 sm:items-center sm:p-5">
               <div
-                className={`my-auto w-full ${practiceSolo && !isMobileDevice ? 'max-w-3xl' : 'max-w-2xl'} rounded-2xl border border-white/15 bg-slate-950/95 p-4 text-center text-white shadow-2xl sm:p-6 ${
-                  fullscreen ? '' : 'backdrop-blur-md'
-                }`}
+                className={`relative my-auto w-full overflow-hidden ${practiceSolo && !isMobileDevice ? 'max-w-3xl' : 'max-w-2xl'} rounded-2xl border border-white/[0.12] bg-[#0b1324] p-4 text-center text-white shadow-[0_28px_64px_-20px_rgba(0,0,0,0.92)] sm:p-6`}
               >
-                <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#F05A1A]">
+                <span
+                  className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F05A1A]"
+                  aria-hidden="true"
+                />
+                <p className="font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-[#F05A1A]">
                   {practiceSolo ? 'Solo Practice Match' : 'Select Game Mode'}
                 </p>
-                <h3 className="mt-1 font-display text-lg font-semibold sm:text-xl">
+                <h3 className="mt-1 font-display text-xl font-bold tracking-[-0.02em] text-white sm:text-2xl">
                   {practiceSolo ? 'Choose Your Practice Mode' : 'Choose Your Arena Match'}
                 </h3>
 
                 <div
-                  className={`mt-4 grid gap-2.5 sm:gap-3 ${
+                  className={`mt-5 grid gap-2.5 sm:gap-3 ${
                     effectiveW >= 768
                       ? practiceSolo && !isMobileDevice
                         ? 'grid-cols-5'
@@ -3931,14 +3961,16 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       e.stopPropagation();
                       handleSelectMode('1v1-cpu');
                     }}
-                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-emerald-400/35 bg-emerald-500/10 p-3.5 text-center transition-all hover:border-emerald-400 hover:bg-emerald-500/20 active:scale-[0.98]"
+                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-white/[0.10] bg-[#070e1c] px-3 py-4 text-center transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F05A1A]/75 hover:bg-[#111c33] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A]"
                   >
-                    <Bot className="h-6 w-6 text-emerald-400" />
-                    <span className="mt-2 font-display text-sm font-semibold">
+                    <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/[0.10] bg-white/[0.04] text-[#F05A1A] transition-colors group-hover:border-[#F05A1A]/50 group-hover:bg-[#F05A1A]/14">
+                      <Bot className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <span className="mt-3 font-display text-sm font-bold text-white">
                       {practiceSolo ? '1vCPU' : '1v1 vs CPU'}
                     </span>
-                    <span className="mt-1 font-mono text-[10px] text-slate-300">
-                      Solo · You (Orange) vs 1 Blue CPU
+                    <span className="mt-1 text-[11px] leading-snug text-slate-400">
+                      Solo vs 1 CPU
                     </span>
                   </button>
 
@@ -3950,16 +3982,16 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       e.stopPropagation();
                       handleSelectMode('2p-1v1');
                     }}
-                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-white/15 bg-white/5 p-3.5 text-center transition-all hover:border-[#F05A1A] hover:bg-[#F05A1A]/15 active:scale-[0.98]"
+                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-white/[0.10] bg-[#070e1c] px-3 py-4 text-center transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F05A1A]/75 hover:bg-[#111c33] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A]"
                   >
-                    <Users className="h-6 w-6 text-[#F05A1A]" />
-                    <span className="mt-2 font-display text-sm font-semibold">
-                      {practiceSolo ? '1v1' : '2 Player (1v1)'}
+                    <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/[0.10] bg-white/[0.04] text-[#F05A1A] transition-colors group-hover:border-[#F05A1A]/50 group-hover:bg-[#F05A1A]/14">
+                      <Users className="h-5 w-5" aria-hidden="true" />
                     </span>
-                    <span className="mt-1 font-mono text-[10px] text-slate-300">
-                      {isMobileDevice
-                        ? '2 Joysticks · Left Orange vs Right Blue'
-                        : 'Orange (WASD) vs Blue (Arrows)'}
+                    <span className="mt-3 font-display text-sm font-bold text-white">
+                      {practiceSolo ? '1v1 Local' : '2 Player (1v1)'}
+                    </span>
+                    <span className="mt-1 text-[11px] leading-snug text-slate-400">
+                      {isMobileDevice ? 'Dual Touch' : 'WASD vs Arrows'}
                     </span>
                   </button>
 
@@ -3971,14 +4003,16 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       e.stopPropagation();
                       handleSelectMode('2v2-cpu');
                     }}
-                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-amber-400/35 bg-amber-500/10 p-3.5 text-center transition-all hover:border-amber-400 hover:bg-amber-500/20 active:scale-[0.98]"
+                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-white/[0.10] bg-[#070e1c] px-3 py-4 text-center transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F05A1A]/75 hover:bg-[#111c33] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A]"
                   >
-                    <Swords className="h-6 w-6 text-amber-400" />
-                    <span className="mt-2 font-display text-sm font-semibold">
+                    <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/[0.10] bg-white/[0.04] text-[#F05A1A] transition-colors group-hover:border-[#F05A1A]/50 group-hover:bg-[#F05A1A]/14">
+                      <Swords className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <span className="mt-3 font-display text-sm font-bold text-white">
                       {practiceSolo ? '2v2 Solo' : '2v2 Arena'}
                     </span>
-                    <span className="mt-1 font-mono text-[10px] text-slate-300">
-                      You + 1 Blue CPU vs 2 Orange CPU
+                    <span className="mt-1 text-[11px] leading-snug text-slate-400">
+                      You + 1 AI vs 2 AI
                     </span>
                   </button>
 
@@ -3990,14 +4024,16 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       e.stopPropagation();
                       handleSelectMode('3v3-cpu');
                     }}
-                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-sky-400/35 bg-sky-500/10 p-3.5 text-center transition-all hover:border-sky-400 hover:bg-sky-500/20 active:scale-[0.98]"
+                    className="group flex cursor-pointer flex-col items-center rounded-xl border border-white/[0.10] bg-[#070e1c] px-3 py-4 text-center transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F05A1A]/75 hover:bg-[#111c33] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A]"
                   >
-                    <Swords className="h-6 w-6 text-sky-400" />
-                    <span className="mt-2 font-display text-sm font-semibold">
+                    <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/[0.10] bg-white/[0.04] text-[#F05A1A] transition-colors group-hover:border-[#F05A1A]/50 group-hover:bg-[#F05A1A]/14">
+                      <Swords className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <span className="mt-3 font-display text-sm font-bold text-white">
                       {practiceSolo ? '3v3 Solo' : '3v3 Arena'}
                     </span>
-                    <span className="mt-1 font-mono text-[10px] text-slate-300">
-                      You + 2 Blue CPU vs 3 Orange CPU
+                    <span className="mt-1 text-[11px] leading-snug text-slate-400">
+                      You + 2 AI vs 3 AI
                     </span>
                   </button>
 
@@ -4010,12 +4046,14 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                         e.stopPropagation();
                         handleSelectMode('5v5-cpu');
                       }}
-                      className="group flex cursor-pointer flex-col items-center rounded-xl border border-cyan-400/40 bg-cyan-500/10 p-3.5 text-center transition-all hover:border-cyan-300 hover:bg-cyan-500/20 active:scale-[0.98]"
+                      className="group flex cursor-pointer flex-col items-center rounded-xl border border-white/[0.10] bg-[#070e1c] px-3 py-4 text-center transition-[transform,background-color,border-color] duration-150 ease-out hover:-translate-y-[2px] hover:border-[#F05A1A]/75 hover:bg-[#111c33] active:translate-y-0 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F05A1A]"
                     >
-                      <Swords className="h-6 w-6 text-cyan-300" />
-                      <span className="mt-2 font-display text-sm font-semibold">5v5 Solo</span>
-                      <span className="mt-1 font-mono text-[10px] text-slate-300">
-                        PC Only · You + 4 Blue vs 5 Orange
+                      <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/[0.10] bg-white/[0.04] text-[#F05A1A] transition-colors group-hover:border-[#F05A1A]/50 group-hover:bg-[#F05A1A]/14">
+                        <Swords className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <span className="mt-3 font-display text-sm font-bold text-white">5v5 Solo</span>
+                      <span className="mt-1 text-[11px] leading-snug text-slate-400">
+                        You + 4 AI vs 5 AI
                       </span>
                     </button>
                   )}
@@ -4026,16 +4064,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
           {/* Paused Overlay — Continue or Start Over */}
           {hud.phase === 'PAUSED' && !gameMenuOpen && (
-            <div
-              className={`pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/45 p-4 ${
-                fullscreen ? '' : 'backdrop-blur-[2px]'
-              }`}
-            >
-              <div
-                className={`flex flex-col items-center gap-4 rounded-2xl border border-white/15 bg-slate-950/90 px-7 py-6 text-center text-white shadow-2xl ${
-                  fullscreen ? '' : 'backdrop-blur-md'
-                }`}
-              >
+            <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#040812]/80 p-4">
+              <div className="flex flex-col items-center gap-4 rounded-2xl border border-white/[0.12] bg-[#0b1324] px-7 py-6 text-center text-white shadow-2xl">
                 <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-amber-400">
                   Match Paused
                 </p>
@@ -4094,11 +4124,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             hud.deadlockCount === null &&
             hud.idleCountdown === null && (
               <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4 sm:top-20">
-                <div
-                  className={`animate-pulse rounded-full border border-amber-400/80 bg-amber-500/25 px-4 py-1.5 font-mono text-[11px] font-extrabold uppercase tracking-[0.2em] text-amber-200 shadow-xl sm:text-xs ${
-                    fullscreen ? '' : 'backdrop-blur-md'
-                  }`}
-                >
+                <div className="animate-pulse rounded-full border border-amber-400/80 bg-[#1a1204]/95 px-4 py-1.5 font-mono text-[11px] font-extrabold uppercase tracking-[0.2em] text-amber-200 shadow-xl sm:text-xs">
                   OVERTIME · GOLDEN GOAL — NEXT GOAL WINS!
                 </div>
               </div>
@@ -4109,15 +4135,13 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4 sm:top-20">
               <div
                 className={`rounded-2xl border px-6 py-3 text-center font-display text-lg font-bold tracking-wide text-white shadow-2xl sm:text-2xl ${
-                  fullscreen ? '' : 'backdrop-blur-md'
-                } ${
                   isTeamPracticeMode(hud.mode)
                     ? hud.lastScorer === 'home'
-                      ? 'border-sky-400/70 bg-sky-600/90'
-                      : 'border-[#F05A1A]/70 bg-[#F05A1A]/90'
+                      ? 'border-sky-400/70 bg-sky-600/95'
+                      : 'border-[#F05A1A]/70 bg-[#F05A1A]/95'
                     : hud.lastScorer === 'home'
-                      ? 'border-[#F05A1A]/70 bg-[#F05A1A]/90'
-                      : 'border-sky-400/70 bg-sky-600/90'
+                      ? 'border-[#F05A1A]/70 bg-[#F05A1A]/95'
+                      : 'border-sky-400/70 bg-sky-600/95'
                 }`}
               >
                 GOAL! ·{' '}
@@ -4130,11 +4154,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
 
           {/* Full-Time 3:00 Winner Announcement Overlay (waits for 2.5s YOU WIN/LOSE + 5.0s Highlight Replay) */}
           {hud.phase === 'GAME_OVER' && showGameOverModal && (
-            <div
-              className={`pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4 ${
-                fullscreen ? '' : 'backdrop-blur-sm'
-              }`}
-            >
+            <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#040812]/86 p-4">
               <div className="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-[#F05A1A]/50 bg-slate-950/95 px-6 py-6 text-center text-white shadow-2xl">
                 <p className="font-mono text-[11px] font-bold uppercase tracking-[0.22em] text-amber-400">
                   {hud.overtime
@@ -4223,11 +4243,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 isCompactHud ? 'top-10' : 'top-16'
               }`}
             >
-              <div
-                className={`flex items-center gap-2 rounded-full border border-[#F05A1A]/70 bg-slate-950/90 px-3.5 py-1 font-mono text-[11px] font-bold tracking-wider text-white shadow-xl sm:text-xs ${
-                  fullscreen ? '' : 'backdrop-blur-md'
-                }`}
-              >
+              <div className="flex items-center gap-2 rounded-full border border-[#F05A1A]/70 bg-[#0b1324]/95 px-3.5 py-1 font-mono text-[11px] font-bold tracking-wider text-white shadow-xl sm:text-xs">
                 <span className="text-amber-300">BALL LOCKED</span>
                 <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#F05A1A] font-display text-xs font-extrabold text-white sm:h-6 sm:w-6 sm:text-sm">
                   {hud.deadlockCount}
@@ -4240,9 +4256,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           {phoneModalOpen && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className={`fixed inset-0 z-[80] flex items-center justify-center p-3 ${
-                fullscreen ? 'bg-slate-950/95' : 'bg-slate-950/85 backdrop-blur-md'
-              }`}
+              className="fixed inset-0 z-[80] flex items-center justify-center bg-[#020612]/88 p-3"
             >
               <div className="relative max-h-[94%] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5">
                 <div className="absolute right-3 top-3 flex items-center gap-1.5">
@@ -4624,7 +4638,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   e.stopPropagation();
                   setStartPromptOpen(false);
                 }}
-                className="pointer-events-auto fixed inset-0 z-[85] flex items-center justify-center bg-[#040812]/80 p-4 backdrop-blur-md"
+                className="pointer-events-auto fixed inset-0 z-[85] flex items-center justify-center bg-[#020612]/88 p-4"
               >
                 <div
                   onClick={(e) => e.stopPropagation()}
@@ -4834,9 +4848,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               }}
               className={`pointer-events-auto ${
                 isCssRotatedLandscape ? 'absolute inset-0 z-40' : 'fixed inset-0 z-[80]'
-              } flex items-center justify-center p-2 sm:p-3 ${
-                fullscreen ? 'bg-slate-950/95' : 'bg-slate-950/85 backdrop-blur-md'
-              }`}
+              } flex items-center justify-center bg-[#020612]/88 p-2 sm:p-3`}
             >
               <div
                 onClick={(e) => e.stopPropagation()}
@@ -5099,9 +5111,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 e.stopPropagation();
                 handleCloseKbControls();
               }}
-              className={`pointer-events-auto absolute inset-0 z-40 flex items-center justify-center p-3 ${
-                fullscreen ? 'bg-slate-950/90' : 'bg-slate-950/80 backdrop-blur-md'
-              }`}
+              className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-[#020612]/88 p-3"
             >
               <div
                 onClick={(e) => e.stopPropagation()}
@@ -5254,6 +5264,36 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               <GameSettingsMenuModal
                 open={gameMenuOpen}
                 isPaused={hud.phase === 'PAUSED'}
+                gameTitle="E-Robot Soccer"
+                modeLabel={
+                  hud.mode === '2p-1v1'
+                    ? '1v1 Local'
+                    : hud.mode === '2v2-cpu'
+                      ? '2v2'
+                      : hud.mode === '3v3-cpu'
+                        ? '3v3'
+                        : hud.mode === '5v5-cpu'
+                          ? '5v5'
+                          : '1vCPU'
+                }
+                onChangeMode={() => {
+                  handleCloseGameMenu(false);
+                  handleOpenModeSelect();
+                }}
+                cpuDifficulty={
+                  hud.mode === '1v1-cpu' || isTeamPracticeMode(hud.mode)
+                    ? cpuDifficulty
+                    : undefined
+                }
+                onChangeCpuDifficulty={
+                  hud.mode === '1v1-cpu' || isTeamPracticeMode(hud.mode)
+                    ? handleChangeCpuDifficulty
+                    : undefined
+                }
+                flippedOverhead={flippedOverhead}
+                onToggleFlip={() => setFlippedOverhead((f) => !f)}
+                speedLevel={speedLevel}
+                onChangeSpeedLevel={setSpeedLevel}
                 cameraLabel={cameraModeLabel(cameraMode)}
                 soundOn={!muted}
                 isFullscreen={fullscreen}
@@ -5333,11 +5373,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 isCompactHud ? 'top-10' : 'top-16'
               }`}
             >
-              <div
-                className={`rounded-full border border-amber-400/50 bg-slate-950/85 px-3.5 py-1 font-mono text-[11px] font-semibold text-amber-300 shadow-lg sm:text-xs ${
-                  fullscreen ? '' : 'backdrop-blur-md'
-                }`}
-              >
+              <div className="rounded-full border border-amber-400/50 bg-[#0b1324]/95 px-3.5 py-1 font-mono text-[11px] font-semibold text-amber-300 shadow-lg sm:text-xs">
                 BALL IDLE — CENTER IN {hud.idleCountdown.toFixed(1)}s
               </div>
             </div>
@@ -5404,43 +5440,36 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           <div
             className={`z-20 flex flex-wrap items-center justify-between gap-3 border-t px-3 py-2 text-xs sm:px-4 ${
               darkMode || fullscreen
-                ? 'border-white/10 bg-slate-950/85 text-slate-300'
-                : 'border-slate-900/10 bg-white/90 text-slate-700'
+                ? 'border-white/[0.08] bg-[#070d19] text-slate-300'
+                : 'border-slate-900/10 bg-white/95 text-slate-700'
             }`}
           >
-            <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
               {hud.mode === '2p-1v1' ? (
                 <span>
                   <strong className="text-[#F05A1A]">P1: WASD</strong> ·{' '}
-                  <strong className="text-sky-400">P2: Arrow Keys</strong>
+                  <strong className="text-sky-400">P2: Arrows</strong>
                 </span>
               ) : (
                 <span>
-                  <strong className="text-[#F05A1A]">WASD</strong> / Arrows: Drive
+                  <strong className="text-[#F05A1A]">WASD</strong> Drive
                 </span>
               )}
-              <span className="opacity-40">·</span>
+              <span className="opacity-35">·</span>
               <span>
-                <strong className="text-amber-300">Shift / Space</strong>: Boost
+                <strong className="text-amber-300">Shift</strong> Boost
               </span>
-              <span className="hidden sm:inline opacity-40">·</span>
-              <span className="hidden sm:inline">
-                <strong>0–9</strong>: Speed
+              <span className="opacity-35">·</span>
+              <span>
+                <strong>P</strong> Pause
               </span>
-              <span className="hidden md:inline opacity-40">·</span>
-              <span className="hidden md:inline">
-                <strong>P</strong>: Pause · <strong>Esc</strong>: Release keys
-              </span>
-              {glbReady === true && (
-                <span className="hidden lg:inline text-emerald-400">· E-SoccerBot GLB Active</span>
-              )}
             </div>
 
             <div className="flex items-center gap-3 font-mono text-[11px]">
               {/* Live Boost Energy Bar (PC HUD) */}
-              <div className="flex items-center gap-1.5" title="Boost Energy (Shift / Space) — Drains while boosting, recharges slowly when idle">
-                <Zap className="h-3.5 w-3.5 text-amber-400" />
-                <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-800">
+              <div className="flex items-center gap-1.5" title="Boost Energy (Shift / Space)">
+                <Zap className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                <div className="h-2 w-24 overflow-hidden rounded-full bg-white/10">
                   <div
                     ref={boostFillRef}
                     className={`h-full rounded-full transition-[width] duration-75 ${
@@ -5451,13 +5480,13 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                     style={{ width: `${Math.max(0, Math.min(100, hud.boostEnergy))}%` }}
                   />
                 </div>
-                <span ref={boostTextRef} className="w-8 text-right text-[10px] font-bold text-amber-300">
+                <span ref={boostTextRef} className="w-8 text-right text-[10px] font-bold tabular-nums text-amber-300">
                   {hud.boostEnergy}%
                 </span>
               </div>
 
-              <span className="opacity-40">|</span>
-              <span className="opacity-75">Speed</span>
+              <span className="opacity-25">|</span>
+              <span className="opacity-70">Speed</span>
               <input
                 type="range"
                 min={1}
@@ -5468,8 +5497,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 onChange={(e) => setSpeedLevel(Number(e.target.value))}
                 className="h-1.5 w-24 cursor-pointer accent-[#F05A1A]"
               />
-              <span className="w-16 text-right text-[#F05A1A]">
-                {speedLevel} · {hud.speedPwm}
+              <span className="w-9 text-right font-bold tabular-nums text-[#F05A1A]">
+                Lv {speedLevel}
               </span>
             </div>
           </div>

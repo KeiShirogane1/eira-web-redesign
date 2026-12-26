@@ -104,16 +104,20 @@ import {
   type PcKeybinds,
 } from '../shared/pcKeybinds';
 import { PcKeyMountPanel } from '../shared/PcKeyMountPanel';
+import { GameSettingsMenuModal } from '../shared/GameSettingsMenuModal';
 import { setSoundMuted } from '../soccer-arena/soundFx';
 import {
   MatchBroadcastOverlay,
   ReplayRingBuffer,
   deriveStakesBanner,
-  sampleReplayFrameAt,
   unlockRobotAnnouncer,
   useMatchBroadcastSequence,
   type ReplayFrame,
 } from '../shared/cinematics';
+import {
+  lerpAngle,
+  sampleReplayFramePair,
+} from '../shared/cinematics/matchBroadcastTypes';
 import { DEFAULT_SENSOR_RANGE_CM, MazeSim, type MazeStepResult } from './sensorPhysics';
 
 interface MazeReplaySnapshot {
@@ -2726,21 +2730,24 @@ export function MazeBotGame() {
         broadcastRef.current.phase === 'end_highlight' &&
         frozenReplayRef.current.length > 0
       ) {
-        const replaySnap = sampleReplayFrameAt(
+        const pair = sampleReplayFramePair(
           frozenReplayRef.current,
           broadcastRef.current.highlightProgressRef.current,
         );
-        if (replaySnap) {
+        if (pair) {
+          const t = Math.max(0, Math.min(1, pair.alpha));
+          const a = pair.a;
+          const b = pair.b;
           const rb = replayBotScratchRef.current;
-          rb.x = replaySnap.x;
-          rb.z = replaySnap.z;
-          rb.yaw = replaySnap.yaw;
-          rb.vx = replaySnap.vx;
-          rb.vz = replaySnap.vz;
-          rb.omega = replaySnap.omega;
+          rb.x = a.x + (b.x - a.x) * t;
+          rb.z = a.z + (b.z - a.z) * t;
+          rb.yaw = lerpAngle(a.yaw, b.yaw, t);
+          rb.vx = a.vx + (b.vx - a.vx) * t;
+          rb.vz = a.vz + (b.vz - a.vz) * t;
+          rb.omega = a.omega + (b.omega - a.omega) * t;
           rb.speedLevel = L.opts.speedLevel;
-          rb.boostEnergy = replaySnap.boostEnergy;
-          rb.boosting = replaySnap.boosting;
+          rb.boostEnergy = a.boostEnergy + (b.boostEnergy - a.boostEnergy) * t;
+          rb.boosting = t >= 0.5 ? b.boosting : a.boosting;
           scene.updateFrame(
             rb,
             [],
@@ -5290,7 +5297,7 @@ export function MazeBotGame() {
                     }}
                     aria-label="Controllers"
                     title="Controllers"
-                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/12 px-2 font-mono text-[10px] font-bold text-cyan-200 transition-colors hover:bg-cyan-500/22 active:scale-95"
+                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.09] hover:text-white active:scale-95"
                   >
                     <Gamepad2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                   </button>
@@ -5301,9 +5308,9 @@ export function MazeBotGame() {
                       setShowControlsModal(false);
                       setShowGameMenuModal(true);
                     }}
-                    aria-label="Game Menu"
-                    title="Game Menu"
-                    className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-[#0a1324] text-slate-200 transition-colors hover:border-white/30 hover:bg-[#111d36] hover:text-white active:scale-95"
+                    aria-label="Game Options"
+                    title="Game Options"
+                    className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.04] text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.09] hover:text-white active:scale-95"
                   >
                     <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
                   </button>
@@ -5530,7 +5537,7 @@ export function MazeBotGame() {
                         type="button"
                         onClick={() => setConfirmAction('restart')}
                         title="Reset maze (R)"
-                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-white/[0.04] px-2 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:bg-white/10"
+                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2 font-mono text-[10px] font-medium text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.09] hover:text-white"
                       >
                         <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span className="hidden sm:inline">Reset</span>
@@ -5541,10 +5548,10 @@ export function MazeBotGame() {
                       type="button"
                       onClick={cycleCamera}
                       title="Cycle camera (C)"
-                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/12 px-2 font-mono text-[10px] font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/22"
+                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2 font-mono text-[10px] font-medium text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.09] hover:text-white"
                     >
                       <Camera className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>Cam: {activeCam.short}</span>
+                      <span>{activeCam.short}</span>
                     </button>
 
                     {run.kind === 'spectator' && activePlaySpecSnap && activePlaySpecPlayers.length > 0 && (
@@ -5654,8 +5661,8 @@ export function MazeBotGame() {
                           setShowGameMenuModal(false);
                           setShowControlsModal(true);
                         }}
-                        title="Configure Controllers, Speed & Boost Mode"
-                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/12 px-2 font-mono text-[10px] font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/22"
+                        title="Configure Controllers & Boost Mode"
+                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2 font-mono text-[10px] font-medium text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.09] hover:text-white"
                       >
                         <Gamepad2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span>Controls</span>
@@ -5667,10 +5674,10 @@ export function MazeBotGame() {
                         type="button"
                         onClick={() => setShowQr(true)}
                         title="Connect Phone Controller via QR"
-                        className={`relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 font-mono text-[10px] font-semibold transition-colors ${
+                        className={`relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 font-mono text-[10px] font-medium transition-colors ${
                           phone.connected
-                            ? 'border-emerald-400/55 bg-emerald-500/18 text-emerald-300'
-                            : 'border-[#F05A1A]/45 bg-[#F05A1A]/12 text-[#ffb490] hover:bg-[#F05A1A]/22'
+                            ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/22'
+                            : 'border-white/[0.12] bg-white/[0.04] text-slate-200 hover:border-white/25 hover:bg-white/[0.09] hover:text-white'
                         }`}
                       >
                         <QrCode className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -5685,11 +5692,15 @@ export function MazeBotGame() {
                           setShowControlsModal(false);
                           setShowGameMenuModal(true);
                         }}
-                        title="Game Menu & Settings"
-                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-white/15 bg-white/[0.04] px-2 font-mono text-[10px] font-semibold text-slate-200 transition-colors hover:bg-white/10"
+                        title="Game Options & Settings"
+                        className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2 font-mono text-[10px] font-semibold transition-colors ${
+                          showGameMenuModal
+                            ? 'border-[#F05A1A]/60 bg-[#F05A1A]/15 text-[#fdba74]'
+                            : 'border-white/[0.12] bg-white/[0.04] text-slate-200 hover:border-white/25 hover:bg-white/[0.09] hover:text-white'
+                        }`}
                       >
                         <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>Settings</span>
+                        <span>Options</span>
                       </button>
                     )}
 
@@ -5698,16 +5709,12 @@ export function MazeBotGame() {
                       onClick={() => setOpts((o) => ({ ...o, soundFx: !o.soundFx }))}
                       aria-label={opts.soundFx ? 'Mute sound' : 'Unmute sound'}
                       title={opts.soundFx ? 'Mute Sound FX' : 'Unmute Sound FX'}
-                      className={`inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors ${
-                        opts.soundFx
-                          ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                          : 'border-white/15 bg-white/[0.04] text-slate-400 hover:text-white'
-                      }`}
+                      className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.04] transition-colors hover:border-white/25 hover:bg-white/[0.09]"
                     >
                       {opts.soundFx ? (
-                        <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Volume2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                       ) : (
-                        <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                        <VolumeX className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                       )}
                     </button>
 
@@ -5716,7 +5723,7 @@ export function MazeBotGame() {
                       onClick={() => void toggleFullscreen()}
                       aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
                       title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Arena'}
-                      className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-white/[0.04] text-slate-200 transition-colors hover:bg-white/10"
+                      className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.04] text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.09] hover:text-white"
                     >
                       {isFullscreen ? (
                         <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -6418,168 +6425,61 @@ export function MazeBotGame() {
         );
       })()}
 
-      {/* Clean In-Game Menu / Settings Modal (2-col touch-friendly grid, fits 390px landscape, zero backdrop-blur) */}
-      {showGameMenuModal && screen === 'play' && run && run.kind !== 'spectator' && (() => {
-        const isPractice = run.kind === 'practice';
-        return (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-[#020408]/85 p-3"
-            onClick={() => setShowGameMenuModal(false)}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Game Menu"
-          >
-            <div
-              className="flex max-h-[90dvh] w-full max-w-md flex-col gap-3 overflow-y-auto rounded-2xl border border-white/15 bg-[#060D19] p-4 shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  <Settings className="h-4 w-4 shrink-0 text-slate-300" aria-hidden="true" />
-                  <h2 className="font-['Space_Grotesk'] text-base font-bold text-white">Game Menu</h2>
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${
-                      isPractice
-                        ? 'border-amber-400/45 bg-amber-500/15 text-amber-200'
-                        : 'border-rose-400/45 bg-rose-500/15 text-rose-200'
-                    }`}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        isPractice ? 'bg-amber-400' : 'animate-pulse bg-rose-400'
-                      }`}
-                    />
-                    <span>{isPractice ? 'Game Paused' : 'Live Match — Timer Running'}</span>
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowGameMenuModal(false)}
-                  aria-label="Close Game Menu"
-                  className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-white/[0.04] text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
-                >
-                  <X className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowGameMenuModal(false);
-                  if (paused) setPaused(false);
-                }}
-                className={`${btnPrimary} min-h-[44px] w-full gap-2 text-sm font-bold`}
-              >
-                <Play className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Resume</span>
-              </button>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowGameMenuModal(false);
-                    setShowControlsModal(true);
-                  }}
-                  className={`${btnGhost} min-h-[44px] justify-start gap-2 px-3 text-xs`}
-                >
-                  <Gamepad2 className="h-4 w-4 shrink-0 text-[#F05A1A]" aria-hidden="true" />
-                  <span className="truncate">Controllers</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={cycleCamera}
-                  className={`${btnGhost} min-h-[44px] justify-start gap-2 px-3 text-xs`}
-                >
-                  <Camera className="h-4 w-4 shrink-0 text-cyan-300" aria-hidden="true" />
-                  <span className="truncate">Camera: {activeCam.short}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setOpts((o) => ({ ...o, soundFx: !o.soundFx }))}
-                  className={`${btnGhost} min-h-[44px] justify-start gap-2 px-3 text-xs`}
-                >
-                  {opts.soundFx ? (
-                    <Volume2 className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
-                  ) : (
-                    <VolumeX className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
-                  )}
-                  <span className="truncate">Sound: {opts.soundFx ? 'On' : 'Muted'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void toggleFullscreen()}
-                  className={`${btnGhost} min-h-[44px] justify-start gap-2 px-3 text-xs`}
-                >
-                  {isFullscreen ? (
-                    <Minimize2 className="h-4 w-4 shrink-0 text-slate-200" aria-hidden="true" />
-                  ) : (
-                    <Maximize2 className="h-4 w-4 shrink-0 text-slate-200" aria-hidden="true" />
-                  )}
-                  <span className="truncate">{isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowGameMenuModal(false);
-                    setShowQr(true);
-                  }}
-                  className={`${btnGhost} min-h-[44px] justify-start gap-2 px-3 text-xs`}
-                >
-                  <QrCode className="h-4 w-4 shrink-0 text-[#F05A1A]" aria-hidden="true" />
-                  <span className="truncate">
-                    Phone QR{phone.connected ? ' · OK' : ''}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowGameMenuModal(false);
-                    setShowOptions(true);
-                  }}
-                  className={`${btnGhost} min-h-[44px] justify-start gap-2 px-3 text-xs`}
-                >
-                  <Settings className="h-4 w-4 shrink-0 text-cyan-300" aria-hidden="true" />
-                  <span className="truncate">Full Options</span>
-                </button>
-
-                {isPractice && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowGameMenuModal(false);
-                      setConfirmAction('restart');
-                    }}
-                    className={`${btnGhost} min-h-[44px] justify-start gap-2 px-3 text-xs`}
-                  >
-                    <RotateCcw className="h-4 w-4 shrink-0 text-[#F59E0B]" aria-hidden="true" />
-                    <span className="truncate">Restart Run</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowGameMenuModal(false);
-                    setConfirmAction('leave');
-                  }}
-                  className={`inline-flex min-h-[44px] cursor-pointer items-center justify-start gap-2 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 text-xs font-semibold text-red-200 transition-colors hover:bg-[#EF4444]/20 ${
-                    isPractice ? '' : 'col-span-2 justify-center'
-                  }`}
-                >
-                  <LogOut className="h-4 w-4 shrink-0 text-[#EF4444]" aria-hidden="true" />
-                  <span className="truncate">Exit to Menu</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+      {/* Unified AAA Tabbed In-Game Options Modal (matches Soccer & Sumo; speed slider kept hidden on MazeBot!) */}
+      {showGameMenuModal && screen === 'play' && run && run.kind !== 'spectator' && (
+        <GameSettingsMenuModal
+          open={showGameMenuModal}
+          isPaused={run.kind === 'practice' || paused}
+          gameTitle="Ero-MazeBot"
+          modeLabel="Maze Options"
+          onChangeMode={() => {
+            setShowGameMenuModal(false);
+            setShowOptions(true);
+          }}
+          cameraLabel={activeCam.short}
+          soundOn={opts.soundFx}
+          isFullscreen={isFullscreen}
+          showPhoneQr
+          showRestart={run.kind === 'practice'}
+          restartLabel="Restart Run"
+          teamName={name}
+          teamNameLabel="Player / Team Name"
+          onTeamNameChange={(nextName) => {
+            const clean = nextName.slice(0, 14);
+            setName(clean);
+            try {
+              localStorage.setItem(NAME_KEY, clean);
+            } catch {
+              // ignore storage errors
+            }
+          }}
+          bodyColorHex={opts.bodyColor ?? DEFAULT_CHASSIS_BLACK}
+          onBodyColorChange={(hex) => setOpts((o) => ({ ...o, bodyColor: hex }))}
+          onResume={() => {
+            setShowGameMenuModal(false);
+            if (paused) setPaused(false);
+          }}
+          onControllers={() => {
+            setShowGameMenuModal(false);
+            setShowControlsModal(true);
+          }}
+          onCycleCamera={cycleCamera}
+          onToggleSound={() => setOpts((o) => ({ ...o, soundFx: !o.soundFx }))}
+          onToggleFullscreen={() => void toggleFullscreen()}
+          onPhoneQr={() => {
+            setShowGameMenuModal(false);
+            setShowQr(true);
+          }}
+          onRestart={() => {
+            setShowGameMenuModal(false);
+            setConfirmAction('restart');
+          }}
+          onExit={() => {
+            setShowGameMenuModal(false);
+            setConfirmAction('leave');
+          }}
+        />
+      )}
 
       {/* Confirmation Dialog (Restart / End Run / Leave) */}
       {confirmAction && screen === 'play' && (
@@ -6873,10 +6773,10 @@ export function MazeBotGame() {
                 label: 'LIVE',
                 cls: 'border-amber-400/50 bg-amber-500/15 text-amber-300',
               }
-            : selectedPhase === 'FINISHED'
+            : selectedPhase === 'FINISHED' || isFinishedTab
               ? {
-                  label: 'FINISHED',
-                  cls: 'border-cyan-400/45 bg-cyan-500/15 text-cyan-200',
+                  label: 'FINISHED · JOINED',
+                  cls: 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300',
                 }
               : selected
                 ? {
@@ -6911,11 +6811,11 @@ export function MazeBotGame() {
             aria-modal="true"
             aria-labelledby="maze-tournament-entry-title"
             onClick={() => setTournModalOpen(false)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-[#040812]/85 p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/88 p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className={`relative flex max-h-[92dvh] w-full flex-col gap-4 overflow-y-auto overflow-x-hidden rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-4 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)] sm:p-6 md:max-h-[86dvh] md:overflow-hidden ${
+              className={`relative flex max-h-[92dvh] w-full flex-col gap-4 overflow-y-auto overflow-x-hidden rounded-2xl border border-white/[0.12] bg-[#0b1324] p-4 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.92)] sm:p-6 md:max-h-[86dvh] md:overflow-hidden ${
                 visibleTournaments.length > 0 ? 'max-w-[540px] md:max-w-[900px]' : 'max-w-[540px]'
               }`}
             >
@@ -7018,15 +6918,15 @@ export function MazeBotGame() {
                         const isSelected = selected?.tournamentId === choice.tournamentId;
                         const cDiff = DIFFICULTIES.find((d) => d.id === choice.difficulty);
                         const cStatus =
-                          choice.phase === 'LIVE'
+                          isFinishedTab || choice.phase === 'FINISHED'
                             ? {
-                                label: 'LIVE',
-                                cls: 'border-amber-400/45 bg-amber-500/15 text-amber-300',
+                                label: 'Done',
+                                cls: 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300',
                               }
-                            : choice.phase === 'FINISHED'
+                            : choice.phase === 'LIVE'
                               ? {
-                                  label: 'FINISHED',
-                                  cls: 'border-cyan-400/40 bg-cyan-500/12 text-cyan-200',
+                                  label: 'LIVE',
+                                  cls: 'border-amber-400/45 bg-amber-500/15 text-amber-300',
                                 }
                               : {
                                   label: 'OPEN',
@@ -7054,6 +6954,11 @@ export function MazeBotGame() {
                                 <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold uppercase text-cyan-300">
                                   {cDiff?.label ?? choice.difficulty}
                                 </span>
+                                {isFinishedTab && (
+                                  <span className="rounded bg-emerald-500/18 px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase text-emerald-300">
+                                    Finished
+                                  </span>
+                                )}
                               </div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-[#8da2bf]">
                                 <span>
@@ -7061,13 +6966,16 @@ export function MazeBotGame() {
                                 </span>
                                 <span>·</span>
                                 <span>
-                                  {choice.readyCount}/{choice.totalCount} ready
+                                  {isFinishedTab
+                                    ? `${choice.totalCount} ${choice.totalCount === 1 ? 'racer' : 'racers'} · Completed`
+                                    : `${choice.readyCount}/${choice.totalCount} ready`}
                                 </span>
                               </div>
                             </div>
                             <span
-                              className={`inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${cStatus.cls}`}
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${cStatus.cls}`}
                             >
+                              {isFinishedTab && <Check className="h-3 w-3" aria-hidden="true" />}
                               {cStatus.label}
                             </span>
                           </button>
@@ -7099,8 +7007,8 @@ export function MazeBotGame() {
                       {selected
                         ? selected.eventName
                         : isFinishedTab
-                          ? 'No Finished Tournaments Joined'
-                          : 'MazeBot Time-Trial'}
+                          ? 'No Finished Tournaments Yet'
+                          : 'No Active Tournament Yet'}
                     </h2>
 
                     {selected ? (
@@ -7124,7 +7032,9 @@ export function MazeBotGame() {
                           <span>{statusText}</span>
                           <span>
                             Code <strong className="text-[#fde68a]">{selected.shortCode}</strong> ·{' '}
-                            {selected.readyCount}/{selected.totalCount} slots ready
+                            {isFinishedTab
+                              ? 'Final standings archived'
+                              : `${selected.readyCount}/${selected.totalCount} slots ready`}
                           </span>
                         </div>
                         {isFinishedTab && myMazeHistoryMatch && (
@@ -7135,13 +7045,15 @@ export function MazeBotGame() {
                         )}
                       </div>
                     ) : isFinishedTab ? (
-                      <div className="mt-3 rounded-xl border border-dashed border-white/[0.12] bg-[#070d19] px-4 py-3 text-[13px] leading-relaxed text-[#9eb0c9]">
-                        Only finished Ero-MazeBot tournaments that you joined appear here.
-                        Tournaments you did not participate in are hidden.
+                      <div className="mt-3 rounded-xl border border-white/[0.08] bg-[#070e1c] px-4 py-3 text-[13px] leading-relaxed text-[#a4b6cf]">
+                        Completed Ero-MazeBot <strong className="font-semibold text-white">Speedrun</strong>{' '}
+                        tournaments that you participated in appear here with final standings and PDF reports.
                       </div>
                     ) : (
-                      <div className="mt-3 rounded-xl border border-dashed border-white/[0.12] bg-[#070d19] px-4 py-3 text-[13px] leading-relaxed text-[#9eb0c9]">
-                        No active MazeBot tournaments detected yet. Create one in Management or enter a 4-char tournament code below.
+                      <div className="mt-3 rounded-xl border border-white/[0.08] bg-[#070e1c] px-4 py-3 text-[13px] leading-relaxed text-[#a4b6cf]">
+                        Once Management opens an Ero-MazeBot{' '}
+                        <strong className="font-semibold text-white">Speedrun</strong> tournament,
+                        it will appear here automatically — or enter a 4-char tournament code below.
                       </div>
                     )}
                   </div>
@@ -7358,15 +7270,16 @@ function Overlay({ title, children }: { title: string; children: React.ReactNode
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" onClick={onClose} role="dialog" aria-modal="true" aria-label={title}>
-      <div className={`${card} max-h-full w-full max-w-md space-y-4 overflow-y-auto p-5`} onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between">
-          <h2 className="font-['Space_Grotesk'] text-lg font-semibold text-white">{title}</h2>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/88 p-4" onClick={onClose} role="dialog" aria-modal="true" aria-label={title}>
+      <div className="relative max-h-[90dvh] w-full max-w-[460px] space-y-4 overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0b1324] p-5 shadow-[0_28px_64px_-20px_rgba(0,0,0,0.92)]" onClick={(e) => e.stopPropagation()}>
+        <span className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F05A1A]" aria-hidden="true" />
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-['Space_Grotesk'] text-base font-bold text-white">{title}</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 text-slate-300 transition-colors hover:bg-white/5 hover:text-white"
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.04] text-slate-300 transition-colors hover:border-white/25 hover:bg-white/10 hover:text-white"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -7656,89 +7569,153 @@ function OptionsModal({
   hideVisionMode?: boolean;
   onClose: () => void;
 }) {
+  const [tab, setTab] = useState<'display' | 'robot' | 'controls'>('display');
   const set = <K extends keyof MazeOptions>(k: K, v: MazeOptions[K]) => setOpts((o) => ({ ...o, [k]: v }));
   return (
-    <Modal title="Options" onClose={onClose}>
-      {onPlayerNameChange && (
-        <div>
-          <span className={label}>Team / Player name</span>
-          <input
-            type="text"
-            maxLength={14}
-            value={playerName ?? ''}
-            onChange={(e) => onPlayerNameChange(e.target.value)}
-            placeholder="Player 1"
-            className="mt-1 min-h-[38px] w-full rounded-lg border border-white/15 bg-[#020408] px-3 py-1.5 font-mono text-xs font-bold uppercase tracking-wide text-white outline-none transition-colors placeholder:normal-case placeholder:text-slate-500 focus:border-[#F05A1A]"
-          />
+    <Modal title="Ero-MazeBot Options" onClose={onClose}>
+      <div
+        role="tablist"
+        aria-label="Maze options categories"
+        className="grid grid-cols-3 gap-1 rounded-xl border border-white/[0.10] bg-[#060c18] p-1"
+      >
+        {(
+          [
+            { id: 'display', label: 'Match & Display' },
+            { id: 'robot', label: 'Robot & Team' },
+            { id: 'controls', label: 'Controls' },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.id}
+            onClick={() => setTab(item.id)}
+            className={`min-h-[34px] cursor-pointer rounded-lg px-2 py-1 font-mono text-[11px] font-bold transition-colors ${
+              tab === item.id
+                ? 'bg-[#F05A1A] text-white'
+                : 'text-slate-400 hover:bg-white/[0.06] hover:text-white'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'display' && (
+        <div className="space-y-3.5">
+          {!hideVisionMode && (
+            <VisionModeField value={opts.visionMode} onChange={(v) => set('visionMode', v)} />
+          )}
+          <div>
+            <span className={label}>Camera</span>
+            <Seg
+              value={opts.cameraMode}
+              onChange={(v) => set('cameraMode', v)}
+              items={CAMERAS.map((c) => ({ id: c.id, label: c.short }))}
+            />
+          </div>
+          <div className="rounded-xl border border-white/[0.08] bg-[#070e1c] p-3">
+            <label className="mb-1.5 flex items-center justify-between font-mono text-[11px] uppercase tracking-wider text-slate-400" htmlFor="sensor-range">
+              <span>Ultrasonic Range</span>
+              <span className="font-bold text-cyan-300 tabular-nums">{opts.sensorRangeCm} cm</span>
+            </label>
+            <input
+              id="sensor-range"
+              type="range"
+              min={SENSOR_RANGE_MIN_CM}
+              max={SENSOR_RANGE_MAX_CM}
+              step={5}
+              value={opts.sensorRangeCm}
+              onChange={(e) => set('sensorRangeCm', Number(e.target.value))}
+              className="h-2 w-full cursor-pointer accent-[#F05A1A]"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => set('soundFx', !opts.soundFx)}
+            className="flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-white/[0.10] bg-[#070e1c] px-3.5 py-2.5 text-left text-xs font-semibold text-slate-100 transition-colors hover:border-white/25 hover:bg-[#101b31]"
+          >
+            <span className="inline-flex items-center gap-2">
+              {opts.soundFx ? (
+                <Volume2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+              ) : (
+                <VolumeX className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              )}
+              <span>Sound FX &amp; Announcer</span>
+            </span>
+            <span
+              className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                opts.soundFx
+                  ? 'bg-emerald-500/18 text-emerald-300'
+                  : 'bg-white/[0.06] text-slate-400'
+              }`}
+            >
+              {opts.soundFx ? 'On' : 'Muted'}
+            </span>
+          </button>
         </div>
       )}
-      {!hideVisionMode && (
-        <VisionModeField value={opts.visionMode} onChange={(v) => set('visionMode', v)} />
+
+      {tab === 'robot' && (
+        <div className="space-y-3.5 rounded-xl border border-white/[0.10] bg-[#070e1c] p-3.5">
+          {onPlayerNameChange && (
+            <div>
+              <span className={label}>Team / Player Name</span>
+              <input
+                type="text"
+                maxLength={14}
+                value={playerName ?? ''}
+                onChange={(e) => onPlayerNameChange(e.target.value)}
+                placeholder="Player 1"
+                className="mt-1 min-h-[40px] w-full rounded-lg border border-white/15 bg-[#0b1324] px-3 py-1.5 font-mono text-xs font-bold uppercase tracking-wide text-white outline-none transition-colors placeholder:normal-case placeholder:text-slate-500 focus:border-[#F05A1A]"
+              />
+            </div>
+          )}
+          <div>
+            <span className={label}>Robot Chassis</span>
+            <Seg
+              value={opts.robotModel}
+              onChange={(v) => set('robotModel', v)}
+              items={[
+                { id: 'v2', label: 'MazeBot V2' },
+                { id: 'v1', label: 'MazeBot V1' },
+              ]}
+            />
+          </div>
+          <div>
+            <span className={label}>Robot Paint</span>
+            <CarColorControl
+              value={opts.bodyColor ?? DEFAULT_CHASSIS_BLACK}
+              onChange={(v) => set('bodyColor', v)}
+              wheelSize={124}
+            />
+          </div>
+        </div>
       )}
-      <div>
-        <span className={label}>Chassis color (in-game)</span>
-        <CarColorControl
-          value={opts.bodyColor ?? DEFAULT_CHASSIS_BLACK}
-          onChange={(v) => set('bodyColor', v)}
-          wheelSize={124}
-        />
-      </div>
-      <div>
-        <span className={label}>Robot model</span>
-        <Seg
-          value={opts.robotModel}
-          onChange={(v) => set('robotModel', v)}
-          items={[
-            { id: 'v2', label: 'MazeBot V2 (Treaded)' },
-            { id: 'v1', label: 'MazeBot V1 (Orange Smooth)' },
-          ]}
-        />
-      </div>
-      <div>
-        <span className={label}>Camera</span>
-        <Seg
-          value={opts.cameraMode}
-          onChange={(v) => set('cameraMode', v)}
-          items={CAMERAS.map((c) => ({ id: c.id, label: c.label }))}
-        />
-      </div>
-      <div>
-        <span className={label}>Control mode</span>
-        <Seg
-          value={opts.controlMode}
-          onChange={(v) => set('controlMode', v)}
-          items={[
-            { id: 'car', label: 'Car (Steer + Throttle)' },
-            { id: 'arcade', label: 'Arcade (Screen-Relative)' },
-          ]}
-        />
-      </div>
-      <div>
-        <label className={label} htmlFor="sensor-range">Sensor range · {opts.sensorRangeCm} cm</label>
-        <input
-          id="sensor-range"
-          type="range"
-          min={SENSOR_RANGE_MIN_CM}
-          max={SENSOR_RANGE_MAX_CM}
-          step={5}
-          value={opts.sensorRangeCm}
-          onChange={(e) => set('sensorRangeCm', Number(e.target.value))}
-          className="w-full accent-[#06B6D4]"
-        />
-      </div>
-      <label className="flex cursor-pointer items-center justify-between text-sm">
-        <span>Sound FX (sonar ping, boost, bump, win)</span>
-        <input
-          type="checkbox"
-          checked={opts.soundFx}
-          onChange={(e) => set('soundFx', e.target.checked)}
-          className="h-4 w-4 accent-[#F05A1A]"
-        />
-      </label>
-      <div className="hidden border-t border-white/10 pt-3 sm:block">
-        <PcKeyMountPanel showAnchor={false} showP2={false} showCameraPause />
-      </div>
-      <button type="button" className={`${btnPrimary} w-full`} onClick={onClose}>Done</button>
+
+      {tab === 'controls' && (
+        <div className="space-y-3.5">
+          <div>
+            <span className={label}>Drive Style</span>
+            <Seg
+              value={opts.controlMode}
+              onChange={(v) => set('controlMode', v)}
+              items={[
+                { id: 'car', label: 'Car (Steer + Throttle)' },
+                { id: 'arcade', label: 'Arcade (Screen-Relative)' },
+              ]}
+            />
+          </div>
+          <div className="hidden border-t border-white/[0.08] pt-3 sm:block">
+            <PcKeyMountPanel showAnchor={false} showP2={false} showCameraPause />
+          </div>
+        </div>
+      )}
+
+      <button type="button" className={`${btnPrimary} min-h-[44px] w-full`} onClick={onClose}>
+        Done
+      </button>
     </Modal>
   );
 }

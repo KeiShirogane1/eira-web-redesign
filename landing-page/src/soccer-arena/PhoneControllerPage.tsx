@@ -72,6 +72,7 @@ import {
   TournamentOutcomeBracketModal,
   type OutcomeBracketNode,
 } from './tournament/TournamentOutcomeBracketModal';
+import { ManagementStyleBracket } from './tournament/ManagementStyleBracket';
 import {
   cameraModeLabel,
   resolveRobotHex,
@@ -1195,6 +1196,7 @@ export function PhoneControllerPage({
   const [pressedKeys, setPressedKeys] = useState<Record<string, boolean>>({});
   const pressedKeysRef = useRef<Set<string>>(new Set());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [liveBracketModalOpen, setLiveBracketModalOpen] = useState(false);
   const [slotSwitcherOpen, setSlotSwitcherOpen] = useState(false);
   const switchingSlotRef = useRef(false);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
@@ -2298,6 +2300,7 @@ export function PhoneControllerPage({
           setIsReconnecting(false);
           setReconnectExhausted(false);
           setSettingsOpen(false);
+          setLiveBracketModalOpen(false);
           setFixSetupOpen(false);
           setJustEnteredTurnRoom(false);
           setIsReady(false);
@@ -2343,6 +2346,7 @@ export function PhoneControllerPage({
           setIsReconnecting(false);
           setReconnectExhausted(false);
           setSettingsOpen(false);
+          setLiveBracketModalOpen(false);
           setFixSetupOpen(false);
           resetAllPads();
 
@@ -2412,6 +2416,7 @@ export function PhoneControllerPage({
           setIsReconnecting(false);
           setReconnectExhausted(false);
           setSettingsOpen(false);
+          setLiveBracketModalOpen(false);
           setFixSetupOpen(false);
           resetAllPads();
           setChampionPacket(pkt);
@@ -3366,6 +3371,7 @@ export function PhoneControllerPage({
     setJustEnteredTurnRoom(false);
     setShowStandaloneSummary(false);
     setSettingsOpen(false);
+    setLiveBracketModalOpen(false);
     setLobby(null);
     setConnectedRoomCode('');
     resetEventTrackers();
@@ -3421,7 +3427,15 @@ export function PhoneControllerPage({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isInputTarget(e.target) || settingsOpen || fixSetupOpen || showBracketHub) return;
+      if (
+        isInputTarget(e.target) ||
+        settingsOpen ||
+        fixSetupOpen ||
+        showBracketHub ||
+        liveBracketModalOpen
+      ) {
+        return;
+      }
       unlockAudioOnce();
       if (e.code === 'Digit1') {
         setSpeedPreset('low');
@@ -3498,6 +3512,7 @@ export function PhoneControllerPage({
     emitDrive,
     fixSetupOpen,
     handleToggleReady,
+    liveBracketModalOpen,
     sendAction,
     settingsOpen,
     showBracketHub,
@@ -4393,7 +4408,7 @@ export function PhoneControllerPage({
             {qrScanOpen && (
               <div
                 onClick={() => setQrScanOpen(false)}
-                className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-md"
+                className="fixed inset-0 z-[95] flex items-center justify-center bg-[#020612]/90 p-4"
               >
                 <div
                   onClick={(e) => e.stopPropagation()}
@@ -4926,6 +4941,25 @@ export function PhoneControllerPage({
           {/* Row 2: Compact Action Controls (zero clipping on 320px portrait & 568px/667px short landscape) */}
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
             <div className="flex shrink-0 items-center gap-1">
+              {bracketItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockAudioOnce();
+                    setLiveBracketModalOpen(true);
+                  }}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-1 font-mono text-[9.5px] font-extrabold transition-colors ${
+                    liveBracketModalOpen
+                      ? 'border-amber-300 bg-amber-500/25 text-amber-200'
+                      : 'border-amber-400/50 bg-amber-500/12 text-amber-300 hover:bg-amber-500/22'
+                  }`}
+                  title="Show Tournament Bracket"
+                  aria-label="Show Tournament Bracket"
+                >
+                  <Trophy className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden min-[440px]:inline">Bracket</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowLivePitch((v) => !v)}
@@ -5786,12 +5820,12 @@ export function PhoneControllerPage({
         !settingsOpen &&
         lobby?.tournamentCountdown !== null &&
         lobby?.tournamentCountdown !== undefined && (
-          <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-slate-950/55 px-4 backdrop-blur-[2px]">
+          <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-[#020612]/70 px-4">
             <div
               className={`flex flex-col items-center gap-1.5 rounded-3xl border-2 px-8 py-5 text-center shadow-2xl ${
                 lobby.tournamentCountdown === 0
-                  ? 'animate-bounce border-emerald-400 bg-emerald-950/90 text-emerald-300'
-                  : 'animate-pulse border-amber-400 bg-slate-950/90 text-white'
+                  ? 'animate-bounce border-emerald-400 bg-emerald-950/95 text-emerald-300'
+                  : 'animate-pulse border-amber-400 bg-slate-950/95 text-white'
               }`}
             >
               <span className="font-mono text-[10px] font-extrabold uppercase tracking-[0.25em] text-amber-300">
@@ -5818,10 +5852,10 @@ export function PhoneControllerPage({
           (frameHud?.phase === 'PLAYING' && frameHud.startFlash)) && (
           <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center">
             <div
-              className={`flex flex-col items-center rounded-3xl border-2 px-8 py-4 shadow-2xl backdrop-blur-sm ${
+              className={`flex flex-col items-center rounded-3xl border-2 px-8 py-4 shadow-2xl ${
                 frameHud.phase === 'PLAYING'
-                  ? 'animate-bounce border-emerald-400 bg-emerald-950/80 text-emerald-300'
-                  : 'animate-pulse border-sky-400 bg-slate-950/80 text-white'
+                  ? 'animate-bounce border-emerald-400 bg-emerald-950/95 text-emerald-300'
+                  : 'animate-pulse border-sky-400 bg-slate-950/95 text-white'
               }`}
             >
               <span className="font-mono text-[10px] font-bold uppercase tracking-[0.26em] text-sky-300">
@@ -5841,10 +5875,10 @@ export function PhoneControllerPage({
         frameHud.lastScorer && (
           <div className="pointer-events-none fixed inset-x-0 top-3 z-30 flex justify-center px-4">
             <div
-              className={`flex items-center gap-2.5 rounded-2xl border-2 px-5 py-2 shadow-2xl backdrop-blur-md ${
+              className={`flex items-center gap-2.5 rounded-2xl border-2 px-5 py-2 shadow-2xl ${
                 goalScorerAccent === 'blue'
-                  ? 'border-sky-400 bg-sky-950/90 text-sky-200 shadow-sky-500/30'
-                  : 'border-[#F05A1A] bg-orange-950/90 text-orange-200 shadow-[#F05A1A]/30'
+                  ? 'border-sky-400 bg-sky-950/95 text-sky-200 shadow-sky-500/30'
+                  : 'border-[#F05A1A] bg-orange-950/95 text-orange-200 shadow-[#F05A1A]/30'
               }`}
             >
               <Trophy className="h-5 w-5 text-amber-300" />
@@ -5882,7 +5916,7 @@ export function PhoneControllerPage({
         !pendingTransfer &&
         !transferringInfo &&
         !isReconnecting && (
-          <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-[3px]">
+          <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center bg-[#020612]/75 p-4">
             <div className="pointer-events-auto flex flex-col items-center gap-2 rounded-3xl border-2 border-amber-400/80 bg-slate-900/95 px-7 py-5 text-center shadow-2xl shadow-amber-500/20">
               <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-3 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.22em] text-amber-300">
                 <Pause className="h-3.5 w-3.5" />
@@ -5914,7 +5948,7 @@ export function PhoneControllerPage({
       {/* IN-PLACE TRANSFERRING OVERLAY (Never flashes Setup form on win!)      */}
       {/* ===================================================================== */}
       {transferringInfo && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-md">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/90 p-4">
           <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border-2 border-emerald-400/60 bg-slate-900 p-6 text-center shadow-2xl">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-300">
               <Loader2 className="h-8 w-8 animate-spin" />
@@ -5977,7 +6011,7 @@ export function PhoneControllerPage({
       )}
 
       {isReconnecting && !transferringInfo && reconnectExhausted && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/88 p-4 backdrop-blur-md">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/90 p-4">
           <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border-2 border-amber-400/55 bg-slate-900 p-6 text-center shadow-2xl">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300">
               <WifiOff className="h-6 w-6" />
@@ -6015,6 +6049,77 @@ export function PhoneControllerPage({
       )}
 
       {/* ===================================================================== */}
+      {/* LIVE TOURNAMENT BRACKET DRAWER (Always available via Header Button)   */}
+      {/* ===================================================================== */}
+      {liveBracketModalOpen && bracketItems.length > 0 && !outcomeModal && (() => {
+        const myCurrentTeam = isHomeSlot(selectedSlot, activeMode) ? homeTeamLabel : awayTeamLabel;
+        const currentMatchId = bracketItems.find(
+          (b) =>
+            (connectedRoomCode &&
+              b.roomCode &&
+              sanitizeRoomCode(b.roomCode) === connectedRoomCode) ||
+            (lobby?.roomLabel &&
+              b.label.trim().toUpperCase() === lobby.roomLabel.trim().toUpperCase()),
+        )?.id;
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Tournament Bracket"
+            onClick={() => setLiveBracketModalOpen(false)}
+            className="fixed inset-0 z-[55] flex items-center justify-center bg-[#020612]/90 p-2 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[94dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-amber-400/45 bg-[#070d19] text-slate-100 shadow-2xl sm:rounded-3xl"
+            >
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#040914] px-3.5 py-2.5 sm:px-5 sm:py-3">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Trophy className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+                  <h2 className="truncate font-display text-sm font-extrabold uppercase tracking-wider text-white sm:text-base">
+                    Tournament Bracket
+                  </h2>
+                  {lobby?.roomLabel && (
+                    <span className="hidden rounded border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-sky-300 sm:inline-block">
+                      {lobby.roomLabel}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLiveBracketModalOpen(false)}
+                  aria-label="Close Tournament Bracket"
+                  className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.04] text-slate-300 transition-colors hover:bg-white/[0.1] hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2 sm:p-3.5">
+                <ManagementStyleBracket
+                  nodes={bracketItems}
+                  myTeamName={myCurrentTeam}
+                  highlightMatchId={currentMatchId}
+                  showPlacementSection
+                  compact
+                  className="min-h-[240px] flex-1 sm:min-h-[320px]"
+                  layoutKey={`phone-live-${bracketItems.length}-${currentMatchId ?? ''}`}
+                />
+              </div>
+              <div className="flex shrink-0 items-center justify-end gap-2 border-t border-white/[0.08] bg-[#040914] px-3.5 py-2 sm:px-5">
+                <button
+                  type="button"
+                  onClick={() => setLiveBracketModalOpen(false)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-4 py-1.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ===================================================================== */}
       {/* UNIFIED TOURNAMENT WIN / LOSE + LIVE BRACKET MODAL (Green Win / Red X) */}
       {/* ===================================================================== */}
       {outcomeModal && (
@@ -6032,6 +6137,7 @@ export function PhoneControllerPage({
           bracket={bracketItems.length > 0 ? bracketItems : outcomeModal.bracket}
           highlightMatchId={outcomeModal.highlightMatchId}
           destMatchId={outcomeModal.destMatchId}
+          showPlacementSection
           onEnterNextRoom={
             outcomeModal.outcome === 'win' || outcomeModal.hasNextRoom
               ? () => {
@@ -6046,6 +6152,13 @@ export function PhoneControllerPage({
                   setOutcomeModal(null);
                   showBracketHubRef.current = true;
                   setShowBracketHub(true);
+                }
+              : undefined
+          }
+          onDismiss={
+            outcomeModal.outcome !== 'win' && !outcomeModal.hasNextRoom
+              ? () => {
+                  setOutcomeModal(null);
                 }
               : undefined
           }
@@ -6067,7 +6180,7 @@ export function PhoneControllerPage({
       {/* VICTORY / NEXT ROOM POPUP MODAL (Always on top of GAME_OVER!)         */}
       {/* ===================================================================== */}
       {pendingTransfer && !outcomeModal && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[#020612]/90 p-4">
           <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-3xl border-2 border-emerald-400/70 bg-slate-900 p-6 text-center shadow-2xl">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400">
               <Trophy className="h-8 w-8" />
@@ -6107,7 +6220,7 @@ export function PhoneControllerPage({
       {/* GRAND FINAL CHAMPION CELEBRATION MODAL (onChampion)                   */}
       {/* ===================================================================== */}
       {championPacket && !outcomeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-md">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/90 p-4">
           <ChampionConfetti />
           <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-3xl border-2 border-amber-400/80 bg-gradient-to-b from-slate-900 via-slate-900 to-amber-950/40 p-6 text-center shadow-2xl shadow-amber-500/25">
             <div className="flex h-16 w-16 animate-bounce items-center justify-center rounded-2xl border border-amber-300/60 bg-amber-400/20 text-amber-300 shadow-lg shadow-amber-400/30">
@@ -6125,6 +6238,25 @@ export function PhoneControllerPage({
               </p>
               <p className="mt-1.5 font-mono text-xs text-slate-300">{championPacket.message}</p>
             </div>
+            {bracketItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOutcomeModal({
+                    outcome: 'champion',
+                    myTeamName: championPacket.championName,
+                    scoreHome: championPacket.scoreHome,
+                    scoreAway: championPacket.scoreAway,
+                    subtitle: championPacket.message,
+                    bracket: bracketItems,
+                  });
+                }}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-amber-400/55 bg-amber-500/18 py-2.5 font-mono text-xs font-extrabold uppercase tracking-wider text-amber-200 transition-colors hover:bg-amber-500/28 active:scale-[0.98]"
+              >
+                <Trophy className="h-4 w-4 text-amber-300" />
+                Show Bracket
+              </button>
+            )}
             <div className="flex w-full gap-2">
               <a
                 href={`${import.meta.env.BASE_URL}?view=spectator&room=${
@@ -6154,7 +6286,7 @@ export function PhoneControllerPage({
       {/* ELIMINATED / WATCH NEXT MATCH MODAL (Routes to spectatorRoomCode!)    */}
       {/* ===================================================================== */}
       {eliminatedInfo && !championPacket && !outcomeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/90 p-4">
           <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border-2 border-rose-500/70 bg-slate-900 p-6 text-center shadow-2xl shadow-rose-500/20">
             <h2 className="font-display text-3xl font-extrabold text-rose-400">YOU LOSE</h2>
             <p className="font-mono text-xs text-slate-300">{eliminatedInfo.message}</p>
@@ -6166,12 +6298,23 @@ export function PhoneControllerPage({
                     ['p2', 'p4', 'p6', 'p8', 'p10'].includes(selectedSlot)
                       ? lobby?.teamNames?.away
                       : lobby?.teamNames?.home;
+                  const matchId =
+                    bracketHubContext?.sourceMatchId ??
+                    bracketItems.find(
+                      (b) =>
+                        (connectedRoomCode &&
+                          b.roomCode &&
+                          sanitizeRoomCode(b.roomCode) === connectedRoomCode) ||
+                        (lobby?.roomLabel &&
+                          b.label.trim().toUpperCase() === lobby.roomLabel.trim().toUpperCase()),
+                    )?.id;
                   setOutcomeModal({
                     outcome: 'lose',
                     myTeamName: myTeam,
                     homeTeam: lobby?.teamNames?.home,
                     awayTeam: lobby?.teamNames?.away,
                     subtitle: eliminatedInfo.message,
+                    highlightMatchId: matchId,
                     bracket: bracketItems,
                   });
                 }}
@@ -6214,7 +6357,7 @@ export function PhoneControllerPage({
         !transferringInfo &&
         !eliminatedInfo &&
         !championPacket && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/90 p-4">
             <div
               className={`flex w-full max-w-sm flex-col items-center gap-4 rounded-3xl border-2 bg-slate-900 p-6 text-center shadow-2xl ${
                 standaloneMyScore > standaloneOppScore
@@ -6262,6 +6405,14 @@ export function PhoneControllerPage({
                       ['p2', 'p4', 'p6', 'p8', 'p10'].includes(selectedSlot)
                         ? lobby?.teamNames?.away
                         : lobby?.teamNames?.home;
+                    const matchId = bracketItems.find(
+                      (b) =>
+                        (connectedRoomCode &&
+                          b.roomCode &&
+                          sanitizeRoomCode(b.roomCode) === connectedRoomCode) ||
+                        (lobby?.roomLabel &&
+                          b.label.trim().toUpperCase() === lobby.roomLabel.trim().toUpperCase()),
+                    )?.id;
                     setOutcomeModal({
                       outcome: standaloneMyScore > standaloneOppScore ? 'win' : 'lose',
                       myTeamName: myTeam,
@@ -6269,6 +6420,7 @@ export function PhoneControllerPage({
                       awayTeam: awayTeamLabel,
                       scoreHome: standaloneScoreHome,
                       scoreAway: standaloneScoreAway,
+                      highlightMatchId: matchId,
                       bracket: bracketItems,
                     });
                   }}
@@ -6387,7 +6539,7 @@ export function PhoneControllerPage({
       {fixSetupOpen && !settingsOpen && (
         <div
           style={{ touchAction: 'pan-y' }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md sm:p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/90 p-3 sm:p-4"
         >
           <div
             style={{ touchAction: 'pan-y' }}
@@ -6631,7 +6783,7 @@ export function PhoneControllerPage({
       {settingsOpen && (
         <div
           style={{ touchAction: 'pan-y' }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md sm:p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/90 p-3 sm:p-4"
         >
           <div
             style={{ touchAction: 'pan-y' }}
@@ -7033,7 +7185,7 @@ export function PhoneControllerPage({
         <div
           style={{ touchAction: 'pan-y' }}
           onClick={() => setSlotSwitcherOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 backdrop-blur-md sm:p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/90 p-3 sm:p-4"
         >
           <div
             style={{ touchAction: 'pan-y' }}
@@ -7175,7 +7327,7 @@ export function PhoneControllerPage({
       {leaveConfirmOpen && (
         <div
           onClick={() => setLeaveConfirmOpen(false)}
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-[#020612]/90 p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}

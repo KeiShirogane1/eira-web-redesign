@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Calendar,
+  Check,
   Clock,
   Eye,
   Gamepad2,
@@ -255,7 +256,7 @@ export function ESumoPage() {
     return (
       <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#060d19] text-slate-100">
         {/* Exact E-Robot Soccer Practice Match Outer Header */}
-        <header className="sticky top-0 z-30 flex shrink-0 items-center justify-between border-b border-white/10 bg-slate-950/90 px-3 py-1.5 backdrop-blur-md sm:px-4 sm:py-2">
+        <header className="sticky top-0 z-30 flex shrink-0 items-center justify-between border-b border-white/10 bg-slate-950/95 px-3 py-1.5 sm:px-4 sm:py-2">
           <button
             type="button"
             onClick={() => setLeaveConfirmOpen(true)}
@@ -286,7 +287,7 @@ export function ESumoPage() {
 
         {leaveConfirmOpen && (
           <div
-            className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+            className="fixed inset-0 z-[120] flex items-center justify-center bg-[#020612]/88 p-4"
             onClick={() => setLeaveConfirmOpen(false)}
           >
             <div
@@ -761,11 +762,11 @@ export function ESumoPage() {
             aria-modal="true"
             aria-labelledby="sumo-tournament-entry-title"
             onClick={() => setTournamentEntryOpen(false)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-[#040812]/80 p-4 backdrop-blur-md"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/88 p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className={`relative flex max-h-[92dvh] w-full flex-col gap-4 overflow-y-auto rounded-2xl border border-[#F59E0B]/35 bg-[#0b1324] p-5 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.9)] sm:p-6 ${
+              className={`relative flex max-h-[92dvh] w-full flex-col gap-4 overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0b1324] p-5 text-left shadow-[0_28px_64px_-20px_rgba(0,0,0,0.92)] sm:p-6 ${
                 sumoTournaments.length > 1 ? 'max-w-[820px] md:overflow-hidden' : 'max-w-[520px]'
               }`}
             >
@@ -837,17 +838,28 @@ export function ESumoPage() {
               {!activeChoice ? (
                 isFinishedTab ? (
                   <>
-                    <h2
-                      id="sumo-tournament-entry-title"
-                      className="font-display text-2xl font-bold text-[#f1f5fb]"
-                    >
-                      No Finished E-Sumo Tournaments Joined
-                    </h2>
-                    <p className="text-[13.5px] leading-relaxed text-[#9eb0c9]">
-                      Only finished E-Sumo 1v1 tournaments that you joined appear here. Tournaments
-                      you did not participate in are hidden.
+                    <div className="flex items-start gap-3">
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-400/30 bg-emerald-500/12 text-emerald-300">
+                        <History className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-mono text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                          My Finished E-Sumo Tournaments
+                        </div>
+                        <h2
+                          id="sumo-tournament-entry-title"
+                          className="mt-0.5 font-display text-2xl font-bold leading-tight text-[#f1f5fb]"
+                        >
+                          No Finished Tournaments Yet
+                        </h2>
+                      </div>
+                    </div>
+                    <p className="rounded-xl border border-white/[0.08] bg-[#070e1c] px-4 py-3 text-[13.5px] leading-relaxed text-[#a4b6cf]">
+                      Completed E-Sumo <strong className="font-semibold text-white">1v1</strong>{' '}
+                      tournaments that you participated in appear here with final standings and PDF
+                      match reports.
                     </p>
-                    <div className="flex flex-wrap gap-2 pt-1">
+                    <div className="flex flex-col gap-2.5 pt-1 sm:flex-row">
                       {playerSumoHistory.length > 0 && (
                         <button
                           type="button"
@@ -855,40 +867,53 @@ export function ESumoPage() {
                             setTournamentEntryOpen(false);
                             setPlayerHistoryOpen(true);
                           }}
-                          className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg bg-[#0284C7] px-4 text-xs font-bold text-white hover:bg-[#0EA5E9]"
+                          className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#F05A1A]"
                         >
-                          Open My History ({playerSumoHistory.length})
+                          <History className="h-4 w-4" aria-hidden="true" />
+                          <span>Open My History ({playerSumoHistory.length})</span>
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => setTournamentEntryOpen(false)}
-                        className="inline-flex h-10 cursor-pointer items-center rounded-lg border border-white/15 bg-white/5 px-4 text-xs font-semibold text-slate-300 hover:text-white"
+                        className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-xl border border-white/[0.12] bg-white/[0.04] px-5 text-[14px] font-semibold text-white transition-colors hover:border-white/25 hover:bg-white/[0.09]"
                       >
-                        Close
+                        Back to Roles
                       </button>
                     </div>
                   </>
                 ) : (
                   <>
-                    <h2
-                      id="sumo-tournament-entry-title"
-                      className="font-display text-2xl font-bold text-[#f1f5fb]"
-                    >
-                      No Active E-Sumo Tournament Yet
-                    </h2>
-                    <p className="text-[13.5px] leading-relaxed text-[#9eb0c9]">
-                      Management has not scheduled an E-Sumo 1v1 tournament yet. Once an organizer
-                      creates one in Room Management, it will appear here automatically.
+                    <div className="flex items-start gap-3">
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/12 text-[#F59E0B]">
+                        <Trophy className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#F59E0B]">
+                          E-Sumo · Waiting for Management
+                        </div>
+                        <h2
+                          id="sumo-tournament-entry-title"
+                          className="mt-0.5 font-display text-2xl font-bold leading-tight text-[#f1f5fb]"
+                        >
+                          No Active Tournament Yet
+                        </h2>
+                      </div>
+                    </div>
+                    <p className="rounded-xl border border-white/[0.08] bg-[#070e1c] px-4 py-3 text-[13.5px] leading-relaxed text-[#a4b6cf]">
+                      Once Management opens an E-Sumo{' '}
+                      <strong className="font-semibold text-white">1v1</strong> bracket, the
+                      schedule and Dohyo rooms will appear here automatically.
                     </p>
-                    <div className="flex flex-wrap gap-2 pt-1">
+                    <div className="flex flex-col gap-2.5 pt-1 sm:flex-row">
                       {myFinishedSumoTournaments.length > 0 && (
                         <button
                           type="button"
                           onClick={() => setEntryModalTab('finished')}
-                          className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-4 text-xs font-bold text-[#fde68a] hover:bg-[#F59E0B]/25"
+                          className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/14 px-4 text-[14px] font-semibold text-[#fde68a] transition-colors hover:bg-[#F59E0B]/22"
                         >
-                          View My Finished ({myFinishedSumoTournaments.length})
+                          <Trophy className="h-4 w-4" aria-hidden="true" />
+                          <span>View My Finished ({myFinishedSumoTournaments.length})</span>
                         </button>
                       )}
                       <button
@@ -897,14 +922,14 @@ export function ESumoPage() {
                           setTournamentEntryOpen(false);
                           setChoice('pvp');
                         }}
-                        className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg bg-[#F05A1A] px-4 text-xs font-bold text-white hover:bg-[#ff6a2b]"
+                        className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#D94A10] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#F05A1A]"
                       >
-                        Play 1v1 PVP Instead
+                        <span>Play 1v1 PVP Instead</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setTournamentEntryOpen(false)}
-                        className="inline-flex h-10 cursor-pointer items-center rounded-lg border border-white/15 bg-white/5 px-4 text-xs font-semibold text-slate-300 hover:text-white"
+                        className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-xl border border-white/[0.12] bg-white/[0.04] px-5 text-[14px] font-semibold text-white transition-colors hover:border-white/25 hover:bg-white/[0.09]"
                       >
                         Close
                       </button>
@@ -925,29 +950,61 @@ export function ESumoPage() {
                         Choose Tournament ({sumoTournaments.length})
                       </span>
                       <div className="flex max-h-[320px] flex-col gap-1.5 overflow-y-auto pr-1">
-                        {sumoTournaments.map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => setSelectedEntryTournamentId(item.id)}
-                            className={`flex cursor-pointer flex-col gap-1 rounded-xl border px-3 py-2.5 text-left text-xs transition-colors ${
-                              item.id === activeChoice.id
-                                ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-white'
-                                : 'border-white/10 bg-[#060d19] text-slate-300 hover:border-white/25'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate font-bold">{item.eventMeta.eventName}</span>
-                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold text-amber-300">
-                                1V1
+                        {sumoTournaments.map((item) => {
+                          const itemLocked = Boolean(item.tournamentLocked);
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => setSelectedEntryTournamentId(item.id)}
+                              className={`flex cursor-pointer items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs transition-colors ${
+                                item.id === activeChoice.id
+                                  ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-white'
+                                  : 'border-white/10 bg-[#060d19] text-slate-300 hover:border-white/25'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="truncate font-bold">{item.eventMeta.eventName}</span>
+                                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-extrabold text-amber-300">
+                                    1V1
+                                  </span>
+                                  {isFinishedTab ? (
+                                    <span className="rounded bg-emerald-500/18 px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase text-emerald-300">
+                                      Finished
+                                    </span>
+                                  ) : item.isActive ? (
+                                    <span className="rounded bg-[#F59E0B]/20 px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase text-[#fcd34d]">
+                                      Active
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <span className="mt-0.5 block font-mono text-[10px] text-slate-400">
+                                  {formatEventDate(item.eventMeta.eventDate)} ·{' '}
+                                  {formatScheduleWindow(item.eventMeta.startTime, item.eventMeta.endTime)}
+                                </span>
+                              </div>
+                              <span
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                                  isFinishedTab
+                                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                                    : itemLocked
+                                      ? 'border-rose-500/45 bg-rose-500/15 text-rose-300'
+                                      : 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6ee7b7]'
+                                }`}
+                              >
+                                {isFinishedTab ? (
+                                  <Check className="h-3 w-3" aria-hidden="true" />
+                                ) : itemLocked ? (
+                                  <Lock className="h-3 w-3" aria-hidden="true" />
+                                ) : (
+                                  <Unlock className="h-3 w-3" aria-hidden="true" />
+                                )}
+                                {isFinishedTab ? 'Done' : itemLocked ? 'Locked' : 'Open'}
                               </span>
-                            </div>
-                            <span className="font-mono text-[10px] text-slate-400">
-                              {formatEventDate(item.eventMeta.eventDate)} ·{' '}
-                              {formatScheduleWindow(item.eventMeta.startTime, item.eventMeta.endTime)}
-                            </span>
-                          </button>
-                        ))}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -960,34 +1017,48 @@ export function ESumoPage() {
                       {activeChoice.eventMeta.eventName}
                     </h2>
 
-                    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-[#060d19] px-3.5 py-2.5 text-xs text-slate-300">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Calendar className="h-3.5 w-3.5 text-amber-400" />
-                        {formatEventDate(activeChoice.eventMeta.eventDate)}
-                      </span>
-                      <span className="inline-flex items-center gap-1.5">
-                        <Clock className="h-3.5 w-3.5 text-sky-400" />
-                        {formatScheduleWindow(
-                          activeChoice.eventMeta.startTime,
-                          activeChoice.eventMeta.endTime,
-                        )}
-                      </span>
-                      <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase text-amber-300">
-                        1v1 Dohyo · First to {activeChoice.targetScore ?? 2}
-                      </span>
-                      <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase text-emerald-300">
-                        {activeChoice.tournamentLocked ? (
-                          <>
-                            <Lock className="h-3 w-3 text-rose-400" />
-                            <span className="text-rose-300">Locked</span>
-                          </>
+                    <div className="flex flex-col gap-2 rounded-xl border border-white/10 bg-[#060d19] px-3.5 py-3 text-xs text-slate-300">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Calendar className="h-3.5 w-3.5 text-amber-400" />
+                          {formatEventDate(activeChoice.eventMeta.eventDate)}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <Clock className="h-3.5 w-3.5 text-sky-400" />
+                          {formatScheduleWindow(
+                            activeChoice.eventMeta.startTime,
+                            activeChoice.eventMeta.endTime,
+                          )}
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase text-amber-300">
+                          1v1 Dohyo · First to {activeChoice.targetScore ?? 2}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between border-t border-white/[0.07] pt-2 font-mono text-[11px] text-[#8da2bf]">
+                        {isFinishedTab ? (
+                          <span className="inline-flex items-center gap-1 font-bold uppercase text-emerald-300">
+                            <Check className="h-3 w-3" aria-hidden="true" />
+                            <span>Finished · Done</span>
+                          </span>
+                        ) : activeChoice.tournamentLocked ? (
+                          <span className="inline-flex items-center gap-1 font-bold uppercase text-rose-300">
+                            <Lock className="h-3 w-3 text-rose-400" aria-hidden="true" />
+                            <span>Locked</span>
+                          </span>
                         ) : (
-                          <>
-                            <Unlock className="h-3 w-3 text-emerald-400" />
+                          <span className="inline-flex items-center gap-1 font-bold uppercase text-emerald-300">
+                            <Unlock className="h-3 w-3 text-emerald-400" aria-hidden="true" />
                             <span>Open Lobby</span>
-                          </>
+                          </span>
                         )}
-                      </span>
+                        <span>
+                          {isFinishedTab
+                            ? activeChoice.roomCount > 0
+                              ? `${activeChoice.roomCount} ${activeChoice.roomCount === 1 ? 'completed room' : 'completed rooms'}`
+                              : 'Final standings archived'
+                            : `${activeChoice.roomCount} ${activeChoice.roomCount === 1 ? 'active room' : 'active rooms'}`}
+                        </span>
+                      </div>
                     </div>
 
                     {isFinishedTab && (

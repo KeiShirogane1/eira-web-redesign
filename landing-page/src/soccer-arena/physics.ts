@@ -93,7 +93,7 @@ export function getMatchDurationSeconds(mode: GameMode): number {
 export const DEFAULT_TARGET_SCORE: number | null = 5; // default: first to 5 points wins
 export const DEFAULT_CPU_DIFFICULTY: CpuDifficulty = 'medium';
 
-const PHYSICS_SUBSTEPS = 4;
+const PHYSICS_SUBSTEPS = 6;
 
 const MAX_LINEAR_SPEED = 2.65; // m/s at 255 PWM
 const MAX_ANGULAR_SPEED = 4.4; // responsive yet smooth turn rate (rad/s)
@@ -121,17 +121,19 @@ const IDLE_COUNTDOWN_SECONDS = 6.0;
 const IDLE_SPEED_EPSILON = 0.07;
 const IDLE_CENTER_EPSILON = 0.32;
 
+// Solid circular goalpost radius at all 4 goalposts (±pitchHalfX, ±goalHalfZ)
+const GOAL_POST_RADIUS = 0.055;
+
 // Front C-shaped scoop geometry in robot local space (+X = forward)
 // Body ball collider is recessed slightly backward so the ball cradles INSIDE the U-arm.
-// Mid-arm circles close the side gap between body and prong tips so the ball can never wedge on the outside of the arm.
+// Continuous left/right capsule rails eliminate discrete-circle notches & snags on inside and outside of the arm.
 const BODY_BALL_OFFSET_X = -0.08;
 const BODY_BALL_RADIUS = 0.165;
-const SCOOP_MID_X = 0.15;
-const SCOOP_MID_Z = 0.20;
-const SCOOP_MID_RADIUS = 0.045;
-const SCOOP_PRONG_X = 0.30;
-const SCOOP_PRONG_Z = 0.205;
-const SCOOP_PRONG_RADIUS = 0.036;
+const SCOOP_RAIL_START_X = 0.02;
+const SCOOP_RAIL_START_Z = 0.195;
+const SCOOP_RAIL_END_X = 0.30;
+const SCOOP_RAIL_END_Z = 0.205;
+const SCOOP_RAIL_RADIUS = 0.038;
 
 interface ContactNormal {
   nx: number;
@@ -624,7 +626,8 @@ function clampCircleToOvalArena(
     wallNz = -1;
   }
 
-  const inGoalMouthZ = allowGoalMouth && Math.abs(body.z) < goalHalfZ - radius * 0.35;
+  const inGoalMouthZ =
+    allowGoalMouth && Math.abs(body.z) <= goalHalfZ - GOAL_POST_RADIUS - radius * 0.45;
   if (!inGoalMouthZ) {
     const maxX = pitchHalfX - radius;
     if (body.x < -maxX) {
@@ -833,6 +836,40 @@ function distanceToSidewallOnly(robot: RobotState): number {
   return Infinity;
 }
 
+/** Collide a robot chassis against all 4 solid goalposts so wall-hugging robots cannot wedge across the pole */
+function resolveRobotVsGoalposts(robot: RobotState): boolean {
+  const minDist = ARENA_DIM.robotRadius + GOAL_POST_RADIUS;
+  const minDistSq = minDist * minDist;
+  const pxAbs = activeDim.pitchHalfX;
+  const pzAbs = activeDim.goalHalfZ;
+  let hitAny = false;
+
+  for (let sx = -1; sx <= 1; sx += 2) {
+    const px = sx * pxAbs;
+    for (let sz = -1; sz <= 1; sz += 2) {
+      const pz = sz * pzAbs;
+      const dx = robot.x - px;
+      const dz = robot.z - pz;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < minDistSq) {
+        const dist = Math.sqrt(distSq);
+        const nx = dist > 0.0001 ? dx / dist : -sx;
+        const nz = dist > 0.0001 ? dz / dist : sz;
+        const overlap = minDist - dist;
+        robot.x += nx * overlap;
+        robot.z += nz * overlap;
+        const vn = robot.vx * nx + robot.vz * nz;
+        if (vn < 0) {
+          robot.vx -= 1.05 * vn * nx;
+          robot.vz -= 1.05 * vn * nz;
+        }
+        hitAny = true;
+      }
+    }
+  }
+  return hitAny;
+}
+
 function stepRobotKinematics(
   robot: RobotState,
   pwmLeft: number,
@@ -850,7 +887,11 @@ function stepRobotKinematics(
     robot.heading = normalizeAngle(robot.heading + robot.omega * dt);
     robot.x += robot.vx * dt;
     robot.z += robot.vz * dt;
-    return clampCircleToOvalArena(robot, ARENA_DIM.robotRadius, 0.05, false).hitWall;
+    const hitWall = clampCircleToOvalArena(robot, ARENA_DIM.robotRadius, 0.05, false).hitWall;
+    if (resolveRobotVsGoalposts(robot)) {
+      clampCircleToOvalArena(robot, ARENA_DIM.robotRadius, 0.05, false);
+    }
+    return hitWall;
   }
 
   robot.pwmLeft = pwmLeft;
@@ -883,7 +924,11 @@ function stepRobotKinematics(
   robot.wheelAngleLeft += (vL / WHEEL_RADIUS) * dt;
   robot.wheelAngleRight += (vR / WHEEL_RADIUS) * dt;
 
-  return clampCircleToOvalArena(robot, ARENA_DIM.robotRadius, 0.05, false).hitWall;
+  const hitWall = clampCircleToOvalArena(robot, ARENA_DIM.robotRadius, 0.05, false).hitWall;
+  if (resolveRobotVsGoalposts(robot)) {
+    clampCircleToOvalArena(robot, ARENA_DIM.robotRadius, 0.05, false);
+  }
+  return hitWall;
 }
 
 interface CpuTuning {
@@ -1493,8 +1538,14 @@ function resolveRobotVsRobot(
     if (clampCircleToOvalArena(a, ARENA_DIM.robotRadius, 0.05, false).hitWall && wallHitIds) {
       wallHitIds.add(a.id);
     }
+    if (resolveRobotVsGoalposts(a)) {
+      clampCircleToOvalArena(a, ARENA_DIM.robotRadius, 0.05, false);
+    }
     if (clampCircleToOvalArena(b, ARENA_DIM.robotRadius, 0.05, false).hitWall && wallHitIds) {
       wallHitIds.add(b.id);
+    }
+    if (resolveRobotVsGoalposts(b)) {
+      clampCircleToOvalArena(b, ARENA_DIM.robotRadius, 0.05, false);
     }
   }
 }
@@ -1517,7 +1568,7 @@ function resolveCircleBallCollision(
   if (dist < minDist) {
     const nx = dist > 0.0001 ? dx / dist : 1;
     const nz = dist > 0.0001 ? dz / dist : 0;
-    const overlap = Math.min(minDist - dist, 0.12);
+    const overlap = Math.min(minDist - dist, 0.15);
 
     if (pushRobotBack) {
       ball.x += nx * overlap * 0.55;
@@ -1533,7 +1584,7 @@ function resolveCircleBallCollision(
     const vn = rvx * nx + rvz * nz;
 
     if (vn < 0) {
-      const j = clamp(-(1 + restitution) * vn, 0, 2.0);
+      const j = clamp(-(1 + restitution) * vn, 0, 6.5);
       ball.vx += nx * j;
       ball.vz += nz * j;
       clampBallSpeed(ball);
@@ -1542,6 +1593,47 @@ function resolveCircleBallCollision(
     return { hit: true, nx, nz, impactSpeed: 0 };
   }
   return { hit: false, nx: 0, nz: 0, impactSpeed: 0 };
+}
+
+/**
+ * Smooth continuous capsule / line-segment collider against the ball.
+ * Computes exact closest point on segment (ax, az) -> (bx, bz) and exact tangential
+ * rotational velocity (omega x leverArm) at that contact point so C-arm rails never snag.
+ */
+function resolveSegmentBallCollision(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  radius: number,
+  robot: RobotState,
+  ball: BallState,
+  restitution: number,
+): { hit: boolean; nx: number; nz: number; impactSpeed: number; contactVx: number; contactVz: number } {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const abLenSq = abx * abx + abz * abz;
+  const t =
+    abLenSq > 1e-8
+      ? clamp(((ball.x - ax) * abx + (ball.z - az) * abz) / abLenSq, 0, 1)
+      : 0;
+  const cx = ax + abx * t;
+  const cz = az + abz * t;
+
+  const ox = cx - robot.x;
+  const oz = cz - robot.z;
+  const contactVx = robot.vx + oz * robot.omega;
+  const contactVz = robot.vz - ox * robot.omega;
+
+  const hit = resolveCircleBallCollision(cx, cz, radius, contactVx, contactVz, ball, restitution);
+  return {
+    hit: hit.hit,
+    nx: hit.nx,
+    nz: hit.nz,
+    impactSpeed: hit.impactSpeed,
+    contactVx,
+    contactVz,
+  };
 }
 
 function resolveRobotVsBall(
@@ -1584,30 +1676,38 @@ function resolveRobotVsBall(
     }
   }
 
-  // Continuous left & right arm walls (mid-arm + prong tips) prevent outside side-notches
-  const armCircles: ReadonlyArray<[number, number, number]> = [
-    [robot.x + fx * SCOOP_MID_X - rx * SCOOP_MID_Z, robot.z + fz * SCOOP_MID_X - rz * SCOOP_MID_Z, SCOOP_MID_RADIUS],
-    [robot.x + fx * SCOOP_MID_X + rx * SCOOP_MID_Z, robot.z + fz * SCOOP_MID_X + rz * SCOOP_MID_Z, SCOOP_MID_RADIUS],
-    [robot.x + fx * SCOOP_PRONG_X - rx * SCOOP_PRONG_Z, robot.z + fz * SCOOP_PRONG_X - rz * SCOOP_PRONG_Z, SCOOP_PRONG_RADIUS],
-    [robot.x + fx * SCOOP_PRONG_X + rx * SCOOP_PRONG_Z, robot.z + fz * SCOOP_PRONG_X + rz * SCOOP_PRONG_Z, SCOOP_PRONG_RADIUS],
-  ];
+  // Smooth continuous left & right C-arm capsule rails:
+  // (0.02, -0.195) -> (0.30, -0.205) and (0.02, +0.195) -> (0.30, +0.205), radius 0.038
+  let armHitNx = 0;
+  let armHitNz = 0;
+  let armDidHit = false;
 
-  let armHitNormal: { nx: number; nz: number } | null = null;
-  for (const [ax, az, ar] of armCircles) {
-    // Include tangential rotational velocity (omega x leverArm) so turning hooks/flicks the ball cleanly
-    const ox = ax - robot.x;
-    const oz = az - robot.z;
-    const armVx = robot.vx + oz * robot.omega;
-    const armVz = robot.vz - ox * robot.omega;
-    const hit = resolveCircleBallCollision(ax, az, ar, armVx, armVz, ball, 0.02);
+  for (let side = -1; side <= 1; side += 2) {
+    const ax = robot.x + fx * SCOOP_RAIL_START_X + rx * (SCOOP_RAIL_START_Z * side);
+    const az = robot.z + fz * SCOOP_RAIL_START_X + rz * (SCOOP_RAIL_START_Z * side);
+    const bx = robot.x + fx * SCOOP_RAIL_END_X + rx * (SCOOP_RAIL_END_Z * side);
+    const bz = robot.z + fz * SCOOP_RAIL_END_X + rz * (SCOOP_RAIL_END_Z * side);
+
+    const hit = resolveSegmentBallCollision(
+      ax,
+      az,
+      bx,
+      bz,
+      SCOOP_RAIL_RADIUS,
+      robot,
+      ball,
+      BALL_ROBOT_RESTITUTION,
+    );
     if (hit.hit) {
-      if (!armHitNormal) {
-        armHitNormal = { nx: hit.nx, nz: hit.nz };
+      if (!armDidHit) {
+        armDidHit = true;
+        armHitNx = hit.nx;
+        armHitNz = hit.nz;
       }
-      // Impart gentle spin from tangential C-scoop prong velocity + chassis yaw rate
+      // Impart gentle spin from tangential C-scoop rail velocity + chassis yaw rate
       const tx = -hit.nz;
       const tz = hit.nx;
-      const tangentialVel = (armVx - ball.vx) * tx + (armVz - ball.vz) * tz;
+      const tangentialVel = (hit.contactVx - ball.vx) * tx + (hit.contactVz - ball.vz) * tz;
       const spinDelta = tangentialVel * 0.42 + robot.omega * 0.16;
       ball.spin = clamp((ball.spin ?? 0) + spinDelta, -BALL_MAX_SPIN, BALL_MAX_SPIN);
 
@@ -1622,8 +1722,8 @@ function resolveRobotVsBall(
       }
     }
   }
-  if (armHitNormal && !bodyHit.hit) {
-    contacts.push({ nx: armHitNormal.nx, nz: armHitNormal.nz, source: robot.id, team: robot.team });
+  if (armDidHit && !bodyHit.hit) {
+    contacts.push({ nx: armHitNx, nz: armHitNz, source: robot.id, team: robot.team });
   }
 
   const relX = ball.x - robot.x;
@@ -1633,18 +1733,22 @@ function resolveRobotVsBall(
 
   // Forward momentum transfer ONLY when the ball is cleanly centered INSIDE the open arm mouth
   // (never pulls from the outside/side of the arm, so the ball can never stick to the arm)
-  if (localX > 0.16 && localX < 0.34 && Math.abs(localZ) < 0.11 && forwardSpeed > 0.1) {
+  if (localX > 0.14 && localX < 0.36 && Math.abs(localZ) < 0.13 && forwardSpeed > 0.1) {
     const ballFwd = ball.vx * fx + ball.vz * fz;
     const ballLat = ball.vx * rx + ball.vz * rz;
 
-    // Gentle cradle on normal drive (1.04x); crisp shot kick impulse when turbo boosting (1.30x)
-    const kickMultiplier = isBoosting ? 1.3 : 1.04;
+    // Responsive cradle on normal drive (1.05x); crisp shot kick impulse when turbo boosting (1.32x)
+    const kickMultiplier = isBoosting ? 1.32 : 1.05;
     const targetFwd = Math.max(ballFwd, forwardSpeed * kickMultiplier);
-    const fwdAlpha = 1 - Math.exp(-(isBoosting ? 22 : 14) * dt);
-    const newFwd = ballFwd + (targetFwd - ballFwd) * fwdAlpha;
+    const fwdAlpha = 1 - Math.exp(-(isBoosting ? 42 : 26) * dt);
+    let newFwd = ballFwd + (targetFwd - ballFwd) * fwdAlpha;
+    // Prevent ball from lagging behind the back-plate during hard boost acceleration
+    if (localX < 0.25 && newFwd < forwardSpeed) {
+      newFwd = forwardSpeed;
+    }
 
     // Only damp excess lateral jitter; do NOT magnet-pull the ball sideways
-    const latDamp = Math.exp(-(isBoosting ? 8 : 6.5) * dt);
+    const latDamp = Math.exp(-(isBoosting ? 9 : 7) * dt);
     const newLat = ballLat * latDamp;
 
     ball.vx = fx * newFwd + rx * newLat;
@@ -1882,13 +1986,133 @@ function respawnBallAfterGoal(state: MatchState, randomize1v1 = false): void {
   state.idleCountdown = null;
 }
 
+/**
+ * Enforce oval arena walls, all 4 solid goalposts, anti-wall-glitch post guard,
+ * and solid goal side-net & back-net walls on the ball.
+ * Called BOTH before goal scoring in stepBallPhysics AND after resolveWallPinch.
+ */
+function enforceBallArenaAndGoalposts(
+  ball: BallState,
+  prevX: number,
+  prevZ: number,
+  wallRestitution: number,
+  pressedByRobot: boolean,
+  contacts: ContactNormal[] | null,
+  peakWallHit?: PeakEventSlot,
+  peakPostHit?: PeakEventSlot,
+): void {
+  const r = ball.radius;
+  const preWallVx = ball.vx;
+  const preWallVz = ball.vz;
+
+  const wallRes = clampCircleToOvalArena(ball, r, wallRestitution, true);
+  if (wallRes.hitWall) {
+    if (contacts) {
+      contacts.push({ nx: wallRes.nx, nz: wallRes.nz, source: 'wall', team: 'wall' });
+    }
+    if (!pressedByRobot && peakWallHit) {
+      const wallImpact = -(preWallVx * wallRes.nx + preWallVz * wallRes.nz);
+      if (wallImpact > 0.55) {
+        recordPeakEvent(peakWallHit, ball.x, ball.z, clamp(wallImpact / 3.8, 0.15, 1));
+      }
+    }
+  }
+
+  const postGuardZ = activeDim.goalHalfZ - GOAL_POST_RADIUS - r * 0.65;
+  const pitchSideGuardX = activeDim.pitchHalfX - r * 0.25;
+  const startedOnPitch = Math.abs(prevX) <= activeDim.pitchHalfX;
+  let blockedByPostGuard = false;
+
+  for (let sx = -1; sx <= 1; sx += 2) {
+    const px = sx * activeDim.pitchHalfX;
+    for (let sz = -1; sz <= 1; sz += 2) {
+      const pz = sz * activeDim.goalHalfZ;
+      const postHit = resolveCircleBallCollision(
+        px,
+        pz,
+        GOAL_POST_RADIUS,
+        0,
+        0,
+        ball,
+        wallRestitution,
+      );
+      if (postHit.hit) {
+        if (contacts) {
+          contacts.push({ nx: postHit.nx, nz: postHit.nz, source: 'wall', team: 'wall' });
+        }
+        if (peakPostHit && postHit.impactSpeed > 0.35) {
+          recordPeakEvent(peakPostHit, px, pz, clamp(postHit.impactSpeed / 3.4, 0.2, 1));
+        }
+        // Anti-wall-glitch post guard: never allow a pitch-side post squeeze to slingshot ball into goal
+        if (startedOnPitch && Math.abs(ball.z) >= postGuardZ) {
+          blockedByPostGuard = true;
+          if (ball.x * sx > pitchSideGuardX) {
+            ball.x = sx * pitchSideGuardX;
+          }
+          if (ball.vx * sx > -0.2) {
+            ball.vx = -sx * Math.max(Math.abs(ball.vx) * 0.45, 0.35);
+          }
+        }
+      }
+    }
+  }
+
+  // Anti-tunnel guard if a pitch-side ball pressed near the post/wall got squeezed across the goal line
+  if (
+    startedOnPitch &&
+    Math.abs(ball.x) > pitchSideGuardX &&
+    (Math.abs(ball.z) >= postGuardZ || Math.abs(prevZ) >= activeDim.goalHalfZ - GOAL_POST_RADIUS)
+  ) {
+    blockedByPostGuard = true;
+    const signX = Math.sign(ball.x) || Math.sign(prevX) || 1;
+    ball.x = signX * pitchSideGuardX;
+    if (ball.vx * signX > -0.2) {
+      ball.vx = -signX * Math.max(Math.abs(ball.vx) * 0.45, 0.35);
+    }
+  }
+
+  // Solid goal side-net walls & back-net inside the goal tunnel (|x| > pitchHalfX - r)
+  const maxGoalSideZ = Math.max(0.05, activeDim.goalHalfZ - GOAL_POST_RADIUS - r);
+  if (!blockedByPostGuard && Math.abs(ball.x) > activeDim.pitchHalfX - r) {
+    const insideGoalTunnel = Math.abs(ball.x) > activeDim.pitchHalfX;
+    const enteredThroughMouth = insideGoalTunnel || Math.abs(prevZ) < postGuardZ;
+    if (enteredThroughMouth && Math.abs(ball.z) >= maxGoalSideZ) {
+      const signZ = Math.sign(ball.z) || 1;
+      ball.z = signZ * maxGoalSideZ;
+      if (ball.vz * signZ > 0) {
+        ball.vz = -signZ * Math.abs(ball.vz) * Math.min(wallRestitution, 0.35);
+      }
+      if (contacts) {
+        contacts.push({ nx: 0, nz: -signZ, source: 'wall', team: 'wall' });
+      }
+    }
+
+    const backNetX = activeDim.pitchHalfX + activeDim.goalDepth - r;
+    if (ball.x < -backNetX) {
+      ball.x = -backNetX;
+      ball.vx = Math.abs(ball.vx) * 0.25;
+    } else if (ball.x > backNetX) {
+      ball.x = backNetX;
+      ball.vx = -Math.abs(ball.vx) * 0.25;
+    }
+  }
+
+  // Final solid end-wall enforcement if post deflection nudged ball outside the open goal mouth
+  clampCircleToOvalArena(ball, r, 0, true);
+}
+
 function stepBallPhysics(
   ball: BallState,
   dt: number,
   contacts: ContactNormal[],
   peakWallHit?: PeakEventSlot,
   peakPostHit?: PeakEventSlot,
+  subPrevX?: number,
+  subPrevZ?: number,
 ): TeamSide | null {
+  const prevX = subPrevX ?? ball.x;
+  const prevZ = subPrevZ ?? ball.z;
+
   // Subtle Magnus curve from C-scoop spin with exponential spin decay
   const spin = ball.spin ?? 0;
   if (Math.abs(spin) > 0.02) {
@@ -1919,54 +2143,30 @@ function stepBallPhysics(
   ball.z += ball.vz * dt;
 
   const r = ball.radius;
-  const preWallVx = ball.vx;
-  const preWallVz = ball.vz;
   // When a robot is actively pressing the ball into the wall, use 0 restitution (no bounce/rattle)
   const pressedByRobot = contacts.some((c) => c.team !== 'wall');
   const wallRestitution = pressedByRobot ? 0 : BALL_WALL_RESTITUTION;
-  const wallRes = clampCircleToOvalArena(ball, r, wallRestitution, true);
-  if (wallRes.hitWall) {
-    contacts.push({ nx: wallRes.nx, nz: wallRes.nz, source: 'wall', team: 'wall' });
-    if (!pressedByRobot && peakWallHit) {
-      const wallImpact = -(preWallVx * wallRes.nx + preWallVz * wallRes.nz);
-      if (wallImpact > 0.55) {
-        recordPeakEvent(peakWallHit, ball.x, ball.z, clamp(wallImpact / 3.8, 0.15, 1));
-      }
-    }
-  }
 
-  const inGoalMouthZ = Math.abs(ball.z) < activeDim.goalHalfZ - r * 0.35;
-  if (inGoalMouthZ) {
-    const backNetX = activeDim.pitchHalfX + activeDim.goalDepth - r;
-    if (ball.x < -backNetX) {
-      ball.x = -backNetX;
-      ball.vx = Math.abs(ball.vx) * 0.25;
-    } else if (ball.x > backNetX) {
-      ball.x = backNetX;
-      ball.vx = -Math.abs(ball.vx) * 0.25;
-    }
+  // Resolve oval wall, all 4 solid goalposts, anti-wall-glitch guard & goal side-net BEFORE checking goal scoring!
+  enforceBallArenaAndGoalposts(
+    ball,
+    prevX,
+    prevZ,
+    wallRestitution,
+    pressedByRobot,
+    contacts,
+    peakWallHit,
+    peakPostHit,
+  );
 
+  // Only award a goal if the ball cleanly crossed past the goal line inside the true clear mouth between posts
+  const clearMouthZ = activeDim.goalHalfZ - GOAL_POST_RADIUS - r * 0.2;
+  if (Math.abs(ball.z) < clearMouthZ) {
     if (ball.x > activeDim.pitchHalfX + r * 0.4) {
       return 'home';
     }
     if (ball.x < -(activeDim.pitchHalfX + r * 0.4)) {
       return 'away';
-    }
-  }
-
-  const posts: ReadonlyArray<[number, number]> = [
-    [-activeDim.pitchHalfX, -activeDim.goalHalfZ],
-    [-activeDim.pitchHalfX, activeDim.goalHalfZ],
-    [activeDim.pitchHalfX, -activeDim.goalHalfZ],
-    [activeDim.pitchHalfX, activeDim.goalHalfZ],
-  ];
-  for (const [px, pz] of posts) {
-    const postHit = resolveCircleBallCollision(px, pz, 0.045, 0, 0, ball, wallRestitution);
-    if (postHit.hit) {
-      contacts.push({ nx: postHit.nx, nz: postHit.nz, source: 'wall', team: 'wall' });
-      if (peakPostHit && postHit.impactSpeed > 0.35) {
-        recordPeakEvent(peakPostHit, px, pz, clamp(postHit.impactSpeed / 3.4, 0.2, 1));
-      }
     }
   }
 
@@ -2307,6 +2507,8 @@ export function stepMatchPhysics(
 
   for (let step = 0; step < PHYSICS_SUBSTEPS; step++) {
     const contacts: ContactNormal[] = [];
+    const subPrevX = state.ball.x;
+    const subPrevZ = state.ball.z;
 
     // 1. Step all active robot kinematics
     for (let i = 0; i < state.robots.length; i++) {
@@ -2350,7 +2552,7 @@ export function stepMatchPhysics(
       const r = state.ball.radius;
       const backNetX = activeDim.pitchHalfX + activeDim.goalDepth - r;
       const minGoalX = activeDim.pitchHalfX + r * 0.25;
-      const maxGoalZ = Math.max(0.05, activeDim.goalHalfZ - r);
+      const maxGoalZ = Math.max(0.05, activeDim.goalHalfZ - GOAL_POST_RADIUS - r);
 
       if (state.ball.x >= 0) {
         if (state.ball.x > backNetX) {
@@ -2416,10 +2618,27 @@ export function stepMatchPhysics(
       }
     }
 
-    scorer = stepBallPhysics(state.ball, subDt, contacts, peakWallHit, peakPostHit);
+    scorer = stepBallPhysics(
+      state.ball,
+      subDt,
+      contacts,
+      peakWallHit,
+      peakPostHit,
+      subPrevX,
+      subPrevZ,
+    );
     if (scorer) break;
 
     resolveWallPinch(state.ball, state.robots, contacts, subDt, peakWallHit);
+    // Post-pinch solid-wall + goalpost enforcement so wall-pinch ejection can NEVER push ball through a post
+    enforceBallArenaAndGoalposts(
+      state.ball,
+      subPrevX,
+      subPrevZ,
+      0,
+      true,
+      null,
+    );
   }
 
   // Flush peak per-frame collision events onto the typed physics event bus
