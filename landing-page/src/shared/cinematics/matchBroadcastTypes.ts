@@ -41,11 +41,36 @@ export interface BroadcastStakesInput {
   isSingleElim?: boolean;
 }
 
+export type AnnouncerClipKey =
+  | 'get-ready'
+  | 'ready'
+  | 'fight'
+  | 'you-win'
+  | 'you-lose'
+  | 'next-battle'
+  | 'elimination'
+  | 'quarterfinal'
+  | 'semifinal'
+  | 'grand-final'
+  | 'fight-3rd'
+  | 'fight-5th'
+  | 'fight-7th'
+  | 'round-1'
+  | 'round-2'
+  | 'round-3'
+  | 'round-4'
+  | 'final-round'
+  | 'go'
+  | 'maze-start'
+  | 'finish'
+  | 'champion';
+
 export interface BroadcastStakesBanner {
   headline: string;
   subline?: string;
   tone: BroadcastStakesTone;
   voiceLine: string;
+  clipKey?: AnnouncerClipKey;
 }
 
 const SPOKEN_ORDINALS: Readonly<Record<number, string>> = {
@@ -146,6 +171,7 @@ export function deriveStakesBanner(input: BroadcastStakesInput): BroadcastStakes
         (isSpeedrunTournament ? 'FASTEST TIME WINS' : 'BLIND NAVIGATION RUN'),
       tone: 'sky',
       voiceLine: 'Maze speedrun. Ready to navigate.',
+      clipKey: 'maze-start',
     };
   }
 
@@ -155,6 +181,7 @@ export function deriveStakesBanner(input: BroadcastStakesInput): BroadcastStakes
       subline: sublineFromStakes ?? 'CHAMPIONSHIP DECIDER',
       tone: 'gold',
       voiceLine: 'Grand final. Championship battle.',
+      clipKey: 'grand-final',
     };
   }
 
@@ -164,6 +191,7 @@ export function deriveStakesBanner(input: BroadcastStakesInput): BroadcastStakes
       subline: sublineFromStakes ?? 'BRONZE PODIUM DECIDER',
       tone: 'amber',
       voiceLine: 'Fight for third place.',
+      clipKey: 'fight-3rd',
     };
   }
 
@@ -173,6 +201,7 @@ export function deriveStakesBanner(input: BroadcastStakesInput): BroadcastStakes
       subline: sublineFromStakes ?? 'PLACEMENT BATTLE',
       tone: 'crimson',
       voiceLine: 'Fight for fifth place.',
+      clipKey: 'fight-5th',
     };
   }
 
@@ -182,6 +211,7 @@ export function deriveStakesBanner(input: BroadcastStakesInput): BroadcastStakes
       subline: sublineFromStakes ?? 'PLACEMENT BATTLE',
       tone: 'crimson',
       voiceLine: 'Fight for seventh place.',
+      clipKey: 'fight-7th',
     };
   }
 
@@ -203,6 +233,7 @@ export function deriveStakesBanner(input: BroadcastStakesInput): BroadcastStakes
       subline: sublineFromStakes ?? 'ROAD TO THE GRAND FINAL',
       tone: 'crimson',
       voiceLine: 'Semifinal battle.',
+      clipKey: 'semifinal',
     };
   }
 
@@ -212,6 +243,7 @@ export function deriveStakesBanner(input: BroadcastStakesInput): BroadcastStakes
       subline: sublineFromStakes ?? 'KNOCKOUT STAGE',
       tone: 'crimson',
       voiceLine: 'Quarterfinal battle.',
+      clipKey: 'quarterfinal',
     };
   }
 
@@ -221,12 +253,24 @@ export function deriveStakesBanner(input: BroadcastStakesInput): BroadcastStakes
       subline: sublineFromStakes ?? cleanSubline(input.roundTitle)?.toUpperCase() ?? 'WIN OR GO HOME',
       tone: 'crimson',
       voiceLine: 'Elimination match.',
+      clipKey: 'elimination',
     };
   }
 
   if (typeof input.roundNumber === 'number' && Number.isFinite(input.roundNumber) && input.roundNumber >= 1) {
+    const rn = Math.floor(input.roundNumber);
+    const roundClip: AnnouncerClipKey =
+      rn === 1
+        ? 'round-1'
+        : rn === 2
+          ? 'round-2'
+          : rn === 3
+            ? 'round-3'
+            : rn === 4
+              ? 'round-4'
+              : 'final-round';
     return {
-      headline: `ROUND ${Math.floor(input.roundNumber)}`,
+      headline: `ROUND ${rn}`,
       subline:
         sublineFromStakes ??
         (input.isTournament
@@ -236,16 +280,21 @@ export function deriveStakesBanner(input: BroadcastStakesInput): BroadcastStakes
             : 'ARENA BATTLE'),
       tone: 'crimson',
       voiceLine: 'Get ready for the next battle.',
+      clipKey: roundClip,
     };
   }
 
   if (input.isTournament) {
     const roundMatch = primaryText.match(/\bround\s*(\d+)\b/i);
+    const rn = roundMatch ? Number.parseInt(roundMatch[1], 10) : 1;
+    const roundClip: AnnouncerClipKey =
+      rn === 1 ? 'round-1' : rn === 2 ? 'round-2' : rn === 3 ? 'round-3' : rn === 4 ? 'round-4' : 'get-ready';
     return {
       headline: roundMatch ? `ROUND ${roundMatch[1]}` : 'ROUND 1',
       subline: sublineFromStakes ?? cleanSubline(input.roundTitle)?.toUpperCase() ?? 'TOURNAMENT MATCH',
       tone: 'crimson',
       voiceLine: 'Get ready for the next battle.',
+      clipKey: roundClip,
     };
   }
 
@@ -255,6 +304,7 @@ export function deriveStakesBanner(input: BroadcastStakesInput): BroadcastStakes
       sublineFromStakes ?? (input.gameType === 'sumo' ? 'E-SUMO DOHYO ARENA' : 'SOCCERBOT ARENA'),
     tone: 'crimson',
     voiceLine: 'Get ready for the next battle.',
+    clipKey: 'get-ready',
   };
 }
 

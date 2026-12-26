@@ -460,6 +460,7 @@ export interface HostReplyPacket {
   kind: 'accepted' | 'rejected' | 'pong';
   slot?: PlayerSlot;
   reason?: 'SLOT_TAKEN' | 'HOST_DISCONNECTED';
+  message?: string;
 }
 
 export type HostPacket =
@@ -545,7 +546,7 @@ export interface ArenaWirelessHost {
   /** Keep valid slots for `newMode` and disconnect excess player slots with a clear mode-switched banner! */
   kickExtraSlotsForMode(newMode: GameMode, message: string): void;
   resetReadyStates(): void;
-  disconnectSlot(slot: PlayerSlot): void;
+  disconnectSlot(slot: PlayerSlot, message?: string): void;
   destroy(opts?: { silent?: boolean }): void;
 }
 
@@ -1764,10 +1765,23 @@ export function createArenaWirelessHost(callbacks: {
     },
     notifyRoomDeleted(reason: string) {
       if (destroyed) return;
-      broadcastToTag('all', {
+      const pkt: HostRoomDeletedPacket = {
         kind: 'room_deleted',
         reason,
-      });
+      };
+      // Send directly over relay WS (never drop on 8KB frame backpressure guard)
+      sendRaw({ _broadcast: 'all', pkt });
+      // Also push immediately over every open WebRTC DataChannel
+      const serialized = JSON.stringify(pkt);
+      for (const entry of rtcPeers.values()) {
+        if (entry.dc && entry.dc.readyState === 'open') {
+          try {
+            entry.dc.send(serialized);
+          } catch {
+            // ignore
+          }
+        }
+      }
     },
     kickExtraSlotsForMode(newMode: GameMode, message: string) {
       if (destroyed) return;
@@ -1824,14 +1838,29 @@ export function createArenaWirelessHost(callbacks: {
       for (const s of ALL_SLOTS) slotReady[s] = false;
       emitStatus();
     },
-    disconnectSlot(slot: PlayerSlot) {
-      const cid = slotClients[slot];
-      if (cid) {
-        sendToClient(cid, {
+    disconnectSlot(slot: PlayerSlot, message?: string) {
+      const targets = new Set<string>();
+      const primaryCid = slotClients[slot];
+      if (primaryCid) targets.add(primaryCid);
+      for (const [cid, locked] of clientLockedSlot.entries()) {
+        if (locked === slot) targets.add(cid);
+      }
+      for (const cid of targets) {
+        const pkt: HostReplyPacket = {
           kind: 'rejected',
           slot,
           reason: 'HOST_DISCONNECTED',
-        });
+          ...(message ? { message } : {}),
+        };
+        sendToClient(cid, pkt);
+        const rtcEntry = rtcPeers.get(cid);
+        if (rtcEntry?.dc && rtcEntry.dc.readyState === 'open') {
+          try {
+            rtcEntry.dc.send(JSON.stringify(pkt));
+          } catch {
+            // ignore
+          }
+        }
         closeClient(cid);
         handleClientDrop(cid);
       }
@@ -1987,6 +2016,48 @@ export function connectPhoneController(options: {
         maxRetransmits: 0,
       });
       rtcDc = dc;
+      dc.onmessage = (msgEv) => {
+        if (closed || typeof msgEv.data !== 'string') return;
+        try {
+          const raw = JSON.parse(msgEv.data);
+          if (!isHostPacket(raw)) return;
+          if (raw.kind === 'room_deleted') {
+            joinedSlot = null;
+            pendingJoinProfile = null;
+            lastJoinedProfile = null;
+            closed = true;
+            clearAuxTimers();
+            window.clearInterval(heartbeatTimer);
+            options.onRoomDeleted?.(raw.reason);
+            closeRtcFastPath();
+            try {
+              ws?.close(1000, 'room_deleted');
+            } catch {
+              // ignore
+            }
+          } else if (raw.kind === 'rejected' && raw.reason !== 'SLOT_TAKEN') {
+            closed = true;
+            joinedSlot = null;
+            pendingJoinProfile = null;
+            lastJoinedProfile = null;
+            clearAuxTimers();
+            window.clearInterval(heartbeatTimer);
+            const kickMsg = raw.message || 'Disconnected by arena host.';
+            options.onStateChange('disconnected', kickMsg);
+            if (raw.message) {
+              options.onRoomDeleted?.(kickMsg);
+            }
+            closeRtcFastPath();
+            try {
+              ws?.close(1000, 'host_disconnected');
+            } catch {
+              // ignore
+            }
+          }
+        } catch {
+          // ignore
+        }
+      };
       pc.onicecandidate = (ev) => {
         if (ev.candidate && !closed) {
           sendPkt({
@@ -2383,7 +2454,11 @@ export function connectPhoneController(options: {
           lastJoinedProfile = null;
           clearAuxTimers();
           window.clearInterval(heartbeatTimer);
-          options.onStateChange('disconnected', 'Disconnected by arena host.');
+          const kickMsg = raw.message || 'Disconnected by arena host.';
+          options.onStateChange('disconnected', kickMsg);
+          if (raw.message) {
+            options.onRoomDeleted?.(kickMsg);
+          }
           try {
             sock.close(1000, 'host_disconnected');
           } catch {

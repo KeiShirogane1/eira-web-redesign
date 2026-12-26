@@ -77,7 +77,6 @@ import type { SumoInput, SumoMatchState } from '../../sumo-arena/types';
 import {
   isSoundMuted,
   playChampionFanfare,
-  playCountdownTick,
   playDeadlockTick,
   playGoalHorn,
   playOpponentArrived,
@@ -2263,18 +2262,10 @@ function MazeBotTournamentOpsPanel({
     commitSnapshot((prev) => ({
       ...prev,
       phase: 'COUNTDOWN',
-      countdown: 3,
+      countdown: 0,
       startedAt: null,
     }));
-    const t2 = window.setTimeout(() => {
-      commitSnapshot((prev) => ({ ...prev, phase: 'COUNTDOWN', countdown: 2 }));
-    }, 1000);
-    const t1 = window.setTimeout(() => {
-      commitSnapshot((prev) => ({ ...prev, phase: 'COUNTDOWN', countdown: 1 }));
-    }, 2000);
-    const t0 = window.setTimeout(() => {
-      commitSnapshot((prev) => ({ ...prev, phase: 'COUNTDOWN', countdown: 0 }));
-    }, 3000);
+    // Synced directly to MazeBot snappy Tekken broadcast intro (MAZE_UNLOCK_AT = 1610ms -> READY-GO!)
     const tGo = window.setTimeout(() => {
       const startedAt = Date.now();
       commitSnapshot((prev) => ({
@@ -2298,8 +2289,8 @@ function MazeBotTournamentOpsPanel({
             : p,
         ),
       }));
-    }, 3450);
-    countdownTimersRef.current = [t2, t1, t0, tGo];
+    }, 1610);
+    countdownTimersRef.current = [tGo];
   }, [clearCountdownTimers, commitSnapshot]);
 
   // Auto-launch COUNTDOWN once every active player presses READY inside the arena during READY_GATE
@@ -6446,6 +6437,7 @@ export function TournamentHubPage({
           nextState.disconnectAllEpoch,
         );
         disconnectAllReasonRef.current = nextState.disconnectAllReason;
+      deletedRoomNoticeRef.current = nextState.deletedRoomNotice;
       }
       if (Array.isArray(nextState.archivedTournaments)) {
         archivedTournamentsRef.current = nextState.archivedTournaments;
@@ -6737,6 +6729,24 @@ export function TournamentHubPage({
           deleteMazeTournamentSnapshot(slot.id);
           removeMazeTournamentFromRelay(slot.id);
           if (slot.id === activeSlotIdRef.current) {
+            const deleteMsg = `Tournament "${slot.eventMeta.eventName}" has been deleted by Management.`;
+            const hostsToDestroy: ArenaWirelessHost[] = [];
+            for (const rt of roomsRef.current.values()) {
+              if (rt.autoStartTimer !== null) {
+                window.clearTimeout(rt.autoStartTimer);
+                rt.autoStartTimer = null;
+              }
+              rt.host.notifyRoomDeleted(deleteMsg);
+              hostsToDestroy.push(rt.host);
+            }
+            roomsRef.current.clear();
+            if (hostsToDestroy.length > 0) {
+              window.setTimeout(() => {
+                for (const h of hostsToDestroy) {
+                  h.destroy();
+                }
+              }, 180);
+            }
             applySwitchedTournamentState(res.activeTournamentId, res.slots, res.nextState);
           } else {
             tournamentSlotsRef.current = res.slots;
@@ -7120,28 +7130,10 @@ export function TournamentHubPage({
       );
     };
 
-    tournamentCountdownEndAtRef.current = performance.now() + 3000;
+    // Launch immediately into STARTED (no redundant 3-2-1 pre-countdown; each room runs the Tekken intro -> FIGHT!)
+    tournamentCountdownEndAtRef.current = performance.now();
     tournamentCountdownFinishFnRef.current = completeCountdown;
-
-    pushTick('COUNTDOWN', 3);
-    playCountdownTick(3);
-    tournamentCountdownTimersRef.current.push(
-      window.setTimeout(() => {
-        if (tournamentStatusRef.current === 'COUNTDOWN') {
-          pushTick('COUNTDOWN', 2);
-          playCountdownTick(2);
-        }
-      }, 1000),
-      window.setTimeout(() => {
-        if (tournamentStatusRef.current === 'COUNTDOWN') {
-          pushTick('COUNTDOWN', 1);
-          playCountdownTick(1);
-        }
-      }, 2000),
-      window.setTimeout(() => {
-        completeCountdown();
-      }, 3000),
-    );
+    completeCountdown();
   }, [
     buildCurrentSavedState,
     clearTournamentCountdownTimers,
@@ -9105,40 +9097,61 @@ export function TournamentHubPage({
 
           const rawGroup = profile.teamName?.trim().toUpperCase().slice(0, 14) || '';
           const rawPlayer = profile.playerName?.trim().toUpperCase().slice(0, 14) || '';
-          const isGenericName = (val: string) =>
-            !val || val === 'TBD' || /^PLAYER\s+\d+$/.test(val);
-          const resolvedTeam = !isGenericName(rawGroup)
+          const isInvalidTeam = (val: string) =>
+            !val || isPlaceholderTeamName(val) || val === 'BYE';
+          const isGenericPlayer = (val: string) =>
+            isInvalidTeam(val) || /^PLAYER\s+\d+$/.test(val);
+
+          const isHome =
+            rt.match.mode === '5v5-cpu'
+              ? profile.slot === 'p1' ||
+                profile.slot === 'p2' ||
+                profile.slot === 'p3' ||
+                profile.slot === 'p4' ||
+                profile.slot === 'p5'
+              : rt.match.mode === '3v3-cpu'
+                ? profile.slot === 'p1' || profile.slot === 'p2' || profile.slot === 'p3'
+                : rt.match.mode === '2v2-cpu'
+                  ? profile.slot === 'p1' || profile.slot === 'p2'
+                  : profile.slot === 'p1';
+
+          const currentSideTeam = (isHome ? rt.teamNames.home : rt.teamNames.away).trim().toUpperCase();
+          const otherSideTeam = (isHome ? rt.teamNames.away : rt.teamNames.home).trim().toUpperCase();
+          const currentSideIsOpenOrBye = isInvalidTeam(currentSideTeam);
+
+          const resolvedTeam = !isGenericPlayer(rawGroup)
             ? rawGroup
-            : rt.match.mode === '2p-1v1' && !isGenericName(rawPlayer)
+            : rt.match.mode === '2p-1v1' && !isGenericPlayer(rawPlayer)
               ? rawPlayer
-              : '';
+              : currentSideIsOpenOrBye && !isInvalidTeam(rawPlayer)
+                ? rawPlayer
+                : currentSideIsOpenOrBye
+                  ? isHome
+                    ? 'PLAYER 1'
+                    : 'PLAYER 2'
+                  : '';
 
           if (resolvedTeam) {
-            const isHome =
-              rt.match.mode === '5v5-cpu'
-                ? profile.slot === 'p1' ||
-                  profile.slot === 'p2' ||
-                  profile.slot === 'p3' ||
-                  profile.slot === 'p4' ||
-                  profile.slot === 'p5'
-                : rt.match.mode === '3v3-cpu'
-                  ? profile.slot === 'p1' || profile.slot === 'p2' || profile.slot === 'p3'
-                  : rt.match.mode === '2v2-cpu'
-                    ? profile.slot === 'p1' || profile.slot === 'p2'
-                    : profile.slot === 'p1';
-            const currentSideTeam = (isHome ? rt.teamNames.home : rt.teamNames.away).trim().toUpperCase();
-            const otherSideTeam = (isHome ? rt.teamNames.away : rt.teamNames.home).trim().toUpperCase();
             if (resolvedTeam !== currentSideTeam && resolvedTeam !== otherSideTeam) {
               if (isHome) {
                 rt.teamNames = { ...rt.teamNames, home: resolvedTeam };
               } else {
                 rt.teamNames = { ...rt.teamNames, away: resolvedTeam };
               }
+              const nextHomeName = isHome ? resolvedTeam : rt.teamNames.home;
+              const nextAwayName = isHome ? rt.teamNames.away : resolvedTeam;
+              const bothSidesNowFilled =
+                !isInvalidTeam(nextHomeName) && !isInvalidTeam(nextAwayName);
+              if (bothSidesNowFilled && rt.waitingForOpponent) {
+                rt.waitingForOpponent = false;
+              }
               const nextBracket = bracketRef.current.map((bmNode) =>
                 bmNode.id === rt.matchId
-                  ? isHome
-                    ? { ...bmNode, homeTeam: resolvedTeam }
-                    : { ...bmNode, awayTeam: resolvedTeam }
+                  ? {
+                      ...bmNode,
+                      ...(isHome ? { homeTeam: resolvedTeam } : { awayTeam: resolvedTeam }),
+                      ...(bothSidesNowFilled ? { isBye: false } : {}),
+                    }
                   : bmNode,
               );
               const nextSeeds = seedRoomsRef.current.map((sr) =>
@@ -9159,6 +9172,9 @@ export function TournamentHubPage({
                 tournamentStarted: tournamentStatusRef.current === 'STARTED',
                 tournamentCountdown: tournamentCountdownRef.current,
               });
+              if (bothSidesNowFilled && tournamentStatusRef.current === 'STARTED') {
+                scheduleAutoStartIfReadyRef.current(rt);
+              }
               stateMutated = true;
             }
           }
@@ -9645,6 +9661,26 @@ export function TournamentHubPage({
         loserDestRt = ensureRoomRuntime(updatedLoserDest);
       }
 
+      if (options?.disqualifiedReason) {
+        const dqEpoch = Date.now();
+        deletedRoomNoticeRef.current = {
+          epoch: dqEpoch,
+          roomId: finishedMatch.roomId ?? roomId,
+          label: finishedMatch.label,
+          teamNames:
+            loserNameForBracket && !isPlaceholderTeamName(loserNameForBracket)
+              ? [loserNameForBracket]
+              : [],
+          clientIds: loserClientId ? [loserClientId] : [],
+          reason: options.disqualifiedReason,
+        };
+        window.setTimeout(() => {
+          if (deletedRoomNoticeRef.current?.epoch === dqEpoch) {
+            deletedRoomNoticeRef.current = undefined;
+          }
+        }, 10000);
+      }
+
       // Immediately broadcast the updated bracket + new roomCodesByMatchId over the Management Hub WebSocket
       // so every team PC immediately sees the win, advances to its next stage room, and links to destRt!
       {
@@ -9771,6 +9807,12 @@ export function TournamentHubPage({
             loserTransferMeta,
           );
         });
+      } else if (options?.disqualifiedReason) {
+        for (const ls of loserSlots) {
+          sourceRt.host.disconnectSlot(ls, options.disqualifiedReason);
+          sourceRt.relayedConnectedSlots[ls] = false;
+          sourceRt.relayedReadySlots[ls] = false;
+        }
       } else {
         // Truly no more fights for the losing team -> notify eliminated so they can spectate or leave!
         const elimMeta: EliminatedSlotMeta = {
@@ -9786,8 +9828,7 @@ export function TournamentHubPage({
         for (const ls of loserSlots) {
           sourceRt.host.notifyEliminated(
             ls,
-            options?.disqualifiedReason ||
-              `${winnerName} won ${finishedMatch.label} (${scoreHome} - ${scoreAway}). Thanks for playing!`,
+            `${winnerName} won ${finishedMatch.label} (${scoreHome} - ${scoreAway}). Thanks for playing!`,
             nextSpectatorCode,
             elimMeta,
           );
@@ -10487,11 +10528,11 @@ export function TournamentHubPage({
             rt.match.scoreHome = sm.scoreP1;
             rt.match.scoreAway = sm.scoreP2;
             rt.match.matchTimeRemaining = sm.roundTimeLeft;
-            rt.match.countdownTimer = sm.countdownTimer;
+            rt.match.countdownTimer = sm.phase === 'REVEAL' ? sm.revealTimer : sm.countdownTimer;
             rt.match.phase =
               sm.phase === 'MATCH_OVER'
                 ? 'GAME_OVER'
-                : sm.phase === 'COUNTDOWN'
+                : sm.phase === 'COUNTDOWN' || sm.phase === 'REVEAL'
                   ? 'COUNTDOWN'
                   : sm.phase === 'READY'
                     ? 'READY'
@@ -10708,9 +10749,6 @@ export function TournamentHubPage({
             deadlock: m.deadlockCount,
           };
         } else {
-          if (m.phase === 'COUNTDOWN' && cInt > 0 && cInt !== prev.countdownInt) {
-            playCountdownTick(cInt as 1 | 2 | 3);
-          }
           if (prev.phase === 'COUNTDOWN' && m.phase === 'PLAYING') {
             playWhistleStart();
           }
@@ -11542,15 +11580,25 @@ export function TournamentHubPage({
       setArchivedTournaments(withArchive.archivedTournaments);
     }
     clearAllTransferTimers();
-    // Disconnect every live phone controller & force-disconnect all connected PC portals!
+    // Notify and disconnect every live phone controller & force-disconnect all connected PC portals!
+    const resetMsg = 'Tournament bracket was reset by Management.';
+    const hostsToDestroy: ArenaWirelessHost[] = [];
     for (const rt of roomsRef.current.values()) {
       if (rt.autoStartTimer !== null) {
         window.clearTimeout(rt.autoStartTimer);
         rt.autoStartTimer = null;
       }
-      rt.host.destroy();
+      rt.host.notifyRoomDeleted(resetMsg);
+      hostsToDestroy.push(rt.host);
     }
     roomsRef.current.clear();
+    if (hostsToDestroy.length > 0) {
+      window.setTimeout(() => {
+        for (const h of hostsToDestroy) {
+          h.destroy();
+        }
+      }, 180);
+    }
     disconnectAllEpochRef.current = Date.now();
     disconnectAllReasonRef.current =
       'Tournament bracket was reset by Management. All players have been disconnected — rejoin when ready.';
@@ -12624,6 +12672,22 @@ export function TournamentHubPage({
         m.status === 'LIVE';
 
       const clearTeamSlotToTbd = (disconnectMsg: string) => {
+        const removedClientId = side === 'home' ? m.homeClientId : m.awayClientId;
+        const removeEpoch = Date.now();
+        deletedRoomNoticeRef.current = {
+          epoch: removeEpoch,
+          roomId: m.roomId ?? 0,
+          label: m.label,
+          teamNames: [teamName],
+          clientIds: removedClientId ? [removedClientId] : [],
+          reason: disconnectMsg,
+        };
+        window.setTimeout(() => {
+          if (deletedRoomNoticeRef.current?.epoch === removeEpoch) {
+            deletedRoomNoticeRef.current = undefined;
+          }
+        }, 10000);
+
         const nextBracket = bracketRef.current.map((bm) =>
           bm.id === m.id
             ? side === 'home'
@@ -12660,8 +12724,7 @@ export function TournamentHubPage({
           if (rt) {
             const slots = teamSlotsForSide(rt.match.mode, side);
             for (const s of slots) {
-              rt.host.notifyEliminated(s, disconnectMsg);
-              rt.host.disconnectSlot(s);
+              rt.host.disconnectSlot(s, disconnectMsg);
               rt.relayedConnectedSlots[s] = false;
               rt.relayedReadySlots[s] = false;
             }
@@ -14230,15 +14293,15 @@ export function TournamentHubPage({
                 </div>
               )}
 
-              {/* Built-in Spectator Ball Reset / Lock Countdowns, Goal Flash & Winner Banner */}
+              {/* Built-in Spectator Intro Badge, Goal Flash & Winner Banner (no 3-2-1 countdown box) */}
               {spotMatchState && spotMatchState.phase === 'COUNTDOWN' && (
                 <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
-                  <div className="rounded-2xl border border-[#F05A1A]/70 bg-slate-950/90 px-7 py-3 font-display text-4xl font-extrabold text-white shadow-2xl">
-                    {Math.ceil(spotMatchState.countdownTimer) >= 3
-                      ? '3'
-                      : Math.ceil(spotMatchState.countdownTimer) === 2
-                        ? '2'
-                        : '1'}
+                  <div className="rounded-xl border border-rose-500/70 bg-slate-950/92 px-7 py-2.5 font-['Barlow_Condensed',sans-serif] text-3xl font-black italic uppercase tracking-wider text-white shadow-2xl">
+                    {spotMatchState.countdownTimer <= 0.12
+                      ? 'FIGHT!'
+                      : spotMatchState.countdownTimer <= 0.56
+                        ? 'READY'
+                        : 'GET READY'}
                   </div>
                 </div>
               )}
@@ -19246,7 +19309,12 @@ export function TournamentHubPage({
                               {conn && (
                                 <button
                                   type="button"
-                                  onClick={() => rt.host.disconnectSlot(sl)}
+                                  onClick={() =>
+                                    rt.host.disconnectSlot(
+                                      sl,
+                                      `You were removed from ${m.label} by Management.`,
+                                    )
+                                  }
                                   className="cursor-pointer rounded bg-rose-500/25 px-1.5 py-0.5 text-[9.5px] font-extrabold text-rose-200 hover:bg-rose-500/40"
                                 >
                                   Kick

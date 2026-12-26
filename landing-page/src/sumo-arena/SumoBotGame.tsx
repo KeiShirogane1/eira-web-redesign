@@ -274,7 +274,7 @@ export function SumoBotGame({
   const [muted, setMuted] = useState<boolean>(false);
   const [paused, setPaused] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const [fightFlash, setFightFlash] = useState<boolean>(false);
+  const [, setFightFlash] = useState<boolean>(false);
   const [mobileBoostP1, setMobileBoostP1] = useState<boolean>(false);
   const [mobileAnchorP1, setMobileAnchorP1] = useState<boolean>(false);
   const [gameMenuOpen, setGameMenuOpen] = useState<boolean>(false);
@@ -2201,37 +2201,7 @@ export function SumoBotGame({
           </>
         )}
 
-        {/* REVEAL Phase — Both robots revealed in their chosen positions right before 3-2-1 (suppressed while Tekken broadcast intro runs) */}
-        {hud.phase === 'REVEAL' && !broadcast.isIntroActive && (
-          <div className="pointer-events-none absolute inset-x-0 top-[88px] z-25 flex justify-center px-3">
-            <div className="rounded-xl border border-emerald-400/60 bg-[#060D19]/95 px-5 py-2 text-center shadow-[0_12px_36px_rgba(0,0,0,0.85)]">
-              <div className="font-display text-lg font-extrabold tracking-wider text-emerald-300">
-                POSITIONS REVEALED!
-              </div>
-              <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-300">
-                Get set for 3 · 2 · 1
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* COUNTDOWN Callout (3, 2, 1) — Exact Soccer Rounded Card */}
-        {hud.phase === 'COUNTDOWN' && !broadcast.isIntroActive && (
-          <div className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center">
-            <div className="flex h-28 w-28 items-center justify-center rounded-2xl border border-[#F05A1A]/55 bg-slate-950/92 font-mono text-6xl font-extrabold text-white shadow-2xl sm:h-32 sm:w-32 sm:text-7xl">
-              {Math.max(1, hud.countdownCeil)}
-            </div>
-          </div>
-        )}
-
-        {/* Brief FIGHT! Callout */}
-        {fightFlash && hud.phase === 'PLAYING' && !broadcast.isIntroActive && (
-          <div className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center">
-            <span className="rounded-2xl border-2 border-[#F05A1A] bg-[#060D19]/92 px-8 py-3 font-display text-5xl font-black tracking-wider text-[#F05A1A] shadow-[0_12px_40px_rgba(240,90,26,0.5)] sm:text-6xl">
-              FIGHT!
-            </span>
-          </div>
-        )}
+        {/* Tekken broadcast overlay handles round intro directly into FIGHT! (no 3-2-1 box) */}
 
         {/* PAUSED Overlay */}
         {paused && !gameMenuOpen && hud.phase === 'PLAYING' && (
@@ -2523,6 +2493,22 @@ export function SumoBotGame({
         showCarColor
         showRestart
         restartLabel="Restart Round"
+        teamName={hud.p1Name}
+        teamNameLabel="Your Team / Bot Name"
+        onTeamNameChange={(raw) => {
+          const clean = raw.slice(0, 14).toUpperCase();
+          const st = matchRef.current;
+          st.bots[0].name = clean || 'P1';
+          setHud(makeHudSnapshot(st));
+          wirelessHostRef.current?.updateLobbyMeta('2p-1v1', {
+            home: st.bots[0].name,
+            away: st.bots[1].name,
+          });
+        }}
+        bodyColorHex={p1ColorHex}
+        armColorHex={p1ArmColorHex}
+        onBodyColorChange={setP1ColorHex}
+        onArmColorChange={setP1ArmColorHex}
         onResume={handleCloseGameMenu}
         onControllers={() => {
           setGameMenuOpen(false);

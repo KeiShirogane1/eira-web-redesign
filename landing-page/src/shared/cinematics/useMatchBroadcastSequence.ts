@@ -12,7 +12,9 @@ import {
   announceReady,
   announceStakes,
   playTekkenImpactSfx,
+  preloadRobotAnnouncerClips,
   stopRobotAnnouncer,
+  unlockRobotAnnouncer,
 } from './robotAnnouncer';
 
 export interface StartIntroOptions {
@@ -59,21 +61,26 @@ export interface MatchBroadcastSequenceHandle {
   resetSequence: () => void;
 }
 
-// Exact user-specified broadcast timelines (ms)
+// Exact user-specified broadcast timelines (ms) — fast Tekken "Ready Fight!" cadence (460ms READY -> immediate FIGHT!)
 const ARENA_SHOT_1_END = 1150;
 const ARENA_SHOT_2_END = 2250;
-const ARENA_READY_END = 3250;
-const ARENA_UNLOCK_AT = 3550;
-const ARENA_FIGHT_END = 4150;
+const ARENA_READY_END = 2710;
+const ARENA_UNLOCK_AT = 2760;
+const ARENA_FIGHT_END = 3450;
 
-const FAST_ROUND_READY_END = 950;
-const FAST_ROUND_UNLOCK_AT = 1250;
-const FAST_ROUND_FIGHT_END = 1800;
+const FAST_ROUND_CALL_END = 880;
+const FAST_ROUND_READY_END = 1340;
+const FAST_ROUND_UNLOCK_AT = 1390;
+const FAST_ROUND_FIGHT_END = 2050;
+
+const FAST_INSTANT_READY_END = 460;
+const FAST_INSTANT_UNLOCK_AT = 510;
+const FAST_INSTANT_FIGHT_END = 1180;
 
 const MAZE_FLYDOWN_END = 1100;
-const MAZE_READY_END = 2000;
-const MAZE_UNLOCK_AT = 2250;
-const MAZE_GO_END = 2850;
+const MAZE_READY_END = 1560;
+const MAZE_UNLOCK_AT = 1610;
+const MAZE_GO_END = 2250;
 
 const DEFAULT_END_BANNER_MS = 2500;
 const DEFAULT_END_HIGHLIGHT_MS = 5000;
@@ -178,20 +185,33 @@ export function useMatchBroadcastSequence(): MatchBroadcastSequenceHandle {
       highlightProgressRef.current = 0;
       setHighlightProgress(0);
 
+      const isFastNumberedRound =
+        isFastRound &&
+        (options.stakes.clipKey === 'round-2' ||
+          options.stakes.clipKey === 'round-3' ||
+          options.stakes.clipKey === 'round-4' ||
+          options.stakes.clipKey === 'final-round');
+
       let currentPhase: BroadcastCinematicPhase = isFastRound
-        ? 'intro_zoom_ready'
+        ? isFastNumberedRound
+          ? 'intro_shot_1'
+          : 'intro_zoom_ready'
         : 'intro_shot_1';
       setPhase(currentPhase);
 
       let shot2Triggered = false;
-      let readyTriggered = isFastRound;
+      let readyTriggered = isFastRound && !isFastNumberedRound;
       let fightTriggered = false;
       let unlockFired = false;
       let completedFired = false;
 
       if (isFastRound) {
         writeCameraOverride('zoom_out_in', 0);
-        announceReady(options.gameType);
+        if (isFastNumberedRound) {
+          announceStakes(options.stakes);
+        } else {
+          announceReady(options.gameType);
+        }
       } else {
         writeCameraOverride(isMaze ? 'maze_flydown' : 'ots_home', 0);
         announceStakes(options.stakes);
@@ -249,23 +269,33 @@ export function useMatchBroadcastSequence(): MatchBroadcastSequenceHandle {
             return;
           }
         } else if (isFastRound) {
-          if (elapsed < FAST_ROUND_READY_END) {
+          const callEnd = isFastNumberedRound ? FAST_ROUND_CALL_END : 0;
+          const readyEnd = isFastNumberedRound ? FAST_ROUND_READY_END : FAST_INSTANT_READY_END;
+          const unlockAt = isFastNumberedRound ? FAST_ROUND_UNLOCK_AT : FAST_INSTANT_UNLOCK_AT;
+          const fightEnd = isFastNumberedRound ? FAST_ROUND_FIGHT_END : FAST_INSTANT_FIGHT_END;
+
+          if (isFastNumberedRound && elapsed < callEnd) {
+            setPhaseIfChanged('intro_shot_1');
+            writeCameraOverride('zoom_out_in', clamp01(elapsed / readyEnd) * 0.4);
+          } else if (elapsed < readyEnd) {
             setPhaseIfChanged('intro_zoom_ready');
-            const seg = clamp01(elapsed / FAST_ROUND_READY_END);
-            writeCameraOverride('zoom_out_in', seg * 0.65);
-          } else if (elapsed < FAST_ROUND_FIGHT_END) {
+            if (!readyTriggered) {
+              readyTriggered = true;
+              announceReady(options.gameType);
+            }
+            const seg = clamp01((elapsed - callEnd) / Math.max(1, readyEnd - callEnd));
+            writeCameraOverride('zoom_out_in', (isFastNumberedRound ? 0.4 + seg * 0.25 : seg * 0.65));
+          } else if (elapsed < fightEnd) {
             setPhaseIfChanged('intro_fight');
             if (!fightTriggered) {
               fightTriggered = true;
               announceFight(options.gameType);
             }
-            if (!unlockFired && elapsed >= FAST_ROUND_UNLOCK_AT) {
+            if (!unlockFired && elapsed >= unlockAt) {
               unlockFired = true;
               options.onUnlockControls?.();
             }
-            const seg = clamp01(
-              (elapsed - FAST_ROUND_READY_END) / (FAST_ROUND_FIGHT_END - FAST_ROUND_READY_END),
-            );
+            const seg = clamp01((elapsed - readyEnd) / Math.max(1, fightEnd - readyEnd));
             writeCameraOverride('zoom_out_in', 0.65 + seg * 0.35);
           } else {
             if (!unlockFired) {
@@ -449,6 +479,22 @@ export function useMatchBroadcastSequence(): MatchBroadcastSequenceHandle {
     },
     [cancelActiveLoop, writeCameraOverride],
   );
+
+  useEffect(() => {
+    preloadRobotAnnouncerClips();
+    if (typeof window === 'undefined') return;
+    const onFirstGesture = () => {
+      unlockRobotAnnouncer();
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('keydown', onFirstGesture);
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+    window.addEventListener('keydown', onFirstGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('keydown', onFirstGesture);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {

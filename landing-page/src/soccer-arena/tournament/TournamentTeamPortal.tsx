@@ -18,6 +18,7 @@ import {
   Maximize2,
   Minimize2,
   Monitor,
+  Palette,
   Pause,
   Play,
   Plus,
@@ -26,6 +27,7 @@ import {
   Settings,
   Smartphone,
   Swords,
+  Tag,
   Trash2,
   Trophy,
   Users,
@@ -45,6 +47,7 @@ import {
   stepMatchPhysics,
 } from '../physics';
 import { SnapshotInterpolator } from '../netInterp';
+import { ColorWheelPicker } from '../ColorWheelPicker';
 import { AllyRepairPipCamera, preloadRepairRobotGlb } from '../RobotRepairPuzzle';
 import {
   createSoccerArenaScene,
@@ -182,6 +185,23 @@ function phonesPerTeam(mode: GameMode): number {
   if (mode === '3v3-cpu') return 3;
   if (mode === '2v2-cpu') return 2;
   return 1;
+}
+
+function getRoomNoticeMeta(notice: string): { badge: string; title: string } {
+  const lower = notice.toLowerCase();
+  if (lower.includes('tournament') && lower.includes('deleted')) {
+    return { badge: 'Tournament Deleted', title: 'Tournament Has Been Deleted' };
+  }
+  if (lower.includes('disqualified')) {
+    return { badge: 'Disqualified', title: 'You Were Disqualified' };
+  }
+  if (lower.includes('removed')) {
+    return { badge: 'Removed by Management', title: 'You Were Removed from the Match' };
+  }
+  if (lower.includes('reset')) {
+    return { badge: 'Tournament Reset', title: 'Tournament Bracket Reset' };
+  }
+  return { badge: 'Room Closed', title: 'Room Has Been Deleted' };
 }
 
 function localFallbackSlotFor(
@@ -596,7 +616,7 @@ export function TournamentTeamPortal({
     0,
   );
   const [liveDuelPhase, setLiveDuelPhase] = useState<MatchPhase>('READY');
-  const [liveDuelCountdown, setLiveDuelCountdown] = useState<number>(0);
+  const [, setLiveDuelCountdown] = useState<number>(0);
   const [liveSumoState, setLiveSumoState] = useState<{
     phase: 'READY' | 'POSITIONING' | 'REVEAL' | 'COUNTDOWN' | 'PLAYING' | 'ROUND_OVER' | 'MATCH_OVER';
     p1Ready: boolean;
@@ -654,14 +674,34 @@ export function TournamentTeamPortal({
   const portalClientIdRef = useRef<string>(getOrCreatePortalClientId());
   const mgmtLinkedRef = useRef<boolean>(false);
   const mgmtStateSyncedRef = useRef<boolean>(false);
-  const joinedDisconnectEpochRef = useRef<number>(tournamentState.disconnectAllEpoch ?? 0);
+  const joinedDisconnectEpochRef = useRef<number>(
+    Math.max(
+      tournamentState.disconnectAllEpoch ?? 0,
+      (() => {
+        try {
+          return Number(window.sessionStorage.getItem('eira_handled_disc_epoch_v1') || '0') || 0;
+        } catch {
+          return 0;
+        }
+      })(),
+    ),
+  );
   const joinedSlotIdRef = useRef<string>(tournamentState.activeSlotId ?? '');
   const latestTournamentStateRef = useRef<SavedTournamentState>(tournamentState);
   latestTournamentStateRef.current = tournamentState;
   const [kickedNotice, setKickedNotice] = useState<string | null>(null);
   const [roomDeletedNotice, setRoomDeletedNotice] = useState<string | null>(null);
   const handledDeletedRoomEpochRef = useRef<number>(
-    tournamentState.deletedRoomNotice?.epoch ?? 0,
+    Math.max(
+      tournamentState.deletedRoomNotice?.epoch ?? 0,
+      (() => {
+        try {
+          return Number(window.sessionStorage.getItem('eira_handled_del_epoch_v1') || '0') || 0;
+        } catch {
+          return 0;
+        }
+      })(),
+    ),
   );
   const stepRef = useRef<PortalStep>(step);
   stepRef.current = step;
@@ -751,6 +791,11 @@ export function TournamentTeamPortal({
   );
   const [duelFullscreen, setDuelFullscreen] = useState<boolean>(false);
   const [duelSettingsOpen, setDuelSettingsOpen] = useState<boolean>(false);
+  const [duelTeamNameDraft, setDuelTeamNameDraft] = useState<string>('');
+  const [duelBodyColor, setDuelBodyColor] = useState<string>('#F05A1A');
+  const [duelArmColor, setDuelArmColor] = useState<string>('#F8FAFC');
+  const [duelColorPart, setDuelColorPart] = useState<'body' | 'arm'>('body');
+  const [duelColorWheelOpen, setDuelColorWheelOpen] = useState<boolean>(false);
   const duelRegisteredRef = useRef<{ p1: string }>({ p1: '' });
   const duelDriveRef = useRef<DriveInput>({
     throttle: 0,
@@ -878,6 +923,12 @@ export function TournamentTeamPortal({
       return;
     }
 
+    // Keep joinedSlotIdRef populated even when landing directly on 'duel1v1' / 'screen'
+    // (before scanning QR or registering a team) so tournament deletion always matches this slot!
+    if (!joinedSlotIdRef.current && incoming.activeSlotId && !incoming.deletedSlotId) {
+      joinedSlotIdRef.current = incoming.activeSlotId;
+    }
+
     const incomingEpoch = incoming.disconnectAllEpoch ?? 0;
     const epochAdvanced = incomingEpoch > 0 && incomingEpoch > joinedDisconnectEpochRef.current;
     const slotChanged =
@@ -909,60 +960,138 @@ export function TournamentTeamPortal({
         }
       }
     }
-    // Never fire a false "Room Deleted" or "Tournament Deleted" kick if this PC's team/clientId is STILL present in an active bracket match!
+    // Never fire a false "Room Deleted" or "Tournament Deleted" kick if this PC's team/clientId is STILL present in a non-finished bracket match!
     const stillActiveInBracket = incoming.bracket.some(
       (bm) =>
         !bm.isBye &&
+        bm.status !== 'FINISHED' &&
         ((myCid && (bm.homeClientId === myCid || bm.awayClientId === myCid)) ||
           (myNormTeam &&
             (bm.homeTeam.trim().toUpperCase() === myNormTeam ||
               bm.awayTeam.trim().toUpperCase() === myNormTeam))),
     );
 
+    const disconnectReasonLower = (incoming.disconnectAllReason ?? '').toLowerCase();
+    const deletedOtherSlotOnly =
+      Boolean(incoming.deletedSlotId) &&
+      Boolean(joinedSlotIdRef.current) &&
+      incoming.deletedSlotId !== joinedSlotIdRef.current;
     const explicitlyDeletedMySlot =
       (Boolean(incoming.deletedSlotId) &&
         Boolean(joinedSlotIdRef.current) &&
         incoming.deletedSlotId === joinedSlotIdRef.current) ||
-      (!stillActiveInBracket &&
+      (!deletedOtherSlotOnly &&
+        !stillActiveInBracket &&
         epochAdvanced &&
-        Boolean(incoming.disconnectAllReason?.toLowerCase().includes('deleted')));
+        (disconnectReasonLower.includes('deleted') ||
+          disconnectReasonLower.includes('reset') ||
+          disconnectReasonLower.includes('canceled')));
+
+    // Compute deletedRoomMatchesMe BEFORE slotChanged / failover guards so single-team removal,
+    // disqualification, or room deletion is NEVER swallowed by a brief failover state!
+    const deletedNoticeMatchesCid =
+      Boolean(deletedNotice) &&
+      Boolean(myCid) &&
+      deletedNotice!.clientIds.includes(myCid);
+    const deletedNoticeMatchesTeam =
+      Boolean(deletedNotice) &&
+      Boolean(myNormTeam) &&
+      deletedNotice!.teamNames.some((n) => n.trim().toUpperCase() === myNormTeam);
+    const deletedRoomMatchesMe =
+      Boolean(deletedNotice) &&
+      !stillActiveInBracket &&
+      deletedNotice!.epoch > handledDeletedRoomEpochRef.current &&
+      (deletedNoticeMatchesCid || (!slotChanged && deletedNoticeMatchesTeam));
 
     // When Management switches to view another tournament slot, NEVER kick players or overwrite their active tournament!
-    if (slotChanged && !explicitlyDeletedMySlot) {
+    if (slotChanged && !explicitlyDeletedMySlot && !deletedRoomMatchesMe) {
       if (inActiveArena || Boolean(myNormTeam)) {
         return;
       }
+      // Still sitting unregistered on Scan QR (duel1v1): follow the active tournament slot so a later delete matches!
+      if (incoming.activeSlotId) {
+        joinedSlotIdRef.current = incoming.activeSlotId;
+      }
     }
 
-    // While autonomous failover is running, never let stale/empty incoming hub snapshots clobber our local bracket progression!
-    if (failoverActiveRef.current && !explicitlyDeletedMySlot && !stillActiveInBracket) {
+    // While autonomous failover is running, never let stale/empty incoming hub snapshots clobber our local bracket progression,
+    // EXCEPT when Management explicitly deleted our tournament or removed/disqualified our team/room!
+    if (
+      failoverActiveRef.current &&
+      !explicitlyDeletedMySlot &&
+      !deletedRoomMatchesMe &&
+      !stillActiveInBracket
+    ) {
       return;
     }
 
     setTournamentState(incoming);
 
-    const deletedRoomMatchesMe =
-      Boolean(deletedNotice) &&
-      Boolean(myNormTeam) &&
-      !stillActiveInBracket &&
-      !failoverActiveRef.current &&
-      deletedNotice!.epoch > handledDeletedRoomEpochRef.current &&
-      ((myCid && deletedNotice!.clientIds.includes(myCid)) ||
-        deletedNotice!.teamNames.some((n) => n.trim().toUpperCase() === myNormTeam));
-
-    if ((!myNormTeam || stillActiveInBracket) && deletedNotice?.epoch) {
+    if ((!myNormTeam || stillActiveInBracket) && !deletedRoomMatchesMe && deletedNotice?.epoch) {
       handledDeletedRoomEpochRef.current = Math.max(
         handledDeletedRoomEpochRef.current,
         deletedNotice.epoch,
       );
     }
 
-    if (deletedRoomMatchesMe && deletedNotice) {
-      handledDeletedRoomEpochRef.current = deletedNotice.epoch;
-      clearPortalTeamSession();
-      clearPortalRejoinBackup();
-      clearPortalNav();
-      destroyHost();
+    const teardownActiveHostsForNotice = (noticeMsg: string) => {
+      if (failoverAdvanceTimerRef.current !== null) {
+        window.clearTimeout(failoverAdvanceTimerRef.current);
+        failoverAdvanceTimerRef.current = null;
+      }
+      if (failoverHandoffTimerRef.current !== null) {
+        window.clearTimeout(failoverHandoffTimerRef.current);
+        failoverHandoffTimerRef.current = null;
+      }
+      if (failoverHostRef.current) {
+        const fHostToClose = failoverHostRef.current;
+        failoverHostRef.current = null;
+        try {
+          fHostToClose.notifyRoomDeleted(noticeMsg);
+        } catch {
+          // ignore
+        }
+        window.setTimeout(() => {
+          try {
+            fHostToClose.destroy();
+          } catch {
+            // ignore
+          }
+        }, 120);
+      }
+      failoverActiveRef.current = false;
+      failoverDrivesRef.current = {};
+      failoverReadySlotsRef.current = {};
+      failoverPrePausePhaseRef.current = null;
+      failoverSumoRef.current = null;
+      failoverMetaRef.current = null;
+      failoverHostStatusRef.current = null;
+      failoverPreLobbyRef.current = null;
+      setFailoverHandoffGrace(false);
+      setFailoverHostStatus(null);
+      setFailoverHosting(false);
+
+      if (hostRef.current) {
+        const localHostToClose = hostRef.current;
+        hostRef.current = null;
+        hostStatusRef.current = null;
+        setHostStatus(null);
+        setQrDataUrl('');
+        try {
+          localHostToClose.notifyRoomDeleted(noticeMsg);
+        } catch {
+          // ignore
+        }
+        window.setTimeout(() => {
+          try {
+            localHostToClose.destroy();
+          } catch {
+            // ignore
+          }
+        }, 120);
+      } else {
+        destroyHost();
+      }
       try {
         mgmtSpecClientRef.current?.disconnect();
       } catch {
@@ -971,6 +1100,21 @@ export function TournamentTeamPortal({
       mgmtSpecClientRef.current = null;
       mgmtSpecFrameRef.current = null;
       mgmtInterpRef.current.reset();
+    };
+
+    if (deletedRoomMatchesMe && deletedNotice) {
+      handledDeletedRoomEpochRef.current = deletedNotice.epoch;
+      try {
+        window.sessionStorage.setItem('eira_handled_del_epoch_v1', String(deletedNotice.epoch));
+      } catch {
+        // ignore
+      }
+      const noticeMsg =
+        deletedNotice.reason || `${deletedNotice.label} has been deleted by Management.`;
+      clearPortalTeamSession();
+      clearPortalRejoinBackup();
+      clearPortalNav();
+      teardownActiveHostsForNotice(noticeMsg);
 
       activeTeamNameRef.current = '';
       setActiveTeamName('');
@@ -982,11 +1126,11 @@ export function TournamentTeamPortal({
       setDuelArenaOpen(false);
       setTeamArenaOpen(false);
       setLeaveConfirmOpen(false);
-      setRoomDeletedNotice(`${deletedNotice.label} has been deleted by Management.`);
+      setRoomDeletedNotice(noticeMsg);
       return;
     }
 
-    if (epochAdvanced || slotChanged) {
+    if (explicitlyDeletedMySlot || epochAdvanced || slotChanged) {
       // Never kick the player if they are still active in the bracket OR currently in a live/started arena
       // unless Management EXPLICITLY deleted THEIR specific tournament slot!
       if (stillActiveInBracket || (inActiveArena && !explicitlyDeletedMySlot)) {
@@ -1004,19 +1148,24 @@ export function TournamentTeamPortal({
       }
 
       joinedDisconnectEpochRef.current = Math.max(joinedDisconnectEpochRef.current, incomingEpoch);
-      joinedSlotIdRef.current = incoming.activeSlotId ?? '';
-
-      // Force-disconnect all local phone controllers & clear portal session — no auto-rejoin!
-      clearPortalTeamSession();
-      clearPortalRejoinBackup();
-      clearPortalNav();
-      destroyHost();
       try {
-        mgmtSpecClientRef.current?.disconnect();
+        window.sessionStorage.setItem(
+          'eira_handled_disc_epoch_v1',
+          String(joinedDisconnectEpochRef.current),
+        );
       } catch {
         // ignore
       }
-      mgmtSpecClientRef.current = null;
+      joinedSlotIdRef.current = incoming.activeSlotId ?? '';
+      const noticeMsg =
+        incoming.disconnectAllReason ||
+        'This tournament has been deleted by Management.';
+
+      // Force-disconnect all local/failover phone controllers & clear portal session — no auto-rejoin!
+      clearPortalTeamSession();
+      clearPortalRejoinBackup();
+      clearPortalNav();
+      teardownActiveHostsForNotice(noticeMsg);
 
       activeTeamNameRef.current = '';
       setActiveTeamName('');
@@ -1029,10 +1178,8 @@ export function TournamentTeamPortal({
       setTeamArenaOpen(false);
       setLeaveConfirmOpen(false);
       setStep(isSumoPortal ? 'duel1v1' : 'format');
-      setKickedNotice(
-        incoming.disconnectAllReason ||
-          'Tournament was deleted or canceled by Management. All players have been disconnected — rejoin when ready.',
-      );
+      setKickedNotice(noticeMsg);
+      setRoomDeletedNotice(noticeMsg);
     }
   }, [destroyHost, isSumoPortal]);
 
@@ -1475,6 +1622,9 @@ export function TournamentTeamPortal({
     (teamName: string, mode: GameMode, opponentName: string, side: 'home' | 'away') => {
       destroyHost();
       handedOffRoomKeysRef.current.clear();
+      if (!joinedSlotIdRef.current && latestTournamentStateRef.current.activeSlotId) {
+        joinedSlotIdRef.current = latestTournamentStateRef.current.activeSlotId;
+      }
       localDrivesBySlotRef.current = {};
       activeTeamNameRef.current = teamName;
       const m = createInitialMatchState(mode, DEFAULT_SPEED_LEVEL);
@@ -1615,6 +1765,9 @@ export function TournamentTeamPortal({
     ) => {
       destroyHost();
       handedOffRoomKeysRef.current.clear();
+      if (!joinedSlotIdRef.current && latestTournamentStateRef.current.activeSlotId) {
+        joinedSlotIdRef.current = latestTournamentStateRef.current.activeSlotId;
+      }
       const preserved = opts?.preserveTeamName?.trim().toUpperCase().slice(0, 14) || '';
       const hostSide: 'home' | 'away' = opts?.side ?? 'home';
       const primaryLocalSlot: 'p1' | 'p2' = hostSide === 'away' ? 'p2' : 'p1';
@@ -1663,18 +1816,33 @@ export function TournamentTeamPortal({
           const rawPlayer =
             pProf?.playerName?.trim().toUpperCase().slice(0, 12) ||
             (pConn ? defaultPlayerLabel : '');
-          const candidateTeam = pProf?.teamName?.trim().toUpperCase().slice(0, 14) || '';
+          const rawCandidate = pProf?.teamName?.trim().toUpperCase().slice(0, 14) || '';
+          const candidateTeam =
+            rawCandidate &&
+            !isPlaceholderTeamName(rawCandidate) &&
+            rawCandidate !== 'BYE' &&
+            !/^PLAYER\s*[12]$/.test(rawCandidate)
+              ? rawCandidate
+              : '';
           const lockedOrActive =
             Boolean(latestTournamentStateRef.current.tournamentLocked) ||
             hasTournamentStartedOrProgressed(latestTournamentStateRef.current);
+          const reclaimedCandidate = duelRegisteredRef.current.p1.trim().toUpperCase();
           const existingReclaimedTeam =
-            (lockedOrActive || hostSide === 'away') && duelRegisteredRef.current.p1
-              ? duelRegisteredRef.current.p1
+            (lockedOrActive || hostSide === 'away') &&
+            reclaimedCandidate &&
+            !isPlaceholderTeamName(reclaimedCandidate) &&
+            reclaimedCandidate !== 'BYE'
+              ? reclaimedCandidate
+              : '';
+          const safeRawPlayer =
+            rawPlayer && !isPlaceholderTeamName(rawPlayer) && rawPlayer !== 'BYE'
+              ? rawPlayer
               : '';
           const rawTeam =
             existingReclaimedTeam ||
-            (candidateTeam && !/^PLAYER\s*[12]$/.test(candidateTeam) ? candidateTeam : '') ||
-            rawPlayer ||
+            candidateTeam ||
+            safeRawPlayer ||
             (pConn ? defaultPlayerLabel : '');
 
           if (pConn) {
@@ -2467,12 +2635,14 @@ export function TournamentTeamPortal({
       if (!allReady) return;
 
       if (isSumoPortal && sumoMatch) {
-        sumoMatch.phase = 'COUNTDOWN';
-        sumoMatch.countdownTimer = 3.0;
+        const introDur = sumoMatch.roundNumber > 1 ? 1.39 : 2.76;
+        sumoMatch.phase = 'REVEAL';
+        sumoMatch.revealTimer = introDur;
+        sumoMatch.countdownTimer = 0;
         cur.phase = 'COUNTDOWN';
-        cur.countdownTimer = 3.0;
+        cur.countdownTimer = introDur;
         setLiveSumoState({
-          phase: 'COUNTDOWN',
+          phase: 'REVEAL',
           p1Ready: sumoMatch.p1Ready,
           p2Ready: sumoMatch.p2Ready,
           roundNumber: sumoMatch.roundNumber,
@@ -3440,11 +3610,11 @@ export function TournamentTeamPortal({
           m.scoreHome = sm.scoreP1;
           m.scoreAway = sm.scoreP2;
           m.matchTimeRemaining = sm.roundTimeLeft;
-          m.countdownTimer = sm.countdownTimer;
+          m.countdownTimer = sm.phase === 'REVEAL' ? sm.revealTimer : sm.countdownTimer;
           m.phase =
             sm.phase === 'MATCH_OVER'
               ? 'GAME_OVER'
-              : sm.phase === 'COUNTDOWN'
+              : sm.phase === 'COUNTDOWN' || sm.phase === 'REVEAL'
                 ? 'COUNTDOWN'
                 : 'PLAYING';
           if (m.robots[0]) {
@@ -3971,6 +4141,28 @@ export function TournamentTeamPortal({
         fastRound: roundNum > 1,
         onUnlockControls: () => {
           introHoldControlsRef.current = false;
+          if (failoverActiveRef.current) {
+            const sm = failoverSumoRef.current;
+            if (sm && (sm.phase === 'REVEAL' || sm.phase === 'COUNTDOWN')) {
+              sm.phase = 'PLAYING';
+              sm.revealTimer = 0;
+              sm.countdownTimer = 0;
+              setLiveSumoState({
+                phase: 'PLAYING',
+                p1Ready: sm.p1Ready,
+                p2Ready: sm.p2Ready,
+                roundNumber: sm.roundNumber,
+              });
+            }
+            const cur = duelMatchRef.current;
+            if (cur && cur.phase === 'COUNTDOWN') {
+              cur.phase = 'PLAYING';
+              cur.countdownTimer = 0;
+              cur.startFlashTimer = 0;
+              setLiveDuelPhase('PLAYING');
+              setLiveDuelCountdown(0);
+            }
+          }
         },
         onComplete: () => {
           introHoldControlsRef.current = false;
@@ -4007,6 +4199,16 @@ export function TournamentTeamPortal({
       awayName: awayDisplay,
       onUnlockControls: () => {
         introHoldControlsRef.current = false;
+        if (failoverActiveRef.current) {
+          const cur = duelMatchRef.current;
+          if (cur && cur.phase === 'COUNTDOWN') {
+            cur.phase = 'PLAYING';
+            cur.countdownTimer = 0;
+            cur.startFlashTimer = 0;
+            setLiveDuelPhase('PLAYING');
+            setLiveDuelCountdown(0);
+          }
+        }
       },
       onComplete: () => {
         introHoldControlsRef.current = false;
@@ -4578,6 +4780,9 @@ export function TournamentTeamPortal({
     setSelectedMode(mgmtLockedMode);
     setSelectedRule(mgmtLockedRule);
     if (step === 'format' || step === 'rule') {
+      if (tournamentState.activeSlotId) {
+        joinedSlotIdRef.current = tournamentState.activeSlotId;
+      }
       if (mgmtLockedMode === '2p-1v1') {
         if (!autoEntered1v1Ref.current) {
           autoEntered1v1Ref.current = true;
@@ -4598,6 +4803,7 @@ export function TournamentTeamPortal({
     selectedRule,
     start1v1InstantQrHost,
     step,
+    tournamentState.activeSlotId,
     tournamentState.targetScore,
   ]);
 
@@ -4958,7 +5164,7 @@ export function TournamentTeamPortal({
 
   // Safety net: if step === 'duel1v1' ever has no active QR host (e.g. after a deleted tournament), immediately boot one!
   useEffect(() => {
-    if (step !== 'duel1v1' || hostRef.current || failoverActiveRef.current) return;
+    if (step !== 'duel1v1' || hostRef.current || failoverActiveRef.current || roomDeletedNotice) return;
     const target =
       tournamentState.targetScore !== undefined
         ? tournamentState.targetScore
@@ -4966,7 +5172,7 @@ export function TournamentTeamPortal({
           ? 2
           : ruleToTargetScore(selectedRule, '2p-1v1');
     start1v1InstantQrHost(target);
-  }, [isSumoPortal, selectedRule, start1v1InstantQrHost, step, tournamentState.targetScore]);
+  }, [isSumoPortal, roomDeletedNotice, selectedRule, start1v1InstantQrHost, step, tournamentState.targetScore]);
 
   // Automatically return this PC to its live Team Screen if the team has NOT been deleted!
   const autoResumedOnceRef = useRef<boolean>(false);
@@ -6263,6 +6469,21 @@ export function TournamentTeamPortal({
       {/* ==================================================================== */}
       {step === 'duel1v1' && !duelArenaOpen && (
         <main className="mx-auto my-auto flex w-full max-w-md flex-col items-center justify-center px-4 py-4 md:max-w-[780px] md:py-5">
+          {kickedNotice && !roomDeletedNotice && (
+            <div className="mb-3 flex w-full items-center justify-between gap-3 rounded-2xl border border-rose-500/45 bg-rose-950/75 px-4 py-3 font-mono text-xs text-rose-100">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-rose-300" />
+                <span>{kickedNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKickedNotice(null)}
+                className="shrink-0 cursor-pointer rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-[10px] font-extrabold text-rose-200 hover:bg-rose-500/25"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           <div className="grid w-full grid-cols-1 items-center gap-5 rounded-3xl border border-[#F05A1A]/50 bg-slate-900/95 p-5 shadow-2xl md:grid-cols-[auto_minmax(0,1fr)] md:gap-7 md:p-7">
             {/* Left Column (PC / Landscape Tablet): Large QR Code + Room Code & Live Badge */}
             <div className="flex flex-col items-center gap-3">
@@ -6480,7 +6701,10 @@ export function TournamentTeamPortal({
 
               <button
                 type="button"
-                onClick={() => setDuelSettingsOpen(true)}
+                onClick={() => {
+                  setDuelTeamNameDraft(activeTeamName || progress?.myTeamName || '');
+                  setDuelSettingsOpen(true);
+                }}
                 title="Show Phone Controller QR & Room Code to connect or reconnect phones"
                 className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-extrabold transition-colors ${
                   connectedCount < mySlots.length
@@ -6628,7 +6852,10 @@ export function TournamentTeamPortal({
 
               <button
                 type="button"
-                onClick={() => setDuelSettingsOpen(true)}
+                onClick={() => {
+                  setDuelTeamNameDraft(activeTeamName || progress?.myTeamName || '');
+                  setDuelSettingsOpen(true);
+                }}
                 title="Arena Settings & Phone QR"
                 className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-slate-800"
               >
@@ -6838,30 +7065,226 @@ export function TournamentTeamPortal({
             {/* Ally-Only Bottom-Right Repair PiP Camera (strictly own team only; disabled in E-Sumo) */}
             {!isSumoPortal && liveBrokenAllies.length > 0 && <AllyRepairPipCamera allies={liveBrokenAllies} />}
 
-            {/* Arena Settings & Re-Scan QR Modal */}
-            {duelSettingsOpen && (
+            {/* Arena Settings, Team Name, Car Color & Re-Scan QR Modal (zero backdrop-blur over WebGL) */}
+            {duelSettingsOpen && (() => {
+              const DUEL_COLOR_PRESETS = [
+                '#F05A1A',
+                '#0EA5E9',
+                '#10B981',
+                '#F59E0B',
+                '#EF4444',
+                '#EC4899',
+                '#F8FAFC',
+                '#1E293B',
+              ] as const;
+              const currentMyTeam = duelTeamNameDraft.trim();
+              const applyPortalAppearance = (
+                nextTeamRaw: string,
+                nextBody: string,
+                nextArm: string,
+              ) => {
+                const cleanTeam = nextTeamRaw.trim().toUpperCase().slice(0, 14);
+                const resolvedTeam =
+                  cleanTeam || (activeTeamNameRef.current || progress?.myTeamName || 'TEAM').toUpperCase();
+                if (cleanTeam && cleanTeam !== activeTeamNameRef.current) {
+                  activeTeamNameRef.current = cleanTeam;
+                  setActiveTeamName(cleanTeam);
+                  setDuelP1Team(cleanTeam);
+                  if (progress?.mySide === 'home') {
+                    failoverTeamNamesRef.current = { ...failoverTeamNamesRef.current, home: cleanTeam };
+                  } else if (progress?.mySide === 'away') {
+                    failoverTeamNamesRef.current = { ...failoverTeamNamesRef.current, away: cleanTeam };
+                  }
+                }
+                const targetSlots: PlayerSlot[] = mySlots.length > 0 ? mySlots : ['p1'];
+                const curMatchObj = duelMatchRef.current;
+                if (curMatchObj) {
+                  for (const sl of targetSlots) {
+                    setRobotColors(curMatchObj, sl, nextBody as RobotColor, nextArm as RobotColor, resolvedTeam);
+                  }
+                  duelSceneRef.current?.syncState(curMatchObj, 0);
+                }
+                const sm = failoverSumoRef.current;
+                if (sm && progress?.mySide) {
+                  const idx = progress.mySide === 'away' ? 1 : 0;
+                  if (sm.bots[idx]) {
+                    sm.bots[idx].name = resolvedTeam;
+                  }
+                }
+                for (const sl of targetSlots) {
+                  mgmtSpecClientRef.current?.updateSlotProfile({
+                    slot: sl,
+                    playerName: resolvedTeam,
+                    teamName: resolvedTeam,
+                    bodyColor: nextBody as RobotColor,
+                    armColor: nextArm as RobotColor,
+                  });
+                  failoverHostRef.current?.updateHostProfile({
+                    slot: sl,
+                    playerName: resolvedTeam,
+                    teamName: resolvedTeam,
+                    bodyColor: nextBody as RobotColor,
+                    armColor: nextArm as RobotColor,
+                  });
+                }
+                if (failoverHostRef.current && curMatchObj) {
+                  failoverHostRef.current.updateLobbyMeta(
+                    curMatchObj.mode,
+                    failoverTeamNamesRef.current,
+                    curMatchObj.phase,
+                    {
+                      roomLabel: failoverMetaRef.current?.matchLabel || progress?.currentMatch?.label || 'Tournament Room',
+                      allowPlayerPause: true,
+                      tournamentStarted: tournamentState.tournamentStatus === 'STARTED',
+                    },
+                  );
+                }
+              };
+              const activeHex = duelColorPart === 'arm' ? duelArmColor : duelBodyColor;
+              const onPickColor = (hex: string) => {
+                const nb = duelColorPart === 'body' ? hex : duelBodyColor;
+                const na = duelColorPart === 'arm' ? hex : duelArmColor;
+                if (duelColorPart === 'body') setDuelBodyColor(hex);
+                else setDuelArmColor(hex);
+                applyPortalAppearance(currentMyTeam, nb, na);
+              };
+
+              return (
               <div
                 onClick={() => setDuelSettingsOpen(false)}
-                className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+                className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/85 p-3 sm:p-4"
               >
                 <div
                   onClick={(e) => e.stopPropagation()}
-                  className="flex w-full max-w-md flex-col gap-4 rounded-3xl border border-sky-400/45 bg-slate-900 p-5 text-slate-100 shadow-2xl"
+                  className="flex max-h-[92dvh] w-full max-w-md flex-col gap-3.5 overflow-y-auto rounded-3xl border border-sky-400/45 bg-slate-900 p-4 text-slate-100 shadow-2xl sm:p-5"
                 >
                   <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
                     <div className="flex items-center gap-2">
                       <Settings className="h-4 w-4 text-[#F05A1A]" />
                       <h3 className="font-display text-base font-extrabold text-white">
-                        Arena Settings &amp; Phone QR
+                        Screen Settings &amp; Phone QR
                       </h3>
                     </div>
                     <button
                       type="button"
                       onClick={() => setDuelSettingsOpen(false)}
+                      aria-label="Close Screen Settings"
                       className="cursor-pointer rounded-lg border border-slate-700 p-1 text-slate-300 hover:bg-slate-800"
                     >
                       <X className="h-4 w-4" />
                     </button>
+                  </div>
+
+                  {/* Team Name & Car Color (Live-Synced to 3D Robot, Management Bracket & Phones) */}
+                  <div className="flex flex-col gap-2.5 rounded-2xl border border-slate-800 bg-slate-950/90 p-3">
+                    <div className="flex flex-col gap-1">
+                      <label
+                        htmlFor="portal-settings-team-name"
+                        className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400"
+                      >
+                        <Tag className="h-3 w-3 text-[#F05A1A]" />
+                        Team Name
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="portal-settings-team-name"
+                          type="text"
+                          maxLength={14}
+                          value={duelTeamNameDraft}
+                          onChange={(e) => {
+                            const val = e.target.value.slice(0, 14);
+                            setDuelTeamNameDraft(val);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              applyPortalAppearance(currentMyTeam, duelBodyColor, duelArmColor);
+                            }
+                          }}
+                          placeholder="TEAM NAME"
+                          className="min-h-[38px] flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs font-bold uppercase tracking-wide text-white outline-none focus:border-[#F05A1A]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => applyPortalAppearance(currentMyTeam, duelBodyColor, duelArmColor)}
+                          className="min-h-[38px] shrink-0 cursor-pointer rounded-xl bg-[#F05A1A] px-3.5 font-mono text-xs font-extrabold text-white transition-colors hover:bg-[#d94e12]"
+                        >
+                          Apply
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          <Palette className="h-3 w-3 text-sky-300" />
+                          Car Color (Body &amp; Arm)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setDuelColorWheelOpen((v) => !v)}
+                          className="cursor-pointer rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-300 hover:border-sky-400"
+                        >
+                          {duelColorWheelOpen ? 'Hide Wheel' : 'Color Wheel'}
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5 font-mono text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => setDuelColorPart('body')}
+                          className={`inline-flex min-h-[32px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border font-bold uppercase ${
+                            duelColorPart === 'body'
+                              ? 'border-[#F05A1A] bg-[#F05A1A]/15 text-white'
+                              : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full border border-white/60"
+                            style={{ backgroundColor: duelBodyColor }}
+                          />
+                          Body
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDuelColorPart('arm')}
+                          className={`inline-flex min-h-[32px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border font-bold uppercase ${
+                            duelColorPart === 'arm'
+                              ? 'border-sky-400 bg-sky-500/15 text-white'
+                              : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full border border-white/60"
+                            style={{ backgroundColor: duelArmColor }}
+                          />
+                          Front Arm
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-8 gap-1.5">
+                        {DUEL_COLOR_PRESETS.map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() => onPickColor(hex)}
+                            aria-label={`Select car ${duelColorPart} color ${hex}`}
+                            style={{ backgroundColor: hex }}
+                            className={`h-7 w-full cursor-pointer rounded-md border-2 transition-transform active:scale-90 ${
+                              activeHex.toUpperCase() === hex.toUpperCase()
+                                ? 'scale-105 border-white shadow-[0_0_8px_rgba(255,255,255,0.6)]'
+                                : 'border-slate-700'
+                            }`}
+                          />
+                        ))}
+                      </div>
+
+                      {duelColorWheelOpen && (
+                        <div className="mt-1 flex justify-center rounded-xl border border-slate-800 bg-[#040914] p-2.5">
+                          <ColorWheelPicker value={activeHex} onChange={onPickColor} size={136} />
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 font-mono text-xs">
@@ -6951,39 +7374,26 @@ export function TournamentTeamPortal({
                   </button>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
-            {/* Floating 3..2..1 TOURNAMENT STARTED / MATCH KICKOFF / STANDBY / YOU WIN / YOU LOSE overlays */}
-            {tournamentState.tournamentCountdown !== null &&
-            tournamentState.tournamentCountdown !== undefined ? (
-              <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
-                <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-emerald-400/80 bg-slate-900/95 px-10 py-8 text-center shadow-2xl shadow-emerald-500/25">
-                  {tournamentState.tournamentCountdown > 0 ? (
-                    <>
-                      <span className="font-mono text-xs font-extrabold uppercase tracking-[0.25em] text-amber-300">
-                        Tournament Starting
-                      </span>
-                      <span className="animate-bounce font-display text-7xl font-black text-white">
-                        {tournamentState.tournamentCountdown}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="font-mono text-xs font-extrabold uppercase tracking-[0.25em] text-emerald-300">
-                        Get Ready!
-                      </span>
-                      <span className="font-display text-4xl font-black tracking-tight text-emerald-300 sm:text-5xl">
-                        TOURNAMENT STARTED!
-                      </span>
-                      <span className="font-mono text-xs font-bold text-slate-200">
-                        Players can tap READY on their phones now!
-                      </span>
-                    </>
-                  )}
+            {/* Floating TOURNAMENT STARTED / PAUSED / STANDBY / YOU WIN / YOU LOSE overlays (no 3-2-1 boxes; Tekken overlay handles kickoff!) */}
+            {tournamentState.tournamentCountdown === 0 ? (
+              <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-slate-950/65 p-4">
+                <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-emerald-400/80 bg-slate-900/95 px-10 py-7 text-center shadow-2xl shadow-emerald-500/25">
+                  <span className="font-mono text-xs font-extrabold uppercase tracking-[0.25em] text-emerald-300">
+                    Get Ready!
+                  </span>
+                  <span className="font-display text-4xl font-black tracking-tight text-emerald-300 sm:text-5xl">
+                    TOURNAMENT STARTED!
+                  </span>
+                  <span className="font-mono text-xs font-bold text-slate-200">
+                    Players can tap READY on their phones now!
+                  </span>
                 </div>
               </div>
             ) : liveDuelPhase === 'PAUSED' || tournamentState.tournamentStatus === 'PAUSED' ? (
-              <div className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+              <div className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4">
                 <div className="flex flex-col items-center gap-3 rounded-3xl border-2 border-amber-400/80 bg-slate-900/95 px-10 py-7 text-center shadow-2xl shadow-amber-500/20">
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-3 py-0.5 font-mono text-xs font-extrabold uppercase tracking-[0.22em] text-amber-300">
                     <Pause className="h-3.5 w-3.5" />
@@ -6996,8 +7406,8 @@ export function TournamentTeamPortal({
                   </span>
                   <span className="font-mono text-xs text-slate-300">
                     {tournamentState.tournamentStatus === 'PAUSED'
-                      ? 'Stand by — a 3 · 2 · 1 countdown will play when Management resumes.'
-                      : 'Only this room is paused. Click Resume Room to start a 3 · 2 · 1 countdown.'}
+                      ? 'Stand by — the match resumes immediately when Management unpauses.'
+                      : 'Only this room is paused. Click Resume Room to continue immediately.'}
                   </span>
                   {tournamentState.tournamentStatus !== 'PAUSED' && (
                     <button
@@ -7035,17 +7445,6 @@ export function TournamentTeamPortal({
                       Resume Room
                     </button>
                   )}
-                </div>
-              </div>
-            ) : !broadcast.isIntroActive && liveDuelPhase === 'COUNTDOWN' && liveDuelCountdown > 0 ? (
-              <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[2px]">
-                <div className="flex flex-col items-center gap-1 rounded-3xl border-2 border-sky-400/80 bg-slate-900/95 px-10 py-6 text-center shadow-2xl">
-                  <span className="font-mono text-xs font-extrabold uppercase tracking-[0.25em] text-sky-300">
-                    Match Kickoff
-                  </span>
-                  <span className="animate-bounce font-display text-7xl font-black text-white">
-                    {liveDuelCountdown}
-                  </span>
                 </div>
               </div>
             ) : liveDuelPhase === 'PLAYING' &&
@@ -8893,44 +9292,48 @@ export function TournamentTeamPortal({
         </>
       )}
 
-      {/* ROOM DELETED BY MANAGEMENT MODAL -> BACK TO CHOOSE YOUR ROLE */}
-      {roomDeletedNotice && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-[99] flex items-center justify-center bg-slate-950/90 p-4"
-        >
-          <div className="flex w-full max-w-md flex-col items-center gap-3.5 rounded-3xl border border-rose-500/45 bg-slate-900 p-6 text-center text-slate-100 shadow-2xl">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 py-1 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-rose-300">
-              Room Closed
-            </span>
-            <h3 className="font-display text-xl font-extrabold text-white">
-              Room Has Been Deleted
-            </h3>
-            <p className="font-mono text-xs leading-relaxed text-slate-300">
-              {roomDeletedNotice}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setRoomDeletedNotice(null);
-                clearPortalTeamSession();
-                clearPortalNav();
-                try {
-                  window.sessionStorage.removeItem('eira_soccer_public_choice_v1');
-                } catch {
-                  // ignore
-                }
-                onBack();
-              }}
-              className="mt-1 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-sky-500 px-5 py-3 font-display text-sm font-extrabold text-slate-950 transition-colors hover:bg-sky-400"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Back to Choose Your Role
-            </button>
+      {/* ROOM / TOURNAMENT DELETED OR PLAYER REMOVED BY MANAGEMENT MODAL -> BACK TO CHOOSE YOUR ROLE */}
+      {roomDeletedNotice && (() => {
+        const noticeMeta = getRoomNoticeMeta(roomDeletedNotice);
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-[99] flex items-center justify-center bg-slate-950/90 p-4"
+          >
+            <div className="flex w-full max-w-md flex-col items-center gap-3.5 rounded-3xl border border-rose-500/45 bg-slate-900 p-6 text-center text-slate-100 shadow-2xl">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 py-1 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-rose-300">
+                {noticeMeta.badge}
+              </span>
+              <h3 className="font-display text-xl font-extrabold text-white">
+                {noticeMeta.title}
+              </h3>
+              <p className="font-mono text-xs leading-relaxed text-slate-300">
+                {roomDeletedNotice}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setRoomDeletedNotice(null);
+                  setKickedNotice(null);
+                  clearPortalTeamSession();
+                  clearPortalNav();
+                  try {
+                    window.sessionStorage.removeItem('eira_soccer_public_choice_v1');
+                  } catch {
+                    // ignore
+                  }
+                  onBack();
+                }}
+                className="mt-1 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-sky-500 px-5 py-3 font-display text-sm font-extrabold text-slate-950 transition-colors hover:bg-sky-400"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Back to Choose Your Role
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
       <PlayerHistoryModal
         open={playerHistoryOpen}
         onClose={() => setPlayerHistoryOpen(false)}

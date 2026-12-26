@@ -5,10 +5,16 @@ import {
   DEFAULT_TOURNAMENT_VISIBILITY,
   deriveFailoverRoomCode,
   getDefaultTournamentEventMeta,
+  isPlaceholderTeamName,
   listActiveRejoinableTeams,
+  register1v1InstantMatch,
   type SavedTournamentState,
   type SeedRoomConfig,
 } from './tournamentTypes';
+import {
+  deleteTournamentSlot,
+  upsertTournamentSlot,
+} from './tournamentEngine';
 import {
   deriveStakesBanner,
   ReplayRingBuffer,
@@ -367,5 +373,138 @@ describe('Tournament Bracket & Failover Invariants', () => {
     expect(frozen[0].tMs).toBeGreaterThanOrEqual(3000);
     expect(sampleReplayFrameAt(frozen, 0)?.x).toBe(frozen[0].data.x);
     expect(sampleReplayFrameAt(frozen, 1)?.x).toBe(8000);
+  });
+
+  it('never registers a 1v1 player under placeholder HOME/AWAY/TBD/BYE so they are never stuck as BYE or Open Slot', () => {
+    const emptyState = makeSavedState(2);
+    emptyState.seedRooms = [
+      { roomId: 1, mode: '2p-1v1', targetScore: 7, homeTeam: 'TBD', awayTeam: 'EROVOUTIKA AI HARD 1' },
+      { roomId: 2, mode: '2p-1v1', targetScore: 7, homeTeam: 'EROVOUTIKA AI HARD 2', awayTeam: 'EROVOUTIKA AI HARD 3' },
+    ];
+    emptyState.bracket = buildDynamicBracket(emptyState.seedRooms, 4, 'placement');
+
+    for (const badName of ['HOME', 'AWAY', 'TBD', 'BYE', '   ']) {
+      const res = register1v1InstantMatch({
+        homeName: badName,
+        targetScore: 7,
+        clientId: `cid-${badName.trim() || 'empty'}`,
+        currentState: emptyState,
+        allowAutoCreateRoom: false,
+      });
+      expect(isPlaceholderTeamName(res.homeTeam)).toBe(false);
+      expect(res.homeTeam).not.toBe('BYE');
+      const r1 = res.state.bracket.find((m) => m.roomId === 1);
+      expect(r1?.isBye).toBe(false);
+      expect(isPlaceholderTeamName(r1?.homeTeam ?? '')).toBe(false);
+      // Must appear in Rejoin Existing Team list!
+      const rejoinable = listActiveRejoinableTeams(res.state.bracket).map((t) => t.teamName);
+      expect(rejoinable).toContain(res.homeTeam);
+    }
+  });
+
+  it('deleteTournamentSlot populates deletedSlotId, disconnectAllEpoch, and disconnectAllReason in both single-slot and multi-slot deletions', () => {
+    const store = new Map<string, string>();
+    const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      writable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, String(v));
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+        clear: () => {
+          store.clear();
+        },
+      },
+    });
+
+    try {
+      // Case 1: Single-slot deletion (remaining.length === 0)
+      store.clear();
+      const soloState: SavedTournamentState = {
+        ...makeSavedState(2),
+        activeSlotId: 'slot-1',
+        eventMeta: {
+          ...getDefaultTournamentEventMeta(),
+          eventName: 'Solo Cup',
+        },
+      };
+      const soloBundle = upsertTournamentSlot('slot-1', soloState);
+      expect(soloBundle.slots.length).toBe(1);
+      const soloRes = deleteTournamentSlot('slot-1', 'slot-1', soloState, 'TEST_SOLO');
+      expect(soloRes).not.toBeNull();
+      expect(soloRes!.slots.length).toBe(0);
+      expect(soloRes!.nextState.deletedSlotId).toBe('slot-1');
+      expect(typeof soloRes!.nextState.disconnectAllEpoch).toBe('number');
+      expect(soloRes!.nextState.disconnectAllEpoch!).toBeGreaterThan(0);
+      expect(soloRes!.nextState.disconnectAllReason).toContain('Solo Cup');
+      expect(soloRes!.nextState.disconnectAllReason?.toLowerCase()).toContain('deleted');
+
+      // Case 2: Multi-slot deletion of the active slot (remaining.length > 0)
+      store.clear();
+      const slotAState: SavedTournamentState = {
+        ...makeSavedState(2),
+        activeSlotId: 'slot-1',
+        eventMeta: {
+          ...getDefaultTournamentEventMeta(),
+          eventName: 'Alpha Open',
+        },
+      };
+      const slotBState: SavedTournamentState = {
+        ...makeSavedState(4),
+        activeSlotId: 'slot-2',
+        eventMeta: {
+          ...getDefaultTournamentEventMeta(),
+          eventName: 'Beta Masters',
+        },
+      };
+      upsertTournamentSlot('slot-1', slotAState);
+      const twoSlotBundle = upsertTournamentSlot('slot-2', slotBState);
+      expect(twoSlotBundle.slots.length).toBe(2);
+      const multiActiveRes = deleteTournamentSlot('slot-1', 'slot-1', slotAState, 'TEST_MULTI');
+      expect(multiActiveRes).not.toBeNull();
+      expect(multiActiveRes!.slots.length).toBe(1);
+      expect(multiActiveRes!.activeTournamentId).toBe('slot-2');
+      expect(multiActiveRes!.nextState.deletedSlotId).toBe('slot-1');
+      expect(typeof multiActiveRes!.nextState.disconnectAllEpoch).toBe('number');
+      expect(multiActiveRes!.nextState.disconnectAllEpoch!).toBeGreaterThan(0);
+      expect(multiActiveRes!.nextState.disconnectAllReason).toContain('Alpha Open');
+      expect(multiActiveRes!.nextState.disconnectAllReason?.toLowerCase()).toContain('deleted');
+
+      // Case 3: Multi-slot deletion of an inactive slot (remaining.length > 0, targetSlotId !== currentSlotId)
+      const slotCState: SavedTournamentState = {
+        ...makeSavedState(2),
+        activeSlotId: 'slot-3',
+        eventMeta: {
+          ...getDefaultTournamentEventMeta(),
+          eventName: 'Gamma Cup',
+        },
+      };
+      upsertTournamentSlot('slot-3', slotCState);
+      const multiInactiveRes = deleteTournamentSlot(
+        'slot-3',
+        'slot-2',
+        slotBState,
+        'TEST_MULTI',
+      );
+      expect(multiInactiveRes).not.toBeNull();
+      expect(multiInactiveRes!.slots.length).toBe(1);
+      expect(multiInactiveRes!.activeTournamentId).toBe('slot-2');
+      expect(multiInactiveRes!.nextState.deletedSlotId).toBe('slot-3');
+      expect(typeof multiInactiveRes!.nextState.disconnectAllEpoch).toBe('number');
+      expect(multiInactiveRes!.nextState.disconnectAllEpoch!).toBeGreaterThan(0);
+      expect(multiInactiveRes!.nextState.disconnectAllReason).toContain('Gamma Cup');
+      expect(multiInactiveRes!.nextState.disconnectAllReason?.toLowerCase()).toContain('deleted');
+    } finally {
+      if (prevStorage) {
+        Object.defineProperty(globalThis, 'localStorage', prevStorage);
+      } else {
+        delete (globalThis as { localStorage?: unknown }).localStorage;
+      }
+    }
   });
 });

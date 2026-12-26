@@ -1307,6 +1307,7 @@ export interface DeletedRoomNotice {
   label: string;
   teamNames: string[];
   clientIds: string[];
+  reason?: string;
 }
 
 export interface SavedTournamentState {
@@ -1842,7 +1843,9 @@ export function register1v1InstantMatch(opts: {
   fullOrNoRooms?: boolean;
   state: SavedTournamentState;
 } {
-  const cleanHome = opts.homeName.trim().toUpperCase().slice(0, 14) || 'PLAYER 1';
+  const rawHome = opts.homeName.trim().toUpperCase().slice(0, 14);
+  const cleanHome =
+    !rawHome || isPlaceholderTeamName(rawHome) || rawHome === 'BYE' ? 'PLAYER 1' : rawHome;
   const cid = opts.clientId;
   const current = opts.currentState ?? loadSavedTournamentState(opts.targetScore);
   const effectiveTarget =

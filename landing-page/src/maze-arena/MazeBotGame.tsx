@@ -5223,32 +5223,7 @@ export function MazeBotGame() {
             </div>
           )}
 
-          {/* Synchronized Tournament Countdown inside 3D arena */}
-          {run.kind === 'tournament' &&
-            (readyStage === 'countdown' || tournSnapshot?.phase === 'COUNTDOWN') &&
-            (readyCountdown ?? tournSnapshot?.countdown) !== null &&
-            !broadcast.isIntroActive &&
-            !paused &&
-            !runOutcome && (
-              <div
-                className="pointer-events-none fixed inset-0 z-40 flex flex-col items-center justify-center pb-10"
-                role="status"
-                aria-live="assertive"
-              >
-                <span className="font-mono text-xs font-semibold uppercase tracking-[0.22em] text-[#F59E0B]">
-                  {tournSnapshot?.eventName || 'Tournament Starting'}
-                </span>
-                <div
-                  className={`mt-2 font-display text-[96px] font-bold leading-none tracking-[-0.04em] drop-shadow-[0_10px_28px_rgba(0,0,0,0.95)] sm:text-[128px] ${
-                    (readyCountdown ?? tournSnapshot?.countdown) === 0 ? 'text-[#10B981]' : 'text-[#f1f5fb]'
-                  }`}
-                >
-                  {(readyCountdown ?? tournSnapshot?.countdown) === 0
-                    ? 'GO!'
-                    : (readyCountdown ?? tournSnapshot?.countdown)}
-                </div>
-              </div>
-            )}
+          {/* Tekken broadcast overlay handles Maze intro directly into GO! (no 3-2-1 numbers) */}
 
           {/* Top Header Bar: single compact bar on mobile, full 2-row toolbar on desktop/spectator (zero backdrop-blur over WebGL) */}
           <div className="pointer-events-auto fixed inset-x-0 top-0 z-30 flex flex-col border-b border-white/10 bg-[#040914]/96">
@@ -6824,6 +6799,16 @@ export function MazeBotGame() {
         <OptionsModal
           opts={opts}
           setOpts={setOpts}
+          playerName={name}
+          onPlayerNameChange={(nextName) => {
+            const clean = nextName.slice(0, 14);
+            setName(clean);
+            try {
+              localStorage.setItem(NAME_KEY, clean);
+            } catch {
+              // ignore storage errors
+            }
+          }}
           hideVisionMode={menuView === 'tournament' || run?.kind === 'tournament'}
           onClose={() => setShowOptions(false)}
         />
@@ -7659,17 +7644,34 @@ function MobileDpadControls({
 function OptionsModal({
   opts,
   setOpts,
+  playerName,
+  onPlayerNameChange,
   hideVisionMode = false,
   onClose,
 }: {
   opts: MazeOptions;
   setOpts: React.Dispatch<React.SetStateAction<MazeOptions>>;
+  playerName?: string;
+  onPlayerNameChange?: (next: string) => void;
   hideVisionMode?: boolean;
   onClose: () => void;
 }) {
   const set = <K extends keyof MazeOptions>(k: K, v: MazeOptions[K]) => setOpts((o) => ({ ...o, [k]: v }));
   return (
     <Modal title="Options" onClose={onClose}>
+      {onPlayerNameChange && (
+        <div>
+          <span className={label}>Team / Player name</span>
+          <input
+            type="text"
+            maxLength={14}
+            value={playerName ?? ''}
+            onChange={(e) => onPlayerNameChange(e.target.value)}
+            placeholder="Player 1"
+            className="mt-1 min-h-[38px] w-full rounded-lg border border-white/15 bg-[#020408] px-3 py-1.5 font-mono text-xs font-bold uppercase tracking-wide text-white outline-none transition-colors placeholder:normal-case placeholder:text-slate-500 focus:border-[#F05A1A]"
+          />
+        </div>
+      )}
       {!hideVisionMode && (
         <VisionModeField value={opts.visionMode} onChange={(v) => set('visionMode', v)} />
       )}

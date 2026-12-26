@@ -100,6 +100,23 @@ type ConnState = 'idle' | 'connecting' | 'lobby' | 'connected' | 'disconnected';
 type ControlStyle = 'erovoutika' | 'joystick' | 'keyboard';
 type SpeedPreset = 'low' | 'med' | 'high';
 
+function getRoomNoticeMeta(notice: string): { badge: string; title: string } {
+  const lower = notice.toLowerCase();
+  if (lower.includes('tournament') && lower.includes('deleted')) {
+    return { badge: 'Tournament Deleted', title: 'Tournament Has Been Deleted' };
+  }
+  if (lower.includes('disqualified')) {
+    return { badge: 'Disqualified', title: 'You Were Disqualified' };
+  }
+  if (lower.includes('removed')) {
+    return { badge: 'Removed by Management', title: 'You Were Removed from the Match' };
+  }
+  if (lower.includes('reset')) {
+    return { badge: 'Tournament Reset', title: 'Tournament Bracket Reset' };
+  }
+  return { badge: 'Room Closed', title: 'Room Has Been Deleted' };
+}
+
 const CONTROLLER_PREFS_KEY = 'erovoutika-controller-prefs-v1';
 const ACTIVE_CONTROLLER_SESSION_KEY = 'eira_phone_active_session_v1';
 const LEGACY_CONTROLLER_SESSION_KEY = 'eira_last_controller_session_v1';
@@ -1123,14 +1140,28 @@ export function PhoneControllerPage({
   const lockedTeamRef = useRef<TeamSide | null>(lockedTeam);
   lockedTeamRef.current = lockedTeam;
   const [editingLockedTeamName, setEditingLockedTeamName] = useState<boolean>(false);
+  const sanitizeGroupName = (raw?: string | null): string => {
+    const clean = (raw || '').trim().toUpperCase().slice(0, 14);
+    if (
+      !clean ||
+      clean === 'TBD' ||
+      clean === 'WAITING' ||
+      clean === 'HOME' ||
+      clean === 'AWAY' ||
+      clean === 'BYE'
+    ) {
+      return '';
+    }
+    return (raw || '').trim().slice(0, 14);
+  };
   const [groupName, setGroupName] = useState<string>(() =>
-    initial.current.qrTeamName
-      ? initial.current.qrTeamName
-      : restoredSessionMatches && typeof savedSession.current?.teamName === 'string' && savedSession.current.teamName.trim()
-        ? savedSession.current.teamName.slice(0, 14)
-        : typeof savedPrefs.current.teamName === 'string'
-          ? savedPrefs.current.teamName.slice(0, 14)
-          : '',
+    sanitizeGroupName(initial.current.qrTeamName) ||
+    (restoredSessionMatches && typeof savedSession.current?.teamName === 'string'
+      ? sanitizeGroupName(savedSession.current.teamName)
+      : '') ||
+    (typeof savedPrefs.current.teamName === 'string'
+      ? sanitizeGroupName(savedPrefs.current.teamName)
+      : ''),
   );
 
   const initialDefaults = getSlotDefaultColors('p1', initial.current.mode);
@@ -1240,6 +1271,7 @@ export function PhoneControllerPage({
   roomInputRef.current = roomInput;
   const joinedOnceRef = useRef(false);
   const manualDisconnectRef = useRef(false);
+  const roomDeletedHandledRef = useRef(false);
   const steerSensitivityRef = useRef(steerSensitivity);
   steerSensitivityRef.current = steerSensitivity;
   const invertSteerRef = useRef(invertSteer);
@@ -1308,14 +1340,14 @@ export function PhoneControllerPage({
   }>({
     slot: selectedSlot,
     playerName,
-    teamName: groupName || undefined,
+    teamName: sanitizeGroupName(groupName) || undefined,
     bodyColor,
     armColor,
   });
   profileRef.current = {
     slot: selectedSlot,
     playerName,
-    teamName: groupName.trim().toUpperCase().slice(0, 14) || undefined,
+    teamName: sanitizeGroupName(groupName).toUpperCase() || undefined,
     bodyColor,
     armColor,
   };
@@ -1399,11 +1431,26 @@ export function PhoneControllerPage({
   const armInk = getContrastTextColor(armHex);
   const displayPlayerName = playerName.trim() || `PLAYER ${selectedSlot.slice(1)}`;
 
+  const cleanGroupForProfile = (raw: string): string | undefined => {
+    const clean = raw.trim().toUpperCase().slice(0, 14);
+    if (
+      !clean ||
+      clean === 'TBD' ||
+      clean === 'WAITING' ||
+      clean === 'HOME' ||
+      clean === 'AWAY' ||
+      clean === 'BYE'
+    ) {
+      return undefined;
+    }
+    return clean;
+  };
+
   // Persist player preferences to localStorage whenever they change
   useEffect(() => {
     saveStoredPrefs({
       playerName,
-      teamName: groupName,
+      teamName: cleanGroupForProfile(groupName) ?? '',
       bodyColor: bodyHex,
       armColor: armHex,
       hasCustomColor,
@@ -1870,6 +1917,7 @@ export function PhoneControllerPage({
 
       clearPendingTimers();
       manualDisconnectRef.current = false;
+      roomDeletedHandledRef.current = false;
       isAutoRejoinRef.current = autoRejoin;
       slotTakenRetryCountRef.current = 0;
       resetAllPads();
@@ -2550,6 +2598,7 @@ export function PhoneControllerPage({
           if (sessionId !== connectSessionIdRef.current) return;
           clearPendingTimers();
           saveActiveSession(null);
+          roomDeletedHandledRef.current = true;
           manualDisconnectRef.current = true;
           joinedOnceRef.current = false;
           isAutoRejoinRef.current = false;
@@ -2749,11 +2798,20 @@ export function PhoneControllerPage({
               return;
             }
 
-            const wasHostKicked = Boolean(
-              msg && msg.toLowerCase().includes('disconnected by arena host'),
+            const msgLower = (msg || '').toLowerCase();
+            const hasExplicitRemovalReason = Boolean(
+              msgLower &&
+                (msgLower.includes('removed') ||
+                  msgLower.includes('deleted') ||
+                  msgLower.includes('disqualified') ||
+                  msgLower.includes('reset')),
             );
+            const wasHostKicked =
+              roomDeletedHandledRef.current ||
+              hasExplicitRemovalReason ||
+              Boolean(msgLower && msgLower.includes('disconnected by arena host'));
             if (wasHostKicked || manualDisconnectRef.current) {
-              // Explicitly kicked by host (HOST_DISCONNECTED) or user left: do NOT silently auto-rejoin!
+              // Explicitly kicked by host (HOST_DISCONNECTED / room_deleted) or user left: do NOT silently auto-rejoin!
               clearPendingTimers();
               joinedOnceRef.current = false;
               isAutoRejoinRef.current = false;
@@ -2762,6 +2820,30 @@ export function PhoneControllerPage({
               setTransferringInfo(null);
               setIsReconnecting(false);
               setReconnectExhausted(false);
+              if (
+                wasHostKicked &&
+                !roomDeletedHandledRef.current &&
+                (!manualDisconnectRef.current || hasExplicitRemovalReason)
+              ) {
+                roomDeletedHandledRef.current = true;
+                saveActiveSession(null);
+                manualDisconnectRef.current = true;
+                clientRef.current?.disconnect();
+                clientRef.current = null;
+                setConnectedRoomCode('');
+                setRoomInput('');
+                setPendingTransfer(null);
+                setOutcomeModal(null);
+                setLeaveConfirmOpen(false);
+                try {
+                  window.sessionStorage.removeItem('eira_soccer_public_choice_v1');
+                } catch {
+                  // ignore
+                }
+                setRoomDeletedNotice(
+                  msg || 'You were removed from the room by Management.',
+                );
+              }
               return;
             }
 
@@ -4093,6 +4175,59 @@ export function PhoneControllerPage({
         frameHud.overtime ? 'OT' : formatMiniClock(frameHud.clockSec)
       } · 👁 ${frameHud.spectatorCount}`
     : '0 - 0 · 3:00';
+
+  if (roomDeletedNotice) {
+    const noticeMeta = getRoomNoticeMeta(roomDeletedNotice);
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="fixed inset-0 z-[99] flex h-[100dvh] w-[100dvw] items-center justify-center bg-[#060d19] p-4"
+      >
+        <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border border-rose-500/45 bg-slate-900 p-6 text-center text-slate-100 shadow-2xl">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 py-1 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-rose-300">
+            {noticeMeta.badge}
+          </span>
+          <h3 className="font-display text-lg font-extrabold text-white">
+            {noticeMeta.title}
+          </h3>
+          <p className="font-mono text-xs leading-relaxed text-slate-300">
+            {roomDeletedNotice}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              clearPendingTimers();
+              manualDisconnectRef.current = true;
+              joinedOnceRef.current = false;
+              isAutoRejoinRef.current = false;
+              clientRef.current?.disconnect();
+              clientRef.current = null;
+              setRoomDeletedNotice(null);
+              setConnectedRoomCode('');
+              setRoomInput('');
+              try {
+                window.sessionStorage.removeItem('eira_soccer_public_choice_v1');
+              } catch {
+                // ignore
+              }
+              if (onBackToChooser) {
+                onBackToChooser();
+              } else if (onBack) {
+                onBack();
+              } else {
+                window.location.replace(`${import.meta.env.BASE_URL}soccer.html`);
+              }
+            }}
+            className="mt-1 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-sky-500 px-5 py-3 font-display text-sm font-extrabold text-slate-950 transition-colors hover:bg-sky-400"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back to Choose Your Role
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const keepControllerShell =
     connState === 'connected' ||
@@ -7173,57 +7308,6 @@ export function PhoneControllerPage({
             }}
           />
         )}
-
-      {/* ROOM DELETED BY MANAGEMENT MODAL -> BACK TO CHOOSE YOUR ROLE */}
-      {roomDeletedNotice && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-[99] flex items-center justify-center bg-slate-950/90 p-4"
-        >
-          <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border border-rose-500/45 bg-slate-900 p-6 text-center text-slate-100 shadow-2xl">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 py-1 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-rose-300">
-              Room Closed
-            </span>
-            <h3 className="font-display text-lg font-extrabold text-white">
-              Room Has Been Deleted
-            </h3>
-            <p className="font-mono text-xs leading-relaxed text-slate-300">
-              {roomDeletedNotice}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                clearPendingTimers();
-                manualDisconnectRef.current = true;
-                joinedOnceRef.current = false;
-                isAutoRejoinRef.current = false;
-                clientRef.current?.disconnect();
-                clientRef.current = null;
-                setRoomDeletedNotice(null);
-                setConnectedRoomCode('');
-                setRoomInput('');
-                try {
-                  window.sessionStorage.removeItem('eira_soccer_public_choice_v1');
-                } catch {
-                  // ignore
-                }
-                if (onBackToChooser) {
-                  onBackToChooser();
-                } else if (onBack) {
-                  onBack();
-                } else {
-                  window.location.replace(`${import.meta.env.BASE_URL}soccer.html`);
-                }
-              }}
-              className="mt-1 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-sky-500 px-5 py-3 font-display text-sm font-extrabold text-slate-950 transition-colors hover:bg-sky-400"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Back to Choose Your Role
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

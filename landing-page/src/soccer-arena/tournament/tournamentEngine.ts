@@ -761,6 +761,8 @@ export function deleteTournamentSlot(
     return !sameEvent;
   });
 
+  const deleteReason = `Tournament "${deletedSlot.eventMeta.eventName}" has been deleted by Management.`;
+
   // If the user deleted the last remaining tournament, return to an empty uncreated state so Management creates a fresh tournament with chosen format
   if (remaining.length === 0) {
     const freshMeta: TournamentEventSchedule = getDefaultTournamentEventMeta();
@@ -780,7 +782,7 @@ export function deleteTournamentSlot(
       activeSlotId: '',
       availableTournaments: [],
       disconnectAllEpoch: Date.now(),
-      disconnectAllReason: `Tournament "${deletedSlot.eventMeta.eventName}" was deleted by Management. All players have been disconnected — waiting for Management to create the next tournament.`,
+      disconnectAllReason: deleteReason,
       deletedSlotId: targetSlotId,
       updatedAt: Date.now(),
     };
@@ -803,6 +805,9 @@ export function deleteTournamentSlot(
       activeSlotId: currentSlotId,
       archivedTournaments: prunedArchives,
       availableTournaments: buildPublicTournamentSummaries(remaining, currentSlotId),
+      disconnectAllEpoch: Date.now(),
+      disconnectAllReason: deleteReason,
+      deletedSlotId: targetSlotId,
       updatedAt: Date.now(),
     };
     persistTournamentsBundle(nextBundle);
@@ -826,11 +831,12 @@ export function deleteTournamentSlot(
     archivedTournaments: prunedArchives,
     visibility: nextActive.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
     eventMeta: nextActive.eventMeta,
+    tournamentCreated: true,
     tournamentLocked: nextActive.tournamentLocked,
     activeSlotId: nextActive.id,
     availableTournaments: buildPublicTournamentSummaries(remaining, nextActive.id),
     disconnectAllEpoch: Date.now(),
-    disconnectAllReason: `Tournament "${deletedSlot.eventMeta.eventName}" was deleted by Management. All players have been disconnected — rejoin when ready.`,
+    disconnectAllReason: deleteReason,
     deletedSlotId: targetSlotId,
     updatedAt: Date.now(),
   };

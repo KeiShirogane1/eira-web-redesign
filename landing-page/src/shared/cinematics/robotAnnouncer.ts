@@ -1,5 +1,6 @@
 import { isSoundMuted } from '../../soccer-arena/soundFx';
 import type {
+  AnnouncerClipKey,
   BroadcastGameType,
   BroadcastOutcomeKind,
   BroadcastStakesBanner,
@@ -18,6 +19,155 @@ export interface SpeakRobotOptions {
   pitch?: number;
   volume?: number;
   bedIntensity?: number;
+  clipKey?: AnnouncerClipKey;
+}
+
+const PRELOAD_CORE_CLIPS: readonly AnnouncerClipKey[] = [
+  'get-ready',
+  'ready',
+  'fight',
+  'you-win',
+  'you-lose',
+  'next-battle',
+  'go',
+  'maze-start',
+  'finish',
+  'round-1',
+  'round-2',
+  'round-3',
+  'round-4',
+  'final-round',
+  'elimination',
+  'quarterfinal',
+  'semifinal',
+  'grand-final',
+  'fight-3rd',
+  'fight-5th',
+  'fight-7th',
+  'champion',
+];
+
+const decodedClipBuffers = new Map<AnnouncerClipKey, AudioBuffer>();
+const inFlightClipLoads = new Map<AnnouncerClipKey, Promise<AudioBuffer | null>>();
+let activeVoiceSource: AudioBufferSourceNode | null = null;
+let preloadStarted = false;
+
+function getAnnouncerClipUrl(clipKey: AnnouncerClipKey): string {
+  const base =
+    typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    typeof import.meta.env.BASE_URL === 'string'
+      ? import.meta.env.BASE_URL
+      : '/';
+  const normalized = base.endsWith('/') ? base : `${base}/`;
+  return `${normalized}audio/announcer/${clipKey}.mp3`;
+}
+
+export function resolveAnnouncerClipKey(text: string): AnnouncerClipKey | null {
+  const t = text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!t) return null;
+  if (t === 'ready') return 'ready';
+  if (t === 'fight') return 'fight';
+  if (t === 'go') return 'go';
+  if (t.includes('tournament champion') || t === 'champion') return 'champion';
+  if (t.includes('you win')) return 'you-win';
+  if (t.includes('you lose')) return 'you-lose';
+  if (t.includes('get ready for the next battle')) return 'get-ready';
+  if (t.includes('next battle')) return 'next-battle';
+  if (t.includes('grand final')) return 'grand-final';
+  if (t.includes('semifinal') || t.includes('semi final')) return 'semifinal';
+  if (t.includes('quarterfinal') || t.includes('quarter final')) return 'quarterfinal';
+  if (t.includes('elimination')) return 'elimination';
+  if (t.includes('third place') || t.includes('3rd place')) return 'fight-3rd';
+  if (t.includes('fifth place') || t.includes('5th place')) return 'fight-5th';
+  if (t.includes('seventh place') || t.includes('7th place')) return 'fight-7th';
+  if (t.includes('final round')) return 'final-round';
+  if (t === 'round 1' || t === 'round one') return 'round-1';
+  if (t === 'round 2' || t === 'round two') return 'round-2';
+  if (t === 'round 3' || t === 'round three') return 'round-3';
+  if (t === 'round 4' || t === 'round four') return 'round-4';
+  if (t.includes('maze speedrun')) return 'maze-start';
+  if (t.includes('mission complete') || t.includes('run complete') || t.startsWith('finish')) return 'finish';
+  return null;
+}
+
+function stopActiveVoiceClip(): void {
+  if (activeVoiceSource) {
+    try {
+      activeVoiceSource.onended = null;
+      activeVoiceSource.stop();
+      activeVoiceSource.disconnect();
+    } catch {
+      // ignore already-stopped source
+    }
+    activeVoiceSource = null;
+  }
+}
+
+async function loadAnnouncerClip(ctx: AudioContext, clipKey: AnnouncerClipKey): Promise<AudioBuffer | null> {
+  const cached = decodedClipBuffers.get(clipKey);
+  if (cached) return cached;
+
+  const existing = inFlightClipLoads.get(clipKey);
+  if (existing) return existing;
+
+  if (typeof fetch !== 'function') return null;
+
+  const promise = (async () => {
+    try {
+      const resp = await fetch(getAnnouncerClipUrl(clipKey), { cache: 'force-cache' });
+      if (!resp.ok) return null;
+      const arr = await resp.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(arr.slice(0));
+      decodedClipBuffers.set(clipKey, decoded);
+      return decoded;
+    } catch {
+      return null;
+    } finally {
+      inFlightClipLoads.delete(clipKey);
+    }
+  })();
+
+  inFlightClipLoads.set(clipKey, promise);
+  return promise;
+}
+
+export function preloadRobotAnnouncerClips(keys: readonly AnnouncerClipKey[] = PRELOAD_CORE_CLIPS): void {
+  try {
+    const ctx = getOrCreateAudioContext();
+    if (!ctx || typeof fetch !== 'function') return;
+    for (const key of keys) {
+      if (!decodedClipBuffers.has(key) && !inFlightClipLoads.has(key)) {
+        void loadAnnouncerClip(ctx, key);
+      }
+    }
+  } catch {
+    // ignore in headless/SSR
+  }
+}
+
+function playDecodedClip(bus: AnnouncerAudioBus, buffer: AudioBuffer, volume: number): boolean {
+  try {
+    stopActiveVoiceClip();
+    stopActiveVocalBed();
+    const { ctx, master } = bus;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(Math.max(0.1, Math.min(1.4, volume * 1.12)), ctx.currentTime);
+    src.connect(gain);
+    gain.connect(master);
+    src.onended = () => {
+      if (activeVoiceSource === src) {
+        activeVoiceSource = null;
+      }
+    };
+    activeVoiceSource = src;
+    src.start(0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const PREFERRED_VOICE_PATTERN =
@@ -611,6 +761,10 @@ export function unlockRobotAnnouncer(): void {
       source.buffer = buffer;
       source.connect(ctx.destination);
       source.start(0);
+      if (!preloadStarted) {
+        preloadStarted = true;
+        preloadRobotAnnouncerClips();
+      }
     }
     resolveRobotVoice();
   } catch {
@@ -624,6 +778,7 @@ export function stopRobotAnnouncer(): void {
     clearTimeout(pendingSpeakTimer);
     pendingSpeakTimer = null;
   }
+  stopActiveVoiceClip();
   stopActiveVocalBed();
   try {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -649,8 +804,50 @@ export function speakRobotLine(text: string, options?: SpeakRobotOptions): void 
   const pitch = options?.pitch ?? 0.64;
   const volume = options?.volume ?? 0.96;
   const bedIntensity = options?.bedIntensity ?? 1;
+  const clipKey = options?.clipKey ?? resolveAnnouncerClipKey(clean);
 
-  // Estimate speech duration for the synchronized Ultron sub-harmonic shimmer bed
+  // Stop any prior browser speech or active voice clip cleanly
+  stopActiveVoiceClip();
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  } catch {
+    // ignore
+  }
+
+  // Fast path: play pre-rendered studio B2 Tekken-Ultron MP3 clip via Web Audio with 0ms latency!
+  const bus = getReadyBus();
+  if (clipKey && bus) {
+    const cached = decodedClipBuffers.get(clipKey);
+    if (cached) {
+      if (playDecodedClip(bus, cached, volume)) {
+        return;
+      }
+    } else if (typeof fetch === 'function') {
+      void loadAnnouncerClip(bus.ctx, clipKey).then((decoded) => {
+        if (myToken !== speechToken || isSoundMuted()) return;
+        if (decoded && playDecodedClip(bus, decoded, volume)) {
+          return;
+        }
+        // Fallback to browser synth if audio fetch failed
+        speakWithBrowserFallback(clean, myToken, rate, pitch, volume, bedIntensity);
+      });
+      return;
+    }
+  }
+
+  speakWithBrowserFallback(clean, myToken, rate, pitch, volume, bedIntensity);
+}
+
+function speakWithBrowserFallback(
+  clean: string,
+  myToken: number,
+  rate: number,
+  pitch: number,
+  volume: number,
+  bedIntensity: number,
+): void {
   const wordCount = Math.max(1, clean.split(/\s+/).length);
   const estDurationSec = Math.max(0.55, Math.min(2.8, (wordCount * 0.36) / Math.max(0.5, rate)));
 
@@ -697,45 +894,47 @@ export function speakRobotLine(text: string, options?: SpeakRobotOptions): void 
     }
   };
 
-  try {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      const synth = window.speechSynthesis;
-      const wasBusy = synth.speaking || synth.pending;
-      synth.cancel();
-      if (wasBusy) {
-        // 22ms defer avoids Chromium dropping an utterance queued immediately after cancel()
-        pendingSpeakTimer = setTimeout(() => {
-          pendingSpeakTimer = null;
-          dispatchSpeech();
-        }, 22);
-        return;
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  dispatchSpeech();
+  pendingSpeakTimer = setTimeout(() => {
+    pendingSpeakTimer = null;
+    dispatchSpeech();
+  }, 18);
 }
 
 export function announceStakes(stakes: BroadcastStakesBanner): void {
   if (isSoundMuted()) return;
   playTekkenImpactSfx('whoosh');
-  speakRobotLine(stakes.voiceLine, { rate: 0.89, pitch: 0.64, volume: 0.96, bedIntensity: 0.95 });
+  speakRobotLine(stakes.voiceLine, {
+    rate: 0.89,
+    pitch: 0.64,
+    volume: 0.96,
+    bedIntensity: 0.95,
+    clipKey: stakes.clipKey,
+  });
 }
 
-export function announceReady(gameType?: BroadcastGameType): void {
+export function announceReady(_gameType?: BroadcastGameType): void {
   if (isSoundMuted()) return;
   playTekkenImpactSfx('ready');
-  const line = gameType === 'mazebot' ? 'Ready.' : 'Ready.';
-  speakRobotLine(line, { rate: 0.91, pitch: 0.63, volume: 0.96, bedIntensity: 1.05 });
+  speakRobotLine('Ready.', {
+    rate: 0.91,
+    pitch: 0.63,
+    volume: 0.96,
+    bedIntensity: 1.05,
+    clipKey: 'ready',
+  });
 }
 
 export function announceFight(gameType?: BroadcastGameType): void {
   if (isSoundMuted()) return;
   playTekkenImpactSfx('fight_slash');
-  const line = gameType === 'mazebot' ? 'Go!' : 'Fight!';
-  speakRobotLine(line, { rate: 0.96, pitch: 0.62, volume: 0.96, bedIntensity: 1.15 });
+  const isMaze = gameType === 'mazebot';
+  speakRobotLine(isMaze ? 'Go!' : 'Fight!', {
+    rate: 0.96,
+    pitch: 0.62,
+    volume: 1.0,
+    bedIntensity: 1.15,
+    clipKey: isMaze ? 'go' : 'fight',
+  });
 }
 
 export function announceMatchOutcome(outcome: BroadcastOutcomeKind, customLine?: string): void {
@@ -754,14 +953,26 @@ export function announceMatchOutcome(outcome: BroadcastOutcomeKind, customLine?:
       : outcome === 'lose'
         ? 'You lose.'
         : outcome === 'finish'
-          ? 'Finish. Run complete.'
+          ? 'Mission complete.'
           : 'Draw.';
 
-  speakRobotLine(customLine ?? defaultLine, {
+  const spoken = customLine ?? defaultLine;
+  const clipKey: AnnouncerClipKey | undefined =
+    resolveAnnouncerClipKey(spoken) ??
+    (outcome === 'win'
+      ? 'you-win'
+      : outcome === 'lose'
+        ? 'you-lose'
+        : outcome === 'finish'
+          ? 'finish'
+          : undefined);
+
+  speakRobotLine(spoken, {
     rate: 0.87,
     pitch: outcome === 'lose' ? 0.6 : 0.64,
-    volume: 0.96,
+    volume: 0.98,
     bedIntensity: 1.1,
+    clipKey,
   });
 }
 
@@ -771,6 +982,16 @@ export function announceNextBattle(stakes?: BroadcastStakesBanner | string): voi
   const line =
     typeof stakes === 'string'
       ? stakes
-      : stakes?.voiceLine || 'Get ready for the next battle.';
-  speakRobotLine(line, { rate: 0.89, pitch: 0.64, volume: 0.96, bedIntensity: 0.95 });
+      : stakes?.voiceLine || 'Next battle.';
+  const clipKey =
+    typeof stakes === 'string'
+      ? resolveAnnouncerClipKey(stakes) ?? 'next-battle'
+      : stakes?.clipKey ?? 'next-battle';
+  speakRobotLine(line, {
+    rate: 0.89,
+    pitch: 0.64,
+    volume: 0.96,
+    bedIntensity: 0.95,
+    clipKey,
+  });
 }

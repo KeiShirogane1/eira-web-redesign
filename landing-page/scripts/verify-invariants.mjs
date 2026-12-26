@@ -211,6 +211,145 @@ const checks = [
       return null;
     },
   },
+  {
+    name: 'All 22 Tekken-Ultron B2 announcer MP3 clips exist and load via BASE_URL',
+    run() {
+      const expected = [
+        'get-ready', 'ready', 'fight', 'you-win', 'you-lose', 'next-battle',
+        'elimination', 'quarterfinal', 'semifinal', 'grand-final',
+        'fight-3rd', 'fight-5th', 'fight-7th',
+        'round-1', 'round-2', 'round-3', 'round-4', 'final-round',
+        'go', 'maze-start', 'finish', 'champion',
+      ];
+      for (const key of expected) {
+        const fp = path.join(root, 'public', 'audio', 'announcer', `${key}.mp3`);
+        if (!fs.existsSync(fp) || fs.statSync(fp).size < 5000) {
+          return `Missing or empty announcer clip: public/audio/announcer/${key}.mp3`;
+        }
+      }
+      const announcer = read('src/shared/cinematics/robotAnnouncer.ts');
+      if (!announcer.includes('import.meta.env.BASE_URL') || !announcer.includes('preloadRobotAnnouncerClips')) {
+        return 'robotAnnouncer.ts must resolve MP3 clips via import.meta.env.BASE_URL and preload them';
+      }
+      return null;
+    },
+  },
+  {
+    name: 'Tekken 8 Barlow Condensed font loaded & zero legacy 3-2-1 kickoff boxes remain',
+    run() {
+      for (const html of ['index.html', 'soccer.html', 'sumo.html', 'maze.html']) {
+        if (!read(html).includes('Barlow+Condensed')) {
+          return `${html} missing Barlow Condensed Google Font for Tekken typography`;
+        }
+      }
+      const overlay = read('src/shared/cinematics/MatchBroadcastOverlay.tsx');
+      if (!overlay.includes('Barlow Condensed')) {
+        return 'MatchBroadcastOverlay.tsx must use Barlow Condensed Tekken font';
+      }
+      const portal = read('src/soccer-arena/tournament/TournamentTeamPortal.tsx');
+      if (portal.includes('Match Kickoff')) {
+        return 'TournamentTeamPortal.tsx still renders legacy Match Kickoff 3-2-1 overlay';
+      }
+      const sumo = read('src/sumo-arena/SumoBotGame.tsx');
+      if (sumo.includes('Get set for 3 · 2 · 1')) {
+        return 'SumoBotGame.tsx still renders legacy 3-2-1 countdown box';
+      }
+      return null;
+    },
+  },
+  {
+    name: 'Screen Settings expose Team Name & Car Color (Body + Arm) across Soccer, Sumo, MazeBot & Tournament',
+    run() {
+      const modal = read('src/shared/GameSettingsMenuModal.tsx');
+      if (!modal.includes('onTeamNameChange') || !modal.includes('ColorWheelPicker')) {
+        return 'GameSettingsMenuModal.tsx missing Team Name input or ColorWheelPicker';
+      }
+      const portal = read('src/soccer-arena/tournament/TournamentTeamPortal.tsx');
+      if (!portal.includes('portal-settings-team-name') || !portal.includes('updateSlotProfile')) {
+        return 'TournamentTeamPortal.tsx Settings modal missing Team Name / Car Color sync';
+      }
+      return null;
+    },
+  },
+  {
+    name: 'Placeholder team names (HOME/AWAY/TBD/BYE) never overwrite 1v1 player slots or trap rooms in BYE/Open Slot',
+    run() {
+      const types = read('src/soccer-arena/tournament/tournamentTypes.ts');
+      if (!types.includes("isPlaceholderTeamName(rawHome) || rawHome === 'BYE'")) {
+        return 'tournamentTypes.ts register1v1InstantMatch missing placeholder guard';
+      }
+      const hub = read('src/soccer-arena/tournament/TournamentHubPage.tsx');
+      if (!hub.includes('currentSideIsOpenOrBye') || !hub.includes('bothSidesNowFilled')) {
+        return 'TournamentHubPage.tsx onProfileChange missing open/BYE slot claim guard';
+      }
+      const phone = read('src/soccer-arena/PhoneControllerPage.tsx');
+      if (!phone.includes('sanitizeGroupName')) {
+        return 'PhoneControllerPage.tsx missing placeholder groupName sanitizer';
+      }
+      return null;
+    },
+  },
+  {
+    name: 'Tournament deletion & player removal propagate end-to-end into PC & Phone global notice modals',
+    run() {
+      const engine = read('src/soccer-arena/tournament/tournamentEngine.ts');
+      const deleteFnIdx = engine.indexOf('export function deleteTournamentSlot(');
+      if (deleteFnIdx < 0) {
+        return 'tournamentEngine.ts missing deleteTournamentSlot export';
+      }
+      const deleteFnBody = engine.slice(deleteFnIdx);
+      const deletedSlotMatches = deleteFnBody.match(/deletedSlotId:\s*targetSlotId/g) ?? [];
+      const disconnectReasonMatches = deleteFnBody.match(/disconnectAllReason:/g) ?? [];
+      if (deletedSlotMatches.length < 2 || disconnectReasonMatches.length < 2) {
+        return 'tournamentEngine.ts deleteTournamentSlot must set deletedSlotId and disconnectAllReason in both single-slot and multi-slot branches';
+      }
+
+      const hub = read('src/soccer-arena/tournament/TournamentHubPage.tsx');
+      const delSlotIdx = hub.indexOf('const handleDeleteTournamentSlot');
+      const delSlotBody = delSlotIdx >= 0 ? hub.slice(delSlotIdx, delSlotIdx + 2600) : '';
+      const notifyIdx = delSlotBody.indexOf('notifyRoomDeleted(');
+      const destroyIdx = delSlotBody.indexOf('.destroy()');
+      if (notifyIdx < 0 || destroyIdx < 0 || notifyIdx > destroyIdx) {
+        return 'TournamentHubPage.tsx handleDeleteTournamentSlot must call notifyRoomDeleted before destroying room hosts';
+      }
+
+      const clearSlotIdx = hub.indexOf('const clearTeamSlotToTbd');
+      const clearSlotBody = clearSlotIdx >= 0 ? hub.slice(clearSlotIdx, clearSlotIdx + 2600) : '';
+      if (
+        !clearSlotBody.includes('deletedRoomNoticeRef.current =') ||
+        !clearSlotBody.includes('reason: disconnectMsg') ||
+        !clearSlotBody.includes('disconnectSlot(s, disconnectMsg)')
+      ) {
+        return 'TournamentHubPage.tsx clearTeamSlotToTbd must set deletedRoomNoticeRef with reason and call disconnectSlot(s, disconnectMsg)';
+      }
+
+      const portal = read('src/soccer-arena/tournament/TournamentTeamPortal.tsx');
+      if (
+        !portal.includes('deletedNotice.reason ||') ||
+        !portal.includes('setRoomDeletedNotice(noticeMsg)') ||
+        !portal.includes('Tournament Has Been Deleted') ||
+        !portal.includes('You Were Removed from the Match')
+      ) {
+        return 'TournamentTeamPortal.tsx missing global roomDeletedNotice modal handling for tournament deletion and player removal';
+      }
+
+      const phone = read('src/soccer-arena/PhoneControllerPage.tsx');
+      const noticeReturnIdx = phone.indexOf('if (roomDeletedNotice) {');
+      const setupReturnIdx = phone.indexOf('if (!keepControllerShell) {');
+      if (
+        !phone.includes("msgLower.includes('removed')") ||
+        !phone.includes("setRoomDeletedNotice(") ||
+        !phone.includes('Tournament Has Been Deleted') ||
+        !phone.includes('You Were Removed from the Match') ||
+        noticeReturnIdx < 0 ||
+        setupReturnIdx < 0 ||
+        noticeReturnIdx > setupReturnIdx
+      ) {
+        return 'PhoneControllerPage.tsx must render roomDeletedNotice BEFORE if (!keepControllerShell) so disconnected kicks always show the modal';
+      }
+      return null;
+    },
+  },
 ];
 
 let failed = 0;

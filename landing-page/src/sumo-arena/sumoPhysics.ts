@@ -895,21 +895,39 @@ export function stepSumoPhysics(
       state.bots[1].vz = 0;
       state.bots[1].omega = 0;
       state.phase = 'REVEAL';
-      state.revealTimer = 1.25;
+      // Synced directly to snappy Tekken intro unlock (Round 1: 2.76s full face-off, Rounds 2+: 1.39s fast round)
+      state.revealTimer = state.roundNumber > 1 ? 1.39 : 2.76;
+      meta.countdownEarlyBoostP1 = false;
+      meta.countdownEarlyBoostP2 = false;
     }
     return events;
   }
 
-  // Reveal Phase: both robots' chosen positions are shown before 3-2-1 countdown starts
+  // Reveal Phase: Tekken broadcast intro plays, then unlocks straight to PLAYING on FIGHT! (no 3-2-1)
   if (state.phase === 'REVEAL') {
     state.revealTimer -= dt;
+    if (state.revealTimer <= 0.22) {
+      meta.countdownEarlyBoostP1 = Boolean(inP1.boost);
+      meta.countdownEarlyBoostP2 = Boolean(inP2.boost);
+    }
     if (state.revealTimer <= 0) {
       state.revealTimer = 0;
-      state.phase = 'COUNTDOWN';
-      state.countdownTimer = 3.0;
-      meta.countdownEarlyBoostP1 = false;
-      meta.countdownEarlyBoostP2 = false;
-      events.countdownTick = 3;
+      state.countdownTimer = 0;
+      state.phase = 'PLAYING';
+      events.countdownTick = 0;
+      meta.playingStartTime = nowSec;
+      meta.p1LaunchChecked = false;
+      meta.p2LaunchChecked = false;
+      if (meta.countdownEarlyBoostP1) {
+        state.bots[0].launchPenaltyTimer = 0.25;
+        meta.p1LaunchChecked = true;
+        if (!state.bots[0].isCpu) events.launchCue = 'early';
+      }
+      if (meta.countdownEarlyBoostP2) {
+        state.bots[1].launchPenaltyTimer = 0.25;
+        meta.p2LaunchChecked = true;
+        if (!state.bots[1].isCpu && !events.launchCue) events.launchCue = 'early';
+      }
     }
     return events;
   }

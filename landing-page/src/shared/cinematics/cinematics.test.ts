@@ -11,6 +11,8 @@ import {
   announceReady,
   announceStakes,
   playTekkenImpactSfx,
+  preloadRobotAnnouncerClips,
+  resolveAnnouncerClipKey,
   speakRobotLine,
   stopRobotAnnouncer,
   unlockRobotAnnouncer,
@@ -26,6 +28,7 @@ describe('deriveStakesBanner', () => {
     expect(byTier.headline).toBe('GRAND FINAL · CHAMPIONSHIP');
     expect(byTier.tone).toBe('gold');
     expect(byTier.voiceLine).toBe('Grand final. Championship battle.');
+    expect(byTier.clipKey).toBe('grand-final');
 
     const byTitle = deriveStakesBanner({
       gameType: 'sumo',
@@ -219,10 +222,34 @@ describe('ReplayRingBuffer', () => {
   });
 });
 
-describe('robotAnnouncer headless/SSR safety', () => {
+describe('robotAnnouncer clip resolution & headless/SSR safety', () => {
+  it('resolves all core Tekken-Ultron voice lines to exact B2 MP3 clip keys', () => {
+    expect(resolveAnnouncerClipKey('Get ready for the next battle.')).toBe('get-ready');
+    expect(resolveAnnouncerClipKey('Ready.')).toBe('ready');
+    expect(resolveAnnouncerClipKey('Fight!')).toBe('fight');
+    expect(resolveAnnouncerClipKey('You win.')).toBe('you-win');
+    expect(resolveAnnouncerClipKey('You lose.')).toBe('you-lose');
+    expect(resolveAnnouncerClipKey('Next battle.')).toBe('next-battle');
+    expect(resolveAnnouncerClipKey('Elimination match.')).toBe('elimination');
+    expect(resolveAnnouncerClipKey('Quarterfinal battle.')).toBe('quarterfinal');
+    expect(resolveAnnouncerClipKey('Semifinal battle.')).toBe('semifinal');
+    expect(resolveAnnouncerClipKey('Grand final. Championship battle.')).toBe('grand-final');
+    expect(resolveAnnouncerClipKey('Fight for third place.')).toBe('fight-3rd');
+    expect(resolveAnnouncerClipKey('Fight for fifth place.')).toBe('fight-5th');
+    expect(resolveAnnouncerClipKey('Fight for seventh place.')).toBe('fight-7th');
+    expect(resolveAnnouncerClipKey('Round 1')).toBe('round-1');
+    expect(resolveAnnouncerClipKey('Final round.')).toBe('final-round');
+    expect(resolveAnnouncerClipKey('Go!')).toBe('go');
+    expect(resolveAnnouncerClipKey('Maze speedrun. Systems online.')).toBe('maze-start');
+    expect(resolveAnnouncerClipKey('Mission complete.')).toBe('finish');
+    expect(resolveAnnouncerClipKey('Tournament champion.')).toBe('champion');
+  });
+
   it('safely executes all announcer & Tekken SFX calls when window/AudioContext are absent', () => {
     const stakes = deriveStakesBanner({ gameType: 'soccer', placementTier: '5th-place' });
+    expect(stakes.clipKey).toBe('fight-5th');
     expect(() => {
+      preloadRobotAnnouncerClips();
       unlockRobotAnnouncer();
       announceStakes(stakes);
       announceReady('soccer');

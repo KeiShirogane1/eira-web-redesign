@@ -831,10 +831,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       const nextBoostEnergy =
         rawBoost <= 0 ? 0 : rawBoost <= 15 ? 15 : rawBoost >= 100 ? 100 : Math.round(rawBoost / 10) * 10;
       let nextCountdown: '3' | '2' | '1' | 'START!' | null = null;
-      if (s.phase === 'COUNTDOWN') {
-        const n = Math.ceil(s.countdownTimer);
-        nextCountdown = n >= 3 ? '3' : n === 2 ? '2' : '1';
-      } else if (s.phase === 'PLAYING' && s.startFlashTimer > 0) {
+      if (!broadcastIntroActiveRef.current && s.phase === 'PLAYING' && s.startFlashTimer > 0) {
         nextCountdown = 'START!';
       }
 
@@ -4072,22 +4069,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             </div>
           )}
 
-          {/* 3 - 2 - 1 - START! Kickoff Countdown Banner (suppressed during Tekken broadcast intro) */}
-          {hud.countdownLabel && !broadcastIntroActive && (
-            <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
-              <div
-                className={`rounded-2xl border px-8 py-4 font-display font-extrabold tracking-wider text-white shadow-2xl ${
-                  fullscreen ? '' : 'backdrop-blur-md'
-                } ${
-                  hud.countdownLabel === 'START!'
-                    ? 'border-emerald-400/70 bg-emerald-500/90 text-3xl sm:text-5xl'
-                    : 'border-[#F05A1A]/70 bg-slate-950/85 text-5xl sm:text-6xl'
-                }`}
-              >
-                {hud.countdownLabel}
-              </div>
-            </div>
-          )}
+          {/* Tekken broadcast overlay handles kickoff directly into FIGHT (no 3-2-1 box) */}
 
           {/* Final 10 -> 1 Big Countdown Overlay (regulation time <= 10s) */}
           {autoPerfToast && (
@@ -5265,52 +5247,84 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             </div>
           )}
 
-          <GameSettingsMenuModal
-            open={gameMenuOpen}
-            isPaused={hud.phase === 'PAUSED'}
-            cameraLabel={cameraModeLabel(cameraMode)}
-            soundOn={!muted}
-            isFullscreen={fullscreen}
-            showPhoneQr={!isMobileDevice}
-            showCarColor={true}
-            showRestart={hud.phase !== 'MODE_SELECT'}
-            restartLabel="Restart Match"
-            onResume={() => handleCloseGameMenu(true)}
-            onControllers={() => {
-              const wasPausedByMenu = pausedByGameMenuRef.current;
-              handleCloseGameMenu(false);
-              if (isMobileDevice) {
-                if (wasPausedByMenu) pausedByPhoneSettingsRef.current = true;
-                setPhoneSettingsOpen(true);
-              } else {
-                if (wasPausedByMenu) pausedByKbControlsRef.current = true;
-                setKbControlsOpen(true);
-              }
-            }}
-            onCycleCamera={() => setCameraMode((m) => nextCameraMode(m))}
-            onToggleSound={handleToggleMute}
-            onToggleFullscreen={() => {
-              void handleToggleFullscreen();
-            }}
-            onPhoneQr={() => {
-              handleCloseGameMenu(false);
-              handleOpenPhoneHub();
-            }}
-            onCarColor={() => {
-              const wasPausedByMenu = pausedByGameMenuRef.current;
-              handleCloseGameMenu(false);
-              if (wasPausedByMenu) pausedByPhoneSettingsRef.current = true;
-              setPhoneColorModalOpen(true);
-            }}
-            onRestart={() => {
-              handleCloseGameMenu(false);
-              handleStartOver();
-            }}
-            onExit={() => {
-              handleCloseGameMenu(false);
-              handleReset();
-            }}
-          />
+          {(() => {
+            const p1SlotRaw = getSlotsForMode(hud.mode)[0];
+            const p1SlotDesc = p1SlotRaw ? getEffectiveSlot(p1SlotRaw) : null;
+            return (
+              <GameSettingsMenuModal
+                open={gameMenuOpen}
+                isPaused={hud.phase === 'PAUSED'}
+                cameraLabel={cameraModeLabel(cameraMode)}
+                soundOn={!muted}
+                isFullscreen={fullscreen}
+                showPhoneQr={!isMobileDevice}
+                showCarColor={true}
+                showRestart={hud.phase !== 'MODE_SELECT'}
+                restartLabel="Restart Match"
+                teamName={teamNames.home}
+                teamNameLabel="Your Team Name"
+                onTeamNameChange={(raw) => {
+                  const cleaned = raw.slice(0, 14);
+                  const nextHome = cleaned.trim().toUpperCase() || defaultTeamNamesForMode(hud.mode).home;
+                  setTeamNames((prev) => {
+                    const updated = { ...prev, home: cleaned };
+                    teamNamesRef.current = { ...prev, home: nextHome };
+                    phoneHostRef.current?.updateLobbyMeta(matchRef.current.mode, teamNamesRef.current, matchRef.current.phase);
+                    return updated;
+                  });
+                  const r0 = matchRef.current.robots[0];
+                  if (r0) {
+                    r0.playerName = nextHome;
+                    sceneRef.current?.syncState(matchRef.current, 0);
+                  }
+                  syncHudFromState();
+                }}
+                bodyColorHex={p1SlotDesc ? resolveRobotHex(p1SlotDesc.body) : '#F05A1A'}
+                armColorHex={p1SlotDesc ? resolveRobotHex(p1SlotDesc.arm) : '#F8FAFC'}
+                onBodyColorChange={
+                  p1SlotDesc ? (hex) => handleCustomizeColor(p1SlotDesc, 'body', hex) : undefined
+                }
+                onArmColorChange={
+                  p1SlotDesc ? (hex) => handleCustomizeColor(p1SlotDesc, 'arm', hex) : undefined
+                }
+                onResume={() => handleCloseGameMenu(true)}
+                onControllers={() => {
+                  const wasPausedByMenu = pausedByGameMenuRef.current;
+                  handleCloseGameMenu(false);
+                  if (isMobileDevice) {
+                    if (wasPausedByMenu) pausedByPhoneSettingsRef.current = true;
+                    setPhoneSettingsOpen(true);
+                  } else {
+                    if (wasPausedByMenu) pausedByKbControlsRef.current = true;
+                    setKbControlsOpen(true);
+                  }
+                }}
+                onCycleCamera={() => setCameraMode((m) => nextCameraMode(m))}
+                onToggleSound={handleToggleMute}
+                onToggleFullscreen={() => {
+                  void handleToggleFullscreen();
+                }}
+                onPhoneQr={() => {
+                  handleCloseGameMenu(false);
+                  handleOpenPhoneHub();
+                }}
+                onCarColor={() => {
+                  const wasPausedByMenu = pausedByGameMenuRef.current;
+                  handleCloseGameMenu(false);
+                  if (wasPausedByMenu) pausedByPhoneSettingsRef.current = true;
+                  setPhoneColorModalOpen(true);
+                }}
+                onRestart={() => {
+                  handleCloseGameMenu(false);
+                  handleStartOver();
+                }}
+                onExit={() => {
+                  handleCloseGameMenu(false);
+                  handleReset();
+                }}
+              />
+            );
+          })()}
 
           {/* Idle-Ball Auto-Reset Countdown */}
           {hud.deadlockCount === null && hud.idleCountdown !== null && hud.phase === 'PLAYING' && (
