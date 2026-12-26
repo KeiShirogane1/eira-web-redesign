@@ -556,6 +556,96 @@ const checks = [
       return null;
     },
   },
+  {
+    name: 'Cinematic auto-transitioning bracket camera, continuous fullscreen, Failover live opponent sync, and Phone stay-in-controller exits (Soccer + E-Sumo)',
+    run() {
+      const forbiddenTokens = /backdrop-blur|\b(?:bg|text|border|from|to|via)-(?:violet|purple|indigo|fuchsia)-\d{2,3}\b/;
+
+      const bracket = read('src/soccer-arena/tournament/ManagementStyleBracket.tsx');
+      if (
+        !bracket.includes('cameraFocusMatchId?: string | null') ||
+        !bracket.includes('animateResultMatchId?: string | null') ||
+        !bracket.includes('pulseDestMatchId?: string | null')
+      ) {
+        return 'ManagementStyleBracket.tsx missing cinematic cameraFocusMatchId / animateResultMatchId / pulseDestMatchId props';
+      }
+      if (
+        !bracket.includes('@keyframes msbWinGlow') ||
+        !bracket.includes('@keyframes msbLoseImpact') ||
+        !bracket.includes('@keyframes msbDestHaloEmerald')
+      ) {
+        return 'ManagementStyleBracket.tsx missing emerald Win / crimson Lose / destination halo reveal FX keyframes';
+      }
+      if (forbiddenTokens.test(bracket)) {
+        return 'ManagementStyleBracket.tsx contains forbidden backdrop-blur or violet/purple/indigo/fuchsia class';
+      }
+
+      const modal = read('src/soccer-arena/tournament/TournamentOutcomeBracketModal.tsx');
+      if (
+        !modal.includes('autoTransition?: boolean') ||
+        !modal.includes('pauseAutoTransition?: boolean') ||
+        !modal.includes('isFullscreen?: boolean')
+      ) {
+        return 'TournamentOutcomeBracketModal.tsx missing autoTransition / pauseAutoTransition / isFullscreen props';
+      }
+      if (
+        !modal.includes("'spotlight-result'") ||
+        !modal.includes("'slide-next'") ||
+        !modal.includes("'fade-enter'") ||
+        !modal.includes('enteredNextRoomRef') ||
+        !modal.includes('onEnterNextRoomRef.current?.()')
+      ) {
+        return 'TournamentOutcomeBracketModal.tsx missing 3-beat spotlight-result -> slide-next -> fade-enter auto-transition to onEnterNextRoom';
+      }
+      if (forbiddenTokens.test(modal)) {
+        return 'TournamentOutcomeBracketModal.tsx contains forbidden backdrop-blur or violet/purple/indigo/fuchsia class';
+      }
+
+      const portal = read('src/soccer-arena/tournament/TournamentTeamPortal.tsx');
+      if (
+        !portal.includes('failoverTeamNamesRef') ||
+        !portal.includes('failoverMetaRef') ||
+        !portal.includes('r.hidden = false') ||
+        !portal.includes('sm.bots[0].name = resolvedHome') ||
+        !portal.includes('sm.bots[1].name = resolvedAway')
+      ) {
+        return 'TournamentTeamPortal.tsx missing live opponent/CPU failover sync across Soccer (robots hidden=false) and Sumo (bots[0/1])';
+      }
+      if (
+        !portal.includes('isFullscreen={duelFullscreen}') ||
+        !portal.includes('autoTransition={pcOutcomeModal.outcome === \'win\' || pcOutcomeModal.hasMoreFights}') ||
+        !portal.includes('pauseAutoTransition={bracketModalOpen || playerHistoryOpen}')
+      ) {
+        return 'TournamentTeamPortal.tsx missing continuous fullscreen or autoTransition/pauseAutoTransition wiring on TournamentOutcomeBracketModal';
+      }
+
+      const phone = read('src/soccer-arena/PhoneControllerPage.tsx');
+      const noticeStart = phone.indexOf('if (roomDeletedNotice) {');
+      const noticeEnd = phone.indexOf('if (!keepControllerShell) {');
+      const noticeBlock =
+        noticeStart >= 0 && noticeEnd > noticeStart ? phone.slice(noticeStart, noticeEnd) : '';
+      if (
+        !noticeBlock.includes('Back to Controller') ||
+        !noticeBlock.includes('handleLeaveToSetup()') ||
+        noticeBlock.includes('onBackToChooser(') ||
+        noticeBlock.includes('soccer.html')
+      ) {
+        return 'PhoneControllerPage.tsx roomDeletedNotice/modeSwitchedNotice must return to Phone Controller Setup (Back to Controller / handleLeaveToSetup) and never redirect to landing/chooser';
+      }
+      if (phone.includes('onBackToChooser(')) {
+        return 'PhoneControllerPage.tsx must not invoke onBackToChooser() on controller exits';
+      }
+      if (
+        !phone.includes('}, [keepControllerShell, requestLandscapeFullscreen]);') ||
+        !phone.includes('isFullscreen={isFullscreen}') ||
+        !phone.includes("autoTransition={outcomeModal.outcome === 'win' || Boolean(outcomeModal.hasNextRoom)}") ||
+        !phone.includes('pauseAutoTransition={phoneHistoryOpen}')
+      ) {
+        return 'PhoneControllerPage.tsx missing continuous keepControllerShell fullscreen or autoTransition/pauseAutoTransition/isFullscreen wiring';
+      }
+      return null;
+    },
+  },
 ];
 
 let failed = 0;

@@ -1007,7 +1007,7 @@ function ControllerLivePitch({
 
 export function PhoneControllerPage({
   onBack,
-  onBackToChooser,
+  onBackToChooser: _onBackToChooser,
   initialRoomCode,
 }: {
   onBack?: () => void;
@@ -1084,6 +1084,9 @@ export function PhoneControllerPage({
   const lobbyRef = useRef<LobbySnapshot | null>(null);
   lobbyRef.current = lobby;
   const liveFrameRef = useRef<SpectatorStateSnapshot | null>(null);
+  const lastGameTypeRef = useRef<'soccer' | 'sumo'>(
+    restoredSessionMatches && savedSession.current?.gameType === 'sumo' ? 'sumo' : 'soccer',
+  );
 
   // Live Tournament Bracket POV, Waiting-on-Bracket & "It's Your Turn" state
   const [bracketItems, setBracketItems] = useState<SpectatorBracketItem[]>([]);
@@ -1227,7 +1230,16 @@ export function PhoneControllerPage({
     speedLevelToPreset(savedPrefs.current.speedLevel),
   );
   const [boostHeld, setBoostHeld] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() => {
+    if (typeof document === 'undefined') return false;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      msFullscreenElement?: Element | null;
+    };
+    return Boolean(
+      doc.fullscreenElement || doc.webkitFullscreenElement || doc.msFullscreenElement,
+    );
+  });
   const [iosFullscreenHint, setIosFullscreenHint] = useState<string | null>(null);
   const userExitedFsRef = useRef(false);
   const [liveViewport, setLiveViewport] = useState<{ w: number; h: number; top: number; left: number } | null>(() => {
@@ -1633,6 +1645,9 @@ export function PhoneControllerPage({
     } catch {
       // iOS Safari blocks/omits Fullscreen API on iPhone — fall back to immersive viewport mode
     }
+    if (enteredNativeFs) {
+      setIsFullscreen(true);
+    }
     try {
       const orientation = screen.orientation as ScreenOrientation & {
         lock?: (o: string) => Promise<void>;
@@ -1667,8 +1682,20 @@ export function PhoneControllerPage({
     }
   }, [policyLockedStyle, isTournamentPolicy, controlStyle]);
 
+  // Keep the active controller shell mounted continuously across match end -> cinematic bracket -> next room
+  // so fullscreen & fixed viewport lock NEVER tear down or bounce back to Setup!
+  const keepControllerShell =
+    connState === 'connected' ||
+    Boolean(transferringInfo) ||
+    isReconnecting ||
+    Boolean(championPacket) ||
+    Boolean(eliminatedInfo) ||
+    Boolean(outcomeModal) ||
+    phoneHistoryOpen ||
+    showBracketHub;
+
   useEffect(() => {
-    if (connState !== 'connected') return;
+    if (!keepControllerShell) return;
     const onVisChange = () => {
       if (!document.hidden) {
         void acquireWakeLock();
@@ -1676,12 +1703,12 @@ export function PhoneControllerPage({
     };
     document.addEventListener('visibilitychange', onVisChange);
     return () => document.removeEventListener('visibilitychange', onVisChange);
-  }, [acquireWakeLock, connState]);
+  }, [acquireWakeLock, keepControllerShell]);
 
-  // Lock body scroll/bounce while actively driving (stops iOS Safari rubber-band & pull-to-refresh)
-  // AND auto-enter native fullscreen on first touch gesture when QR auto-join bypassed an initial tap!
+  // Lock body scroll/bounce while controller shell is active (stops iOS Safari rubber-band & pull-to-refresh)
+  // AND preserve fullscreen seamlessly across match end -> bracket transition -> next room!
   useEffect(() => {
-    if (connState !== 'connected') return;
+    if (!keepControllerShell) return;
     const html = document.documentElement;
     const body = document.body;
     const prevHtmlOverflow = html.style.overflow;
@@ -1747,7 +1774,7 @@ export function PhoneControllerPage({
       body.style.inset = prevBodyInset;
       body.style.touchAction = prevBodyTouch;
     };
-  }, [connState, requestLandscapeFullscreen]);
+  }, [keepControllerShell, requestLandscapeFullscreen]);
 
   const toggleFullscreen = useCallback(async () => {
     unlockAudioOnce();
@@ -1757,6 +1784,7 @@ export function PhoneControllerPage({
     };
     const activeFsEl = doc.fullscreenElement || doc.webkitFullscreenElement;
     if (activeFsEl) {
+      userExitedFsRef.current = true;
       try {
         if (typeof doc.exitFullscreen === 'function') {
           await doc.exitFullscreen();
@@ -1766,7 +1794,6 @@ export function PhoneControllerPage({
       } catch {
         // ignore
       }
-      userExitedFsRef.current = true;
       setIsFullscreen(false);
       return;
     }
@@ -1985,6 +2012,9 @@ export function PhoneControllerPage({
         onFrame: (frame) => {
           if (sessionId !== connectSessionIdRef.current) return;
           liveFrameRef.current = frame;
+          if (frame.gameType) {
+            lastGameTypeRef.current = frame.gameType;
+          }
 
           const countdownInt = frame.phase === 'COUNTDOWN' ? Math.max(0, Math.ceil(frame.countdownTimer)) : 0;
           const startFlash = frame.startFlashTimer > 0;
@@ -2292,8 +2322,8 @@ export function PhoneControllerPage({
               pkt.bannerText && pkt.bannerText !== destRoomLabel
                 ? pkt.bannerText
                 : isConsolationDrop
-                  ? `Moving to ${destRoomLabel} — tap Go to Next Room to continue!`
-                  : `Advancing to ${destRoomLabel} — tap Go to Next Room to ready up!`,
+                  ? `Moving to ${destRoomLabel} — tap Ready once inside to start!`
+                  : `Advancing to ${destRoomLabel} — tap Ready once inside to start!`,
             highlightMatchId: pkt.sourceMatchId,
             destMatchId: pkt.destMatchId,
             bracket: liveBracket,
@@ -2312,6 +2342,7 @@ export function PhoneControllerPage({
           setFixSetupOpen(false);
           setJustEnteredTurnRoom(false);
           setIsReady(false);
+          isReadyRef.current = false;
 
           // Update target room/slot/mode while preserving custom name, team & robot colors
           const nextTransferSide: TeamSide = isHomeSlot(pkt.targetSlot, pkt.targetMode) ? 'home' : 'away';
@@ -2796,6 +2827,8 @@ export function PhoneControllerPage({
               }
             } else {
               setIsReady(false);
+              isReadyRef.current = false;
+              clientRef.current?.setReady(false);
               if (!wasSilentBg && !showBracketHubRef.current) {
                 fireHaptic('ready');
               }
@@ -2961,6 +2994,8 @@ export function PhoneControllerPage({
       }
 
       if (connStateRef.current === 'disconnected' || connStateRef.current === 'idle') {
+        // Wait for cinematic outcome bracket auto-transition to invoke onEnterNextRoom before connecting!
+        if (pendingNextRoomConnectRef.current) return;
         if (joinedOnceRef.current) {
           reconnectAttemptRef.current = 0;
           setIsReconnecting(true);
@@ -3362,6 +3397,7 @@ export function PhoneControllerPage({
     silentBracketBgRef.current = false;
     yourTurnTriggeredRef.current = false;
     pendingTransferRef.current = null;
+    pendingNextRoomConnectRef.current = null;
     bracketHubContextRef.current = null;
     showBracketHubRef.current = false;
     yourTurnNoticeRef.current = null;
@@ -3369,6 +3405,8 @@ export function PhoneControllerPage({
     clientRef.current?.disconnect();
     clientRef.current = null;
     setPendingTransfer(null);
+    setOutcomeModal(null);
+    setPhoneHistoryOpen(false);
     setTransferringInfo(null);
     setIsReconnecting(false);
     setReconnectExhausted(false);
@@ -3382,9 +3420,13 @@ export function PhoneControllerPage({
     setShowStandaloneSummary(false);
     setSettingsOpen(false);
     setLiveBracketModalOpen(false);
+    setLeaveConfirmOpen(false);
+    setIsReady(false);
+    isReadyRef.current = false;
     setLobby(null);
     setConnectedRoomCode('');
     resetEventTrackers();
+    connStateRef.current = 'idle';
     setConnState('idle');
     setStatusMsg('Disconnected — enter a room code to join.');
   }, [clearBracketTimers, clearPendingTimers, resetAllPads, resetEventTrackers]);
@@ -4222,47 +4264,65 @@ export function PhoneControllerPage({
           <button
             type="button"
             onClick={() => {
-              clearPendingTimers();
-              manualDisconnectRef.current = true;
-              joinedOnceRef.current = false;
-              isAutoRejoinRef.current = false;
-              clientRef.current?.disconnect();
-              clientRef.current = null;
               setRoomDeletedNotice(null);
-              setConnectedRoomCode('');
+              setLockedTeam(null);
+              lockedTeamRef.current = null;
               setRoomInput('');
+              roomInputRef.current = '';
               try {
                 window.sessionStorage.removeItem('eira_soccer_public_choice_v1');
               } catch {
                 // ignore
               }
-              if (onBackToChooser) {
-                onBackToChooser();
-              } else if (onBack) {
-                onBack();
-              } else {
-                window.location.replace(`${import.meta.env.BASE_URL}soccer.html`);
-              }
+              handleLeaveToSetup();
             }}
             className="mt-1 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-sky-500 px-5 py-3 font-display text-sm font-extrabold text-slate-950 transition-colors hover:bg-sky-400"
           >
             <ArrowLeft className="h-4 w-4" />
-            Back to Choose Your Role
+            Back to Controller
           </button>
         </div>
       </div>
     );
   }
 
-  const keepControllerShell =
-    connState === 'connected' ||
-    Boolean(transferringInfo) ||
-    isReconnecting ||
-    Boolean(championPacket) ||
-    Boolean(eliminatedInfo) ||
-    Boolean(outcomeModal) ||
-    phoneHistoryOpen ||
-    showBracketHub;
+  if (modeSwitchedNotice) {
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="fixed inset-0 z-[99] flex h-[100dvh] w-[100dvw] items-center justify-center bg-[#060d19] p-4"
+      >
+        <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border-2 border-amber-400/60 bg-slate-900 p-6 text-center text-slate-100 shadow-2xl">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-500/15 px-3 py-1 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300">
+            Mode Switched
+          </span>
+          <h3 className="font-display text-xl font-black text-white">
+            {modeSwitchedNotice.message}
+          </h3>
+          <p className="font-mono text-xs leading-relaxed text-slate-300">
+            Management changed the match format. Player 1 remains in the arena while extra player
+            slots were released.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setModeSwitchedNotice(null);
+              setLockedTeam(null);
+              lockedTeamRef.current = null;
+              setRoomInput('');
+              roomInputRef.current = '';
+              handleLeaveToSetup();
+            }}
+            className="mt-1 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 py-3 font-display text-sm font-extrabold text-slate-950 transition-colors hover:bg-amber-300"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back to Controller
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   // ============================================================================
   // STREAMLINED 1-SCREEN SETUP FLOW (Room -> Name/Slot/Colors/Controller -> Join & Drive)
@@ -5358,7 +5418,6 @@ export function PhoneControllerPage({
         }
         onExitToSetup={() => {
           handleLeaveToSetup();
-          if (onBack) onBack();
         }}
       />
     );
@@ -6162,6 +6221,9 @@ export function PhoneControllerPage({
           highlightMatchId={outcomeModal.highlightMatchId}
           destMatchId={outcomeModal.destMatchId}
           showPlacementSection
+          autoTransition={outcomeModal.outcome === 'win' || Boolean(outcomeModal.hasNextRoom)}
+          pauseAutoTransition={phoneHistoryOpen}
+          isFullscreen={isFullscreen}
           onEnterNextRoom={
             outcomeModal.outcome === 'win' || outcomeModal.hasNextRoom
               ? () => {
@@ -6173,16 +6235,43 @@ export function PhoneControllerPage({
                   const targetCode = sanitizeRoomCode(
                     pending?.roomCode || fallbackMatch?.roomCode || roomInputRef.current,
                   );
+                  if (
+                    !pending &&
+                    !fallbackMatch?.roomCode &&
+                    connStateRef.current === 'connected' &&
+                    targetCode === connectedRoomCodeRef.current
+                  ) {
+                    setOutcomeModal(null);
+                    return;
+                  }
                   const targetSlot = pending?.targetSlot ?? profileRef.current.slot;
                   const targetMode = pending?.targetMode ?? fallbackMatch?.mode ?? activeModeRef.current;
                   const targetSide: TeamSide =
                     pending?.targetSide ??
                     (isHomeSlot(targetSlot, targetMode) ? 'home' : 'away');
 
+                  // Keep fullscreen continuous into the next room — never exit fullscreen automatically
+                  if (!userExitedFsRef.current && typeof document !== 'undefined') {
+                    const doc = document as Document & {
+                      webkitFullscreenElement?: Element | null;
+                      msFullscreenElement?: Element | null;
+                    };
+                    if (
+                      doc.fullscreenElement ||
+                      doc.webkitFullscreenElement ||
+                      doc.msFullscreenElement
+                    ) {
+                      setIsFullscreen(true);
+                    } else {
+                      void requestLandscapeFullscreen();
+                    }
+                  }
+
                   // Keep controller shell mounted BEFORE closing outcomeModal so phone NEVER bounces back to Setup!
                   transferInFlightRef.current = true;
                   joinedOnceRef.current = true;
                   setIsReady(false);
+                  isReadyRef.current = false;
                   setJustEnteredTurnRoom(true);
                   setReconnectExhausted(false);
                   setReconnectStatus(`Entering ${outcomeModal.nextRoomLabel || 'Next Room'}…`);
@@ -6238,7 +6327,6 @@ export function PhoneControllerPage({
                   setChampionPacket(null);
                   setEliminatedInfo(null);
                   handleLeaveToSetup();
-                  if (onBack) onBack();
                 }
               : undefined
           }
@@ -6340,11 +6428,10 @@ export function PhoneControllerPage({
                 type="button"
                 onClick={() => {
                   handleLeaveToSetup();
-                  if (onBack) onBack();
                 }}
                 className="flex-1 cursor-pointer rounded-xl border border-slate-700 bg-slate-800 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
               >
-                Return
+                Back to Controller
               </button>
             </div>
           </div>
@@ -6520,12 +6607,11 @@ export function PhoneControllerPage({
                       sendAction('queue_menu');
                       window.setTimeout(() => {
                         handleLeaveToSetup();
-                        if (onBack) onBack();
                       }, 80);
                     }}
                     className="w-full cursor-pointer rounded-2xl border border-slate-700 bg-slate-800/90 py-2.5 font-mono text-xs font-bold text-slate-200 hover:bg-slate-700"
                   >
-                    Main Menu
+                    Back to Controller
                   </button>
                 </div>
               ) : Boolean(
@@ -6542,11 +6628,10 @@ export function PhoneControllerPage({
                     type="button"
                     onClick={() => {
                       handleLeaveToSetup();
-                      if (onBack) onBack();
                     }}
                     className="inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded-xl border border-slate-700 bg-slate-950 py-2 font-mono text-xs font-bold text-slate-300 transition-colors hover:border-slate-500 hover:bg-slate-800 hover:text-white"
                   >
-                    Return to Menu
+                    Back to Controller
                   </button>
                 </div>
               ) : (() => {
@@ -6589,7 +6674,6 @@ export function PhoneControllerPage({
                       type="button"
                       onClick={() => {
                         handleLeaveToSetup();
-                        if (onBack) onBack();
                       }}
                       className="inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded-xl border border-slate-700 bg-slate-950 py-2 font-mono text-xs font-bold text-slate-300 transition-colors hover:border-slate-500 hover:bg-slate-800 hover:text-white"
                     >
@@ -7435,50 +7519,6 @@ export function PhoneControllerPage({
         </div>
       )}
 
-      {/* MODE SWITCHED BY MANAGEMENT MODAL (e.g. 2v2 -> 1v1 kicks extra player with clear banner!) */}
-      {modeSwitchedNotice && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-[99] flex items-center justify-center bg-slate-950/90 p-4"
-        >
-          <div className="flex w-full max-w-sm flex-col items-center gap-3.5 rounded-3xl border-2 border-amber-400/60 bg-slate-900 p-6 text-center text-slate-100 shadow-2xl">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-500/15 px-3 py-1 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300">
-              Mode Switched
-            </span>
-            <h3 className="font-display text-xl font-black text-white">
-              {modeSwitchedNotice.message}
-            </h3>
-            <p className="font-mono text-xs leading-relaxed text-slate-300">
-              Management changed the match format. Player 1 remains in the arena while extra player
-              slots were released.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                clearPendingTimers();
-                manualDisconnectRef.current = true;
-                joinedOnceRef.current = false;
-                isAutoRejoinRef.current = false;
-                clientRef.current?.disconnect();
-                clientRef.current = null;
-                setModeSwitchedNotice(null);
-                setConnectedRoomCode('');
-                setRoomInput('');
-                if (onBackToChooser) {
-                  onBackToChooser();
-                } else if (onBack) {
-                  onBack();
-                }
-              }}
-              className="mt-1 w-full cursor-pointer rounded-xl bg-amber-400 py-3 font-display text-sm font-extrabold text-slate-950 transition-colors hover:bg-amber-300"
-            >
-              OK · Back to Setup
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* CENTERED "CONTINUE FULLSCREEN" RESUME BUTTON (when mobile exits native fullscreen mid-session) */}
       {connState === 'connected' &&
         !isFullscreen &&
@@ -7533,7 +7573,7 @@ export function PhoneControllerPage({
       <PlayerHistoryModal
         open={phoneHistoryOpen}
         onClose={() => setPhoneHistoryOpen(false)}
-        defaultGame={liveFrameRef.current?.gameType === 'sumo' ? 'sumo' : 'soccer'}
+        defaultGame={liveFrameRef.current?.gameType ?? lastGameTypeRef.current}
       />
     </div>
   );

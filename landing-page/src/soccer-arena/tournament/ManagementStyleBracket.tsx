@@ -65,6 +65,224 @@ export interface ManagementStyleBracketProps {
   autoFit?: boolean;
   className?: string;
   layoutKey?: string;
+  /** Match ID to smoothly pan & zoom the viewport camera dead-center onto. */
+  cameraFocusMatchId?: string | null;
+  /** Target spotlight zoom scale when cameraFocusMatchId is active (clamped cleanly to viewport). */
+  cameraFocusScale?: number;
+  /** Match ID whose finished Win (emerald) / Lose (crimson) rows play dramatic reveal effects. */
+  animateResultMatchId?: string | null;
+  /** Softly dims non-focused match cards while cameraFocusMatchId is active. */
+  dimUnfocused?: boolean;
+  /** Destination room match ID illuminated with a radiant emerald/amber halo & NEXT BATTLE pulse. */
+  pulseDestMatchId?: string | null;
+}
+
+interface CameraTransformState {
+  tx: number;
+  ty: number;
+  scale: number;
+  animate: boolean;
+  mode: 'focus' | 'pullback';
+}
+
+const BRACKET_CINEMA_KEYFRAMES = `
+@keyframes msbWinGlow {
+  0% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.9), 0 0 0 rgba(16, 185, 129, 0);
+  }
+  35% {
+    box-shadow: 0 0 0 2px rgba(110, 231, 183, 0.95), 0 0 24px rgba(16, 185, 129, 0.65);
+  }
+  100% {
+    box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.75), 0 0 16px rgba(16, 185, 129, 0.42);
+  }
+}
+@keyframes msbWinSheen {
+  0% {
+    transform: translateX(-130%) skewX(-20deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateX(240%) skewX(-20deg);
+    opacity: 0;
+  }
+}
+@keyframes msbLoseImpact {
+  0% {
+    transform: translateX(0);
+    box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.95), 0 0 26px rgba(239, 68, 68, 0.72);
+  }
+  18% {
+    transform: translateX(-5px);
+    box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.92), 0 0 22px rgba(239, 68, 68, 0.6);
+  }
+  36% {
+    transform: translateX(4px);
+  }
+  54% {
+    transform: translateX(-3px);
+  }
+  72% {
+    transform: translateX(2px);
+  }
+  100% {
+    transform: translateX(0);
+    box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.7), 0 0 14px rgba(239, 68, 68, 0.35);
+  }
+}
+@keyframes msbStampPop {
+  0% {
+    opacity: 0;
+    transform: scale(1.9) rotate(-6deg);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(0.92) rotate(1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+@keyframes msbFocusPop {
+  0% {
+    transform: scale(0.97);
+  }
+  100% {
+    transform: scale(1.02);
+  }
+}
+@keyframes msbDestHaloEmerald {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.95), 0 0 26px rgba(16, 185, 129, 0.52);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(110, 231, 183, 0.55), 0 0 44px rgba(16, 185, 129, 0.85);
+  }
+}
+@keyframes msbDestHaloAmber {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.95), 0 0 26px rgba(245, 158, 11, 0.52);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(240, 90, 26, 0.55), 0 0 44px rgba(245, 158, 11, 0.85);
+  }
+}
+@keyframes msbConnectorFlow {
+  0% {
+    stroke-dashoffset: 28;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+.msb-win-row {
+  position: relative;
+  overflow: hidden;
+  animation: msbWinGlow 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.msb-win-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(108deg, transparent 20%, rgba(167, 243, 208, 0.45) 48%, rgba(255, 255, 255, 0.55) 52%, transparent 78%);
+  animation: msbWinSheen 1050ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+}
+.msb-lose-row {
+  animation: msbLoseImpact 760ms cubic-bezier(0.36, 0.07, 0.19, 0.97) 90ms both;
+}
+.msb-stamp-win {
+  animation: msbStampPop 460ms cubic-bezier(0.16, 1, 0.3, 1) 140ms both;
+}
+.msb-stamp-lose {
+  animation: msbStampPop 460ms cubic-bezier(0.16, 1, 0.3, 1) 240ms both;
+}
+.msb-card-focus-pop {
+  animation: msbFocusPop 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.msb-dest-halo-emerald {
+  animation: msbDestHaloEmerald 1150ms ease-in-out infinite;
+}
+.msb-dest-halo-amber {
+  animation: msbDestHaloAmber 1150ms ease-in-out infinite;
+}
+.msb-connector-pulse {
+  animation: msbConnectorFlow 750ms linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .msb-win-row,
+  .msb-win-sheen,
+  .msb-lose-row,
+  .msb-stamp-win,
+  .msb-stamp-lose,
+  .msb-card-focus-pop,
+  .msb-dest-halo-emerald,
+  .msb-dest-halo-amber,
+  .msb-connector-pulse {
+    animation: none !important;
+  }
+}
+`;
+
+function findMatchCardEl(root: HTMLElement, matchId: string): HTMLElement | null {
+  const cards = root.querySelectorAll<HTMLElement>('[data-bracket-match-id]');
+  for (let i = 0; i < cards.length; i++) {
+    if (cards[i].dataset.bracketMatchId === matchId) return cards[i];
+  }
+  return null;
+}
+
+/**
+ * Measures a match card's untransformed local box relative to `ancestor` (`contentRef`),
+ * immune to any active CSS transform/transition on `ancestor`.
+ */
+function getLocalBoxRelativeTo(
+  el: HTMLElement,
+  ancestor: HTMLElement,
+): { x: number; y: number; w: number; h: number } | null {
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  if (w <= 0 || h <= 0) return null;
+
+  let x = 0;
+  let y = 0;
+  let cur: HTMLElement | null = el;
+  let reached = false;
+  let guard = 0;
+  while (cur && guard < 32) {
+    if (cur === ancestor) {
+      reached = true;
+      break;
+    }
+    x += cur.offsetLeft;
+    y += cur.offsetTop;
+    const parent = cur.offsetParent as HTMLElement | null;
+    if (parent && parent !== ancestor) {
+      x += parent.clientLeft;
+      y += parent.clientTop;
+    }
+    cur = parent;
+    guard++;
+  }
+
+  if (!reached) {
+    const aRect = ancestor.getBoundingClientRect();
+    const eRect = el.getBoundingClientRect();
+    const sx = ancestor.offsetWidth > 0 ? aRect.width / ancestor.offsetWidth : 1;
+    const sy = ancestor.offsetHeight > 0 ? aRect.height / ancestor.offsetHeight : 1;
+    if (sx <= 0.01 || sy <= 0.01) return null;
+    return {
+      x: (eRect.left - aRect.left) / sx,
+      y: (eRect.top - aRect.top) / sy,
+      w: eRect.width / sx,
+      h: eRect.height / sy,
+    };
+  }
+
+  return { x, y, w, h };
 }
 
 const MIN_ZOOM = 0.35;
@@ -286,6 +504,11 @@ export function ManagementStyleBracket({
   autoFit = false,
   className = '',
   layoutKey = '',
+  cameraFocusMatchId = null,
+  cameraFocusScale,
+  animateResultMatchId = null,
+  dimUnfocused = false,
+  pulseDestMatchId = null,
 }: ManagementStyleBracketProps): JSX.Element {
   const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -295,6 +518,29 @@ export function ManagementStyleBracket({
   const zoomRef = useRef<number>(zoom);
   zoomRef.current = zoom;
   const userZoomedRef = useRef<boolean>(false);
+
+  const [cameraState, setCameraState] = useState<CameraTransformState | null>(null);
+  const prevCameraModeRef = useRef<'focus' | 'pullback' | null>(null);
+  const pullbackDeadlineRef = useRef<number>(0);
+  const pullbackTimerRef = useRef<number | null>(null);
+  const enableAnimRafRef = useRef<number | null>(null);
+  const prefersReducedMotion = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    [],
+  );
+
+  const cancelPullbackIfActive = useCallback(() => {
+    if (prevCameraModeRef.current !== 'pullback') return;
+    if (pullbackTimerRef.current !== null) {
+      window.clearTimeout(pullbackTimerRef.current);
+      pullbackTimerRef.current = null;
+    }
+    prevCameraModeRef.current = null;
+    setCameraState(null);
+  }, []);
 
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
@@ -417,6 +663,7 @@ export function ManagementStyleBracket({
   }, [viewportSize.w, viewportSize.h, naturalSize.w, naturalSize.h, initialZoom]);
 
   useLayoutEffect(() => {
+    if (cameraFocusMatchId) return;
     if (!autoFit || userZoomedRef.current) return;
     if (viewportSize.w <= 0 || viewportSize.h <= 0 || naturalSize.w <= 0 || naturalSize.h <= 0) {
       return;
@@ -426,7 +673,131 @@ export function ManagementStyleBracket({
       zoomRef.current = fit;
       setZoom(fit);
     }
-  }, [autoFit, computeFitZoom, viewportSize.w, viewportSize.h, naturalSize.w, naturalSize.h]);
+  }, [cameraFocusMatchId, autoFit, computeFitZoom, viewportSize.w, viewportSize.h, naturalSize.w, naturalSize.h]);
+
+  // Cinematic GPU-accelerated camera focus & smooth pullback to overview
+  useLayoutEffect(() => {
+    const clearPending = () => {
+      if (pullbackTimerRef.current !== null) {
+        window.clearTimeout(pullbackTimerRef.current);
+        pullbackTimerRef.current = null;
+      }
+      if (enableAnimRafRef.current !== null) {
+        window.cancelAnimationFrame(enableAnimRafRef.current);
+        enableAnimRafRef.current = null;
+      }
+    };
+    clearPending();
+
+    const contentEl = contentRef.current;
+    if (!viewportEl || !contentEl) return clearPending;
+
+    const vw = viewportSize.w || viewportEl.clientWidth;
+    const vh = viewportSize.h || viewportEl.clientHeight;
+    if (vw <= 0 || vh <= 0) return clearPending;
+
+    let handledFocus = false;
+    if (cameraFocusMatchId) {
+      const cardEl = findMatchCardEl(contentEl, cameraFocusMatchId);
+      const box = cardEl ? getLocalBoxRelativeTo(cardEl, contentEl) : null;
+      if (box) {
+        handledFocus = true;
+        const target = cameraFocusScale ?? 1.48;
+        const maxFitW = (vw * 0.8) / Math.max(box.w, 1);
+        const maxFitH = (vh * 0.72) / Math.max(box.h, 1);
+        const focusScale = clampZoom(Math.max(0.68, Math.min(target, maxFitW, maxFitH)));
+        const cx = box.x + box.w * 0.5;
+        const cy = box.y + box.h * 0.5;
+        const tx = vw * 0.5 - cx * focusScale;
+        const ty = vh * 0.5 - cy * focusScale;
+
+        viewportEl.scrollLeft = 0;
+        viewportEl.scrollTop = 0;
+
+        const hadActiveCamera = prevCameraModeRef.current !== null;
+        prevCameraModeRef.current = 'focus';
+        setCameraState({
+          tx,
+          ty,
+          scale: focusScale,
+          animate: hadActiveCamera,
+          mode: 'focus',
+        });
+
+        if (!hadActiveCamera && !prefersReducedMotion) {
+          enableAnimRafRef.current = window.requestAnimationFrame(() => {
+            enableAnimRafRef.current = null;
+            setCameraState((prev) =>
+              prev && prev.mode === 'focus' && !prev.animate
+                ? { ...prev, animate: true }
+                : prev,
+            );
+          });
+        }
+      }
+    }
+
+    if (
+      !handledFocus &&
+      (prevCameraModeRef.current === 'focus' || prevCameraModeRef.current === 'pullback')
+    ) {
+      const nw = naturalSize.w || contentEl.offsetWidth;
+      const nh = naturalSize.h || contentEl.offsetHeight;
+      if (nw <= 0 || nh <= 0) {
+        prevCameraModeRef.current = null;
+        setCameraState(null);
+        return clearPending;
+      }
+
+      const fitZoom = computeFitZoom();
+      userZoomedRef.current = false;
+      zoomRef.current = fitZoom;
+      setZoom(fitZoom);
+
+      const txOverview = Math.max(4, 4 + (vw - 8 - nw * fitZoom) * 0.5);
+      const tyOverview = Math.max(4, 4 + (vh - 20 - nh * fitZoom) * 0.5);
+
+      const now = performance.now();
+      if (prevCameraModeRef.current === 'focus') {
+        pullbackDeadlineRef.current = now + (prefersReducedMotion ? 20 : 940);
+      }
+      const remaining = Math.max(0, pullbackDeadlineRef.current - now);
+      if (remaining <= 16) {
+        prevCameraModeRef.current = null;
+        setCameraState(null);
+        return clearPending;
+      }
+
+      prevCameraModeRef.current = 'pullback';
+      setCameraState({
+        tx: txOverview,
+        ty: tyOverview,
+        scale: fitZoom,
+        animate: true,
+        mode: 'pullback',
+      });
+
+      pullbackTimerRef.current = window.setTimeout(() => {
+        pullbackTimerRef.current = null;
+        prevCameraModeRef.current = null;
+        setCameraState(null);
+      }, remaining);
+    }
+
+    return clearPending;
+  }, [
+    cameraFocusMatchId,
+    cameraFocusScale,
+    viewportEl,
+    viewportSize.w,
+    viewportSize.h,
+    naturalSize.w,
+    naturalSize.h,
+    computeFitZoom,
+    prefersReducedMotion,
+    linkedNodes.length,
+    layoutKey,
+  ]);
 
   // Ctrl/Cmd + Wheel zoom on desktop AND native 2-finger pinch-to-zoom on phones/tablets
   useEffect(() => {
@@ -434,6 +805,8 @@ export function ManagementStyleBracket({
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
+      if (prevCameraModeRef.current === 'focus') return;
+      cancelPullbackIfActive();
       e.preventDefault();
       userZoomedRef.current = true;
       const prevZoom = zoomRef.current;
@@ -462,10 +835,11 @@ export function ManagementStyleBracket({
     let pinchContentY = 0;
 
     const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length !== 2) {
+      if (e.touches.length !== 2 || prevCameraModeRef.current === 'focus') {
         pinchStartDist = 0;
         return;
       }
+      cancelPullbackIfActive();
       const t0 = e.touches[0];
       const t1 = e.touches[1];
       pinchStartDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
@@ -515,18 +889,23 @@ export function ManagementStyleBracket({
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchEnd);
     };
-  }, [viewportEl]);
+  }, [viewportEl, cancelPullbackIfActive]);
 
-  const stepZoom = useCallback((delta: number) => {
-    userZoomedRef.current = true;
-    setZoom((prev) => {
-      const next = clampZoom(prev + delta);
-      zoomRef.current = next;
-      return next;
-    });
-  }, []);
+  const stepZoom = useCallback(
+    (delta: number) => {
+      cancelPullbackIfActive();
+      userZoomedRef.current = true;
+      setZoom((prev) => {
+        const next = clampZoom(prev + delta);
+        zoomRef.current = next;
+        return next;
+      });
+    },
+    [cancelPullbackIfActive],
+  );
 
   const fitView = useCallback(() => {
+    cancelPullbackIfActive();
     userZoomedRef.current = false;
     const next = computeFitZoom();
     zoomRef.current = next;
@@ -534,40 +913,46 @@ export function ManagementStyleBracket({
     if (viewportEl) {
       viewportEl.scrollTo({ left: 0, top: 0, behavior: 'smooth' });
     }
-  }, [computeFitZoom, viewportEl]);
+  }, [cancelPullbackIfActive, computeFitZoom, viewportEl]);
 
   const resetView = useCallback(() => {
+    cancelPullbackIfActive();
     userZoomedRef.current = true;
     zoomRef.current = 1;
     setZoom(1);
     if (viewportEl) {
       viewportEl.scrollTo({ left: 0, top: 0, behavior: 'smooth' });
     }
-  }, [viewportEl]);
+  }, [cancelPullbackIfActive, viewportEl]);
 
   // Mouse drag-to-pan on desktop while preserving native smooth touch scrolling on phones/tablets
-  const handlePointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.pointerType !== 'mouse' || e.button !== 0) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button, a, input, select, textarea, [data-bracket-interactive="true"]')) {
-      return;
-    }
-    const el = e.currentTarget;
-    dragRef.current = {
-      active: true,
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      scrollLeft: el.scrollLeft,
-      scrollTop: el.scrollTop,
-    };
-    setDragging(true);
-    try {
-      el.setPointerCapture(e.pointerId);
-    } catch {
-      // ignore pointer capture failures
-    }
-  }, []);
+  const handlePointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (prevCameraModeRef.current === 'focus') return;
+      cancelPullbackIfActive();
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, input, select, textarea, [data-bracket-interactive="true"]')) {
+        return;
+      }
+      const el = e.currentTarget;
+      dragRef.current = {
+        active: true,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        scrollLeft: el.scrollLeft,
+        scrollTop: el.scrollTop,
+      };
+      setDragging(true);
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore pointer capture failures
+      }
+    },
+    [cancelPullbackIfActive],
+  );
 
   const handlePointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     if (!dragRef.current.active) return;
@@ -598,10 +983,19 @@ export function ManagementStyleBracket({
     const isHighlight = Boolean(highlightMatchId && m.id === highlightMatchId);
     const isPassedBye = passedByeSet.has(m.id);
 
-    const homeWon = isFinished && m.winner === 'home';
-    const awayWon = isFinished && m.winner === 'away';
-    const homeLost = isFinished && m.winner === 'away';
-    const awayLost = isFinished && m.winner === 'home';
+    const hasWinnerSide = m.winner === 'home' || m.winner === 'away';
+    const isResultFinished = isFinished || hasWinnerSide;
+    const homeWon = isResultFinished && m.winner === 'home';
+    const awayWon = isResultFinished && m.winner === 'away';
+    const homeLost = isResultFinished && m.winner === 'away';
+    const awayLost = isResultFinished && m.winner === 'home';
+
+    const isCameraFocused = Boolean(cameraFocusMatchId && m.id === cameraFocusMatchId);
+    const isDimmed = Boolean(dimUnfocused && cameraFocusMatchId && !isCameraFocused);
+    const isAnimatingResult = Boolean(
+      animateResultMatchId && m.id === animateResultMatchId && isResultFinished,
+    );
+    const isPulsingDest = Boolean(pulseDestMatchId && m.id === pulseDestMatchId);
 
     const homeIsBye = isBye && normalizeTeam(m.homeTeam) === 'BYE';
     const awayIsBye = isBye && (!homeIsBye || normalizeTeam(m.awayTeam) === 'BYE');
@@ -617,19 +1011,21 @@ export function ManagementStyleBracket({
 
     const customBadge = getStatusBadge?.(m) ?? null;
     const badge: ManagementBracketStatusBadge = customBadge ?? (
-      isDest
-        ? { label: 'NEXT ROOM', tone: destTone === 'amber' ? 'amber' : 'emerald' }
-        : isPassedBye
-          ? { label: 'BYE PASS', tone: 'amber' }
-          : isBye
-            ? { label: 'BYE', tone: 'amber' }
-            : isFinished
-              ? { label: 'DONE', tone: 'emerald' }
-              : isLive
-                ? { label: 'LIVE', tone: 'orange' }
-                : statusNorm === 'POSITIONING'
-                  ? { label: 'READY', tone: 'sky' }
-                  : { label: 'WAITING', tone: 'sky' }
+      isPulsingDest
+        ? { label: 'NEXT BATTLE', tone: destTone === 'amber' ? 'amber' : 'emerald' }
+        : isDest
+          ? { label: 'NEXT ROOM', tone: destTone === 'amber' ? 'amber' : 'emerald' }
+          : isPassedBye
+            ? { label: 'BYE PASS', tone: 'amber' }
+            : isBye
+              ? { label: 'BYE', tone: 'amber' }
+              : isFinished
+                ? { label: 'DONE', tone: 'emerald' }
+                : isLive
+                  ? { label: 'LIVE', tone: 'orange' }
+                  : statusNorm === 'POSITIONING'
+                    ? { label: 'READY', tone: 'sky' }
+                    : { label: 'WAITING', tone: 'sky' }
     );
 
     const showFormatRow = !isBye && (m.mode !== undefined || m.targetScore !== undefined);
@@ -638,19 +1034,23 @@ export function ManagementStyleBracket({
 
     const baseCardTone = isBye
       ? 'border-amber-500/40 bg-amber-500/5'
-      : isDest
+      : isPulsingDest
         ? destTone === 'amber'
-          ? 'border-amber-400 bg-amber-500/10 ring-1 ring-amber-400/45'
-          : 'border-emerald-400 bg-emerald-500/10 ring-1 ring-emerald-400/45'
-        : isPassedBye
-          ? 'border-amber-400 bg-amber-500/15'
-          : isHighlight
-            ? 'border-sky-400 bg-sky-500/10'
-            : isLive
-              ? 'border-[#F05A1A]/75 bg-slate-900/95'
-              : isFinished
-                ? 'border-emerald-500/40 bg-slate-900/75'
-                : 'border-slate-700/80 bg-slate-900/90';
+          ? 'border-amber-300 bg-amber-500/18 msb-dest-halo-amber'
+          : 'border-emerald-300 bg-emerald-500/18 msb-dest-halo-emerald'
+        : isDest
+          ? destTone === 'amber'
+            ? 'border-amber-400 bg-amber-500/10 ring-1 ring-amber-400/45'
+            : 'border-emerald-400 bg-emerald-500/10 ring-1 ring-emerald-400/45'
+          : isPassedBye
+            ? 'border-amber-400 bg-amber-500/15'
+            : isHighlight
+              ? 'border-sky-400 bg-sky-500/12'
+              : isLive
+                ? 'border-[#F05A1A]/75 bg-slate-900/95'
+                : isFinished
+                  ? 'border-emerald-500/40 bg-slate-900/75'
+                  : 'border-slate-700/80 bg-slate-900/90';
 
     const renderTeamRow = (side: 'home' | 'away') => {
       const isHome = side === 'home';
@@ -662,22 +1062,33 @@ export function ManagementStyleBracket({
       const score = isHome ? m.scoreHome : m.scoreAway;
       const dot = isHome ? m.homeStatusDot : m.awayStatusDot;
       const isTbd = !isByeRow && isPlaceholderTeam(display);
+      const animateWinRow = isAnimatingResult && won;
+      const animateLoseRow = isAnimatingResult && lost;
+      const highlightDestSlot = isPulsingDest && isMe && !isFinished;
 
       const rowClasses = isByeRow
         ? 'border-dashed border-amber-500/40 bg-amber-500/10'
-        : won
-          ? 'border-emerald-400 bg-emerald-500/25'
-          : lost
-            ? 'border-red-500/80 bg-red-500/20'
-            : dot === 'ready'
-              ? 'border-emerald-400/90 bg-emerald-500/[0.12]'
-              : dot === 'registered'
-                ? 'border-amber-400/85 bg-amber-500/[0.10]'
-                : dot === 'not-ready'
-                  ? 'border-rose-500/90 bg-rose-500/[0.12]'
-                  : isMe
-                    ? 'border-sky-400/75 bg-sky-500/15'
-                    : 'border-slate-800 bg-slate-950/80';
+        : animateWinRow
+          ? 'msb-win-row border-emerald-300 bg-emerald-500/35 ring-1 ring-emerald-300/85'
+          : animateLoseRow
+            ? 'msb-lose-row border-red-400 bg-red-500/35 ring-1 ring-red-400/80'
+            : won
+              ? 'border-emerald-400 bg-emerald-500/25'
+              : lost
+                ? 'border-red-500/80 bg-red-500/20'
+                : highlightDestSlot
+                  ? destTone === 'amber'
+                    ? 'border-amber-300 bg-amber-500/25 ring-1 ring-amber-300/70'
+                    : 'border-emerald-300 bg-emerald-500/25 ring-1 ring-emerald-300/70'
+                  : dot === 'ready'
+                    ? 'border-emerald-400/90 bg-emerald-500/[0.12]'
+                    : dot === 'registered'
+                      ? 'border-amber-400/85 bg-amber-500/[0.10]'
+                      : dot === 'not-ready'
+                        ? 'border-rose-500/90 bg-rose-500/[0.12]'
+                        : isMe
+                          ? 'border-sky-400/75 bg-sky-500/15'
+                          : 'border-slate-800 bg-slate-950/80';
 
       if (isBye && !isHome && !homeIsBye) {
         return (
@@ -693,7 +1104,8 @@ export function ManagementStyleBracket({
         <div
           className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${rowClasses}`}
         >
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {animateWinRow && <span aria-hidden="true" className="msb-win-sheen" />}
+          <div className="relative z-10 flex min-w-0 flex-1 items-center gap-1.5">
             {dot && !isFinished && !isByeRow && (
               <span
                 className={`h-2 w-2 shrink-0 rounded-full ${
@@ -710,13 +1122,17 @@ export function ManagementStyleBracket({
               className={`min-w-0 truncate font-mono text-[11px] font-bold uppercase ${
                 isByeRow
                   ? 'text-amber-300'
-                  : won
-                    ? 'text-emerald-200'
-                    : lost
-                      ? 'text-red-200 line-through decoration-red-400/70'
-                      : isTbd
-                        ? 'text-slate-500'
-                        : 'text-white'
+                  : animateWinRow
+                    ? 'text-emerald-100'
+                    : won
+                      ? 'text-emerald-200'
+                      : animateLoseRow
+                        ? 'text-red-100 line-through decoration-red-300 decoration-2'
+                        : lost
+                          ? 'text-red-200 line-through decoration-red-400/70'
+                          : isTbd
+                            ? 'text-slate-500'
+                            : 'text-white'
               }`}
               title={display}
             >
@@ -729,14 +1145,26 @@ export function ManagementStyleBracket({
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="relative z-10 flex shrink-0 items-center gap-1">
             {won && (
-              <span className="rounded bg-emerald-500 px-1 py-0.5 font-mono text-[8px] font-extrabold text-slate-950">
+              <span
+                className={`rounded px-1 py-0.5 font-mono text-[8px] font-extrabold text-slate-950 ${
+                  animateWinRow
+                    ? 'msb-stamp-win bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.8)]'
+                    : 'bg-emerald-500'
+                }`}
+              >
                 WIN
               </span>
             )}
             {lost && (
-              <span className="rounded bg-red-500/85 px-1 py-0.5 font-mono text-[8px] font-extrabold text-white">
+              <span
+                className={`rounded px-1 py-0.5 font-mono text-[8px] font-extrabold text-white ${
+                  animateLoseRow
+                    ? 'msb-stamp-lose bg-red-500 shadow-[0_0_12px_rgba(239,68,68,0.8)]'
+                    : 'bg-red-500/85'
+                }`}
+              >
                 LOSE
               </span>
             )}
@@ -767,9 +1195,15 @@ export function ManagementStyleBracket({
         data-bracket-match-id={m.id}
         data-bracket-interactive={onCardClick ? 'true' : undefined}
         onClick={onCardClick ? () => onCardClick(m) : undefined}
-        className={`flex flex-col gap-1.5 rounded-xl border transition-colors ${
+        className={`flex flex-col gap-1.5 rounded-xl border transition-[opacity,filter,border-color,background-color,box-shadow] duration-500 ${
           compact ? 'p-2' : 'p-2.5'
         } ${baseCardTone} ${
+          isDimmed
+            ? 'opacity-35 saturate-50'
+            : isCameraFocused
+              ? `z-20 opacity-100 ${!isPulsingDest ? 'msb-card-focus-pop shadow-[0_0_28px_rgba(56,189,248,0.24)]' : ''}`
+              : ''
+        } ${
           onCardClick ? 'cursor-pointer hover:border-sky-400/75' : ''
         } ${extraCardClass}`}
       >
@@ -818,6 +1252,30 @@ export function ManagementStyleBracket({
           </div>
         )}
 
+        {isPulsingDest && (
+          <div
+            className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[9px] font-extrabold uppercase tracking-[0.14em] ${
+              destTone === 'amber'
+                ? 'border-amber-300/65 bg-amber-500/20 text-amber-200'
+                : 'border-emerald-300/65 bg-emerald-500/20 text-emerald-200'
+            }`}
+          >
+            <span className="relative flex h-1.5 w-1.5 shrink-0" aria-hidden="true">
+              <span
+                className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-80 ${
+                  destTone === 'amber' ? 'bg-amber-300' : 'bg-emerald-300'
+                }`}
+              />
+              <span
+                className={`relative inline-flex h-1.5 w-1.5 rounded-full ${
+                  destTone === 'amber' ? 'bg-amber-300' : 'bg-emerald-300'
+                }`}
+              />
+            </span>
+            <span>ENTERING…</span>
+          </div>
+        )}
+
         {cardFooter && <div data-bracket-interactive="true">{cardFooter}</div>}
       </div>
     );
@@ -837,11 +1295,17 @@ export function ManagementStyleBracket({
   const colMax = rounds.length === 1 ? (compact ? '250px' : '270px') : compact ? '210px' : '224px';
   const scaledW = naturalSize.w > 0 ? Math.ceil(naturalSize.w * zoom) : undefined;
   const scaledH = naturalSize.h > 0 ? Math.ceil(naturalSize.h * zoom) : undefined;
+  const cameraActive = cameraState !== null;
+  const displayZoom = cameraState ? cameraState.scale : zoom;
+  const hasCinemaStyles = Boolean(
+    cameraFocusMatchId || animateResultMatchId || pulseDestMatchId || cameraActive,
+  );
 
   return (
     <div
       className={`relative flex flex-col overflow-hidden rounded-xl border border-white/[0.06] bg-[#060b16]/80 ${className}`}
     >
+      {hasCinemaStyles && <style>{BRACKET_CINEMA_KEYFRAMES}</style>}
       {/* Scrollable + Desktop Drag-Pan + Ctrl+Scroll Zoom Viewport (safe centering never clips top/left!) */}
       <div
         ref={setViewportEl}
@@ -850,24 +1314,38 @@ export function ManagementStyleBracket({
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
         onDoubleClick={(e) => {
+          if (prevCameraModeRef.current === 'focus') return;
           const target = e.target as HTMLElement | null;
           if (target?.closest('button, a, input, [data-bracket-interactive="true"]')) return;
           if (autoFit) fitView();
           else resetView();
         }}
         title="Pinch or Ctrl+Scroll to zoom · Drag to pan · Double-click to fit"
-        style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-x pan-y' }}
-        className={`relative block min-h-0 flex-1 overflow-auto overscroll-contain touch-pan-x touch-pan-y ${
-          dragging ? 'cursor-grabbing select-none' : 'cursor-grab'
+        style={{
+          WebkitOverflowScrolling: 'touch',
+          touchAction: cameraActive ? 'none' : 'pan-x pan-y',
+        }}
+        className={`relative block min-h-0 flex-1 overscroll-contain ${
+          cameraActive
+            ? 'cursor-default select-none overflow-hidden'
+            : `overflow-auto touch-pan-x touch-pan-y ${dragging ? 'cursor-grabbing select-none' : 'cursor-grab'}`
         }`}
       >
-        <div className="flex min-h-full w-max min-w-full items-center justify-center p-1 pb-4">
+        <div
+          className={
+            cameraActive
+              ? 'relative h-full w-full'
+              : 'flex min-h-full w-max min-w-full items-center justify-center p-1 pb-4'
+          }
+        >
           <div
-            className="relative shrink-0"
+            className={cameraActive ? 'relative h-full w-full' : 'relative shrink-0'}
             style={
-              scaledW && scaledH
-                ? { width: `${scaledW}px`, height: `${scaledH}px` }
-                : undefined
+              cameraActive
+                ? undefined
+                : scaledW && scaledH
+                  ? { width: `${scaledW}px`, height: `${scaledH}px` }
+                  : undefined
             }
           >
           <div
@@ -875,13 +1353,28 @@ export function ManagementStyleBracket({
             className={`inline-flex w-max flex-col items-center ${
               compact ? 'gap-4 p-2.5 sm:p-4' : 'gap-5 p-3.5 sm:p-5'
             }`}
-            style={{
-              position: scaledW && scaledH ? 'absolute' : 'relative',
-              left: 0,
-              top: 0,
-              transform: `scale(${zoom})`,
-              transformOrigin: 'top left',
-            }}
+            style={
+              cameraActive && cameraState
+                ? {
+                    position: 'absolute',
+                    left: 0,
+                    top: 0,
+                    transform: `translate3d(${cameraState.tx.toFixed(1)}px, ${cameraState.ty.toFixed(1)}px, 0) scale(${cameraState.scale})`,
+                    transformOrigin: '0 0',
+                    transition:
+                      cameraState.animate && !prefersReducedMotion
+                        ? 'transform 900ms cubic-bezier(0.22, 1, 0.36, 1)'
+                        : 'none',
+                    willChange: 'transform',
+                  }
+                : {
+                    position: scaledW && scaledH ? 'absolute' : 'relative',
+                    left: 0,
+                    top: 0,
+                    transform: `scale(${zoom})`,
+                    transformOrigin: 'top left',
+                  }
+            }
           >
             {/* MAIN HORIZONTAL KNOCKOUT TREE WITH SVG ELBOW CONNECTORS */}
             {rounds.length > 0 && (
@@ -898,6 +1391,9 @@ export function ManagementStyleBracket({
                   containerRef={stageRef}
                   matches={connectorMatches}
                   layoutKey={`${rounds.length}-${connectorMatches.length}-${naturalSize.w}x${naturalSize.h}-${compact ? 'c' : 'f'}-${layoutKey}`}
+                  activePathFromId={pulseDestMatchId ? highlightMatchId ?? null : null}
+                  activePathToId={pulseDestMatchId ?? null}
+                  activePathTone={destTone}
                 />
                 {rounds.map((roundMatches, rIdx) => {
                   const isFinalCol =
@@ -1019,7 +1515,7 @@ export function ManagementStyleBracket({
             title="Reset bracket zoom to 100%"
             className="inline-flex h-7 min-w-[44px] cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#040914] px-1.5 font-bold tabular-nums text-[#fcd34d] transition-colors hover:bg-white/[0.1] sm:h-6"
           >
-            {Math.round(zoom * 100)}%
+            {Math.round(displayZoom * 100)}%
           </button>
           <button
             type="button"

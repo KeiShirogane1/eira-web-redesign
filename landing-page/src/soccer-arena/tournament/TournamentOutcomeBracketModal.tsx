@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, BarChart3, Crown, Eye, LogOut, Trophy, X } from 'lucide-react';
 import { ChampionConfetti } from './ChampionConfetti';
 import {
@@ -8,6 +8,13 @@ import {
 } from './ManagementStyleBracket';
 
 export type OutcomeBracketNode = ManagementBracketNode;
+
+type BracketCinemaPhase = 'spotlight-result' | 'slide-next' | 'fade-enter' | 'overview';
+
+const BEAT1_END_MS = 1600;
+const BEAT2_END_MS = 3400;
+const BEAT3_FIRE_MS = 4050;
+const BEAT3_TOTAL_MS = 4100;
 
 export interface TournamentOutcomeBracketModalProps {
   outcome: 'win' | 'lose' | 'champion';
@@ -24,6 +31,15 @@ export interface TournamentOutcomeBracketModalProps {
   highlightMatchId?: string;
   destMatchId?: string;
   showPlacementSection?: boolean;
+  /**
+   * When true (defaults to Boolean(onEnterNextRoom)), plays the 3-beat cinematic
+   * bracket camera sequence and automatically invokes onEnterNextRoom() with zero click needed.
+   */
+  autoTransition?: boolean;
+  /** Freezes the auto-transition timer while another modal (e.g. Ranking & History) is open on top. */
+  pauseAutoTransition?: boolean;
+  /** Expands modal to full-screen broadcast framing when the arena/controller is in fullscreen. */
+  isFullscreen?: boolean;
   onEnterNextRoom?: () => void;
   onViewRankingHistory?: () => void;
   onWatchLive?: () => void;
@@ -46,6 +62,9 @@ export function TournamentOutcomeBracketModal({
   highlightMatchId,
   destMatchId,
   showPlacementSection = true,
+  autoTransition,
+  pauseAutoTransition = false,
+  isFullscreen = false,
   onEnterNextRoom,
   onViewRankingHistory,
   onWatchLive,
@@ -54,19 +73,127 @@ export function TournamentOutcomeBracketModal({
 }: TournamentOutcomeBracketModalProps) {
   const isWin = outcome === 'win' || outcome === 'champion';
   const isChampion = outcome === 'champion';
+  const shouldAutoTransition = Boolean(
+    (autoTransition ?? Boolean(onEnterNextRoom)) && onEnterNextRoom,
+  );
+  const nextRoomDisplay = nextRoomLabel || 'Next Room';
 
-  const { mainRoundCount, hasConsolation } = useMemo(() => {
-    const roundSet = new Set<number>();
-    let consolation = false;
-    for (const m of bracket) {
-      if (isConsolationPlacementNode(m)) {
-        if (!m.isBye) consolation = true;
-      } else {
-        roundSet.add(m.roundIndex);
+  const { mainRoundCount, hasConsolation, hasHighlightInBracket, hasDestInBracket } =
+    useMemo(() => {
+      const roundSet = new Set<number>();
+      let consolation = false;
+      let hasHighlight = false;
+      let hasDest = false;
+      for (const m of bracket) {
+        if (highlightMatchId && m.id === highlightMatchId) hasHighlight = true;
+        if (destMatchId && m.id === destMatchId) hasDest = true;
+        if (isConsolationPlacementNode(m)) {
+          if (!m.isBye) consolation = true;
+        } else {
+          roundSet.add(m.roundIndex);
+        }
       }
-    }
-    return { mainRoundCount: roundSet.size, hasConsolation: consolation };
-  }, [bracket]);
+      return {
+        mainRoundCount: roundSet.size,
+        hasConsolation: consolation,
+        hasHighlightInBracket: hasHighlight,
+        hasDestInBracket: hasDest,
+      };
+    }, [bracket, highlightMatchId, destMatchId]);
+
+  const onEnterNextRoomRef = useRef(onEnterNextRoom);
+  onEnterNextRoomRef.current = onEnterNextRoom;
+
+  const sequenceKey = `${outcome}:${highlightMatchId ?? ''}:${destMatchId ?? ''}:${shouldAutoTransition ? 'auto' : 'stay'}`;
+  const elapsedRef = useRef<number>(0);
+  const enteredNextRoomRef = useRef<boolean>(false);
+  const [elapsedMs, setElapsedMs] = useState<number>(0);
+
+  // Reset timeline whenever a fresh match outcome opens
+  useEffect(() => {
+    elapsedRef.current = 0;
+    enteredNextRoomRef.current = false;
+    setElapsedMs(0);
+  }, [sequenceKey]);
+
+  // Pause-safe 3-beat choreography clock (auto-enters at ~4050ms; pulls back to overview at 1600ms if final)
+  useEffect(() => {
+    if (pauseAutoTransition) return;
+    if (enteredNextRoomRef.current) return;
+    if (!shouldAutoTransition && elapsedRef.current >= BEAT1_END_MS) return;
+
+    let lastTick = performance.now();
+    const intervalId = window.setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(250, Math.max(0, now - lastTick));
+      lastTick = now;
+      elapsedRef.current += dt;
+
+      if (shouldAutoTransition) {
+        const clamped = Math.min(BEAT3_TOTAL_MS, elapsedRef.current);
+        setElapsedMs(clamped);
+        if (clamped >= BEAT3_FIRE_MS && !enteredNextRoomRef.current) {
+          enteredNextRoomRef.current = true;
+          window.clearInterval(intervalId);
+          onEnterNextRoomRef.current?.();
+        }
+      } else {
+        const clamped = Math.min(BEAT1_END_MS, elapsedRef.current);
+        setElapsedMs(clamped);
+        if (clamped >= BEAT1_END_MS) {
+          window.clearInterval(intervalId);
+        }
+      }
+    }, 40);
+
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [sequenceKey, shouldAutoTransition, pauseAutoTransition]);
+
+  const handleSkipToNextRoom = useCallback(() => {
+    if (enteredNextRoomRef.current) return;
+    enteredNextRoomRef.current = true;
+    elapsedRef.current = BEAT3_TOTAL_MS;
+    setElapsedMs(BEAT3_TOTAL_MS);
+    onEnterNextRoomRef.current?.();
+  }, []);
+
+  const phase: BracketCinemaPhase = shouldAutoTransition
+    ? elapsedMs < BEAT1_END_MS
+      ? 'spotlight-result'
+      : elapsedMs < BEAT2_END_MS
+        ? 'slide-next'
+        : 'fade-enter'
+    : elapsedMs < BEAT1_END_MS
+      ? 'spotlight-result'
+      : 'overview';
+
+  const isFadingOut = shouldAutoTransition && phase === 'fade-enter';
+  const progressPct = shouldAutoTransition
+    ? Math.min(100, Math.max(0, (elapsedMs / BEAT3_FIRE_MS) * 100))
+    : 0;
+
+  const cameraFocusMatchId =
+    phase === 'spotlight-result'
+      ? hasHighlightInBracket
+        ? highlightMatchId ?? null
+        : null
+      : phase === 'slide-next' || phase === 'fade-enter'
+        ? hasDestInBracket
+          ? destMatchId ?? null
+          : null
+        : null;
+
+  const animateResultMatchId =
+    phase === 'spotlight-result' && hasHighlightInBracket ? highlightMatchId ?? null : null;
+
+  const pulseDestMatchId =
+    (phase === 'slide-next' || phase === 'fade-enter') && hasDestInBracket
+      ? destMatchId ?? null
+      : null;
+
+  const dimUnfocused = Boolean(cameraFocusMatchId);
 
   const modalWidthClass =
     mainRoundCount <= 1
@@ -90,11 +217,18 @@ export function TournamentOutcomeBracketModal({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/90 p-1.5 sm:p-4"
+      data-cinema-phase={phase}
+      className={`fixed inset-0 z-50 flex items-center justify-center transition-opacity duration-[600ms] ease-out ${
+        isFullscreen ? 'bg-[#020612] p-0' : 'bg-[#020612]/90 p-1.5 sm:p-4'
+      } ${isFadingOut ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
     >
       {isChampion && <ChampionConfetti />}
       <div
-        className={`flex max-h-[96dvh] w-full flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-[#070d19] shadow-[0_24px_72px_rgba(0,0,0,0.85)] ${modalWidthClass}`}
+        className={`flex flex-col overflow-hidden bg-[#070d19] transition-all duration-[600ms] ease-out ${
+          isFullscreen
+            ? 'h-full w-full max-w-none max-h-none rounded-none border-0'
+            : `max-h-[96dvh] w-full rounded-2xl border border-white/[0.12] shadow-[0_24px_72px_rgba(0,0,0,0.85)] ${modalWidthClass}`
+        } ${isFadingOut ? 'scale-[1.02] opacity-0' : 'scale-100 opacity-100'}`}
       >
         {/* Crisp 3px Top Status Accent Bar (clean architectural framing — no harsh neon box border) */}
         <div className={`h-[3px] w-full shrink-0 bg-gradient-to-r ${topAccentClass}`} aria-hidden="true" />
@@ -145,20 +279,54 @@ export function TournamentOutcomeBracketModal({
                     {matchLabel}
                   </span>
                 )}
+                {shouldAutoTransition && (phase === 'slide-next' || phase === 'fade-enter') && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider ${
+                      pauseAutoTransition
+                        ? 'border-slate-500/50 bg-slate-800/80 text-slate-200'
+                        : isWin
+                          ? 'border-emerald-400/60 bg-emerald-500/18 text-emerald-200'
+                          : 'border-amber-400/60 bg-amber-500/18 text-amber-200'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        pauseAutoTransition
+                          ? 'bg-slate-400'
+                          : isWin
+                            ? 'animate-pulse bg-emerald-300'
+                            : 'animate-pulse bg-amber-300'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {pauseAutoTransition
+                        ? 'TRANSITION PAUSED'
+                        : `MOVING TO ${nextRoomDisplay.toUpperCase()}…`}
+                    </span>
+                  </span>
+                )}
               </div>
               <p className="mt-0.5 line-clamp-2 font-mono text-[10.5px] leading-snug text-slate-300 sm:mt-1 sm:text-xs">
-                {subtitle ||
-                  (isChampion
-                    ? `${myTeamName || homeTeam || 'YOUR TEAM'} won the Tournament!`
-                    : isWin
-                      ? nextRoomLabel
-                        ? `Advancing to ${nextRoomLabel} — enter the room and tap Ready to start.`
-                        : 'Advancing to the next round!'
-                      : onEnterNextRoom
+                {shouldAutoTransition
+                  ? phase === 'slide-next' || phase === 'fade-enter'
+                    ? `Entering ${nextRoomDisplay} automatically — tap Ready once inside to start.`
+                    : subtitle ||
+                      (isWin
+                        ? `Victory locked — advancing to ${nextRoomDisplay}.`
+                        : `Match recorded — sliding to ${nextRoomDisplay}.`)
+                  : subtitle ||
+                    (isChampion
+                      ? `${myTeamName || homeTeam || 'YOUR TEAM'} won the Tournament!`
+                      : isWin
                         ? nextRoomLabel
-                          ? `Moving to ${nextRoomLabel} — enter the room first, then both sides tap Ready.`
-                          : 'Moving to placement match!'
-                        : 'Eliminated from the bracket. View your final ranking & history or spectate live matches.')}
+                          ? `Advancing to ${nextRoomLabel} — enter the room and tap Ready to start.`
+                          : 'Advancing to the next round!'
+                        : onEnterNextRoom
+                          ? nextRoomLabel
+                            ? `Moving to ${nextRoomLabel} — enter the room first, then both sides tap Ready.`
+                            : 'Moving to placement match!'
+                          : 'Eliminated from the bracket. View your final ranking & history or spectate live matches.')}
               </p>
             </div>
           </div>
@@ -178,14 +346,23 @@ export function TournamentOutcomeBracketModal({
           )}
         </div>
 
-        {/* MANAGEMENT-STYLE TOURNAMENT BRACKET (Auto-fits viewport, 2-finger pinch zoom, unclipped Placement Matches) */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#040914]/60 p-1.5 sm:p-3.5">
+        {/* MANAGEMENT-STYLE TOURNAMENT BRACKET (Cinematic camera focus + Auto-fit + Pinch zoom) */}
+        <div
+          className={`flex min-h-0 flex-1 flex-col overflow-hidden bg-[#040914]/60 ${
+            isFullscreen ? 'p-1 sm:p-2.5' : 'p-1.5 sm:p-3.5'
+          }`}
+        >
           <ManagementStyleBracket
             nodes={bracket}
             myTeamName={myTeamName}
             highlightMatchId={highlightMatchId}
             destMatchId={destMatchId}
             destTone={isWin ? 'emerald' : 'amber'}
+            cameraFocusMatchId={cameraFocusMatchId}
+            cameraFocusScale={1.5}
+            animateResultMatchId={animateResultMatchId}
+            dimUnfocused={dimUnfocused}
+            pulseDestMatchId={pulseDestMatchId}
             showPlacementSection={showPlacementSection}
             compact
             autoFit
@@ -196,75 +373,134 @@ export function TournamentOutcomeBracketModal({
           />
         </div>
 
-        {/* CLEAN SPLIT ACTION FOOTER (Left: Ranking & History / Spectate | Right: Primary CTA or Close/Leave) */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] bg-[#050a15] px-3 py-2 sm:px-5 sm:py-3">
-          <div className="flex flex-wrap items-center gap-2">
-            {onViewRankingHistory && (
-              <button
-                type="button"
-                onClick={onViewRankingHistory}
-                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/45 bg-amber-500/12 px-3.5 py-2 font-mono text-xs font-extrabold text-amber-200 transition-colors hover:border-amber-300/75 hover:bg-amber-500/22 hover:text-white active:scale-[0.98]"
-              >
-                <BarChart3 className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
-                <span>View Ranking &amp; History</span>
-              </button>
-            )}
-            {onWatchLive && (
-              <button
-                type="button"
-                onClick={onWatchLive}
-                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/12 px-3.5 py-2 font-mono text-xs font-extrabold text-sky-200 transition-colors hover:border-sky-300/75 hover:bg-sky-500/22 hover:text-white active:scale-[0.98]"
-              >
-                <Eye className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
-                <span>Watch Live Matches</span>
-              </button>
-            )}
-          </div>
+        {/* FOOTER: Compact auto-transition broadcast strip OR Full static post-tournament actions */}
+        {shouldAutoTransition ? (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.08] bg-[#050a15] px-3 py-2 sm:flex-nowrap sm:gap-4 sm:px-5 sm:py-2.5">
+            <div className="flex shrink-0 items-center gap-2">
+              {onViewRankingHistory && (
+                <button
+                  type="button"
+                  onClick={onViewRankingHistory}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/45 bg-amber-500/12 px-3 py-1.5 font-mono text-[11px] font-extrabold text-amber-200 transition-colors hover:border-amber-300/75 hover:bg-amber-500/22 hover:text-white active:scale-[0.98] sm:px-3.5 sm:text-xs"
+                >
+                  <BarChart3 className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+                  <span>View Ranking &amp; History</span>
+                </button>
+              )}
+            </div>
 
-          <div className="flex flex-1 flex-wrap items-center justify-end gap-2 sm:flex-none">
-            {Boolean(onEnterNextRoom) && (
-              <button
-                type="button"
-                onClick={onEnterNextRoom}
-                className={`inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 font-display text-xs font-extrabold uppercase tracking-wider text-slate-950 shadow-lg transition-colors active:scale-[0.98] sm:flex-none sm:px-5 sm:text-sm ${
-                  isWin
-                    ? 'bg-emerald-500 hover:bg-emerald-400'
-                    : 'bg-amber-400 hover:bg-amber-300'
-                }`}
-              >
-                <span>
-                  {isWin
-                    ? opponentAlreadyHere
-                      ? `Go to ${nextRoomLabel || 'Next Room'} & Ready Up`
-                      : `Go to ${nextRoomLabel || 'Next Room'}`
-                    : opponentAlreadyHere
-                      ? `Go to ${nextRoomLabel || 'Next Room'} & Ready Up`
-                      : `Go to ${nextRoomLabel || 'Next Room'}`}
+            <div className="flex min-w-[160px] flex-1 flex-col gap-1">
+              <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] font-bold uppercase tracking-wider">
+                <span
+                  className={`truncate ${
+                    pauseAutoTransition
+                      ? 'text-slate-300'
+                      : isWin
+                        ? 'text-emerald-300'
+                        : 'text-amber-300'
+                  }`}
+                >
+                  {pauseAutoTransition
+                    ? `Paused · ${nextRoomDisplay}`
+                    : phase === 'spotlight-result'
+                      ? `Result · Next: ${nextRoomDisplay}`
+                      : `Entering ${nextRoomDisplay}…`}
                 </span>
-                <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
-              </button>
-            )}
-            {onDismiss && (
+                <span className="shrink-0 tabular-nums text-slate-400">
+                  {Math.round(progressPct)}%
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                <div
+                  className={`h-full rounded-full transition-[width] duration-75 ease-linear ${
+                    pauseAutoTransition
+                      ? 'bg-slate-400'
+                      : isWin
+                        ? 'bg-gradient-to-r from-emerald-500 via-emerald-300 to-sky-300'
+                        : 'bg-gradient-to-r from-[#F05A1A] via-amber-400 to-amber-200'
+                  }`}
+                  style={{ width: `${progressPct.toFixed(1)}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center justify-end">
               <button
                 type="button"
-                onClick={onDismiss}
-                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.05] px-3.5 py-2 font-mono text-xs font-bold text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.10] hover:text-white"
+                onClick={handleSkipToNextRoom}
+                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1 rounded-xl border border-white/[0.14] bg-white/[0.06] px-3 py-1.5 font-mono text-[11px] font-bold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/[0.12] hover:text-white active:scale-[0.98] sm:px-3.5 sm:text-xs"
               >
-                Close
+                <span>Skip</span>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               </button>
-            )}
-            {onExit && (
-              <button
-                type="button"
-                onClick={onExit}
-                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/12 px-3.5 py-2 font-mono text-xs font-bold text-rose-200 transition-colors hover:border-rose-400/70 hover:bg-rose-500/22 hover:text-white"
-              >
-                <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Leave</span>
-              </button>
-            )}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] bg-[#050a15] px-3 py-2 sm:px-5 sm:py-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {onViewRankingHistory && (
+                <button
+                  type="button"
+                  onClick={onViewRankingHistory}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/45 bg-amber-500/12 px-3.5 py-2 font-mono text-xs font-extrabold text-amber-200 transition-colors hover:border-amber-300/75 hover:bg-amber-500/22 hover:text-white active:scale-[0.98]"
+                >
+                  <BarChart3 className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+                  <span>View Ranking &amp; History</span>
+                </button>
+              )}
+              {onWatchLive && (
+                <button
+                  type="button"
+                  onClick={onWatchLive}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/12 px-3.5 py-2 font-mono text-xs font-extrabold text-sky-200 transition-colors hover:border-sky-300/75 hover:bg-sky-500/22 hover:text-white active:scale-[0.98]"
+                >
+                  <Eye className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                  <span>Watch Live Matches</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-1 flex-wrap items-center justify-end gap-2 sm:flex-none">
+              {Boolean(onEnterNextRoom) && (
+                <button
+                  type="button"
+                  onClick={onEnterNextRoom}
+                  className={`inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 font-display text-xs font-extrabold uppercase tracking-wider text-slate-950 shadow-lg transition-colors active:scale-[0.98] sm:flex-none sm:px-5 sm:text-sm ${
+                    isWin
+                      ? 'bg-emerald-500 hover:bg-emerald-400'
+                      : 'bg-amber-400 hover:bg-amber-300'
+                  }`}
+                >
+                  <span>
+                    {opponentAlreadyHere
+                      ? `Go to ${nextRoomDisplay} & Ready Up`
+                      : `Go to ${nextRoomDisplay}`}
+                  </span>
+                  <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                </button>
+              )}
+              {onDismiss && (
+                <button
+                  type="button"
+                  onClick={onDismiss}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.05] px-3.5 py-2 font-mono text-xs font-bold text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.10] hover:text-white"
+                >
+                  Close
+                </button>
+              )}
+              {onExit && (
+                <button
+                  type="button"
+                  onClick={onExit}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/12 px-3.5 py-2 font-mono text-xs font-bold text-rose-200 transition-colors hover:border-rose-400/70 hover:bg-rose-500/22 hover:text-white"
+                >
+                  <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Leave</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

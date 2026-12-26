@@ -3,6 +3,8 @@ import type { BracketMatch } from './tournamentTypes';
 
 interface ConnectorPath {
   id: string;
+  fromId: string;
+  toId: string;
   d: string;
   stroke: string;
   strokeWidth: number;
@@ -16,6 +18,12 @@ interface BracketConnectorOverlayProps {
   matches: BracketMatch[];
   /** Optional key that triggers re-measurement when filters/layout change */
   layoutKey?: string;
+  /** Optional source match ID to illuminate an animated route pulse from. */
+  activePathFromId?: string | null;
+  /** Optional destination match ID to illuminate an animated route pulse to. */
+  activePathToId?: string | null;
+  /** Color tone for the illuminated active route pulse. */
+  activePathTone?: 'emerald' | 'amber';
 }
 
 function getRelativeRect(
@@ -45,6 +53,9 @@ export function BracketConnectorOverlay({
   containerRef,
   matches,
   layoutKey = '',
+  activePathFromId = null,
+  activePathToId = null,
+  activePathTone = 'emerald',
 }: BracketConnectorOverlayProps) {
   const [paths, setPaths] = useState<ConnectorPath[]>([]);
   const [size, setSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
@@ -119,6 +130,8 @@ export function BracketConnectorOverlay({
 
         nextPaths.push({
           id: `${m.id}->${m.nextMatchId}`,
+          fromId: m.id,
+          toId: m.nextMatchId,
           d,
           stroke,
           strokeWidth: isAdvanced ? 2.25 : 1.75,
@@ -148,6 +161,8 @@ export function BracketConnectorOverlay({
 
   if (paths.length === 0 || size.w === 0 || size.h === 0) return null;
 
+  const activeRouteStroke = activePathTone === 'amber' ? '#FBBF24' : '#34D399';
+
   return (
     <svg
       aria-hidden="true"
@@ -157,19 +172,56 @@ export function BracketConnectorOverlay({
       viewBox={`0 0 ${size.w} ${size.h}`}
       className="pointer-events-none absolute left-0 top-0 z-[2] overflow-visible"
     >
-      {paths.map((p) => (
-        <g key={p.id}>
-          <path
-            d={p.d}
-            fill="none"
-            stroke={p.stroke}
-            strokeWidth={p.strokeWidth}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <circle cx={p.x2} cy={p.y2} r={p.isAdvanced ? 3.5 : 2.75} fill={p.stroke} />
-        </g>
-      ))}
+      {paths.map((p) => {
+        const isActiveRoute = Boolean(
+          activePathFromId &&
+            activePathToId &&
+            p.fromId === activePathFromId &&
+            p.toId === activePathToId,
+        );
+        return (
+          <g key={p.id}>
+            {isActiveRoute && (
+              <path
+                d={p.d}
+                fill="none"
+                stroke={activeRouteStroke}
+                strokeWidth={7}
+                strokeOpacity={0.28}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
+            <path
+              d={p.d}
+              fill="none"
+              stroke={isActiveRoute ? activeRouteStroke : p.stroke}
+              strokeWidth={isActiveRoute ? 3 : p.strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            {isActiveRoute && (
+              <path
+                d={p.d}
+                fill="none"
+                stroke="#FFFFFF"
+                strokeWidth={2}
+                strokeOpacity={0.92}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeDasharray="10 18"
+                className="msb-connector-pulse"
+              />
+            )}
+            <circle
+              cx={p.x2}
+              cy={p.y2}
+              r={isActiveRoute ? 4.5 : p.isAdvanced ? 3.5 : 2.75}
+              fill={isActiveRoute ? activeRouteStroke : p.stroke}
+            />
+          </g>
+        );
+      })}
     </svg>
   );
 }
