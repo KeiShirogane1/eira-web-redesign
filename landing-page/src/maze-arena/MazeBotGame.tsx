@@ -2013,7 +2013,20 @@ export function MazeBotGame() {
 
   useEffect(() => {
     setSoundMuted(!opts.soundFx);
-  }, [opts.soundFx]);
+    const host = hostRef.current;
+    if (host) {
+      const L = live.current;
+      const hostLabel = sanitizePlayerName(L.name, 'Player 1').toUpperCase().slice(0, 14);
+      const phase: 'READY' | 'PLAYING' | 'PAUSED' = mgmtPaused
+        ? 'PAUSED'
+        : L.screen === 'play' && L.readyStage === 'live'
+          ? 'PLAYING'
+          : 'READY';
+      host.updateLobbyMeta('1v1-cpu', { home: hostLabel, away: 'MAZE' }, phase, {
+        screenMuted: !opts.soundFx,
+      });
+    }
+  }, [opts.soundFx, phone.connected, mgmtPaused]);
 
   useEffect(() => {
     const onGesture = () => {

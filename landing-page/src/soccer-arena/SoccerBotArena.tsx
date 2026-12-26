@@ -714,6 +714,15 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const kbInvertSteerRef = useRef<boolean>(kbInvertSteer);
   kbInvertSteerRef.current = kbInvertSteer;
   const [phoneHostStatus, setPhoneHostStatus] = useState<WirelessHostStatus | null>(null);
+
+  // Sync PC/Laptop screen mute state to connected Phone Controllers (Phone stays silent unless screen is muted!)
+  useEffect(() => {
+    const host = phoneHostRef.current;
+    if (!host) return;
+    host.updateLobbyMeta(matchRef.current.mode, teamNamesRef.current, matchRef.current.phase, {
+      screenMuted: muted,
+    });
+  }, [muted, phoneHostStatus?.hostReady, phoneHostStatus?.connectedSlots]);
   const [restartVoteUi, setRestartVoteUi] = useState<RestartVoteInfo | null>(null);
   const restartVoteSlotsRef = useRef<Set<PlayerSlot>>(new Set());
   const restartVoteSecondsRef = useRef<number | null>(null);

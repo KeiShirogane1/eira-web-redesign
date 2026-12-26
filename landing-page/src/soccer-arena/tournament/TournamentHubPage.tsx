@@ -298,6 +298,8 @@ interface RoomRuntime {
   >;
   /** True when a BYE team opted into an optional warmup match vs AI while waiting for their real opponent */
   byeAiActive: boolean;
+  /** Per-side PC/laptop screen mute state reported by TournamentTeamPortal (for smart Phone Controller audio routing) */
+  screenMutedBySide: { home?: boolean; away?: boolean };
   /** Phase remembered before Management paused the tournament so Resume restores PLAYING vs READY accurately */
   prePausePhase: MatchPhase | null;
   /** Manually added CPU bot slots by Management (replaces missing players on chosen team) */
@@ -9198,6 +9200,7 @@ export function TournamentHubPage({
         finishedReported: shouldRestoreFinished,
         finishedAt: shouldRestoreFinished ? Date.now() : null,
         byeAiActive: false,
+        screenMutedBySide: {},
         prePausePhase: restoredPrePausePhase,
         cpuFilledSlots: sfAiCpuSlots,
         cpuDifficultyBySide: initCpuDifficultyBySide,
@@ -9661,6 +9664,29 @@ export function TournamentHubPage({
                 tournamentStarted: tournamentStatusRef.current === 'STARTED',
                 tournamentCountdown: tournamentCountdownRef.current,
                 brokenSlots: nextBroken,
+              });
+            }
+            return;
+          }
+          if (pkt.action === 'screen_audio') {
+            const side: 'home' | 'away' =
+              pkt.slot === 'p1' ||
+              (rt.match.mode === '2v2-cpu' && pkt.slot === 'p2') ||
+              (rt.match.mode === '3v3-cpu' && (pkt.slot === 'p2' || pkt.slot === 'p3')) ||
+              (rt.match.mode === '5v5-cpu' &&
+                (pkt.slot === 'p2' || pkt.slot === 'p3' || pkt.slot === 'p4' || pkt.slot === 'p5'))
+                ? 'home'
+                : 'away';
+            const isMutedFlag = pkt.payload === 'muted' || pkt.payload === 'true';
+            if (rt.screenMutedBySide[side] !== isMutedFlag) {
+              rt.screenMutedBySide = { ...rt.screenMutedBySide, [side]: isMutedFlag };
+              rt.host.updateLobbyMeta(rt.match.mode, rt.teamNames, rt.match.phase, {
+                waitingForOpponent: rt.waitingForOpponent,
+                roomLabel: rt.label,
+                allowPlayerPause: true,
+                tournamentStarted: tournamentStatusRef.current === 'STARTED',
+                tournamentCountdown: tournamentCountdownRef.current,
+                screenMutedBySide: { ...rt.screenMutedBySide },
               });
             }
             return;

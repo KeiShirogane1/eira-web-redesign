@@ -634,11 +634,32 @@ export function SumoBotGame({
     setQrModalOpen(true);
   }, [ensureWirelessHost]);
 
-  // Sync mute state (Sumo SFX + Ultron robot announcer)
+  // Sync mute state (Sumo SFX + Ultron robot announcer + connected Phone Controller auto-audio routing)
   useEffect(() => {
     setSumoMuted(muted);
     setSoundMuted(muted);
-  }, [muted]);
+    const host = wirelessHostRef.current;
+    if (host) {
+      const m = matchRef.current;
+      const lobbyPhase =
+        m.phase === 'MATCH_OVER'
+          ? 'GAME_OVER'
+          : m.phase === 'PLAYING'
+            ? 'PLAYING'
+            : m.phase === 'COUNTDOWN' || m.phase === 'REVEAL'
+              ? 'COUNTDOWN'
+              : 'READY';
+      host.updateLobbyMeta(
+        '2p-1v1',
+        {
+          home: m.bots[0]?.name || 'YOU',
+          away: m.bots[1]?.name || (m.playMode === '1vcpu' ? 'CPU' : 'P2'),
+        },
+        lobbyPhase,
+        { screenMuted: muted },
+      );
+    }
+  }, [muted, wirelessStatus?.hostReady, wirelessStatus?.connectedSlots]);
 
   // Unlock Ultron robot announcer on first user gesture
   useEffect(() => {

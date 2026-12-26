@@ -5770,6 +5770,49 @@ export function TournamentTeamPortal({
     liveDuelHud?.teamAway,
   ]);
 
+  // Sync live Phone Controller custom colors into PC Screen Settings (`duelBodyColor` / `duelArmColor`)
+  // so VS. Face-Off, Champion Podium, and Settings ALWAYS reflect the phone's actual robot color!
+  useEffect(() => {
+    const mode = progress?.currentMatch?.mode ?? selectedMode;
+    const mySide = progress?.mySide ?? 'home';
+    const myPrimarySlot: PlayerSlot =
+      mySide === 'home'
+        ? 'p1'
+        : mode === '5v5-cpu'
+          ? 'p6'
+          : mode === '3v3-cpu'
+            ? 'p4'
+            : mode === '2v2-cpu'
+              ? 'p3'
+              : 'p2';
+    const localSlot = localFallbackSlotFor(myPrimarySlot, mode, mySide);
+    const liveProfile =
+      (failoverHosting
+        ? failoverHostStatus?.profiles?.[myPrimarySlot] ??
+          (localSlot !== myPrimarySlot ? failoverHostStatus?.profiles?.[localSlot] : undefined)
+        : undefined) ??
+      mgmtLobby?.slots?.[myPrimarySlot] ??
+      hostStatus?.profiles?.[myPrimarySlot] ??
+      (localSlot !== myPrimarySlot ? hostStatus?.profiles?.[localSlot] : undefined);
+
+    if (liveProfile?.bodyColor) {
+      const nextBody = resolveRobotHex(liveProfile.bodyColor);
+      setDuelBodyColor((prev) => (resolveRobotHex(prev) === nextBody ? prev : nextBody));
+    }
+    if (liveProfile?.armColor) {
+      const nextArm = resolveRobotHex(liveProfile.armColor);
+      setDuelArmColor((prev) => (resolveRobotHex(prev) === nextArm ? prev : nextArm));
+    }
+  }, [
+    progress?.currentMatch?.mode,
+    progress?.mySide,
+    selectedMode,
+    failoverHosting,
+    failoverHostStatus,
+    mgmtLobby,
+    hostStatus,
+  ]);
+
   // Keep own team's live robot colors & player name cached for VS Face-Off and 3-Step Champion Podium
   useEffect(() => {
     const myTeam = (progress?.myTeamName || activeTeamName || duelP1Team).trim();
@@ -5814,17 +5857,40 @@ export function TournamentTeamPortal({
       const liveBot =
         duelMatchRef.current?.robots.find((r) => r.slot === primarySlot && !r.hidden) ??
         duelMatchRef.current?.robots.find((r) => r.team === side && !r.hidden);
+      const specBot =
+        mgmtSpecFrameRef.current?.robots?.find((r) => r.slot === primarySlot) ??
+        mgmtSpecFrameRef.current?.robots?.find((r) => r.team === side);
       const lobbySlot = mgmtLobby?.slots?.[primarySlot];
       const hostProf = (failoverHosting ? failoverHostStatus : hostStatus)?.profiles?.[primarySlot];
+      const fallbackLocalProf =
+        isMySide && localFallbackSlotFor(primarySlot, mode, side) !== primarySlot
+          ? (failoverHosting ? failoverHostStatus : hostStatus)?.profiles?.[
+              localFallbackSlotFor(primarySlot, mode, side)
+            ]
+          : undefined;
 
       let bodyColor = defaultBody;
       let armColor = defaultArm;
       let playerName = teamName;
 
+      // Baseline: cached or local PC Settings color FIRST (never allowed to overwrite real live Phone/arena colors!)
       if (cached) {
         bodyColor = cached.bodyColor;
         armColor = cached.armColor;
         if (cached.playerName) playerName = cached.playerName;
+      }
+      if (isMySide) {
+        bodyColor = resolveRobotHex(duelBodyColor);
+        armColor = resolveRobotHex(duelArmColor);
+        const myName = (duelP1Name || lastLocalP1ProfileRef.current?.playerName || '').trim();
+        if (myName) playerName = myName;
+      }
+      if (specBot) {
+        bodyColor = resolveRobotHex(specBot.color);
+        armColor = resolveRobotHex(specBot.armColor);
+        if (specBot.playerName && !isPlaceholderTeamName(specBot.playerName)) {
+          playerName = specBot.playerName;
+        }
       }
       if (liveBot) {
         bodyColor = resolveRobotHex(liveBot.color);
@@ -5838,16 +5904,11 @@ export function TournamentTeamPortal({
       if (lobbySlot?.playerName && !isPlaceholderTeamName(lobbySlot.playerName)) {
         playerName = lobbySlot.playerName;
       }
-      if (hostProf?.bodyColor) bodyColor = resolveRobotHex(hostProf.bodyColor);
-      if (hostProf?.armColor) armColor = resolveRobotHex(hostProf.armColor);
-      if (hostProf?.playerName && !isPlaceholderTeamName(hostProf.playerName)) {
-        playerName = hostProf.playerName;
-      }
-      if (isMySide) {
-        bodyColor = resolveRobotHex(duelBodyColor);
-        armColor = resolveRobotHex(duelArmColor);
-        const myName = (duelP1Name || lastLocalP1ProfileRef.current?.playerName || '').trim();
-        if (myName) playerName = myName;
+      const activeProf = hostProf ?? fallbackLocalProf;
+      if (activeProf?.bodyColor) bodyColor = resolveRobotHex(activeProf.bodyColor);
+      if (activeProf?.armColor) armColor = resolveRobotHex(activeProf.armColor);
+      if (activeProf?.playerName && !isPlaceholderTeamName(activeProf.playerName)) {
+        playerName = activeProf.playerName;
       }
 
       if (key && !isPlaceholderTeamName(teamName)) {
@@ -7483,6 +7544,48 @@ export function TournamentTeamPortal({
   );
 
   const connectedCount = controllerSlotStatuses.filter((s) => s.connected).length;
+
+  // Sync PC/Laptop screen mute state to connected Phone Controllers:
+  // Phone stays SILENT when this PC screen is unmuted, and automatically plays audio when this PC screen is MUTED!
+  useEffect(() => {
+    const payload = duelMuted ? 'muted' : 'unmuted';
+    const primarySlot = mySlots[0] ?? 'p1';
+    if (mgmtSpecClientRef.current) {
+      mgmtSpecClientRef.current.sendAction(primarySlot, 'screen_audio', payload);
+    }
+    if (failoverHostRef.current && duelMatchRef.current) {
+      failoverHostRef.current.updateLobbyMeta(
+        duelMatchRef.current.mode,
+        failoverTeamNamesRef.current,
+        duelMatchRef.current.phase,
+        { screenMuted: duelMuted },
+      );
+    }
+    if (hostRef.current) {
+      hostRef.current.updateLobbyMeta(
+        progress?.currentMatch?.mode ?? selectedMode,
+        {
+          home: activeTeamName || duelP1Team || 'HOME',
+          away: progress?.opponentName || 'AWAY',
+        },
+        liveDuelPhase,
+        { screenMuted: duelMuted },
+      );
+    }
+  }, [
+    duelMuted,
+    activeRoomCode,
+    failoverHosting,
+    failoverHostStatus?.hostReady,
+    connectedCount,
+    mySlots,
+    progress?.currentMatch?.mode,
+    progress?.opponentName,
+    selectedMode,
+    activeTeamName,
+    duelP1Team,
+    liveDuelPhase,
+  ]);
 
   // Track whether this team ever paired a controller in the current room/tournament and automatically
   // require reconnecting via Phone QR modal whenever a tournament controller disconnects or is missing.

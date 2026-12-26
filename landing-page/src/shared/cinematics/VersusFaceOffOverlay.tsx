@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RobotHeroPreview3D } from './RobotHeroPreview3D';
-import { playTekkenImpactSfx } from './robotAnnouncer';
+import { playTekkenImpactSfx, stopCinematicBackgroundBed } from './robotAnnouncer';
 import { resolveRobotHex } from '../../soccer-arena/types';
 
 export type VersusFaceOffStage =
@@ -25,6 +25,7 @@ export interface VersusFaceOffOverlayProps {
   awayArmColor?: string;
   durationMs?: number;
   isFullscreen?: boolean;
+  onStageChange?: (stage: VersusFaceOffStage) => void;
   onComplete: () => void;
 }
 
@@ -181,16 +182,20 @@ export const VersusFaceOffOverlay: React.FC<VersusFaceOffOverlayProps> = ({
   awayArmColor,
   durationMs = DEFAULT_VS_DURATION_MS,
   isFullscreen = false,
+  onStageChange,
   onComplete,
 }) => {
   const [stage, setStage] = useState<VersusFaceOffStage>('vs-drop');
   const completedRef = useRef(false);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
+  const onStageChangeRef = useRef(onStageChange);
+  onStageChangeRef.current = onStageChange;
 
   const finishOnce = useCallback(() => {
     if (completedRef.current) return;
     completedRef.current = true;
+    stopCinematicBackgroundBed();
     onCompleteRef.current();
   }, []);
 
@@ -198,11 +203,13 @@ export const VersusFaceOffOverlay: React.FC<VersusFaceOffOverlayProps> = ({
     if (!open) {
       completedRef.current = false;
       setStage('vs-drop');
+      stopCinematicBackgroundBed();
       return;
     }
 
     completedRef.current = false;
     setStage('vs-drop');
+    onStageChangeRef.current?.('vs-drop');
 
     const totalMs = Math.max(500, Number.isFinite(durationMs) ? durationMs : DEFAULT_VS_DURATION_MS);
     const scale = totalMs / DEFAULT_VS_DURATION_MS;
@@ -211,29 +218,34 @@ export const VersusFaceOffOverlay: React.FC<VersusFaceOffOverlayProps> = ({
     const tHold = Math.round(2150 * scale);
     const tFade = Math.round(4400 * scale);
 
-    playTekkenImpactSfx('whoosh');
+    playTekkenImpactSfx('vs_drop_bed');
 
     const timers: ReturnType<typeof setTimeout>[] = [];
     timers.push(
       setTimeout(() => {
         setStage('vs-impact');
-        playTekkenImpactSfx('fight_slash');
+        onStageChangeRef.current?.('vs-impact');
+        playTekkenImpactSfx('vs_impact_drop');
       }, tImpact),
     );
     timers.push(
       setTimeout(() => {
         setStage('split-slam');
-        playTekkenImpactSfx('ready');
+        onStageChangeRef.current?.('split-slam');
+        playTekkenImpactSfx('vs_split_slam');
       }, tSplit),
     );
     timers.push(
       setTimeout(() => {
         setStage('faceoff-hold');
+        onStageChangeRef.current?.('faceoff-hold');
       }, tHold),
     );
     timers.push(
       setTimeout(() => {
         setStage('fade-out');
+        onStageChangeRef.current?.('fade-out');
+        stopCinematicBackgroundBed();
       }, tFade),
     );
     timers.push(
@@ -244,6 +256,7 @@ export const VersusFaceOffOverlay: React.FC<VersusFaceOffOverlayProps> = ({
 
     return () => {
       for (const id of timers) clearTimeout(id);
+      stopCinematicBackgroundBed();
     };
   }, [open, durationMs, finishOnce]);
 

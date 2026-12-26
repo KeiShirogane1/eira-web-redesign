@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -48,7 +49,7 @@ import { preloadRepairRobotGlb, RobotRepairPuzzle } from './RobotRepairPuzzle';
 import { ChampionConfetti, FinalTenCountdown } from './tournament/ChampionConfetti';
 import { BOOST_SPEED_LEVEL, getArenaDimForMode, SPEED_PWM_TABLE } from './physics';
 import {
-  isSoundMuted,
+  getDeviceHapticSupport,
   playChampionFanfare,
   playCountdownTick,
   playDeadlockTick,
@@ -58,7 +59,7 @@ import {
   playReadyClick,
   playWhistleStart,
   playYourTurnAlert,
-  setSoundMuted,
+  setRuntimeSoundMutedOverride,
   triggerHaptic,
   unlockAudio,
   type HapticPattern,
@@ -1274,7 +1275,10 @@ export function PhoneControllerPage({
   const [hapticsEnabled, setHapticsEnabled] = useState<boolean>(() =>
     savedPrefs.current.hapticsEnabled !== undefined ? Boolean(savedPrefs.current.hapticsEnabled) : true,
   );
-  const [soundMuted, setSoundMutedState] = useState<boolean>(() => isSoundMuted());
+  // Phone audio rule: stay SILENT when connected PC/Laptop screen has sound ON;
+  // automatically play sounds on Phone ONLY when the connected PC/Laptop screen is MUTED!
+  const [phoneAudioManualMute, setPhoneAudioManualMute] = useState<boolean>(false);
+  const hapticSupport = useMemo(() => getDeviceHapticSupport(), []);
   const [isReady, setIsReady] = useState<boolean>(false);
   const isReadyRef = useRef<boolean>(false);
   isReadyRef.current = isReady;
@@ -1707,6 +1711,39 @@ export function PhoneControllerPage({
     if (!hapticsRef.current) return;
     triggerHaptic(pattern);
   }, []);
+
+  // Smart Phone Audio Routing:
+  // Silent by default on Phone! Unmutes automatically ONLY when connected to a PC/Laptop screen
+  // that is currently MUTED (Tournament, 1v1, 1vCPU — Soccer, Sumo & MazeBot), unless manually silenced.
+  const hostScreenMuted = useMemo(() => {
+    if (connState !== 'connected' || !lobby) return false;
+    const mode = lobby.mode ?? '2p-1v1';
+    const side: 'home' | 'away' | null = !selectedSlot
+      ? null
+      : selectedSlot === 'p1' ||
+          (mode === '2v2-cpu' && selectedSlot === 'p2') ||
+          (mode === '3v3-cpu' && (selectedSlot === 'p2' || selectedSlot === 'p3')) ||
+          (mode === '5v5-cpu' &&
+            (selectedSlot === 'p2' ||
+              selectedSlot === 'p3' ||
+              selectedSlot === 'p4' ||
+              selectedSlot === 'p5'))
+        ? 'home'
+        : 'away';
+    if (side && lobby.screenMutedBySide && typeof lobby.screenMutedBySide[side] === 'boolean') {
+      return Boolean(lobby.screenMutedBySide[side]);
+    }
+    return lobby.screenMuted === true;
+  }, [connState, lobby, selectedSlot]);
+
+  const effectivePhoneMuted = phoneAudioManualMute || !hostScreenMuted;
+
+  useEffect(() => {
+    setRuntimeSoundMutedOverride(effectivePhoneMuted);
+    return () => {
+      setRuntimeSoundMutedOverride(null);
+    };
+  }, [effectivePhoneMuted]);
 
   const clearPendingTimers = useCallback(() => {
     if (slotTakenRetryTimerRef.current !== null) {
@@ -3018,7 +3055,7 @@ export function PhoneControllerPage({
               (prev.phase === 'COUNTDOWN' && frame.phase === 'PLAYING')
             ) {
               playWhistleStart();
-              fireHaptic('start');
+              fireHaptic('fight');
             }
             if (frame.scoreHome > prev.scoreHome || frame.scoreAway > prev.scoreAway) {
               const scorer: TeamSide = frame.scoreHome > prev.scoreHome ? 'home' : 'away';
@@ -5121,7 +5158,7 @@ export function PhoneControllerPage({
     boostHeldRef.current = true;
     effectiveSpeedRef.current = BOOST_SPEED_LEVEL;
     setBoostHeld(true);
-    fireHaptic('tap');
+    fireHaptic('boost');
     emitDrive(true);
   };
 
@@ -5360,7 +5397,7 @@ export function PhoneControllerPage({
           boostHeldRef.current = true;
           effectiveSpeedRef.current = BOOST_SPEED_LEVEL;
           setBoostHeld(true);
-          touchHandlersRef.current.fireHaptic('tap');
+          touchHandlersRef.current.fireHaptic('boost');
           touchHandlersRef.current.emitDrive(true);
         }
       };
@@ -8398,31 +8435,55 @@ export function PhoneControllerPage({
               )}
             </div>
 
-            {/* Toggles: Sound On/Off, Vibration, Invert Steering */}
+            {/* Toggles: Smart Phone Sound (plays ONLY when PC screen is muted), Vibration, Invert Steering */}
             <div className="grid grid-cols-3 gap-1.5">
               <button
                 type="button"
                 onClick={() => {
-                  const nextMuted = !soundMuted;
-                  setSoundMuted(nextMuted);
-                  setSoundMutedState(nextMuted);
-                  if (!nextMuted) {
+                  const nextManualMute = !phoneAudioManualMute;
+                  setPhoneAudioManualMute(nextManualMute);
+                  if (!nextManualMute && hostScreenMuted) {
+                    setRuntimeSoundMutedOverride(false);
                     unlockAudio();
                     playReadyClick(true);
                   }
                 }}
+                title={
+                  phoneAudioManualMute
+                    ? 'Phone audio forced OFF'
+                    : hostScreenMuted
+                      ? 'PC/Laptop screen is muted — Phone audio is ON automatically'
+                      : 'PC/Laptop screen is playing audio — Phone stays silent automatically'
+                }
                 className={`flex cursor-pointer items-center justify-center gap-1 rounded-xl border px-2 py-2 font-mono text-[10px] font-bold ${
-                  !soundMuted
+                  !effectivePhoneMuted
                     ? 'border-sky-400 bg-sky-500/20 text-sky-300'
-                    : 'border-slate-700 bg-slate-950 text-slate-400'
+                    : !phoneAudioManualMute
+                      ? 'border-slate-600 bg-slate-900 text-slate-300'
+                      : 'border-slate-700 bg-slate-950 text-slate-400'
                 }`}
               >
-                {soundMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-                Sound: {soundMuted ? 'OFF' : 'ON'}
+                {effectivePhoneMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                {phoneAudioManualMute
+                  ? 'Audio: OFF'
+                  : hostScreenMuted
+                    ? 'Audio: ON'
+                    : 'Audio: Auto'}
               </button>
               <button
                 type="button"
-                onClick={() => setHapticsEnabled((v) => !v)}
+                onClick={() => {
+                  setHapticsEnabled((prev) => {
+                    const next = !prev;
+                    if (next) triggerHaptic('ready');
+                    return next;
+                  });
+                }}
+                title={
+                  hapticSupport === 'ios-taptic'
+                    ? 'iOS Safari supports Taptic Engine taps (Apple blocks continuous web rumble)'
+                    : 'Controller haptic vibration feedback'
+                }
                 className={`cursor-pointer rounded-xl border px-2 py-2 font-mono text-[10px] font-bold ${
                   hapticsEnabled
                     ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
@@ -8774,6 +8835,10 @@ export function PhoneControllerPage({
         awayArmColor={phoneVsOverlay?.awayArmColor}
         durationMs={5000}
         isFullscreen={isFullscreen}
+        onStageChange={(st) => {
+          if (st === 'vs-impact') fireHaptic('vs_drop');
+          else if (st === 'split-slam') fireHaptic('vs_slam');
+        }}
         onComplete={() => {
           setPhoneVsOverlay(null);
           setIsReady(false);

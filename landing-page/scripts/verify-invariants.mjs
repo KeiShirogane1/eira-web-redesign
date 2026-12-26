@@ -1017,6 +1017,63 @@ const checks = [
       return null;
     },
   },
+  {
+    name: 'VS/Podium real custom robot color priority, cross-phone haptics, smart screen-muted-only phone audio routing, and cinematic VS/READY/FIGHT drop background beds',
+    run() {
+      const hero = read('src/shared/cinematics/RobotHeroPreview3D.tsx');
+      if (!hero.includes('latestHexRef')) {
+        return 'RobotHeroPreview3D.tsx missing latestHexRef async GLB color sync';
+      }
+
+      const sound = read('src/soccer-arena/soundFx.ts');
+      for (const token of [
+        'setRuntimeSoundMutedOverride',
+        'getDeviceHapticSupport',
+        'triggerIosTapticTick',
+        'vs_drop',
+        'vs_slam',
+      ]) {
+        if (!sound.includes(token)) {
+          return `soundFx.ts missing runtime mute override or cross-phone haptics token: ${token}`;
+        }
+      }
+
+      const announcer = read('src/shared/cinematics/robotAnnouncer.ts');
+      for (const token of [
+        'vs_drop_bed',
+        'vs_impact_drop',
+        'vs_split_slam',
+        'stopCinematicBackgroundBed',
+        'startCinematicTensionBed',
+      ]) {
+        if (!announcer.includes(token)) {
+          return `robotAnnouncer.ts missing cinematic drop/tension background sound token: ${token}`;
+        }
+      }
+
+      const link = read('src/soccer-arena/wirelessLink.ts');
+      for (const token of ["'screen_audio'", 'screenMuted', 'screenMutedBySide']) {
+        if (!link.includes(token)) {
+          return `wirelessLink.ts missing screen-mute routing token: ${token}`;
+        }
+      }
+
+      const phone = read('src/soccer-arena/PhoneControllerPage.tsx');
+      for (const token of [
+        'setRuntimeSoundMutedOverride',
+        'hostScreenMuted',
+        'effectivePhoneMuted',
+        "fireHaptic('boost')",
+        "fireHaptic('vs_drop')",
+      ]) {
+        if (!phone.includes(token)) {
+          return `PhoneControllerPage.tsx missing smart screen-muted phone audio or haptic token: ${token}`;
+        }
+      }
+
+      return null;
+    },
+  },
 ];
 
 let failed = 0;

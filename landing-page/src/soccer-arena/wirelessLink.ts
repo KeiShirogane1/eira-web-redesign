@@ -152,7 +152,8 @@ export type ControllerAction =
   | 'queue_menu'
   | 'queue_transfer_p2'
   | 'repair_progress'
-  | 'repair_complete';
+  | 'repair_complete'
+  | 'screen_audio';
 
 export interface RestartVoteInfo {
   agreed: number;
@@ -204,6 +205,10 @@ export interface LobbySnapshot {
   /** 180° Flipped Overhead POV (puts Blue/Away on the Left so both players play Left -> Right!) */
   flippedOverhead?: boolean;
   flippedOverheadBySlot?: Partial<Record<PlayerSlot, boolean>>;
+  /** True when the host PC/laptop screen is muted (signals connected Phone Controllers to auto-play audio) */
+  screenMuted?: boolean;
+  /** Per-side PC/laptop screen mute state in 2-screen Tournament rooms (home vs away) */
+  screenMutedBySide?: { home?: boolean; away?: boolean };
   /** Signal from Host to Guest PC when Guest's phone controller taps Queue Again or Main Menu */
   guestQueueSignal?: 'queue_again' | 'queue_menu' | null;
   /** Currently broken robot slots & their live pit-stop repair progress */
@@ -509,6 +514,8 @@ export interface ArenaWirelessHost {
       guestQueueSignal?: 'queue_again' | 'queue_menu' | null;
       brokenSlots?: Partial<Record<PlayerSlot, RepairProgress>>;
       controlPolicy?: TournamentControlPolicy;
+      screenMuted?: boolean;
+      screenMutedBySide?: { home?: boolean; away?: boolean };
     },
   ): void;
   updateHostProfile(profile: PlayerProfile): void;
@@ -1245,6 +1252,8 @@ export function createArenaWirelessHost(callbacks: {
   let guestQueueSignal: 'queue_again' | 'queue_menu' | null = null;
   let brokenSlots: Partial<Record<PlayerSlot, RepairProgress>> = {};
   let controlPolicy: TournamentControlPolicy | undefined;
+  let screenMuted: boolean | undefined;
+  let screenMutedBySide: { home?: boolean; away?: boolean } | undefined;
   let teamNames = { ...callbacks.initialTeamNames };
   let profiles: Record<PlayerSlot, PlayerProfile> = defaultProfilesForMode(currentMode);
 
@@ -1343,6 +1352,8 @@ export function createArenaWirelessHost(callbacks: {
       guestQueueSignal,
       brokenSlots,
       controlPolicy,
+      screenMuted,
+      screenMutedBySide,
       slots,
     };
   };
@@ -1868,6 +1879,12 @@ export function createArenaWirelessHost(callbacks: {
       }
       if (opts?.controlPolicy !== undefined) {
         controlPolicy = opts.controlPolicy;
+      }
+      if (opts?.screenMuted !== undefined) {
+        screenMuted = opts.screenMuted;
+      }
+      if (opts?.screenMutedBySide !== undefined) {
+        screenMutedBySide = { ...opts.screenMutedBySide };
       }
       if (modeChanged) {
         profiles = defaultProfilesForMode(mode);

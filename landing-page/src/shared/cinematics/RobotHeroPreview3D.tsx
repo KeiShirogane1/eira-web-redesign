@@ -204,6 +204,8 @@ export const RobotHeroPreview3D: React.FC<RobotHeroPreview3DProps> = ({
 
   const bodyHex = resolveHeroHex(bodyColor, '#F05A1A');
   const armHex = resolveHeroHex(armColor, bodyHex);
+  const latestHexRef = useRef<{ bodyHex: string; armHex: string }>({ bodyHex, armHex });
+  latestHexRef.current = { bodyHex, armHex };
 
   const colorRefs = useRef<ColorRefs>({
     bodyMats: [],
@@ -212,7 +214,7 @@ export const RobotHeroPreview3D: React.FC<RobotHeroPreview3DProps> = ({
     glowMat: null,
   });
 
-  // Update cloned materials and rim light cleanly if colors change without recreating WebGL context
+  // Update cloned materials, rim light, and under-glow cleanly if colors change without recreating WebGL context
   useEffect(() => {
     const refs = colorRefs.current;
     const bCol = new THREE.Color(bodyHex);
@@ -227,6 +229,15 @@ export const RobotHeroPreview3D: React.FC<RobotHeroPreview3DProps> = ({
     }
     if (refs.rimLight) {
       refs.rimLight.color.copy(bCol);
+    }
+    if (refs.glowMat) {
+      const nextGlowTex = createUnderGlowTexture(bodyHex);
+      if (nextGlowTex) {
+        const prevMap = refs.glowMat.map;
+        refs.glowMat.map = nextGlowTex;
+        refs.glowMat.needsUpdate = true;
+        prevMap?.dispose();
+      }
     }
   }, [bodyHex, armHex]);
 
@@ -398,8 +409,9 @@ export const RobotHeroPreview3D: React.FC<RobotHeroPreview3DProps> = ({
         normBox.getCenter(normCenter);
         clonedScene.position.set(-normCenter.x, -normBox.min.y, -normCenter.z);
 
-        const bCol = new THREE.Color(bodyHex);
-        const aCol = new THREE.Color(armHex);
+        // Always tint from latestHexRef.current so async GLB completion never paints stale initial defaults!
+        const bCol = new THREE.Color(latestHexRef.current.bodyHex);
+        const aCol = new THREE.Color(latestHexRef.current.armHex);
         const bodyMats: THREE.MeshStandardMaterial[] = [];
         const armMats: THREE.MeshStandardMaterial[] = [];
 

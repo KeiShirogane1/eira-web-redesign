@@ -2,9 +2,14 @@ const STORAGE_KEY = 'erovoutika-soccer-muted';
 
 export type HapticPattern =
   | 'tap'
+  | 'boost'
+  | 'clash'
   | 'ready'
   | 'countdown'
   | 'start'
+  | 'vs_drop'
+  | 'vs_slam'
+  | 'fight'
   | 'goal'
   | 'overtime'
   | 'opponent'
@@ -12,11 +17,14 @@ export type HapticPattern =
   | 'elim_stamp'
   | 'your_turn';
 
+export type DeviceHapticSupport = 'android-vibrate' | 'ios-taptic' | 'none';
+
 let audioCtx: AudioContext | null = null;
 let masterBus: DynamicsCompressorNode | null = null;
 let masterGainNode: GainNode | null = null;
 let cachedNoiseBuffer: AudioBuffer | null = null;
 let cachedMuted: boolean | null = null;
+let runtimeMuteOverride: boolean | null = null;
 
 // Cooldown timestamps (ms) to keep rapid kinetic physics impacts crisp without audio spam
 let lastKickSoundAt = 0;
@@ -69,10 +77,22 @@ function readStoredMuted(): boolean {
 }
 
 export function isSoundMuted(): boolean {
+  if (runtimeMuteOverride !== null) {
+    return runtimeMuteOverride;
+  }
   if (cachedMuted === null) {
     cachedMuted = readStoredMuted();
   }
   return cachedMuted;
+}
+
+/**
+ * In-memory per-tab mute override used by PhoneControllerPage so phone auto-silencing
+ * (silent when PC screen audio is ON; automatically unmuted when PC screen is MUTED)
+ * never overwrites or poisons localStorage['erovoutika-soccer-muted'] on the PC tab!
+ */
+export function setRuntimeSoundMutedOverride(muted: boolean | null): void {
+  runtimeMuteOverride = muted === null ? null : Boolean(muted);
 }
 
 export function setSoundMuted(muted: boolean): void {
@@ -671,9 +691,14 @@ export function playYourTurnAlert(): void {
 
 const HAPTIC_PATTERNS: Record<HapticPattern, number | number[]> = {
   tap: 14,
+  boost: [20, 18, 32],
+  clash: [30, 22, 42],
   ready: [18, 35, 28],
   countdown: 24,
   start: [35, 30, 75],
+  vs_drop: [28, 25, 55],
+  vs_slam: [45, 28, 80],
+  fight: [55, 28, 95],
   goal: [60, 40, 60, 40, 120],
   overtime: [80, 50, 80, 50, 140],
   opponent: [25, 45, 50],
@@ -682,10 +707,96 @@ const HAPTIC_PATTERNS: Record<HapticPattern, number | number[]> = {
   your_turn: [30, 35, 30, 35, 95],
 };
 
+let hapticUserGestureSeen = false;
+let hapticGestureListenersAttached = false;
+let iosTapticLabelEl: HTMLLabelElement | null = null;
+
+function ensureHapticGestureTracker(): void {
+  if (hapticGestureListenersAttached || typeof window === 'undefined') return;
+  hapticGestureListenersAttached = true;
+  const markGesture = () => {
+    hapticUserGestureSeen = true;
+  };
+  window.addEventListener('pointerdown', markGesture, { passive: true, capture: true });
+  window.addEventListener('touchstart', markGesture, { passive: true, capture: true });
+  window.addEventListener('keydown', markGesture, { passive: true, capture: true });
+}
+
+if (typeof window !== 'undefined') {
+  ensureHapticGestureTracker();
+}
+
+function isIosSafariLike(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return (
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1)
+  );
+}
+
+/**
+ * Detect haptic capability honestly across mobile platforms:
+ * - Android browsers support full `navigator.vibrate(pattern)` rumbles.
+ * - iOS Safari (17.4+) does NOT support `navigator.vibrate`, but toggling a hidden
+ *   `<input type="checkbox" switch />` via `<label>.click()` inside a user tap fires
+ *   the native iOS Taptic Engine feedback tick.
+ */
+export function getDeviceHapticSupport(): DeviceHapticSupport {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function' && !isIosSafariLike()) {
+    return 'android-vibrate';
+  }
+  if (isIosSafariLike()) {
+    return 'ios-taptic';
+  }
+  return 'none';
+}
+
+function triggerIosTapticTick(): void {
+  if (typeof document === 'undefined' || !document.body) return;
+  try {
+    if (!iosTapticLabelEl || !document.body.contains(iosTapticLabelEl)) {
+      const id = 'eira-ios-taptic-switch';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.id = id;
+      input.setAttribute('switch', '');
+      input.setAttribute('aria-hidden', 'true');
+      input.tabIndex = -1;
+      input.style.cssText =
+        'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
+      const label = document.createElement('label');
+      label.htmlFor = id;
+      label.setAttribute('aria-hidden', 'true');
+      label.style.cssText =
+        'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
+      document.body.appendChild(input);
+      document.body.appendChild(label);
+      iosTapticLabelEl = label;
+    }
+    iosTapticLabelEl.click();
+  } catch {
+    // ignore on older iOS / restricted DOM
+  }
+}
+
 export function triggerHaptic(pattern: HapticPattern): void {
   try {
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    ensureHapticGestureTracker();
+    // Respect browser user-activation gate so Chrome never logs Blocked call to navigator.vibrate
+    const navActivation = (
+      typeof navigator !== 'undefined'
+        ? (navigator as Navigator & { userActivation?: { hasBeenActive?: boolean } }).userActivation
+        : undefined
+    )?.hasBeenActive;
+    if (!hapticUserGestureSeen && !navActivation) return;
+
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function' && !isIosSafariLike()) {
       navigator.vibrate(HAPTIC_PATTERNS[pattern]);
+      return;
+    }
+    if (isIosSafariLike()) {
+      triggerIosTapticTick();
     }
   } catch {
     // ignore

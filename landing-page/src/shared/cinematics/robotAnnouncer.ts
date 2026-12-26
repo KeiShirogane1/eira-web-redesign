@@ -9,6 +9,10 @@ import type {
 export type TekkenImpactSfxKind =
   | 'whoosh'
   | 'ready'
+  | 'ready_riser_bed'
+  | 'vs_drop_bed'
+  | 'vs_impact_drop'
+  | 'vs_split_slam'
   | 'fight_slash'
   | 'win_drop'
   | 'lose_drop'
@@ -190,6 +194,143 @@ let speechToken = 0;
 let pendingSpeakTimer: ReturnType<typeof setTimeout> | null = null;
 let activeBedGain: GainNode | null = null;
 let activeBedStopTimer: ReturnType<typeof setTimeout> | null = null;
+let activeCinemaBedGain: GainNode | null = null;
+let activeCinemaBedStopTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function stopCinematicBackgroundBed(): void {
+  if (activeCinemaBedStopTimer !== null) {
+    clearTimeout(activeCinemaBedStopTimer);
+    activeCinemaBedStopTimer = null;
+  }
+  if (activeCinemaBedGain && audioCtx) {
+    try {
+      const now = audioCtx.currentTime;
+      activeCinemaBedGain.gain.cancelScheduledValues(now);
+      activeCinemaBedGain.gain.setValueAtTime(Math.max(0.0001, activeCinemaBedGain.gain.value), now);
+      activeCinemaBedGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    } catch {
+      // ignore
+    }
+    activeCinemaBedGain = null;
+  }
+}
+
+function startCinematicTensionBed(
+  bus: AnnouncerAudioBus,
+  opts: { durationSec: number; startGain?: number; peakGain: number; rising?: boolean },
+): void {
+  try {
+    stopCinematicBackgroundBed();
+    const { ctx, master, resonatorIn, noiseBuffer } = bus;
+    const now = ctx.currentTime;
+    const dur = Math.max(0.6, Math.min(6.0, opts.durationSec));
+
+    const bedOut = ctx.createGain();
+    bedOut.gain.setValueAtTime(0.0001, now);
+    if (opts.rising) {
+      // Rising tension swell building toward FIGHT!
+      bedOut.gain.linearRampToValueAtTime(opts.startGain ?? opts.peakGain * 0.35, now + 0.12);
+      bedOut.gain.exponentialRampToValueAtTime(opts.peakGain, now + Math.max(0.25, dur - 0.12));
+      bedOut.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    } else {
+      // Full VS stage cinematic background sub-pulse bed fading smoothly at end
+      bedOut.gain.linearRampToValueAtTime(opts.peakGain * 0.55, now + 0.2);
+      bedOut.gain.linearRampToValueAtTime(opts.peakGain, now + 0.8);
+      bedOut.gain.setValueAtTime(opts.peakGain * 0.9, now + Math.max(0.95, dur - 0.55));
+      bedOut.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    }
+    bedOut.connect(master);
+    activeCinemaBedGain = bedOut;
+
+    // Deep sub-bass foundation drone (46Hz -> 55Hz when rising)
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(opts.rising ? 48 : 46, now);
+    if (opts.rising) {
+      sub.frequency.exponentialRampToValueAtTime(68, now + dur);
+    } else {
+      sub.frequency.setValueAtTime(46, now + dur * 0.5);
+      sub.frequency.linearRampToValueAtTime(43, now + dur);
+    }
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime(0.72, now);
+    sub.connect(subGain);
+    subGain.connect(bedOut);
+
+    // Dark detuned cinema brass-synth pad with slow LFO heartbeat pulse
+    const padA = ctx.createOscillator();
+    const padB = ctx.createOscillator();
+    padA.type = 'sawtooth';
+    padB.type = 'sawtooth';
+    padA.frequency.setValueAtTime(opts.rising ? 96 : 92, now);
+    padB.frequency.setValueAtTime(opts.rising ? 144.5 : 138.2, now);
+    if (opts.rising) {
+      padA.frequency.exponentialRampToValueAtTime(132, now + dur);
+      padB.frequency.exponentialRampToValueAtTime(198, now + dur);
+    }
+
+    const padFilter = ctx.createBiquadFilter();
+    padFilter.type = 'lowpass';
+    padFilter.frequency.setValueAtTime(opts.rising ? 240 : 320, now);
+    padFilter.frequency.exponentialRampToValueAtTime(opts.rising ? 1450 : 480, now + dur * 0.72);
+    if (!opts.rising) {
+      padFilter.frequency.exponentialRampToValueAtTime(210, now + dur);
+    }
+    padFilter.Q.setValueAtTime(opts.rising ? 3.2 : 1.6, now);
+
+    const pulseVca = ctx.createGain();
+    pulseVca.gain.setValueAtTime(0.38, now);
+    const lfo = ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(opts.rising ? 5.5 : 2.6, now);
+    const lfoAmt = ctx.createGain();
+    lfoAmt.gain.setValueAtTime(opts.rising ? 0.12 : 0.08, now);
+    lfo.connect(lfoAmt);
+    lfoAmt.connect(pulseVca.gain);
+
+    padA.connect(padFilter);
+    padB.connect(padFilter);
+    padFilter.connect(pulseVca);
+    pulseVca.connect(bedOut);
+    pulseVca.connect(resonatorIn);
+
+    // Air riser / stadium wind texture
+    const noise = ctx.createBufferSource();
+    noise.buffer = noiseBuffer;
+    noise.loop = true;
+    const nFilter = ctx.createBiquadFilter();
+    nFilter.type = 'bandpass';
+    nFilter.frequency.setValueAtTime(opts.rising ? 260 : 420, now);
+    nFilter.frequency.exponentialRampToValueAtTime(opts.rising ? 2400 : 780, now + dur * 0.85);
+    nFilter.Q.setValueAtTime(1.4, now);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(opts.rising ? 0.16 : 0.075, now);
+    noise.connect(nFilter);
+    nFilter.connect(nGain);
+    nGain.connect(bedOut);
+
+    const stopAt = now + dur + 0.05;
+    sub.start(now);
+    padA.start(now);
+    padB.start(now);
+    lfo.start(now);
+    noise.start(now);
+    sub.stop(stopAt);
+    padA.stop(stopAt);
+    padB.stop(stopAt);
+    lfo.stop(stopAt);
+    noise.stop(stopAt);
+
+    activeCinemaBedStopTimer = setTimeout(() => {
+      if (activeCinemaBedGain === bedOut) {
+        activeCinemaBedGain = null;
+      }
+      activeCinemaBedStopTimer = null;
+    }, Math.ceil((dur + 0.08) * 1000));
+  } catch {
+    // ignore Web Audio failures
+  }
+}
 
 function getOrCreateAudioContext(): AudioContext | null {
   try {
@@ -566,8 +707,134 @@ export function playTekkenImpactSfx(kind: TekkenImpactSfxKind): void {
         });
         break;
       }
+      case 'vs_drop_bed': {
+        // 4.5s cinematic stadium background bed + initial 0.72s whoosh riser into the VS. drop!
+        startCinematicTensionBed(bus, {
+          durationSec: 4.55,
+          peakGain: 0.2,
+          rising: false,
+        });
+        scheduleFilteredNoise(bus, {
+          duration: 0.72,
+          gain: 0.16,
+          filterType: 'bandpass',
+          startFreq: 180,
+          endFreq: 2100,
+          q: 1.9,
+          useResonator: true,
+        });
+        scheduleSynthTone(bus, {
+          type: 'sawtooth',
+          freq: 54,
+          endFreq: 118,
+          duration: 0.7,
+          gain: 0.16,
+          filterFreq: 240,
+          filterEndFreq: 960,
+          useResonator: true,
+        });
+        break;
+      }
+      case 'vs_impact_drop': {
+        // Heavy trailer BRAAAM + 808 sub-bass drop when giant VS. slams dead center
+        scheduleSynthTone(bus, {
+          type: 'sine',
+          freq: 128,
+          endFreq: 29,
+          duration: 0.72,
+          gain: 0.44,
+        });
+        scheduleSynthTone(bus, {
+          type: 'sawtooth',
+          freq: 92,
+          endFreq: 46,
+          duration: 0.62,
+          gain: 0.22,
+          filterFreq: 1100,
+          filterEndFreq: 180,
+          useResonator: true,
+        });
+        scheduleSynthTone(bus, {
+          type: 'sawtooth',
+          freq: 138,
+          endFreq: 69,
+          startOffset: 0.015,
+          duration: 0.54,
+          gain: 0.15,
+          filterFreq: 1250,
+          filterEndFreq: 240,
+          useResonator: true,
+        });
+        // Crisp metallic anvil crash transient
+        scheduleFilteredNoise(bus, {
+          duration: 0.24,
+          gain: 0.22,
+          filterType: 'bandpass',
+          startFreq: 2600,
+          endFreq: 520,
+          q: 1.8,
+          useResonator: true,
+        });
+        break;
+      }
+      case 'vs_split_slam': {
+        // Electric lightning crackle + heavy left/right panel slam drop
+        scheduleSynthTone(bus, {
+          type: 'sine',
+          freq: 108,
+          endFreq: 34,
+          duration: 0.48,
+          gain: 0.36,
+        });
+        scheduleSynthTone(bus, {
+          type: 'triangle',
+          freq: 184,
+          endFreq: 52,
+          duration: 0.3,
+          gain: 0.2,
+          filterFreq: 860,
+          filterEndFreq: 190,
+          useResonator: true,
+        });
+        // Dual high-voltage lightning crackle bursts
+        scheduleFilteredNoise(bus, {
+          duration: 0.18,
+          gain: 0.2,
+          filterType: 'bandpass',
+          startFreq: 3800,
+          endFreq: 1150,
+          q: 3.0,
+          useResonator: true,
+        });
+        scheduleFilteredNoise(bus, {
+          startOffset: 0.11,
+          duration: 0.16,
+          gain: 0.14,
+          filterType: 'highpass',
+          startFreq: 2900,
+          endFreq: 1400,
+          useResonator: true,
+        });
+        break;
+      }
+      case 'ready_riser_bed': {
+        // 2.0s rising stadium tension bed underneath READY culminating directly into FIGHT!
+        startCinematicTensionBed(bus, {
+          durationSec: 2.05,
+          startGain: 0.08,
+          peakGain: 0.23,
+          rising: true,
+        });
+        break;
+      }
       case 'ready': {
-        // Metallic lock-in transient + resonant bass swell
+        // Metallic lock-in transient + resonant bass swell + rising tension bed
+        startCinematicTensionBed(bus, {
+          durationSec: 2.0,
+          startGain: 0.075,
+          peakGain: 0.22,
+          rising: true,
+        });
         scheduleSynthTone(bus, {
           type: 'triangle',
           freq: 740,
@@ -606,39 +873,51 @@ export function playTekkenImpactSfx(kind: TekkenImpactSfxKind): void {
         break;
       }
       case 'fight_slash': {
+        // Release rising READY tension bed cleanly into a thunderous FIGHT! bass drop
+        stopCinematicBackgroundBed();
         // Attack: razor blade slash + steel harmonic transient
         scheduleFilteredNoise(bus, {
-          duration: 0.15,
-          gain: 0.22,
+          duration: 0.18,
+          gain: 0.25,
           filterType: 'bandpass',
-          startFreq: 3200,
-          endFreq: 760,
-          q: 2.4,
+          startFreq: 3400,
+          endFreq: 720,
+          q: 2.3,
           useResonator: true,
         });
         scheduleSynthTone(bus, {
           type: 'sawtooth',
           freq: 1760,
           endFreq: 540,
-          duration: 0.11,
-          gain: 0.09,
+          duration: 0.12,
+          gain: 0.1,
           filterType: 'highpass',
           filterFreq: 900,
           useResonator: true,
         });
-        // Body: massive cinema sub-drop + punchy mid slam
+        // Body: massive esports sub-bass drop boom + dark brass power hit
         scheduleSynthTone(bus, {
           type: 'sine',
-          freq: 152,
-          endFreq: 36,
-          duration: 0.52,
-          gain: 0.34,
+          freq: 156,
+          endFreq: 28,
+          duration: 0.72,
+          gain: 0.45,
+        });
+        scheduleSynthTone(bus, {
+          type: 'sawtooth',
+          freq: 110,
+          endFreq: 48,
+          duration: 0.56,
+          gain: 0.22,
+          filterFreq: 1150,
+          filterEndFreq: 190,
+          useResonator: true,
         });
         scheduleSynthTone(bus, {
           type: 'sawtooth',
           freq: 220,
           endFreq: 64,
-          duration: 0.28,
+          duration: 0.34,
           gain: 0.18,
           filterFreq: 980,
           filterEndFreq: 210,
@@ -780,6 +1059,7 @@ export function stopRobotAnnouncer(): void {
   }
   stopActiveVoiceClip();
   stopActiveVocalBed();
+  stopCinematicBackgroundBed();
   try {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
