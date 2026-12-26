@@ -9474,76 +9474,81 @@ export function TournamentTeamPortal({
               );
             })()}
 
-            {/* Mandatory Tournament Controller Disconnect / Reconnect QR Modal (Soccer + E-Sumo — zero backdrop-blur) */}
+            {/* Mandatory Tournament Controller Disconnect / Reconnect QR Modal (Soccer + E-Sumo — responsive landscape 2-col, zero clipping, zero backdrop-blur) */}
             {controllerReconnectQrOpen && shouldRequireControllerReconnectQr && (
               <div
                 role="alertdialog"
                 aria-modal="true"
                 aria-label="Connect Phone Controller to Continue"
-                className="pointer-events-auto absolute inset-0 z-[45] flex items-center justify-center bg-slate-950/85 p-4"
+                className="pointer-events-auto absolute inset-0 z-[45] flex items-center justify-center bg-slate-950/85 p-3 sm:p-5"
               >
-                <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-2xl border-2 border-amber-400/75 bg-[#070d19] px-5 py-5 text-center shadow-2xl">
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/60 bg-rose-500/20 px-3 py-0.5 font-mono text-[10.5px] font-extrabold uppercase tracking-wider text-rose-200">
-                    <span className="h-2 w-2 animate-pulse rounded-full bg-rose-400" />
-                    {hadControllerLinkedRef.current ? 'Controller Disconnected' : 'Controller Required'} · {connectedCount}/{mySlots.length} Connected
-                  </span>
-                  <h2 className="font-display text-xl font-extrabold tracking-tight text-white sm:text-2xl">
-                    Connect Controller to Continue
-                  </h2>
-                  <p className="font-mono text-[11px] leading-relaxed text-slate-300">
-                    {hadControllerLinkedRef.current
-                      ? 'Your phone controller disconnected. Scan this QR code or copy the link to reconnect before continuing.'
-                      : 'Connect all required team phone controllers via QR code before continuing.'}
-                  </p>
-                  <div className="flex w-full items-center justify-between rounded-xl border border-white/[0.08] bg-slate-900/90 px-3 py-2 font-mono text-xs">
-                    <span className="font-bold uppercase text-slate-400">Room Code</span>
-                    <span className="text-base font-extrabold tracking-widest text-[#F05A1A]">
-                      {activeRoomCode || '----'}
-                    </span>
-                  </div>
-                  {qrDataUrl ? (
-                    <div className="rounded-xl bg-white p-2.5 shadow-lg">
-                      <img
-                        src={qrDataUrl}
-                        alt="Phone Controller Reconnect QR"
-                        className="h-44 w-44"
-                      />
-                    </div>
-                  ) : (
-                    <div className="flex h-44 w-44 items-center justify-center rounded-xl border border-dashed border-white/15 bg-slate-900 font-mono text-[11px] text-slate-400">
-                      Generating QR…
-                    </div>
-                  )}
-                  <div className="flex w-full flex-wrap justify-center gap-1.5 font-mono text-[10px]">
-                    {controllerSlotStatuses.map((s) => (
-                      <span
-                        key={`reconnect-qr-slot-${s.slot}`}
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-bold ${
-                          s.connected
-                            ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
-                            : 'border-rose-500/55 bg-rose-500/20 text-rose-200'
-                        }`}
-                      >
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            s.connected ? 'bg-emerald-400' : 'animate-pulse bg-rose-400'
-                          }`}
+                <div className="flex max-h-full w-full max-w-[340px] flex-col items-center gap-3 overflow-y-auto rounded-2xl border-2 border-amber-400/75 bg-[#070d19] p-4 text-center shadow-2xl sm:max-w-[540px] sm:flex-row sm:items-center sm:gap-5 sm:p-5 sm:text-left">
+                  <div className="flex shrink-0 flex-col items-center gap-2">
+                    {qrDataUrl ? (
+                      <div className="rounded-xl bg-white p-2 shadow-lg">
+                        <img
+                          src={qrDataUrl}
+                          alt="Phone Controller Reconnect QR"
+                          className="h-[clamp(124px,28vh,168px)] w-[clamp(124px,28vh,168px)] object-contain"
                         />
-                        {s.label}: {s.connected ? s.playerName || 'CONNECTED' : 'NOT CONNECTED'}
+                      </div>
+                    ) : (
+                      <div className="flex h-[clamp(124px,28vh,168px)] w-[clamp(124px,28vh,168px)] items-center justify-center rounded-xl border border-dashed border-white/15 bg-slate-900 font-mono text-[11px] text-slate-400">
+                        Generating QR…
+                      </div>
+                    )}
+                    <div className="flex w-full items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-slate-900/90 px-2.5 py-1.5 font-mono text-[11px]">
+                      <span className="font-bold uppercase text-slate-400">Room</span>
+                      <span className="text-sm font-extrabold tracking-widest text-[#F05A1A]">
+                        {activeRoomCode || '----'}
                       </span>
-                    ))}
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleCopyJoinUrl}
-                    className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/15 py-2.5 font-mono text-xs font-extrabold text-sky-200 transition-colors hover:bg-sky-500/25"
-                  >
-                    {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    {copiedLink ? 'Copied Phone Controller Link!' : 'Copy Phone Controller Link'}
-                  </button>
-                  <p className="font-mono text-[10px] text-slate-400">
-                    Closes automatically once all team controllers connect.
-                  </p>
+
+                  <div className="flex min-w-0 flex-1 flex-col items-center gap-2.5 sm:items-start">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/60 bg-rose-500/20 px-2.5 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider text-rose-200">
+                      <span className="h-2 w-2 animate-pulse rounded-full bg-rose-400" />
+                      {hadControllerLinkedRef.current ? 'Controller Disconnected' : 'Controller Required'} · {connectedCount}/{mySlots.length}
+                    </span>
+                    <h2 className="font-display text-xl font-extrabold leading-tight tracking-tight text-white sm:text-2xl">
+                      Connect Controller to Continue
+                    </h2>
+                    <p className="font-mono text-[11px] leading-relaxed text-slate-300">
+                      {hadControllerLinkedRef.current
+                        ? 'Your phone controller disconnected. Scan the QR or copy the link to reconnect before continuing.'
+                        : 'Scan the QR or copy the link to connect all required team phone controllers before continuing.'}
+                    </p>
+                    <div className="flex w-full flex-wrap justify-center gap-1.5 font-mono text-[10px] sm:justify-start">
+                      {controllerSlotStatuses.map((s) => (
+                        <span
+                          key={`reconnect-qr-slot-${s.slot}`}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-bold ${
+                            s.connected
+                              ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
+                              : 'border-rose-500/55 bg-rose-500/20 text-rose-200'
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              s.connected ? 'bg-emerald-400' : 'animate-pulse bg-rose-400'
+                            }`}
+                          />
+                          {s.label}: {s.connected ? s.playerName || 'CONNECTED' : 'NOT CONNECTED'}
+                        </span>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyJoinUrl}
+                      className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/15 py-2 font-mono text-xs font-extrabold text-sky-200 transition-colors hover:bg-sky-500/25"
+                    >
+                      {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedLink ? 'Copied Phone Controller Link!' : 'Copy Phone Controller Link'}
+                    </button>
+                    <p className="font-mono text-[10px] text-slate-400">
+                      Closes automatically once all team controllers connect.
+                    </p>
+                  </div>
                 </div>
               </div>
             )}
