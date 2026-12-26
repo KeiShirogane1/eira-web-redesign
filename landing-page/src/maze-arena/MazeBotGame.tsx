@@ -1740,6 +1740,49 @@ export function MazeBotGame() {
     connected: false,
     error: null,
   });
+  const hadMazeTournPhoneRef = useRef<boolean>(false);
+  const [mazeControllerReconnectQrOpen, setMazeControllerReconnectQrOpen] = useState<boolean>(false);
+  useEffect(() => {
+    hadMazeTournPhoneRef.current = false;
+    setMazeControllerReconnectQrOpen(false);
+  }, [activeTournId]);
+  if (activeTournId && phone.connected) {
+    hadMazeTournPhoneRef.current = true;
+  }
+  const meMazeTournRow =
+    activeTournId && tournSnapshot
+      ? tournSnapshot.players.find((pl) => pl.playerId === playerId) ?? null
+      : null;
+  const mazeTournRequiresPhone =
+    hadMazeTournPhoneRef.current ||
+    meMazeTournRow?.controllerKind === 'phone' ||
+    tournSnapshot?.controlPolicy === 'erovoutika' ||
+    tournSnapshot?.controlPolicy === 'joystick';
+  const shouldRequireMazeControllerReconnectQr =
+    screen === 'play' &&
+    run?.kind === 'tournament' &&
+    Boolean(activeTournId) &&
+    !phone.connected &&
+    !usingThisPhone &&
+    mazeTournRequiresPhone &&
+    !runOutcome &&
+    !removedFromTourn &&
+    !showQr &&
+    !showGameMenuModal &&
+    !showOptions &&
+    !showControlsModal &&
+    !confirmAction &&
+    tournSnapshot?.phase !== 'FINISHED';
+  useEffect(() => {
+    if (!shouldRequireMazeControllerReconnectQr) {
+      setMazeControllerReconnectQrOpen(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setMazeControllerReconnectQrOpen(true);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [shouldRequireMazeControllerReconnectQr]);
 
   // latest-value mirror for event handlers and the animation loop
   const live = useRef({
@@ -6157,6 +6200,65 @@ export function MazeBotGame() {
       })()}
 
       {/* Management Pause Freeze Overlay */}
+      {/* Mandatory Tournament Controller Disconnect / Reconnect QR Modal (Ero-MazeBot — zero backdrop-blur) */}
+      {mazeControllerReconnectQrOpen && shouldRequireMazeControllerReconnectQr && (
+        <div
+          className="fixed inset-0 z-[55] flex items-center justify-center bg-[#020408]/88 p-4"
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="Connect Phone Controller to Continue"
+        >
+          <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-2xl border-2 border-[#F59E0B]/75 bg-[#060D19] px-5 py-5 text-center shadow-2xl">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/60 bg-rose-500/20 px-3 py-0.5 font-mono text-[10.5px] font-extrabold uppercase tracking-wider text-rose-200">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-rose-400" />
+              {hadMazeTournPhoneRef.current ? 'Controller Disconnected' : 'Controller Required'}
+            </span>
+            <h2 className="font-display text-xl font-extrabold tracking-tight text-white sm:text-2xl">
+              Connect Controller to Continue
+            </h2>
+            <p className="font-mono text-[11px] leading-relaxed text-slate-300">
+              {hadMazeTournPhoneRef.current
+                ? 'Your phone controller disconnected. Scan this QR code or copy the link to reconnect before continuing.'
+                : 'Scan this QR code with your phone controller to connect before continuing this tournament.'}
+            </p>
+            {phone.code && (
+              <div className="flex w-full items-center justify-between rounded-xl border border-white/[0.08] bg-slate-900/90 px-3 py-2 font-mono text-xs">
+                <span className="font-bold uppercase text-slate-400">Room Code</span>
+                <span className="text-base font-extrabold tracking-widest text-[#F05A1A]">
+                  {phone.code}
+                </span>
+              </div>
+            )}
+            {phone.qr ? (
+              <div className="rounded-xl bg-white p-2.5 shadow-lg">
+                <img
+                  src={phone.qr}
+                  alt="Phone Controller Reconnect QR"
+                  className="h-44 w-44"
+                />
+              </div>
+            ) : (
+              <div className="flex h-44 w-44 items-center justify-center rounded-xl border border-dashed border-white/15 bg-slate-900 font-mono text-[11px] text-slate-400">
+                {phone.error ?? 'Generating QR…'}
+              </div>
+            )}
+            {phone.url && (
+              <button
+                type="button"
+                onClick={() => copyText(phone.url)}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/15 py-2.5 font-mono text-xs font-extrabold text-sky-200 transition-colors hover:bg-sky-500/25"
+              >
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                Copy Phone Controller Link
+              </button>
+            )}
+            <p className="font-mono text-[10px] text-slate-400">
+              Closes automatically once your phone controller connects.
+            </p>
+          </div>
+        </div>
+      )}
+
       {mgmtPaused && screen === 'play' && !runOutcome && !removedFromTourn && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#020408]/88 p-4"

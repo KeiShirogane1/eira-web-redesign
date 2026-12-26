@@ -987,6 +987,36 @@ const checks = [
       return null;
     },
   },
+  {
+    name: 'Mandatory Tournament Controller-Disconnect QR Reconnect Modal enabled across Soccer, E-Sumo, and Ero-MazeBot',
+    run() {
+      const portal = read('src/soccer-arena/tournament/TournamentTeamPortal.tsx');
+      for (const token of [
+        'controllerReconnectQrOpen',
+        'shouldRequireControllerReconnectQr',
+        'Connect Controller to Continue',
+        'Phone Controller Reconnect QR',
+      ]) {
+        if (!portal.includes(token)) {
+          return `TournamentTeamPortal.tsx missing mandatory disconnect QR modal token: ${token}`;
+        }
+      }
+
+      const maze = read('src/maze-arena/MazeBotGame.tsx');
+      for (const token of [
+        'mazeControllerReconnectQrOpen',
+        'shouldRequireMazeControllerReconnectQr',
+        'Connect Controller to Continue',
+        'Phone Controller Reconnect QR',
+      ]) {
+        if (!maze.includes(token)) {
+          return `MazeBotGame.tsx missing mandatory disconnect QR modal token: ${token}`;
+        }
+      }
+
+      return null;
+    },
+  },
 ];
 
 let failed = 0;

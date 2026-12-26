@@ -2124,7 +2124,11 @@ export function TournamentTeamPortal({
     enterNextRoomFromOutcome,
   ]);
 
-  const activeRoomCode = managementRoomCode || hostRef.current?.roomCode || '';
+  const activeRoomCode =
+    managementRoomCode ||
+    (failoverHosting ? failoverHostRef.current?.roomCode : undefined) ||
+    hostRef.current?.roomCode ||
+    '';
 
   // Persist a rock-solid localStorage rejoin backup (eira_portal_rejoin_backup_v1) whenever a team is active
   // so "Rejoin Existing Team / Match" NEVER shows "0 Active Teams" even if Management closes or browser reloads!
@@ -7480,6 +7484,49 @@ export function TournamentTeamPortal({
 
   const connectedCount = controllerSlotStatuses.filter((s) => s.connected).length;
 
+  // Track whether this team ever paired a controller in the current room/tournament and automatically
+  // require reconnecting via Phone QR modal whenever a tournament controller disconnects or is missing.
+  const hadControllerLinkedRef = useRef<boolean>(false);
+  if (!isLiveArenaVisible) {
+    hadControllerLinkedRef.current = false;
+  } else if (connectedCount > 0) {
+    hadControllerLinkedRef.current = true;
+  }
+  const [controllerReconnectQrOpen, setControllerReconnectQrOpen] = useState<boolean>(false);
+
+  const shouldRequireControllerReconnectQr =
+    isLiveArenaVisible &&
+    mySlots.length > 0 &&
+    connectedCount < mySlots.length &&
+    Boolean(activeRoomCode) &&
+    !vsOverlayData &&
+    !pcOutcomeModal &&
+    !podiumOpen &&
+    !broadcast.isEndActive &&
+    !broadcast.isIntroActive &&
+    !duelSettingsOpen &&
+    !bracketModalOpen &&
+    !playerHistoryOpen &&
+    !leaveConfirmOpen &&
+    !kickedNotice &&
+    !roomDeletedNotice &&
+    tournamentState.tournamentStatus !== 'FINISHED' &&
+    !progress?.isChampion &&
+    !progress?.isEliminated &&
+    progress?.currentMatch?.status !== 'FINISHED';
+
+  useEffect(() => {
+    if (!shouldRequireControllerReconnectQr) {
+      setControllerReconnectQrOpen(false);
+      return;
+    }
+    // 1.5s anti-flicker grace so normal next-room auto-transfers & Failover handoffs never flash QR
+    const timer = window.setTimeout(() => {
+      setControllerReconnectQrOpen(true);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [shouldRequireControllerReconnectQr]);
+
   // Automatically enter the Live 3D Arena on 2v2 & 3v3 once all team controllers link (or match starts)!
   useEffect(() => {
     if (step !== 'screen') {
@@ -9426,6 +9473,80 @@ export function TournamentTeamPortal({
               </div>
               );
             })()}
+
+            {/* Mandatory Tournament Controller Disconnect / Reconnect QR Modal (Soccer + E-Sumo — zero backdrop-blur) */}
+            {controllerReconnectQrOpen && shouldRequireControllerReconnectQr && (
+              <div
+                role="alertdialog"
+                aria-modal="true"
+                aria-label="Connect Phone Controller to Continue"
+                className="pointer-events-auto absolute inset-0 z-[45] flex items-center justify-center bg-slate-950/85 p-4"
+              >
+                <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-2xl border-2 border-amber-400/75 bg-[#070d19] px-5 py-5 text-center shadow-2xl">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/60 bg-rose-500/20 px-3 py-0.5 font-mono text-[10.5px] font-extrabold uppercase tracking-wider text-rose-200">
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-rose-400" />
+                    {hadControllerLinkedRef.current ? 'Controller Disconnected' : 'Controller Required'} · {connectedCount}/{mySlots.length} Connected
+                  </span>
+                  <h2 className="font-display text-xl font-extrabold tracking-tight text-white sm:text-2xl">
+                    Connect Controller to Continue
+                  </h2>
+                  <p className="font-mono text-[11px] leading-relaxed text-slate-300">
+                    {hadControllerLinkedRef.current
+                      ? 'Your phone controller disconnected. Scan this QR code or copy the link to reconnect before continuing.'
+                      : 'Connect all required team phone controllers via QR code before continuing.'}
+                  </p>
+                  <div className="flex w-full items-center justify-between rounded-xl border border-white/[0.08] bg-slate-900/90 px-3 py-2 font-mono text-xs">
+                    <span className="font-bold uppercase text-slate-400">Room Code</span>
+                    <span className="text-base font-extrabold tracking-widest text-[#F05A1A]">
+                      {activeRoomCode || '----'}
+                    </span>
+                  </div>
+                  {qrDataUrl ? (
+                    <div className="rounded-xl bg-white p-2.5 shadow-lg">
+                      <img
+                        src={qrDataUrl}
+                        alt="Phone Controller Reconnect QR"
+                        className="h-44 w-44"
+                      />
+                    </div>
+                  ) : (
+                    <div className="flex h-44 w-44 items-center justify-center rounded-xl border border-dashed border-white/15 bg-slate-900 font-mono text-[11px] text-slate-400">
+                      Generating QR…
+                    </div>
+                  )}
+                  <div className="flex w-full flex-wrap justify-center gap-1.5 font-mono text-[10px]">
+                    {controllerSlotStatuses.map((s) => (
+                      <span
+                        key={`reconnect-qr-slot-${s.slot}`}
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-bold ${
+                          s.connected
+                            ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
+                            : 'border-rose-500/55 bg-rose-500/20 text-rose-200'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            s.connected ? 'bg-emerald-400' : 'animate-pulse bg-rose-400'
+                          }`}
+                        />
+                        {s.label}: {s.connected ? s.playerName || 'CONNECTED' : 'NOT CONNECTED'}
+                      </span>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyJoinUrl}
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/15 py-2.5 font-mono text-xs font-extrabold text-sky-200 transition-colors hover:bg-sky-500/25"
+                  >
+                    {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedLink ? 'Copied Phone Controller Link!' : 'Copy Phone Controller Link'}
+                  </button>
+                  <p className="font-mono text-[10px] text-slate-400">
+                    Closes automatically once all team controllers connect.
+                  </p>
+                </div>
+              </div>
+            )}
 
             {/* Floating TOURNAMENT STARTED / PAUSED / STANDBY / YOU WIN / YOU LOSE overlays (no 3-2-1 boxes; Tekken overlay handles kickoff!) */}
             {tournamentState.tournamentCountdown === 0 && !vsOverlayData ? (
