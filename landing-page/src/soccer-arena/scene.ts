@@ -3053,8 +3053,8 @@ export function createSoccerArenaScene(
     isCoarsePointer ||
     Math.min(window.innerWidth, window.innerHeight) < 540 ||
     window.innerWidth < 900;
-  // Clean telephoto broadcast FOV (32°) for Overhead & Top View eliminates wide-angle skew & leaning goalposts
-  const OVERHEAD_CAM_FOV = 32;
+  // Original angled 3D Overhead & Top View FOV (42°), keeping HD sharpness & 3D goal nets intact
+  const OVERHEAD_CAM_FOV = 42;
   const CHASE_CAM_FOV = 42;
   const REPLAY_CAM_FOV = 36;
   const camera = new THREE.PerspectiveCamera(
@@ -3086,8 +3086,8 @@ export function createSoccerArenaScene(
   window.addEventListener('resize', handleWindowDprResize);
 
   const initZSign = flippedOverhead ? -1 : 1;
-  const camPos = new THREE.Vector3(0, 10.1, 2.45 * initZSign);
-  const camTarget = new THREE.Vector3(0, 0, 0.06 * initZSign);
+  const camPos = new THREE.Vector3(0, 5.1, 3.7 * initZSign);
+  const camTarget = new THREE.Vector3(0, 0, 0.12 * initZSign);
   const desiredCamPos = new THREE.Vector3();
   const desiredCamTarget = new THREE.Vector3();
   const gameplayPosScratch = new THREE.Vector3();
@@ -3732,8 +3732,7 @@ export function createSoccerArenaScene(
   ): boolean => {
     const aspect = camera.aspect || 1.6;
     if (cameraMode === 'overhead' || cameraMode === 'top') {
-      // Scale cleanly for narrower screens so both goals + stadium border fit with equal margins on all 4 sides
-      const aspectBoost = aspect < 1.55 ? Math.min(2.75, 1.55 / Math.max(aspect, 0.48)) : 1;
+      const aspectBoost = aspect < 1.3 ? Math.min(2.4, 1.35 / Math.max(aspect, 0.55)) : 1;
       const usePureTopView =
         cameraMode === 'top' ||
         (cachedIsMobileDevice && state.phase !== 'READY' && state.phase !== 'MODE_SELECT');
@@ -3744,16 +3743,15 @@ export function createSoccerArenaScene(
         arenaDim.pitchWidth / ARENA_DIM.pitchWidth,
       );
       if (usePureTopView) {
-        outPos.set(0, 10.6 * aspectBoost * arenaScale, 0.01 * zSign);
+        outPos.set(0, 6.25 * aspectBoost * arenaScale, 0.01 * zSign);
         outTarget.set(0, 0, 0);
       } else {
-        // Telephoto 32° broadcast framing: calm perspective, straight goalposts, exact symmetric 180° flip
         outPos.set(
           0,
-          10.1 * aspectBoost * arenaScale,
-          2.45 * aspectBoost * arenaScale * zSign,
+          4.95 * aspectBoost * arenaScale,
+          3.65 * aspectBoost * arenaScale * zSign,
         );
-        outTarget.set(0, 0, 0.06 * arenaScale * zSign);
+        outTarget.set(0, 0, 0.14 * zSign);
       }
       return true;
     }
@@ -3860,29 +3858,29 @@ export function createSoccerArenaScene(
         gameplayTargetScratch,
       );
       if (!hasGp) {
-        gameplayPosScratch.set(0, 10.1 * arenaScale, 2.45 * arenaScale * zSign);
-        gameplayTargetScratch.set(0, 0, 0.06 * arenaScale * zSign);
+        gameplayPosScratch.set(0, 4.95 * arenaScale, 3.65 * arenaScale * zSign);
+        gameplayTargetScratch.set(0, 0, 0.14 * zSign);
       }
 
-      tightPosScratch.set(0, 2.25 * arenaScale, 2.45 * arenaScale * zSign);
+      tightPosScratch.set(0, 2.05 * arenaScale, 2.35 * arenaScale * zSign);
       widePosScratch
         .copy(gameplayPosScratch)
         .sub(gameplayTargetScratch)
-        .multiplyScalar(1.18)
+        .multiplyScalar(1.26)
         .add(gameplayTargetScratch);
-      widePosScratch.y += 0.4 * arenaScale;
+      widePosScratch.y += 0.42 * arenaScale;
 
       const endGameplayFov = cameraMode === 'chase' ? CHASE_CAM_FOV : OVERHEAD_CAM_FOV;
       if (p <= 0.65) {
         const u = easeInOutCubic(p / 0.65);
         desiredCamPos.copy(tightPosScratch).lerp(widePosScratch, u);
         desiredCamTarget.set(0, 0.08, 0).lerp(gameplayTargetScratch, u);
-        targetFov = 44 + 4.0 * u; // 44 -> 48 wide arena sweep
+        targetFov = 45 + 5.0 * u; // 45 -> 50 wide arena sweep
       } else {
         const u = easeOutCubic((p - 0.65) / 0.35);
         desiredCamPos.copy(widePosScratch).lerp(gameplayPosScratch, u);
         desiredCamTarget.copy(gameplayTargetScratch);
-        targetFov = 48 - (48 - endGameplayFov) * u; // crisp inward punch into exact gameplay FOV
+        targetFov = 50 - (50 - endGameplayFov) * u; // crisp inward punch into exact gameplay FOV
       }
       lerpRate = 16;
     } else if (override.mode === 'winner_closeup') {
