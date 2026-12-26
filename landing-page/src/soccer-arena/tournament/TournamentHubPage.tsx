@@ -317,8 +317,8 @@ interface RoomRuntime {
 }
 
 const AUTO_START_DELAY_MS = 1500;
-const SPECTATOR_AUTO_TRANSFER_FALLBACK_MS = 16500;
-const FINISHED_ROOM_HOST_KEEPALIVE_MS = 25000;
+const SPECTATOR_AUTO_TRANSFER_FALLBACK_MS = 18500;
+const FINISHED_ROOM_HOST_KEEPALIVE_MS = 35000;
 
 function formatClock(sec: number): string {
   const s = Math.max(0, Math.ceil(sec));
@@ -10290,12 +10290,17 @@ export function TournamentHubPage({
       const nowMetaAt = performance.now();
 
       // Immediately push updated bracket + live room directory to sourceRt, destRt AND loserDestRt (cached even if 0 peers yet!)
-      // AND ALWAYS broadcast the final GAME_OVER snapshot frame on sourceRt (covers Walkover & live finishes!)
+      // AND ALWAYS broadcast the final GAME_OVER snapshot frame WITH freshBracket attached on sourceRt so cross-device
+      // physical phones always learn destMatch.roomCode even without shared localStorage (covers Walkover & live finishes!)
       sourceRt.lastMetaBroadcastAt = nowMetaAt;
       sourceRt.lastMetaVersion = metaVersionRef.current;
       sourceRt.host.broadcastTournamentMeta(freshDirectory, freshBracket);
       sourceRt.lastBroadcastAt = nowMetaAt;
-      sourceRt.host.broadcastSpectatorFrame(buildSnapshot(sourceRt, updatedFinished, nextBracket));
+      sourceRt.host.broadcastSpectatorFrame({
+        ...buildSnapshot(sourceRt, updatedFinished, nextBracket),
+        bracket: freshBracket,
+        availableRooms: freshDirectory,
+      });
       if (destRt) {
         destRt.lastMetaBroadcastAt = nowMetaAt;
         destRt.lastMetaVersion = metaVersionRef.current;
@@ -10457,7 +10462,7 @@ export function TournamentHubPage({
             fallbackTimer = null;
           }
           emitToSourceNow(false);
-          // 350ms safety echo for any Phone still connected to sourceRt (e.g., mid-reconnect during Walkover)
+          // 350ms safety echo for any Phone still connected to sourceRt (e.g., mid-reconnect during live finish / Walkover)
           window.setTimeout(() => {
             emitToSourceNow(true);
           }, 350);
@@ -10467,8 +10472,15 @@ export function TournamentHubPage({
           dispatchOnce();
         } else {
           targetRt.onHostReadyCallbacks = targetRt.onHostReadyCallbacks ?? [];
-          targetRt.onHostReadyCallbacks.push(dispatchOnce);
-          fallbackTimer = window.setTimeout(dispatchOnce, 450);
+          targetRt.onHostReadyCallbacks.push(() => {
+            if (!dispatched) {
+              dispatchOnce();
+            } else {
+              // If the 1500ms fallback fired before hostReady completed, echo once more now that destRt is live!
+              emitToSourceNow(true);
+            }
+          });
+          fallbackTimer = window.setTimeout(dispatchOnce, 1500);
         }
       };
 

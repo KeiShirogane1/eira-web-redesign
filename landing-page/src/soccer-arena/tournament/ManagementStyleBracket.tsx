@@ -71,6 +71,15 @@ export interface ManagementStyleBracketProps {
   cameraFocusScale?: number;
   /** Match ID whose finished Win (emerald) / Lose (crimson) rows play dramatic reveal effects. */
   animateResultMatchId?: string | null;
+  /**
+   * Choreographed sub-stage while `animateResultMatchId` is spotlighted:
+   * - 'lock' (0–700ms): zoomed-in pre-elimination frame showing both teams & final score clearly
+   * - 'eliminate' (700–2500ms): crimson flash + shake + red strikethrough slash + dim + ELIMINATED/ADVANCES stamps
+   * - 'hold' (2500–3600ms): clean 1.1s hold in the final eliminated state before panning to next room
+   */
+  resultAnimStage?: 'lock' | 'eliminate' | 'hold' | null;
+  /** Pauses active elimination CSS keyframes (e.g. while Ranking & History modal is open). */
+  pauseCinema?: boolean;
   /** Softly dims non-focused match cards while cameraFocusMatchId is active. */
   dimUnfocused?: boolean;
   /** Destination room match ID illuminated with a radiant emerald/amber halo & NEXT BATTLE pulse. */
@@ -88,70 +97,122 @@ interface CameraTransformState {
 const BRACKET_CINEMA_KEYFRAMES = `
 @keyframes msbWinGlow {
   0% {
-    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.9), 0 0 0 rgba(16, 185, 129, 0);
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.25), 0 0 0 rgba(16, 185, 129, 0);
   }
-  35% {
-    box-shadow: 0 0 0 2px rgba(110, 231, 183, 0.95), 0 0 24px rgba(16, 185, 129, 0.65);
+  28% {
+    box-shadow: 0 0 0 2.5px rgba(110, 231, 183, 0.98), 0 0 32px rgba(16, 185, 129, 0.78);
+  }
+  65% {
+    box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.92), 0 0 24px rgba(16, 185, 129, 0.58);
   }
   100% {
-    box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.75), 0 0 16px rgba(16, 185, 129, 0.42);
+    box-shadow: 0 0 0 1.5px rgba(52, 211, 153, 0.82), 0 0 18px rgba(16, 185, 129, 0.45);
   }
 }
 @keyframes msbGoldWinGlow {
   0% {
-    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.95), 0 0 0 rgba(245, 158, 11, 0);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.25), 0 0 0 rgba(245, 158, 11, 0);
   }
-  35% {
-    box-shadow: 0 0 0 2px rgba(253, 224, 71, 0.95), 0 0 28px rgba(251, 191, 36, 0.72);
+  28% {
+    box-shadow: 0 0 0 2.5px rgba(253, 224, 71, 0.98), 0 0 34px rgba(251, 191, 36, 0.8);
+  }
+  65% {
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.92), 0 0 26px rgba(245, 158, 11, 0.6);
   }
   100% {
-    box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.85), 0 0 18px rgba(245, 158, 11, 0.48);
+    box-shadow: 0 0 0 1.5px rgba(251, 191, 36, 0.85), 0 0 20px rgba(245, 158, 11, 0.48);
   }
 }
 @keyframes msbWinSheen {
   0% {
-    transform: translateX(-130%) skewX(-20deg);
+    transform: translateX(-135%) skewX(-20deg);
     opacity: 0;
   }
-  18% {
+  20% {
     opacity: 0.95;
   }
   100% {
-    transform: translateX(240%) skewX(-20deg);
+    transform: translateX(245%) skewX(-20deg);
     opacity: 0;
   }
 }
 @keyframes msbLoseImpact {
   0% {
     transform: translateX(0);
-    box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.95), 0 0 26px rgba(239, 68, 68, 0.72);
+    background-color: rgba(239, 68, 68, 0.42);
+    border-color: rgba(248, 113, 113, 0.98);
+    box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.95), 0 0 30px rgba(239, 68, 68, 0.78);
   }
-  18% {
-    transform: translateX(-5px);
-    box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.92), 0 0 22px rgba(239, 68, 68, 0.6);
+  7% {
+    transform: translateX(-6px);
+    box-shadow: 0 0 0 2.5px rgba(252, 165, 165, 0.95), 0 0 34px rgba(239, 68, 68, 0.85);
   }
-  36% {
-    transform: translateX(4px);
+  14% {
+    transform: translateX(5px);
   }
-  54% {
-    transform: translateX(-3px);
+  21% {
+    transform: translateX(-4px);
   }
-  72% {
-    transform: translateX(2px);
+  28% {
+    transform: translateX(2.5px);
+  }
+  35% {
+    transform: translateX(0);
+    background-color: rgba(220, 38, 38, 0.34);
+    box-shadow: 0 0 0 1.5px rgba(248, 113, 113, 0.88), 0 0 22px rgba(239, 68, 68, 0.56);
   }
   100% {
     transform: translateX(0);
-    box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.7), 0 0 14px rgba(239, 68, 68, 0.35);
+    background-color: rgba(127, 29, 29, 0.36);
+    border-color: rgba(239, 68, 68, 0.82);
+    box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.75), 0 0 16px rgba(239, 68, 68, 0.36);
+  }
+}
+@keyframes msbElimCrimsonFlash {
+  0% {
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.95;
+  }
+  55% {
+    opacity: 0.45;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes msbElimSlash {
+  0% {
+    transform: translateY(-50%) scaleX(0);
+    opacity: 0.92;
+  }
+  12% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-50%) scaleX(1);
+    opacity: 1;
+  }
+}
+@keyframes msbElimLoserDim {
+  0% {
+    opacity: 1;
+    filter: saturate(1);
+  }
+  100% {
+    opacity: 0.52;
+    filter: saturate(0.45);
   }
 }
 @keyframes msbStampPop {
   0% {
     opacity: 0;
-    transform: scale(1.9) rotate(-6deg);
+    transform: scale(2.15) rotate(-8deg);
   }
-  65% {
+  60% {
     opacity: 1;
-    transform: scale(0.92) rotate(1deg);
+    transform: scale(0.92) rotate(1.5deg);
   }
   100% {
     opacity: 1;
@@ -160,7 +221,7 @@ const BRACKET_CINEMA_KEYFRAMES = `
 }
 @keyframes msbFocusPop {
   0% {
-    transform: scale(0.97);
+    transform: scale(0.975);
   }
   100% {
     transform: scale(1.02);
@@ -171,7 +232,7 @@ const BRACKET_CINEMA_KEYFRAMES = `
     box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.95), 0 0 26px rgba(16, 185, 129, 0.52);
   }
   50% {
-    box-shadow: 0 0 0 4px rgba(110, 231, 183, 0.55), 0 0 44px rgba(16, 185, 129, 0.85);
+    box-shadow: 0 0 0 4px rgba(110, 231, 183, 0.55), 0 0 46px rgba(16, 185, 129, 0.88);
   }
 }
 @keyframes msbDestHaloAmber {
@@ -179,7 +240,7 @@ const BRACKET_CINEMA_KEYFRAMES = `
     box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.95), 0 0 26px rgba(245, 158, 11, 0.52);
   }
   50% {
-    box-shadow: 0 0 0 4px rgba(240, 90, 26, 0.55), 0 0 44px rgba(245, 158, 11, 0.85);
+    box-shadow: 0 0 0 4px rgba(240, 90, 26, 0.55), 0 0 46px rgba(245, 158, 11, 0.88);
   }
 }
 @keyframes msbConnectorFlow {
@@ -193,38 +254,54 @@ const BRACKET_CINEMA_KEYFRAMES = `
 .msb-win-row {
   position: relative;
   overflow: hidden;
-  animation: msbWinGlow 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: msbWinGlow 1400ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 .msb-win-sheen {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: linear-gradient(108deg, transparent 20%, rgba(167, 243, 208, 0.45) 48%, rgba(255, 255, 255, 0.55) 52%, transparent 78%);
-  animation: msbWinSheen 1050ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+  background: linear-gradient(108deg, transparent 18%, rgba(167, 243, 208, 0.52) 47%, rgba(255, 255, 255, 0.62) 52%, transparent 78%);
+  animation: msbWinSheen 1300ms cubic-bezier(0.22, 1, 0.36, 1) 180ms both;
 }
 .msb-gold-win-row {
   position: relative;
   overflow: hidden;
-  animation: msbGoldWinGlow 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: msbGoldWinGlow 1400ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 .msb-gold-win-sheen {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: linear-gradient(108deg, transparent 20%, rgba(253, 224, 71, 0.5) 48%, rgba(255, 255, 255, 0.65) 52%, transparent 78%);
-  animation: msbWinSheen 1050ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+  background: linear-gradient(108deg, transparent 18%, rgba(253, 224, 71, 0.56) 47%, rgba(255, 255, 255, 0.68) 52%, transparent 78%);
+  animation: msbWinSheen 1300ms cubic-bezier(0.22, 1, 0.36, 1) 180ms both;
 }
 .msb-lose-row {
-  animation: msbLoseImpact 760ms cubic-bezier(0.36, 0.07, 0.19, 0.97) 90ms both;
+  position: relative;
+  overflow: hidden;
+  animation: msbLoseImpact 1750ms cubic-bezier(0.36, 0.07, 0.19, 0.97) 0ms forwards;
+}
+.msb-elim-crimson-flash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, rgba(239, 68, 68, 0.45), rgba(251, 113, 133, 0.58) 45%, rgba(239, 68, 68, 0.35));
+  animation: msbElimCrimsonFlash 640ms ease-out 0ms both;
+}
+.msb-elim-slash {
+  transform-origin: left center;
+  animation: msbElimSlash 850ms cubic-bezier(0.22, 1, 0.36, 1) 300ms both;
+}
+.msb-elim-loser-dim {
+  animation: msbElimLoserDim 800ms ease-out 950ms forwards;
 }
 .msb-stamp-win {
-  animation: msbStampPop 460ms cubic-bezier(0.16, 1, 0.3, 1) 140ms both;
+  animation: msbStampPop 540ms cubic-bezier(0.16, 1, 0.3, 1) 680ms both;
 }
 .msb-stamp-lose {
-  animation: msbStampPop 460ms cubic-bezier(0.16, 1, 0.3, 1) 240ms both;
+  animation: msbStampPop 560ms cubic-bezier(0.16, 1, 0.3, 1) 980ms both;
 }
 .msb-card-focus-pop {
-  animation: msbFocusPop 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: msbFocusPop 580ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .msb-dest-halo-emerald {
   animation: msbDestHaloEmerald 1150ms ease-in-out infinite;
@@ -233,7 +310,23 @@ const BRACKET_CINEMA_KEYFRAMES = `
   animation: msbDestHaloAmber 1150ms ease-in-out infinite;
 }
 .msb-connector-pulse {
-  animation: msbConnectorFlow 750ms linear infinite;
+  animation: msbConnectorFlow 820ms linear infinite;
+}
+.msb-cinema-paused .msb-win-row,
+.msb-cinema-paused .msb-win-sheen,
+.msb-cinema-paused .msb-gold-win-row,
+.msb-cinema-paused .msb-gold-win-sheen,
+.msb-cinema-paused .msb-lose-row,
+.msb-cinema-paused .msb-elim-crimson-flash,
+.msb-cinema-paused .msb-elim-slash,
+.msb-cinema-paused .msb-elim-loser-dim,
+.msb-cinema-paused .msb-stamp-win,
+.msb-cinema-paused .msb-stamp-lose,
+.msb-cinema-paused .msb-card-focus-pop,
+.msb-cinema-paused .msb-dest-halo-emerald,
+.msb-cinema-paused .msb-dest-halo-amber,
+.msb-cinema-paused .msb-connector-pulse {
+  animation-play-state: paused !important;
 }
 @media (prefers-reduced-motion: reduce) {
   .msb-win-row,
@@ -241,6 +334,9 @@ const BRACKET_CINEMA_KEYFRAMES = `
   .msb-gold-win-row,
   .msb-gold-win-sheen,
   .msb-lose-row,
+  .msb-elim-crimson-flash,
+  .msb-elim-slash,
+  .msb-elim-loser-dim,
   .msb-stamp-win,
   .msb-stamp-lose,
   .msb-card-focus-pop,
@@ -248,6 +344,16 @@ const BRACKET_CINEMA_KEYFRAMES = `
   .msb-dest-halo-amber,
   .msb-connector-pulse {
     animation: none !important;
+  }
+  .msb-elim-crimson-flash {
+    opacity: 0 !important;
+  }
+  .msb-elim-slash {
+    transform: translateY(-50%) scaleX(1) !important;
+    opacity: 1 !important;
+  }
+  .msb-elim-loser-dim {
+    opacity: 0.6 !important;
   }
 }
 `;
@@ -532,6 +638,8 @@ export function ManagementStyleBracket({
   cameraFocusMatchId = null,
   cameraFocusScale,
   animateResultMatchId = null,
+  resultAnimStage = null,
+  pauseCinema = false,
   dimUnfocused = false,
   pulseDestMatchId = null,
 }: ManagementStyleBracketProps): JSX.Element {
@@ -1019,10 +1127,20 @@ export function ManagementStyleBracket({
 
     const isCameraFocused = Boolean(cameraFocusMatchId && m.id === cameraFocusMatchId);
     const isDimmed = Boolean(dimUnfocused && cameraFocusMatchId && !isCameraFocused);
-    const isAnimatingResult = Boolean(
+    const isResultTarget = Boolean(
       animateResultMatchId && m.id === animateResultMatchId && isResultFinished,
     );
+    const effectiveResultStage = isResultTarget
+      ? prefersReducedMotion && resultAnimStage === 'lock'
+        ? 'hold'
+        : resultAnimStage ?? 'eliminate'
+      : null;
+    const isPreElimLock = effectiveResultStage === 'lock';
+    const isAnimatingResult =
+      effectiveResultStage === 'eliminate' || effectiveResultStage === 'hold';
     const isPulsingDest = Boolean(pulseDestMatchId && m.id === pulseDestMatchId);
+    const hasAdvancingTarget = Boolean(destMatchId || m.nextMatchId);
+    const isPlacementLoserSlide = Boolean(destMatchId && destTone === 'amber');
 
     const homeIsBye = isBye && normalizeTeam(m.homeTeam) === 'BYE';
     const awayIsBye = isBye && (!homeIsBye || normalizeTeam(m.awayTeam) === 'BYE');
@@ -1095,39 +1213,56 @@ export function ManagementStyleBracket({
       const isTbd = !isByeRow && isPlaceholderTeam(display);
       const animateWinRow = isAnimatingResult && won;
       const animateLoseRow = isAnimatingResult && lost;
+      const showOutcomeVisuals = !isPreElimLock;
+      const showWonState = showOutcomeVisuals && won;
+      const showLostState = showOutcomeVisuals && lost;
       const highlightDestSlot = isPulsingDest && isMe && !isFinished;
+      const winStampLabel = isGfFinished
+        ? '1ST · WIN'
+        : animateWinRow && hasAdvancingTarget
+          ? 'ADVANCES'
+          : 'WIN';
+      const loseStampLabel = isGfFinished
+        ? '2ND · LOSE'
+        : animateLoseRow && !isPlacementLoserSlide
+          ? 'ELIMINATED'
+          : 'LOSE';
 
       const rowClasses = isByeRow
         ? 'border-dashed border-amber-500/40 bg-amber-500/10'
-        : animateWinRow
-          ? isGfFinished
-            ? 'msb-gold-win-row border-amber-300 bg-amber-500/30 ring-1 ring-amber-300/85'
-            : 'msb-win-row border-emerald-300 bg-emerald-500/35 ring-1 ring-emerald-300/85'
-          : animateLoseRow
+        : isPreElimLock
+          ? isMe
+            ? 'border-sky-400/75 bg-sky-500/15'
+            : 'border-slate-600/80 bg-slate-900/95'
+          : animateWinRow
             ? isGfFinished
-              ? 'msb-lose-row border-rose-400 bg-rose-500/30 ring-1 ring-rose-400/80'
-              : 'msb-lose-row border-red-400 bg-red-500/35 ring-1 ring-red-400/80'
-            : won
+              ? 'msb-gold-win-row border-amber-300 bg-amber-500/30 ring-1 ring-amber-300/85'
+              : 'msb-win-row border-emerald-300 bg-emerald-500/35 ring-1 ring-emerald-300/85'
+            : animateLoseRow
               ? isGfFinished
-                ? 'border-amber-400 bg-amber-500/20'
-                : 'border-emerald-400 bg-emerald-500/25'
-              : lost
+                ? 'msb-lose-row border-rose-400 bg-rose-500/30 ring-1 ring-rose-400/80'
+                : 'msb-lose-row border-red-400 bg-red-500/35 ring-1 ring-red-400/80'
+              : showWonState
                 ? isGfFinished
-                  ? 'border-rose-500/85 bg-rose-500/20'
-                  : 'border-red-500/80 bg-red-500/20'
-                : highlightDestSlot
-                  ? destTone === 'amber'
-                    ? 'border-amber-300 bg-amber-500/25 ring-1 ring-amber-300/70'
-                    : 'border-emerald-300 bg-emerald-500/25 ring-1 ring-emerald-300/70'
-                  : dot === 'ready'
-                    ? 'border-emerald-400/90 bg-emerald-500/[0.12]'
-                    : dot === 'registered'
-                      ? 'border-amber-400/85 bg-amber-500/[0.10]'
-                      : dot === 'not-ready'
-                        ? 'border-rose-500/90 bg-rose-500/[0.12]'
-                        : isMe
-                          ? 'border-sky-400/75 bg-sky-500/15'
-                          : 'border-slate-800 bg-slate-950/80';
+                  ? 'border-amber-400 bg-amber-500/20'
+                  : 'border-emerald-400 bg-emerald-500/25'
+                : showLostState
+                  ? isGfFinished
+                    ? 'border-rose-500/85 bg-rose-500/20'
+                    : 'border-red-500/80 bg-red-500/20'
+                  : highlightDestSlot
+                    ? destTone === 'amber'
+                      ? 'border-amber-300 bg-amber-500/25 ring-1 ring-amber-300/70'
+                      : 'border-emerald-300 bg-emerald-500/25 ring-1 ring-emerald-300/70'
+                    : dot === 'ready'
+                      ? 'border-emerald-400/90 bg-emerald-500/[0.12]'
+                      : dot === 'registered'
+                        ? 'border-amber-400/85 bg-amber-500/[0.10]'
+                        : dot === 'not-ready'
+                          ? 'border-rose-500/90 bg-rose-500/[0.12]'
+                          : isMe
+                            ? 'border-sky-400/75 bg-sky-500/15'
+                            : 'border-slate-800 bg-slate-950/80';
 
       if (isBye && !isHome && !homeIsBye) {
         return (
@@ -1141,6 +1276,7 @@ export function ManagementStyleBracket({
 
       return (
         <div
+          data-elim-row={animateLoseRow ? 'eliminated' : animateWinRow ? 'winner' : undefined}
           className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${rowClasses}`}
         >
           {animateWinRow && (
@@ -1148,6 +1284,9 @@ export function ManagementStyleBracket({
               aria-hidden="true"
               className={isGfFinished ? 'msb-gold-win-sheen' : 'msb-win-sheen'}
             />
+          )}
+          {animateLoseRow && (
+            <span aria-hidden="true" className="msb-elim-crimson-flash" />
           )}
           <div className="relative z-10 flex min-w-0 flex-1 items-center gap-1.5">
             {dot && !isResultFinished && !isByeRow && (
@@ -1162,31 +1301,38 @@ export function ManagementStyleBracket({
                 aria-hidden="true"
               />
             )}
-            <span
-              className={`min-w-0 truncate font-mono text-[11px] font-bold uppercase ${
-                isByeRow
-                  ? 'text-amber-300'
-                  : won
-                    ? isGfFinished
-                      ? 'text-amber-100'
-                      : animateWinRow
-                        ? 'text-emerald-100'
-                        : 'text-emerald-200'
-                    : lost
+            <span className="relative inline-flex min-w-0 max-w-full items-center">
+              <span
+                className={`min-w-0 truncate font-mono text-[11px] font-bold uppercase ${
+                  isByeRow
+                    ? 'text-amber-300'
+                    : showWonState
                       ? isGfFinished
+                        ? 'text-amber-100'
+                        : animateWinRow
+                          ? 'text-emerald-100'
+                          : 'text-emerald-200'
+                      : showLostState
                         ? animateLoseRow
-                          ? 'text-rose-100 line-through decoration-rose-300 decoration-2'
-                          : 'text-rose-200 line-through decoration-rose-400/75'
-                        : animateLoseRow
-                          ? 'text-red-100 line-through decoration-red-300 decoration-2'
-                          : 'text-red-200 line-through decoration-red-400/70'
-                      : isTbd
-                        ? 'text-slate-500'
-                        : 'text-white'
-              }`}
-              title={display}
-            >
-              {display}
+                          ? 'msb-elim-loser-dim text-red-100'
+                          : isGfFinished
+                            ? 'text-rose-200 line-through decoration-rose-400/75'
+                            : 'text-red-200 line-through decoration-red-400/70'
+                        : isTbd
+                          ? 'text-slate-500'
+                          : 'text-white'
+                }`}
+                title={display}
+              >
+                {display}
+              </span>
+              {animateLoseRow && (
+                <span
+                  aria-hidden="true"
+                  data-elim-slash="true"
+                  className="msb-elim-slash pointer-events-none absolute left-[-3px] right-[-3px] top-1/2 h-[2.5px] rounded-full bg-gradient-to-r from-red-500 via-rose-300 to-red-500 shadow-[0_0_8px_rgba(239,68,68,0.95)]"
+                />
+              )}
             </span>
             {isMe && (
               <span className="shrink-0 rounded bg-sky-500/25 px-1 py-0.5 font-mono text-[8px] font-extrabold uppercase text-sky-200">
@@ -1196,48 +1342,52 @@ export function ManagementStyleBracket({
           </div>
 
           <div className="relative z-10 flex shrink-0 items-center gap-1">
-            {won && (
+            {showWonState && (
               <span
+                data-elim-stamp={animateWinRow ? 'win' : undefined}
                 className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-[8px] font-extrabold text-slate-950 ${
                   isGfFinished
                     ? animateWinRow
                       ? 'msb-stamp-win bg-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.85)]'
                       : 'bg-amber-400'
                     : animateWinRow
-                      ? 'msb-stamp-win bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.8)]'
+                      ? 'msb-stamp-win bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.85)]'
                       : 'bg-emerald-500'
                 }`}
               >
                 {isGfFinished && <Crown className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />}
-                {isGfFinished ? '1ST · WIN' : 'WIN'}
+                {winStampLabel}
               </span>
             )}
-            {lost && (
+            {showLostState && (
               <span
-                className={`rounded px-1 py-0.5 font-mono text-[8px] font-extrabold text-white ${
+                data-elim-stamp={animateLoseRow ? 'eliminated' : undefined}
+                className={`rounded px-1 py-0.5 font-mono text-[8px] font-extrabold tracking-wide text-white ${
                   isGfFinished
                     ? animateLoseRow
-                      ? 'msb-stamp-lose bg-rose-500 shadow-[0_0_12px_rgba(244,63,94,0.85)]'
+                      ? 'msb-stamp-lose bg-rose-500 shadow-[0_0_12px_rgba(244,63,94,0.88)]'
                       : 'bg-rose-500'
                     : animateLoseRow
-                      ? 'msb-stamp-lose bg-red-500 shadow-[0_0_12px_rgba(239,68,68,0.8)]'
+                      ? 'msb-stamp-lose border border-red-300/65 bg-red-600 shadow-[0_0_14px_rgba(239,68,68,0.9)]'
                       : 'bg-red-500/85'
                 }`}
               >
-                {isGfFinished ? '2ND · LOSE' : 'LOSE'}
+                {loseStampLabel}
               </span>
             )}
             {!isBye && (
               <span
                 className={`font-mono text-xs font-extrabold tabular-nums ${
-                  won
+                  showWonState
                     ? isGfFinished
                       ? 'text-amber-300'
                       : 'text-emerald-300'
-                    : lost
-                      ? isGfFinished
-                        ? 'text-rose-300'
-                        : 'text-red-300'
+                    : showLostState
+                      ? animateLoseRow
+                        ? 'msb-elim-loser-dim text-red-300'
+                        : isGfFinished
+                          ? 'text-rose-300'
+                          : 'text-red-300'
                       : isHome
                         ? 'text-sky-300'
                         : 'text-[#F05A1A]'
@@ -1379,7 +1529,9 @@ export function ManagementStyleBracket({
 
   return (
     <div
-      className={`relative flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-white/[0.06] bg-[#060b16]/80 ${className}`}
+      className={`relative flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-white/[0.06] bg-[#060b16]/80 ${
+        pauseCinema ? 'msb-cinema-paused' : ''
+      } ${className}`}
     >
       {hasCinemaStyles && <style>{BRACKET_CINEMA_KEYFRAMES}</style>}
       {/* Scrollable + Desktop Drag-Pan + Ctrl+Scroll Zoom Viewport (safe centering never clips top/left!) */}
@@ -1439,7 +1591,9 @@ export function ManagementStyleBracket({
                     transformOrigin: '0 0',
                     transition:
                       cameraState.animate && !prefersReducedMotion
-                        ? 'transform 900ms cubic-bezier(0.22, 1, 0.36, 1)'
+                        ? cameraState.mode === 'focus'
+                          ? 'transform 1350ms cubic-bezier(0.22, 1, 0.36, 1)'
+                          : 'transform 900ms cubic-bezier(0.22, 1, 0.36, 1)'
                         : 'none',
                     willChange: 'transform',
                   }

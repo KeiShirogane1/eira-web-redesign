@@ -6,6 +6,7 @@ import {
   DEFAULT_SPEED_LEVEL,
   getArenaDimForMode,
   resumeCountdownFromPause,
+  stepBallInGoalNet,
   stepMatchPhysics,
 } from './physics';
 
@@ -229,5 +230,147 @@ describe('E-Robot Soccer Physics Invariants', () => {
     // Confirm boost drove robot & ball cleanly forward downfield with zero lag
     expect(m.ball.x).toBeGreaterThan(1.0);
     expect(minInArmLocalX).toBeGreaterThanOrEqual(0.2);
+  });
+
+  it('catches, decelerates, and contains a scored ball strictly within goal back-net and side-net bounds', () => {
+    const dim = getArenaDimForMode('2p-1v1');
+    const r = ARENA_DIM.ballRadius;
+    const maxBackNetX = dim.pitchHalfX + dim.goalDepth - r;
+    const minGoalPocketX = dim.pitchHalfX + r * 0.35;
+    const maxSideNetZ = Math.max(0.05, dim.goalHalfZ - 0.055 - r);
+
+    // 1) Direct unit check on stepBallInGoalNet with high-speed diagonal rocket shot into right goal
+    const fastBall = {
+      x: dim.pitchHalfX + 0.08,
+      z: 0.22,
+      vx: 4.4,
+      vz: 2.8,
+      radius: r,
+      spin: 3.5,
+    };
+    const initialSpeed = Math.hypot(fastBall.vx, fastBall.vz);
+    let sawBackNetHit = false;
+    let sawSideNetHit = false;
+
+    for (let f = 0; f < 45; f += 1) {
+      for (let s = 0; s < 6; s += 1) {
+        const res = stepBallInGoalNet(fastBall, (1 / 60) / 6, dim);
+        if (res.hitBackNet) sawBackNetHit = true;
+        if (res.hitSideNet) sawSideNetHit = true;
+        // Must NEVER clip past back net, bounce back onto pitch, or pass outside side nets
+        expect(fastBall.x).toBeLessThanOrEqual(maxBackNetX + 1e-6);
+        expect(fastBall.x).toBeGreaterThanOrEqual(minGoalPocketX - 1e-6);
+        expect(Math.abs(fastBall.z)).toBeLessThanOrEqual(maxSideNetZ + 1e-6);
+      }
+    }
+    expect(sawBackNetHit).toBe(true);
+    expect(sawSideNetHit).toBe(true);
+    const settledSpeed = Math.hypot(fastBall.vx, fastBall.vz);
+    expect(settledSpeed).toBeLessThan(initialSpeed * 0.15);
+
+    // 2) End-to-end live match scoring: ball decelerates and stays inside goal pocket during net-ripple window
+    const m = createInitialMatchState('2p-1v1', DEFAULT_SPEED_LEVEL);
+    m.phase = 'PLAYING';
+    m.targetScore = 5;
+    m.robots[0].x = -2.2;
+    m.robots[0].z = 0;
+    m.robots[1].x = -1.5;
+    m.robots[1].z = 1.2;
+    // Rocket shot entering the right goal mouth
+    m.ball.x = dim.pitchHalfX - 0.05;
+    m.ball.z = 0.18;
+    m.ball.vx = 4.2;
+    m.ball.vz = 1.4;
+
+    const dt = 1 / 60;
+    let scoredFrame = -1;
+    let speedAfterEntry = 0;
+    for (let frame = 0; frame < 40; frame += 1) {
+      stepMatchPhysics(
+        m,
+        { throttle: 0, turn: 0, speedLevel: 0, controlMode: 'car' },
+        { throttle: 0, turn: 0, speedLevel: 0, controlMode: 'car' },
+        dt,
+      );
+      if (m.scoreHome === 1 && scoredFrame < 0) {
+        scoredFrame = frame;
+        speedAfterEntry = Math.hypot(m.ball.vx, m.ball.vz);
+        // Immediate net-entry drag applied on goal
+        expect(speedAfterEntry).toBeLessThan(4.2);
+      }
+      if (scoredFrame >= 0 && m.goalRespawnTimer > 0) {
+        expect(m.ball.x).toBeLessThanOrEqual(maxBackNetX + 1e-6);
+        expect(m.ball.x).toBeGreaterThanOrEqual(minGoalPocketX - 1e-6);
+        expect(Math.abs(m.ball.z)).toBeLessThanOrEqual(maxSideNetZ + 1e-6);
+      }
+    }
+    expect(scoredFrame).toBeGreaterThanOrEqual(0);
+    expect(m.scoreHome).toBe(1);
+    expect(Math.hypot(m.ball.vx, m.ball.vz)).toBeLessThan(speedAfterEntry * 0.35);
+
+    // 3) Match-winning final goal (GAME_OVER): ball continues into back net & settles strictly inside bounds
+    const mFinal = createInitialMatchState('2p-1v1', DEFAULT_SPEED_LEVEL);
+    mFinal.phase = 'PLAYING';
+    mFinal.targetScore = 1;
+    mFinal.robots[0].x = -2.0;
+    mFinal.robots[1].x = -1.2;
+    mFinal.ball.x = -(dim.pitchHalfX - 0.05);
+    mFinal.ball.z = -0.15;
+    mFinal.ball.vx = -4.1;
+    mFinal.ball.vz = -1.2;
+
+    for (let frame = 0; frame < 45; frame += 1) {
+      stepMatchPhysics(
+        mFinal,
+        { throttle: 0, turn: 0, speedLevel: 0, controlMode: 'car' },
+        { throttle: 0, turn: 0, speedLevel: 0, controlMode: 'car' },
+        dt,
+      );
+      if (mFinal.phase === ('GAME_OVER' as string)) {
+        expect(mFinal.ball.x).toBeGreaterThanOrEqual(-maxBackNetX - 1e-6);
+        expect(mFinal.ball.x).toBeLessThanOrEqual(-minGoalPocketX + 1e-6);
+        expect(Math.abs(mFinal.ball.z)).toBeLessThanOrEqual(maxSideNetZ + 1e-6);
+      }
+    }
+    expect(mFinal.phase).toBe('GAME_OVER');
+    expect(mFinal.scoreAway).toBe(1);
+    expect(Math.hypot(mFinal.ball.vx, mFinal.ball.vz)).toBeLessThan(0.25);
+  });
+
+  it('mirrors screen-relative arcade controls cleanly when flippedOverheadSlots is active', () => {
+    const dt = 1 / 60;
+    // Normal overhead: turn = -1 (screen right) drives +X; Flipped 180°: turn = -1 (screen right) drives -X
+    const runArcadeDir = (flipped: boolean, throttle: number, turn: number) => {
+      const m = createInitialMatchState('1v1-cpu', DEFAULT_SPEED_LEVEL);
+      m.phase = 'PLAYING';
+      m.robots[0].x = 0;
+      m.robots[0].z = 0;
+      m.robots[0].heading = flipped ? Math.PI : 0;
+      m.robots[1].x = 2.6;
+      m.robots[1].z = 1.4;
+      m.ball.x = -2.4;
+      m.ball.z = -1.2;
+      for (let i = 0; i < 35; i += 1) {
+        stepMatchPhysics(
+          m,
+          { throttle, turn, speedLevel: 8, controlMode: 'arcade' },
+          null,
+          dt,
+          undefined,
+          flipped ? { flippedOverheadSlots: { p1: true } } : undefined,
+        );
+      }
+      return { x: m.robots[0].x, z: m.robots[0].z };
+    };
+
+    const normRight = runArcadeDir(false, 0, -1);
+    const flipRight = runArcadeDir(true, 0, -1);
+    expect(normRight.x).toBeGreaterThan(0.35);
+    expect(flipRight.x).toBeLessThan(-0.35);
+
+    const normUp = runArcadeDir(false, 1, 0);
+    const flipUp = runArcadeDir(true, 1, 0);
+    expect(normUp.z).toBeLessThan(-0.2);
+    expect(flipUp.z).toBeGreaterThan(0.2);
   });
 });

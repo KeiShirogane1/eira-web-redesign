@@ -94,11 +94,29 @@ interface RobotVisual {
   hasGlb: boolean;
 }
 
+interface GoalNetPanel {
+  geometry: THREE.BufferGeometry;
+  restPos: Float32Array;
+  pinWeight: Float32Array;
+  role: 'back' | 'left' | 'right' | 'roof';
+}
+
 interface GoalVisual {
   group: THREE.Group;
   postMat: THREE.MeshStandardMaterial;
+  ledMat: THREE.MeshStandardMaterial;
   netMat: THREE.MeshStandardMaterial;
   floorMat: THREE.MeshStandardMaterial;
+  triggerRipple: (impactY: number, impactZ: number, impactSpeed: number) => void;
+  resetRipple: () => void;
+  updateNetPhysics: (
+    dt: number,
+    ballLocalX: number | null,
+    ballLocalY: number,
+    ballLocalZ: number,
+    ballRadius: number,
+    goalFlashIntensity: number,
+  ) => void;
 }
 
 interface PitchTextureController {
@@ -526,16 +544,21 @@ function drawCurvedArcText(
   ctx.restore();
 }
 
-function createPitchTexture(): PitchTextureController {
+function createPitchTexture(maxAnisotropy = 16): PitchTextureController {
+  // Crisp 2x high-DPI supersampled canvas (2400 x 1600) so field lines, center emblem & arc text stay razor-sharp at any zoom
   const w = 1200;
   const h = 800;
+  const texScale = 2;
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  canvas.width = w * texScale;
+  canvas.height = h * texScale;
   const ctx = canvas.getContext('2d');
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
+  texture.anisotropy = Math.min(maxAnisotropy, 16);
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
 
   if (!ctx) {
     return {
@@ -729,6 +752,9 @@ function createPitchTexture(): PitchTextureController {
 
   // Helper to paint all pitch markings + themed deck details + official Erovoutika gear emblem & full logo cleanly
   const renderPitch = () => {
+    ctx.setTransform(texScale, 0, 0, texScale, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     const tv = getArenaThemeVisual(currentTheme);
     const is3v3 =
       currentMode === '3v3-cpu' || currentMode === '2v2-cpu' || currentMode === '5v5-cpu';
@@ -938,16 +964,18 @@ function createPitchTexture(): PitchTextureController {
   };
 }
 
-function createSoccerBallTexture(): THREE.CanvasTexture {
+function createSoccerBallTexture(maxAnisotropy = 16): THREE.CanvasTexture {
   const w = 512;
   const h = 256;
+  const texScale = 2;
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  canvas.width = w * texScale;
+  canvas.height = h * texScale;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     return new THREE.CanvasTexture(canvas);
   }
+  ctx.setTransform(texScale, 0, 0, texScale, 0, 0);
 
   ctx.fillStyle = '#f8fafc';
   ctx.fillRect(0, 0, w, h);
@@ -982,92 +1010,520 @@ function createSoccerBallTexture(): THREE.CanvasTexture {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = Math.min(maxAnisotropy, 16);
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
   return texture;
 }
 
-function buildGoalMesh(side: 'home' | 'away'): GoalVisual {
+/**
+ * High-DPI tileable woven diamond-cord goal net RGBA texture (512 x 512).
+ * Leaves open transparent gaps so the ball stays clearly visible inside the net while braided
+ * cords & woven knots read crisply at both Overhead telephoto and slow-mo replay distances.
+ */
+function createGoalNetTexture(maxAnisotropy = 16): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    // Ultra-subtle translucent cloth sheen so the mesh volume reads cleanly against dark arena floors
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.045)';
+    ctx.fillRect(0, 0, size, size);
+
+    const cells = 4;
+    const step = size / cells;
+    const strokeDiagonals = (color: string, width: number) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = 'square';
+      ctx.beginPath();
+      for (let i = -cells; i <= cells * 2; i++) {
+        const offset = i * step;
+        ctx.moveTo(offset, 0);
+        ctx.lineTo(offset + size, size);
+        ctx.moveTo(offset, size);
+        ctx.lineTo(offset + size, 0);
+      }
+      ctx.stroke();
+    };
+
+    // Subtle dark-slate rope shadow outline, crisp braided white-silver cord core, bright specular thread
+    strokeDiagonals('rgba(15, 23, 42, 0.42)', 11);
+    strokeDiagonals('rgba(241, 245, 249, 0.94)', 6.8);
+    strokeDiagonals('rgba(255, 255, 255, 0.98)', 2.4);
+
+    // Woven knot highlights at every diamond intersection
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+    for (let ix = 0; ix <= cells * 2; ix++) {
+      for (let iy = 0; iy <= cells * 2; iy++) {
+        if ((ix + iy) % 2 !== 0) continue;
+        const kx = ix * (step * 0.5);
+        const ky = iy * (step * 0.5);
+        ctx.beginPath();
+        ctx.arc(kx, ky, 5.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.min(maxAnisotropy, 16);
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  return tex;
+}
+
+function buildSubdividedNetPanel(
+  p00: [number, number, number],
+  p10: [number, number, number],
+  p01: [number, number, number],
+  p11: [number, number, number],
+  segU: number,
+  segV: number,
+  role: GoalNetPanel['role'],
+  sag: [number, number, number],
+  pinFn: (u: number, v: number) => number,
+): GoalNetPanel {
+  const cols = segU + 1;
+  const rows = segV + 1;
+  const vertCount = cols * rows;
+  const positions = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const pinWeight = new Float32Array(vertCount);
+
+  // Measure real-world span along U and V so net diamond cells are 100% uniform across back, roof & side panels
+  const spanU =
+    (Math.hypot(p10[0] - p00[0], p10[1] - p00[1], p10[2] - p00[2]) +
+      Math.hypot(p11[0] - p01[0], p11[1] - p01[1], p11[2] - p01[2])) *
+    0.5;
+  const spanV =
+    (Math.hypot(p01[0] - p00[0], p01[1] - p00[1], p01[2] - p00[2]) +
+      Math.hypot(p11[0] - p10[0], p11[1] - p10[1], p11[2] - p10[2])) *
+    0.5;
+  const tilesPerMeter = 3.1; // 3.1 tiles/m * 4 diamonds/tile = ~12.4 crisp cells/m
+
+  for (let iv = 0; iv <= segV; iv++) {
+    const v = iv / segV;
+    const invV = 1 - v;
+    for (let iu = 0; iu <= segU; iu++) {
+      const u = iu / segU;
+      const invU = 1 - u;
+      const idx = iv * cols + iu;
+      const w00 = invU * invV;
+      const w10 = u * invV;
+      const w01 = invU * v;
+      const w11 = u * v;
+      const drape = Math.sin(u * Math.PI) * Math.sin(v * Math.PI);
+      positions[idx * 3] =
+        p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11 + sag[0] * drape;
+      positions[idx * 3 + 1] =
+        p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11 + sag[1] * drape;
+      positions[idx * 3 + 2] =
+        p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11 + sag[2] * drape;
+      uvs[idx * 2] = u * spanU * tilesPerMeter;
+      uvs[idx * 2 + 1] = v * spanV * tilesPerMeter;
+      pinWeight[idx] = clamp(pinFn(u, v), 0, 1);
+    }
+  }
+
+  const indices: number[] = [];
+  for (let iv = 0; iv < segV; iv++) {
+    for (let iu = 0; iu < segU; iu++) {
+      const a = iv * cols + iu;
+      const b = a + 1;
+      const c = a + cols;
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  const posAttr = new THREE.BufferAttribute(positions, 3);
+  posAttr.setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('position', posAttr);
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+
+  return {
+    geometry,
+    restPos: new Float32Array(positions),
+    pinWeight,
+    role,
+  };
+}
+
+function buildGoalMesh(side: 'home' | 'away', sharedNetTexture: THREE.CanvasTexture): GoalVisual {
   const group = new THREE.Group();
   const accentColor = side === 'home' ? 0xf05a1a : 0x38bdf8;
-  const postRadius = 0.032;
+  const postRadius = 0.028;
+  const supportRadius = 0.017;
   const gw = ARENA_DIM.goalWidth;
+  const hw = gw / 2;
   const gh = ARENA_DIM.goalHeight;
   const gd = ARENA_DIM.goalDepth;
   const dir = side === 'home' ? -1 : 1;
 
+  const topRearX = dir * gd * 0.84;
+  const topRearY = gh * 0.9;
+  const botRearX = dir * gd;
+  const botY = 0.018;
+
+  // Sleek metallic tubular front goal frame (subtly team-colored brushed anodized finish)
   const postMat = new THREE.MeshStandardMaterial({
     color: accentColor,
+    roughness: 0.24,
+    metalness: 0.66,
+    fog: false,
+  });
+
+  // Engineered gunmetal rear stanchions & base frame
+  const supportMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
     roughness: 0.3,
-    metalness: 0.45,
+    metalness: 0.72,
+    fog: false,
   });
 
-  const postGeo = new THREE.CylinderGeometry(postRadius, postRadius, gh, 12);
-  const leftPost = new THREE.Mesh(postGeo, postMat);
-  leftPost.position.set(0, gh / 2, -gw / 2);
-  leftPost.castShadow = true;
-  group.add(leftPost);
-
-  const rightPost = new THREE.Mesh(postGeo, postMat);
-  rightPost.position.set(0, gh / 2, gw / 2);
-  rightPost.castShadow = true;
-  group.add(rightPost);
-
-  const crossbarGeo = new THREE.CylinderGeometry(postRadius, postRadius, gw + postRadius * 2, 12);
-  const crossbar = new THREE.Mesh(crossbarGeo, postMat);
-  crossbar.rotation.x = Math.PI / 2;
-  crossbar.position.set(0, gh, 0);
-  crossbar.castShadow = true;
-  group.add(crossbar);
-
-  const backBottom = new THREE.Mesh(crossbarGeo, postMat);
-  backBottom.rotation.x = Math.PI / 2;
-  backBottom.position.set(dir * gd, postRadius, 0);
-  group.add(backBottom);
-
-  const backTop = new THREE.Mesh(crossbarGeo, postMat);
-  backTop.rotation.x = Math.PI / 2;
-  backTop.position.set(dir * gd * 0.82, gh * 0.88, 0);
-  group.add(backTop);
-
-  const netMat = new THREE.MeshStandardMaterial({
+  // Crisp glowing team LED goal-line bar & inner post/crossbar edge accents
+  const ledMat = new THREE.MeshStandardMaterial({
     color: accentColor,
-    transparent: true,
-    opacity: 0.18,
-    roughness: 0.8,
-    side: THREE.DoubleSide,
+    emissive: accentColor,
+    emissiveIntensity: 0.55,
+    roughness: 0.25,
+    metalness: 0.15,
+    fog: false,
   });
 
-  const backNet = new THREE.Mesh(new THREE.PlaneGeometry(gw, gh * 0.92), netMat);
-  backNet.rotation.y = Math.PI / 2;
-  backNet.position.set(dir * gd * 0.92, gh * 0.46, 0);
-  group.add(backNet);
+  const addTubeBetween = (
+    a: [number, number, number],
+    b: [number, number, number],
+    radius: number,
+    mat: THREE.Material,
+    radialSegs = 12,
+  ) => {
+    const va = new THREE.Vector3(a[0], a[1], a[2]);
+    const vb = new THREE.Vector3(b[0], b[1], b[2]);
+    const delta = new THREE.Vector3().subVectors(vb, va);
+    const len = delta.length();
+    const mesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius, radius, len, radialSegs),
+      mat,
+    );
+    mesh.position.copy(va).add(vb).multiplyScalar(0.5);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
+    group.add(mesh);
+  };
 
-  const sideNetGeo = new THREE.PlaneGeometry(gd, gh * 0.92);
-  const sideNetL = new THREE.Mesh(sideNetGeo, netMat);
-  sideNetL.position.set(dir * (gd * 0.48), gh * 0.46, -gw / 2);
-  group.add(sideNetL);
+  // Front vertical posts & crossbar + seamless spherical elbow joints + ground collars
+  addTubeBetween([0, 0, -hw], [0, gh, -hw], postRadius, postMat, 16);
+  addTubeBetween([0, 0, hw], [0, gh, hw], postRadius, postMat, 16);
+  addTubeBetween([0, gh, -hw], [0, gh, hw], postRadius, postMat, 16);
 
-  const sideNetR = new THREE.Mesh(sideNetGeo, netMat);
-  sideNetR.position.set(dir * (gd * 0.48), gh * 0.46, gw / 2);
-  group.add(sideNetR);
+  const elbowGeo = new THREE.SphereGeometry(postRadius * 1.04, 12, 10);
+  const elbowL = new THREE.Mesh(elbowGeo, postMat);
+  elbowL.position.set(0, gh, -hw);
+  const elbowR = new THREE.Mesh(elbowGeo, postMat);
+  elbowR.position.set(0, gh, hw);
+  group.add(elbowL, elbowR);
 
-  const topNet = new THREE.Mesh(new THREE.PlaneGeometry(gd * 0.85, gw), netMat);
-  topNet.rotation.x = -Math.PI / 2;
-  topNet.position.set(dir * (gd * 0.42), gh * 0.94, 0);
-  group.add(topNet);
+  const collarGeo = new THREE.CylinderGeometry(postRadius * 1.42, postRadius * 1.56, 0.024, 14);
+  const collarFL = new THREE.Mesh(collarGeo, supportMat);
+  collarFL.position.set(0, 0.012, -hw);
+  const collarFR = new THREE.Mesh(collarGeo, supportMat);
+  collarFR.position.set(0, 0.012, hw);
+  group.add(collarFL, collarFR);
+
+  // Slim engineered rear support stanchions & ground frame matching exact net silhouette
+  addTubeBetween([0, gh, -hw], [topRearX, topRearY, -hw], supportRadius, supportMat, 10);
+  addTubeBetween([0, gh, hw], [topRearX, topRearY, hw], supportRadius, supportMat, 10);
+  addTubeBetween([topRearX, topRearY, -hw], [botRearX, botY, -hw], supportRadius, supportMat, 10);
+  addTubeBetween([topRearX, topRearY, hw], [botRearX, botY, hw], supportRadius, supportMat, 10);
+  addTubeBetween([topRearX, topRearY, -hw], [topRearX, topRearY, hw], supportRadius, supportMat, 10);
+  addTubeBetween([botRearX, botY, -hw], [botRearX, botY, hw], supportRadius, supportMat, 10);
+  addTubeBetween([0, botY, -hw], [botRearX, botY, -hw], supportRadius * 0.9, supportMat, 10);
+  addTubeBetween([0, botY, hw], [botRearX, botY, hw], supportRadius * 0.9, supportMat, 10);
+
+  // Subtle glowing goal-line LED strip + slim inner frame edge accents
+  const goalLineLed = new THREE.Mesh(
+    new THREE.BoxGeometry(0.024, 0.008, gw - postRadius * 2.2),
+    ledMat,
+  );
+  goalLineLed.position.set(0, 0.006, 0);
+  group.add(goalLineLed);
+
+  const crossbarLed = new THREE.Mesh(
+    new THREE.BoxGeometry(0.014, 0.012, gw - postRadius * 2.1),
+    ledMat,
+  );
+  crossbarLed.position.set(-dir * (postRadius * 0.85), gh - postRadius * 0.55, 0);
+  group.add(crossbarLed);
+
+  const postLedGeo = new THREE.BoxGeometry(0.012, gh - postRadius * 1.4, 0.012);
+  const postLedL = new THREE.Mesh(postLedGeo, ledMat);
+  postLedL.position.set(-dir * (postRadius * 0.82), gh * 0.5, -hw + postRadius * 0.52);
+  const postLedR = new THREE.Mesh(postLedGeo, ledMat);
+  postLedR.position.set(-dir * (postRadius * 0.82), gh * 0.5, hw - postRadius * 0.52);
+  group.add(postLedL, postLedR);
+
+  // Realistic translucent woven mesh net material (crisp white-silver cords + subtle team emissive sheen)
+  const netMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    map: sharedNetTexture,
+    emissive: accentColor,
+    emissiveIntensity: 0.14,
+    transparent: true,
+    opacity: 0.92,
+    roughness: 0.56,
+    metalness: 0.08,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    fog: false,
+  });
+
+  // 4 Subdivided deformable woven net panels with stored rest positions & frame-edge pin weights
+  const backPanel = buildSubdividedNetPanel(
+    [topRearX, topRearY, -hw],
+    [topRearX, topRearY, hw],
+    [botRearX, botY, -hw],
+    [botRearX, botY, hw],
+    16,
+    8,
+    'back',
+    [-dir * 0.014, -0.012, 0],
+    (u, v) => Math.pow(Math.sin(u * Math.PI) * Math.sin(v * Math.PI), 0.62),
+  );
+  const leftSidePanel = buildSubdividedNetPanel(
+    [0, gh, -hw],
+    [topRearX, topRearY, -hw],
+    [0, botY, -hw],
+    [botRearX, botY, -hw],
+    8,
+    8,
+    'left',
+    [0, -0.008, 0.008],
+    (u, v) => Math.pow(Math.sin(u * Math.PI * 0.82) * Math.sin(v * Math.PI), 0.72),
+  );
+  const rightSidePanel = buildSubdividedNetPanel(
+    [0, gh, hw],
+    [topRearX, topRearY, hw],
+    [0, botY, hw],
+    [botRearX, botY, hw],
+    8,
+    8,
+    'right',
+    [0, -0.008, -0.008],
+    (u, v) => Math.pow(Math.sin(u * Math.PI * 0.82) * Math.sin(v * Math.PI), 0.72),
+  );
+  const roofPanel = buildSubdividedNetPanel(
+    [0, gh, -hw],
+    [0, gh, hw],
+    [topRearX, topRearY, -hw],
+    [topRearX, topRearY, hw],
+    14,
+    6,
+    'roof',
+    [0, -0.012, 0],
+    (u, v) => Math.pow(Math.sin(u * Math.PI) * Math.sin(v * Math.PI), 0.68),
+  );
+
+  const panels: GoalNetPanel[] = [backPanel, leftSidePanel, rightSidePanel, roofPanel];
+  for (const panel of panels) {
+    const netMesh = new THREE.Mesh(panel.geometry, netMat);
+    netMesh.renderOrder = 4;
+    group.add(netMesh);
+  }
 
   const floorMat = new THREE.MeshStandardMaterial({
     color: side === 'home' ? 0x2b1710 : 0x0f253a,
-    roughness: 0.9,
+    roughness: 0.88,
+    fog: false,
   });
   const goalFloor = new THREE.Mesh(new THREE.BoxGeometry(gd, 0.02, gw), floorMat);
   goalFloor.position.set(dir * (gd * 0.5), -0.01, 0);
-  goalFloor.receiveShadow = true;
   group.add(goalFloor);
 
-  return { group, postMat, netMat, floorMat };
+  // 60fps Dynamic Damped Spring-Wave Net Ripple + Physical Ball-Contact Pocket Bulge
+  let rippleActive = false;
+  let rippleTime = 0;
+  let impactY = 0.16;
+  let impactZ = 0;
+  let rippleStrength = 0;
+  let isDeformed = false;
+  const impactX = dir * gd * 0.92;
+
+  const restorePanelsToRest = () => {
+    for (let p = 0; p < panels.length; p++) {
+      const panel = panels[p];
+      const posAttr = panel.geometry.attributes.position as THREE.BufferAttribute;
+      (posAttr.array as Float32Array).set(panel.restPos);
+      posAttr.needsUpdate = true;
+    }
+    isDeformed = false;
+  };
+
+  const triggerRipple = (y: number, z: number, speed: number) => {
+    rippleActive = true;
+    rippleTime = 0;
+    impactY = clamp(y, 0.1, gh * 0.72);
+    impactZ = clamp(z, -hw * 0.86, hw * 0.86);
+    rippleStrength = clamp(0.068 + speed * 0.036, 0.075, 0.22);
+  };
+
+  const resetRipple = () => {
+    rippleActive = false;
+    rippleTime = 0;
+    rippleStrength = 0;
+    if (isDeformed) {
+      restorePanelsToRest();
+    }
+  };
+
+  const updateNetPhysics = (
+    dt: number,
+    ballLocalX: number | null,
+    ballLocalY: number,
+    ballLocalZ: number,
+    ballRadius: number,
+    goalFlashIntensity: number,
+  ) => {
+    ledMat.emissiveIntensity = 0.55 + goalFlashIntensity * 1.65;
+    netMat.emissiveIntensity = 0.12 + goalFlashIntensity * 0.45;
+    netMat.opacity = 0.92 + goalFlashIntensity * 0.06;
+
+    if (!rippleActive && ballLocalX === null) {
+      if (isDeformed) {
+        restorePanelsToRest();
+      }
+      return;
+    }
+
+    if (rippleActive) {
+      rippleTime += dt;
+      if (rippleTime > 1.85 && ballLocalX === null) {
+        rippleActive = false;
+        restorePanelsToRest();
+        return;
+      }
+    }
+
+    const ramp = Math.min(1, rippleTime / 0.042);
+    const waveEnv = rippleActive ? Math.exp(-2.85 * rippleTime) * ramp : 0;
+    const primaryPulse = rippleActive ? 0.52 * Math.exp(-2.1 * rippleTime) : 0;
+
+    for (let p = 0; p < panels.length; p++) {
+      const panel = panels[p];
+      const posAttr = panel.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      const rest = panel.restPos;
+      const pins = panel.pinWeight;
+      const vCount = pins.length;
+
+      for (let i = 0; i < vCount; i++) {
+        const i3 = i * 3;
+        const rx = rest[i3];
+        const ry = rest[i3 + 1];
+        const rz = rest[i3 + 2];
+        const w = pins[i];
+
+        if (w <= 0.001) {
+          arr[i3] = rx;
+          arr[i3 + 1] = ry;
+          arr[i3 + 2] = rz;
+          continue;
+        }
+
+        let nx = rx;
+        let ny = ry;
+        let nz = rz;
+
+        if (waveEnv > 0.002) {
+          const d = Math.hypot(rx - impactX, ry - impactY, rz - impactZ);
+          const spatial = Math.exp(-d * d * 2.5);
+          const osc = Math.sin(20.5 * rippleTime - d * 9.5);
+          const disp = waveEnv * rippleStrength * spatial * (primaryPulse + 0.62 * osc) * w;
+
+          if (panel.role === 'back') {
+            nx += dir * disp;
+            const pull = Math.abs(disp) * 0.32;
+            ny += (impactY - ry) * pull;
+            nz += (impactZ - rz) * pull;
+          } else if (panel.role === 'left') {
+            nz -= disp * 0.7;
+            nx += dir * disp * 0.36;
+          } else if (panel.role === 'right') {
+            nz += disp * 0.7;
+            nx += dir * disp * 0.36;
+          } else {
+            ny += disp * 0.55;
+            nx += dir * disp * 0.34;
+          }
+        }
+
+        // Physical ball-pocket wrap bulge whenever the ball presses against the woven net
+        if (ballLocalX !== null) {
+          if (panel.role === 'back') {
+            const ballTipDepth = ballLocalX * dir + ballRadius * 1.12;
+            const restDepth = nx * dir;
+            if (ballTipDepth > restDepth - 0.05) {
+              const dYZ = Math.hypot(ry - ballLocalY, rz - ballLocalZ);
+              const influence = ballRadius * 2.7;
+              if (dYZ < influence) {
+                const u = 1 - dYZ / influence;
+                const push = Math.max(0, ballTipDepth - restDepth + 0.045) * u * u * w;
+                nx += dir * push;
+              }
+            }
+          } else if (panel.role === 'left' && ballLocalZ < -hw + ballRadius * 1.55) {
+            const dXY = Math.hypot(rx - ballLocalX, ry - ballLocalY);
+            const influence = ballRadius * 2.4;
+            if (dXY < influence) {
+              const u = 1 - dXY / influence;
+              const pen = Math.max(0, -hw + ballRadius * 1.15 - ballLocalZ);
+              nz -= (0.025 + pen) * u * u * w;
+            }
+          } else if (panel.role === 'right' && ballLocalZ > hw - ballRadius * 1.55) {
+            const dXY = Math.hypot(rx - ballLocalX, ry - ballLocalY);
+            const influence = ballRadius * 2.4;
+            if (dXY < influence) {
+              const u = 1 - dXY / influence;
+              const pen = Math.max(0, ballLocalZ - (hw - ballRadius * 1.15));
+              nz += (0.025 + pen) * u * u * w;
+            }
+          }
+        }
+
+        arr[i3] = nx;
+        arr[i3 + 1] = ny;
+        arr[i3 + 2] = nz;
+      }
+
+      posAttr.needsUpdate = true;
+    }
+    isDeformed = true;
+  };
+
+  return {
+    group,
+    postMat,
+    ledMat,
+    netMat,
+    floorMat,
+    triggerRipple,
+    resetRipple,
+    updateNetPhysics,
+  };
 }
 
-function buildArenaBoard(): {
+function buildArenaBoard(maxAnisotropy = 16): {
   board: THREE.Group;
   leftGoal: GoalVisual;
   rightGoal: GoalVisual;
@@ -1185,12 +1641,13 @@ function buildArenaBoard(): {
       railExtrude,
     );
 
-  // 1. Stadium-oval pitch floor with normalized UVs matching the canvas texture
-  const pitchTexCtrl = createPitchTexture();
+  // 1. Stadium-oval pitch floor with normalized UVs matching the crisp 2400x1600 HD canvas texture
+  const pitchTexCtrl = createPitchTexture(maxAnisotropy);
   const pitchMat = new THREE.MeshStandardMaterial({
     map: pitchTexCtrl.texture,
-    roughness: 0.64,
-    metalness: 0.12,
+    roughness: 0.62,
+    metalness: 0.1,
+    fog: false,
   });
   const pitchMesh = new THREE.Mesh(buildFloorGeo(ARENA_DIM), pitchMat);
   pitchMesh.rotation.x = -Math.PI / 2;
@@ -1205,6 +1662,7 @@ function buildArenaBoard(): {
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
+    fog: false,
   });
   const centerGlowMesh = new THREE.Mesh(new THREE.RingGeometry(0.51, 0.62, 36), centerGlowMat);
   centerGlowMesh.rotation.x = -Math.PI / 2;
@@ -1216,6 +1674,7 @@ function buildArenaBoard(): {
     color: DEFAULT_ARENA_THEME_VISUAL.baseColor,
     roughness: 0.52,
     metalness: 0.45,
+    fog: false,
   });
   const baseMesh = new THREE.Mesh(buildBaseGeo(ARENA_DIM), baseMat);
   baseMesh.rotation.x = -Math.PI / 2;
@@ -1227,6 +1686,7 @@ function buildArenaBoard(): {
     color: DEFAULT_ARENA_THEME_VISUAL.deckColor,
     roughness: 0.42,
     metalness: 0.58,
+    fog: false,
   });
   const deckMesh = new THREE.Mesh(buildDeckGeo(ARENA_DIM), deckMat);
   deckMesh.rotation.x = -Math.PI / 2;
@@ -1240,6 +1700,7 @@ function buildArenaBoard(): {
     emissiveIntensity: 0.55,
     roughness: 0.3,
     metalness: 0.2,
+    fog: false,
   });
   const outerLedMesh = new THREE.Mesh(buildOuterLedGeo(ARENA_DIM), outerLedMat);
   outerLedMesh.rotation.x = -Math.PI / 2;
@@ -1251,6 +1712,7 @@ function buildArenaBoard(): {
     color: DEFAULT_ARENA_THEME_VISUAL.wallColor,
     roughness: DEFAULT_ARENA_THEME_VISUAL.wallRoughness,
     metalness: DEFAULT_ARENA_THEME_VISUAL.wallMetalness,
+    fog: false,
   });
 
   const topWall = new THREE.Mesh(buildWallGeo(ARENA_DIM, true), wallMat);
@@ -1268,6 +1730,7 @@ function buildArenaBoard(): {
     emissiveIntensity: 0.42,
     roughness: 0.3,
     metalness: 0.2,
+    fog: false,
   });
   const topRail = new THREE.Mesh(buildRailGeo(ARENA_DIM, true), railMat);
   topRail.rotation.x = -Math.PI / 2;
@@ -1279,12 +1742,13 @@ function buildArenaBoard(): {
   bottomRail.position.y = ARENA_DIM.wallHeight + 0.015;
   board.add(bottomRail);
 
-  // 5. Left Goal (Home defends) & Right Goal (Away defends) — always fixed 1v1 size!
-  const leftGoal = buildGoalMesh('home');
+  // 5. Left Goal (Home defends) & Right Goal (Away defends) — championship 3D woven-net goals!
+  const sharedNetTexture = createGoalNetTexture(maxAnisotropy);
+  const leftGoal = buildGoalMesh('home', sharedNetTexture);
   leftGoal.group.position.set(-ARENA_DIM.pitchHalfX, 0, 0);
   board.add(leftGoal.group);
 
-  const rightGoal = buildGoalMesh('away');
+  const rightGoal = buildGoalMesh('away', sharedNetTexture);
   rightGoal.group.position.set(ARENA_DIM.pitchHalfX, 0, 0);
   board.add(rightGoal.group);
 
@@ -2026,12 +2490,15 @@ function drawRobotLabelCanvas(
   armColor: RobotColor,
 ): void {
   if (!ctx) return;
-  const w = canvas.width;
-  const h = canvas.height;
+  const w = 256;
+  const h = 72;
+  const scaleX = canvas.width / w;
+  const scaleY = canvas.height / h;
+  ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
   // Dark rounded pill background
-  ctx.fillStyle = 'rgba(7, 13, 25, 0.86)';
+  ctx.fillStyle = 'rgba(7, 13, 25, 0.88)';
   ctx.strokeStyle = resolveRobotHex(bodyColor);
   ctx.lineWidth = 4;
   ctx.beginPath();
@@ -2058,27 +2525,31 @@ function createRobotLabelSprite(
   label: string,
   bodyColor: RobotColor,
   armColor: RobotColor,
+  maxAnisotropy = 16,
 ): {
   sprite: THREE.Sprite;
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D | null;
   texture: THREE.CanvasTexture;
 } {
-  const w = 256;
-  const h = 72;
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  canvas.width = 512;
+  canvas.height = 144;
   const ctx = canvas.getContext('2d');
   drawRobotLabelCanvas(canvas, ctx, label, bodyColor, armColor);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = Math.min(maxAnisotropy, 16);
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
   const mat = new THREE.SpriteMaterial({
     map: texture,
     transparent: true,
     depthTest: false,
     depthWrite: false,
+    fog: false,
   });
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(0.56, 0.16, 1);
@@ -2086,14 +2557,15 @@ function createRobotLabelSprite(
   return { sprite, canvas, ctx, texture };
 }
 
-function createReadyBadgeSprite(): THREE.Sprite {
+function createReadyBadgeSprite(maxAnisotropy = 16): THREE.Sprite {
   const w = 220;
   const h = 64;
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  canvas.width = w * 2;
+  canvas.height = h * 2;
   const ctx = canvas.getContext('2d');
   if (ctx) {
+    ctx.setTransform(2, 0, 0, 2, 0, 0);
     ctx.fillStyle = '#10b981';
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 4;
@@ -2111,11 +2583,16 @@ function createReadyBadgeSprite(): THREE.Sprite {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(maxAnisotropy, 16);
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
   const mat = new THREE.SpriteMaterial({
     map: tex,
     transparent: true,
     depthTest: false,
     depthWrite: false,
+    fog: false,
   });
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(0.54, 0.16, 1);
@@ -2138,6 +2615,7 @@ function buildProceduralRobot(
   color: RobotColor,
   armColor: RobotColor,
   labelText: string,
+  maxAnisotropy = 16,
 ): RobotVisual {
   const root = new THREE.Group();
   const modelSlot = new THREE.Group();
@@ -2254,8 +2732,8 @@ function buildProceduralRobot(
   const rightWheel = makeWheel(0.165);
   modelSlot.add(leftWheel, rightWheel);
 
-  const label = createRobotLabelSprite(labelText, color, armColor);
-  const readySprite = createReadyBadgeSprite();
+  const label = createRobotLabelSprite(labelText, color, armColor, maxAnisotropy);
+  const readySprite = createReadyBadgeSprite(maxAnisotropy);
 
   return {
     color,
@@ -2372,6 +2850,7 @@ function prepareGlbRobot(
           const clonedMat = mat.clone();
           if (clonedMat instanceof THREE.MeshStandardMaterial) {
             clonedMat.color.set(armNode ? armHex : bodyHex);
+            clonedMat.fog = false;
             perRobotMap.set(mat.uuid, clonedMat);
             return clonedMat;
           }
@@ -2426,12 +2905,10 @@ export function createSoccerArenaScene(
   let needsChaseYawSeed = true;
   let lastRobots: RobotState[] = [];
 
-  const dpr = window.devicePixelRatio || 1;
   const isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
   let focusMode = false;
   let graphicsQuality: GraphicsQuality = options.graphicsQuality ?? getStoredGraphicsQuality();
-  // Adaptive GPU resolution scale: automatically steps down if frame time > 22ms (<45fps)
-  // and steps back up when GPU has headroom (<14ms), keeping every laptop/phone locked at 60fps.
+  // Adaptive GPU resolution scale: protects 60fps on slower GPUs while NEVER silently downgrading below 1.0x native CSS pixels!
   let adaptiveDprScale = 1.0;
   let frameEmaMs = 16.6;
   let slowFrameStreak = 0;
@@ -2443,16 +2920,13 @@ export function createSoccerArenaScene(
     const baseCap =
       graphicsQuality === 'fast'
         ? isCoarsePointer
-          ? 0.85
-          : 1.0
-        : focusMode
-          ? isCoarsePointer
-            ? 1.0
-            : 1.15
-          : isCoarsePointer
-            ? 1.1
-            : 1.25;
-    return Math.max(0.7, Math.min(liveDpr, baseCap) * adaptiveDprScale);
+          ? 1.25
+          : 1.5
+        : isCoarsePointer
+          ? 1.75
+          : 2.0;
+    // Never drop below 1.0 CSS pixel ratio (even when browser zoom reduces window.devicePixelRatio < 1)
+    return Math.max(1.0, Math.min(liveDpr, baseCap) * adaptiveDprScale);
   };
   const applyDprIfChanged = () => {
     const nextDpr = Math.round(computeTargetDpr() * 20) / 20;
@@ -2463,15 +2937,16 @@ export function createSoccerArenaScene(
     }
   };
   const renderer = new THREE.WebGLRenderer({
-    antialias: dpr <= 1.25 && !isCoarsePointer,
+    antialias: true,
     alpha: false,
     powerPreference: 'high-performance',
   });
+  const maxAnisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 16);
   lastAppliedDpr = Math.round(computeTargetDpr() * 20) / 20;
   renderer.setPixelRatio(lastAppliedDpr);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.08;
+  renderer.toneMappingExposure = 1.1;
   // Disable real-time shadow map pass (huge FPS win in 3v3 with 6 GLB robots; contact shadows used instead)
   renderer.shadowMap.enabled = false;
   renderer.domElement.style.width = '100%';
@@ -2578,13 +3053,41 @@ export function createSoccerArenaScene(
     isCoarsePointer ||
     Math.min(window.innerWidth, window.innerHeight) < 540 ||
     window.innerWidth < 900;
-  const camera = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 140);
-  const cameraP2 = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 140);
+  // Clean telephoto broadcast FOV (32°) for Overhead & Top View eliminates wide-angle skew & leaning goalposts
+  const OVERHEAD_CAM_FOV = 32;
+  const CHASE_CAM_FOV = 42;
+  const REPLAY_CAM_FOV = 36;
+  const camera = new THREE.PerspectiveCamera(
+    cameraMode === 'chase' ? CHASE_CAM_FOV : OVERHEAD_CAM_FOV,
+    initW / initH,
+    0.1,
+    160,
+  );
+  const cameraP2 = new THREE.PerspectiveCamera(CHASE_CAM_FOV, initW / initH, 0.1, 160);
   renderer.setSize(initW, initH, false);
 
+  const syncRendererSizeAndDpr = () => {
+    if (disposed) return;
+    cachedW = Math.max(container.clientWidth, 260);
+    cachedH = Math.max(container.clientHeight, 220);
+    cachedIsMobileDevice =
+      isCoarsePointer ||
+      Math.min(window.innerWidth, window.innerHeight) < 540 ||
+      window.innerWidth < 900;
+    lastAppliedDpr = Math.round(computeTargetDpr() * 20) / 20;
+    renderer.setPixelRatio(lastAppliedDpr);
+    camera.aspect = cachedW / cachedH;
+    camera.updateProjectionMatrix();
+    renderer.setSize(cachedW, cachedH, false);
+  };
+  const handleWindowDprResize = () => {
+    syncRendererSizeAndDpr();
+  };
+  window.addEventListener('resize', handleWindowDprResize);
+
   const initZSign = flippedOverhead ? -1 : 1;
-  const camPos = new THREE.Vector3(0, 5.1, 3.7 * initZSign);
-  const camTarget = new THREE.Vector3(0, 0, 0.12 * initZSign);
+  const camPos = new THREE.Vector3(0, 10.1, 2.45 * initZSign);
+  const camTarget = new THREE.Vector3(0, 0, 0.06 * initZSign);
   const desiredCamPos = new THREE.Vector3();
   const desiredCamTarget = new THREE.Vector3();
   const gameplayPosScratch = new THREE.Vector3();
@@ -2624,7 +3127,7 @@ export function createSoccerArenaScene(
     pitchTexCtrl,
     setArenaTheme,
     updateDimensions: updateArenaDimensions,
-  } = buildArenaBoard();
+  } = buildArenaBoard(maxAnisotropy);
   let currentArenaKey = '';
   let appliedArenaTheme: ArenaBackdropId | null | undefined = undefined;
   let activeThemeVisual: ArenaThemeVisual = getArenaThemeVisual(activeBackdropId);
@@ -2634,7 +3137,7 @@ export function createSoccerArenaScene(
   scene.add(stadium.group);
 
   const applyThemeExposure = () => {
-    renderer.toneMappingExposure = isDarkMode ? 1.08 : 1.13;
+    renderer.toneMappingExposure = isDarkMode ? 1.1 : 1.15;
   };
   applyThemeExposure();
 
@@ -2677,30 +3180,39 @@ export function createSoccerArenaScene(
     if (mode === '3v3-cpu' || mode === '2v2-cpu' || mode === '5v5-cpu') {
       // 3v3: Blue Body Team (Home/Left) vs Orange Body Team (Away/Right)
       leftGoal.postMat.color.setHex(0x38bdf8);
-      leftGoal.netMat.color.setHex(0x38bdf8);
+      leftGoal.ledMat.color.setHex(0x38bdf8);
+      leftGoal.ledMat.emissive.setHex(0x38bdf8);
+      leftGoal.netMat.emissive.setHex(0x38bdf8);
       leftGoal.floorMat.color.setHex(0x0f253a);
       rightGoal.postMat.color.setHex(0xf05a1a);
-      rightGoal.netMat.color.setHex(0xf05a1a);
+      rightGoal.ledMat.color.setHex(0xf05a1a);
+      rightGoal.ledMat.emissive.setHex(0xf05a1a);
+      rightGoal.netMat.emissive.setHex(0xf05a1a);
       rightGoal.floorMat.color.setHex(0x2b1710);
     } else {
       // 1v1: Orange (Home/Left) vs Blue (Away/Right)
       leftGoal.postMat.color.setHex(0xf05a1a);
-      leftGoal.netMat.color.setHex(0xf05a1a);
+      leftGoal.ledMat.color.setHex(0xf05a1a);
+      leftGoal.ledMat.emissive.setHex(0xf05a1a);
+      leftGoal.netMat.emissive.setHex(0xf05a1a);
       leftGoal.floorMat.color.setHex(0x2b1710);
       rightGoal.postMat.color.setHex(0x38bdf8);
-      rightGoal.netMat.color.setHex(0x38bdf8);
+      rightGoal.ledMat.color.setHex(0x38bdf8);
+      rightGoal.ledMat.emissive.setHex(0x38bdf8);
+      rightGoal.netMat.emissive.setHex(0x38bdf8);
       rightGoal.floorMat.color.setHex(0x0f253a);
     }
   };
 
   // 2. 3D Soccer Ball + contact shadow + deadlock/idle warning ring
-  const ballTex = createSoccerBallTexture();
+  const ballTex = createSoccerBallTexture(maxAnisotropy);
   const ballMesh = new THREE.Mesh(
     new THREE.SphereGeometry(ARENA_DIM.ballRadius, 28, 20),
     new THREE.MeshStandardMaterial({
       map: ballTex,
-      roughness: 0.42,
-      metalness: 0.05,
+      roughness: 0.4,
+      metalness: 0.06,
+      fog: false,
     }),
   );
   ballMesh.position.set(0, ARENA_DIM.ballRadius, 0);
@@ -2930,17 +3442,21 @@ export function createSoccerArenaScene(
   };
 
   // Camera trauma, +4° Chase boost FOV punch, and Tekken broadcast cinematic rig state
-  const BASE_CAM_FOV = 42;
+  const BASE_CAM_FOV = CHASE_CAM_FOV;
   const CHASE_BOOST_FOV_BONUS = 4;
   let cameraTrauma = 0;
   let prevGoalBannerTimer = 0;
+  let prevBallInLeftPocket = false;
+  let prevBallInRightPocket = false;
+  let prevBallHitLeftBackNet = false;
+  let prevBallHitRightBackNet = false;
   let lastReplaySparkClock = -Infinity;
   let lastReplayGoalSparkClock = -Infinity;
   let lastReplayEventType = '';
   let lastReplayEventX = Number.NaN;
   let lastReplayEventZ = Number.NaN;
-  let smoothChaseFov = BASE_CAM_FOV;
-  let smoothChaseFovP2 = BASE_CAM_FOV;
+  let smoothChaseFov = cameraMode === 'chase' ? CHASE_CAM_FOV : OVERHEAD_CAM_FOV;
+  let smoothChaseFovP2 = CHASE_CAM_FOV;
   let cinematicOverride: BroadcastCameraOverride | null = null;
   let lastCinematicMode: BroadcastCameraOverride['mode'] | null = null;
 
@@ -3067,7 +3583,7 @@ export function createSoccerArenaScene(
       return existing;
     }
 
-    const created = buildProceduralRobot(effColor, effArmColor, labelText);
+    const created = buildProceduralRobot(effColor, effArmColor, labelText, maxAnisotropy);
     created.prevWheelL = robot.wheelAngleLeft;
     created.prevWheelR = robot.wheelAngleRight;
     if (loadedGlbSource) {
@@ -3216,7 +3732,8 @@ export function createSoccerArenaScene(
   ): boolean => {
     const aspect = camera.aspect || 1.6;
     if (cameraMode === 'overhead' || cameraMode === 'top') {
-      const aspectBoost = aspect < 1.3 ? Math.min(2.4, 1.35 / Math.max(aspect, 0.55)) : 1;
+      // Scale cleanly for narrower screens so both goals + stadium border fit with equal margins on all 4 sides
+      const aspectBoost = aspect < 1.55 ? Math.min(2.75, 1.55 / Math.max(aspect, 0.48)) : 1;
       const usePureTopView =
         cameraMode === 'top' ||
         (cachedIsMobileDevice && state.phase !== 'READY' && state.phase !== 'MODE_SELECT');
@@ -3227,15 +3744,16 @@ export function createSoccerArenaScene(
         arenaDim.pitchWidth / ARENA_DIM.pitchWidth,
       );
       if (usePureTopView) {
-        outPos.set(0, 6.25 * aspectBoost * arenaScale, 0.01 * zSign);
+        outPos.set(0, 10.6 * aspectBoost * arenaScale, 0.01 * zSign);
         outTarget.set(0, 0, 0);
       } else {
+        // Telephoto 32° broadcast framing: calm perspective, straight goalposts, exact symmetric 180° flip
         outPos.set(
           0,
-          4.95 * aspectBoost * arenaScale,
-          3.65 * aspectBoost * arenaScale * zSign,
+          10.1 * aspectBoost * arenaScale,
+          2.45 * aspectBoost * arenaScale * zSign,
         );
-        outTarget.set(0, 0, 0.14 * zSign);
+        outTarget.set(0, 0, 0.06 * arenaScale * zSign);
       }
       return true;
     }
@@ -3342,28 +3860,29 @@ export function createSoccerArenaScene(
         gameplayTargetScratch,
       );
       if (!hasGp) {
-        gameplayPosScratch.set(0, 4.95 * arenaScale, 3.65 * arenaScale * zSign);
-        gameplayTargetScratch.set(0, 0, 0.14 * zSign);
+        gameplayPosScratch.set(0, 10.1 * arenaScale, 2.45 * arenaScale * zSign);
+        gameplayTargetScratch.set(0, 0, 0.06 * arenaScale * zSign);
       }
 
-      tightPosScratch.set(0, 2.05 * arenaScale, 2.35 * arenaScale * zSign);
+      tightPosScratch.set(0, 2.25 * arenaScale, 2.45 * arenaScale * zSign);
       widePosScratch
         .copy(gameplayPosScratch)
         .sub(gameplayTargetScratch)
-        .multiplyScalar(1.26)
+        .multiplyScalar(1.18)
         .add(gameplayTargetScratch);
-      widePosScratch.y += 0.42 * arenaScale;
+      widePosScratch.y += 0.4 * arenaScale;
 
+      const endGameplayFov = cameraMode === 'chase' ? CHASE_CAM_FOV : OVERHEAD_CAM_FOV;
       if (p <= 0.65) {
         const u = easeInOutCubic(p / 0.65);
         desiredCamPos.copy(tightPosScratch).lerp(widePosScratch, u);
         desiredCamTarget.set(0, 0.08, 0).lerp(gameplayTargetScratch, u);
-        targetFov = 45 + 5.0 * u; // 45 -> 50 wide arena sweep
+        targetFov = 44 + 4.0 * u; // 44 -> 48 wide arena sweep
       } else {
         const u = easeOutCubic((p - 0.65) / 0.35);
         desiredCamPos.copy(widePosScratch).lerp(gameplayPosScratch, u);
         desiredCamTarget.copy(gameplayTargetScratch);
-        targetFov = 50 - (50 - BASE_CAM_FOV) * u; // crisp inward punch into exact gameplay FOV
+        targetFov = 48 - (48 - endGameplayFov) * u; // crisp inward punch into exact gameplay FOV
       }
       lerpRate = 16;
     } else if (override.mode === 'winner_closeup') {
@@ -3403,7 +3922,7 @@ export function createSoccerArenaScene(
       targetFov = 46 - 3.0 * e;
       lerpRate = 12;
     } else {
-      // 'highlight_track' (5.0s Instant Replay) & fallback: dynamic broadcast zoom (~58% distance) tracking the live ball & scoring action
+      // 'highlight_track' (8.0s Slow-Mo Final Goal Replay): telephoto broadcast zoom framing the ball & net ripple cleanly
       const zSign = flippedOverhead ? -1 : 1;
       const hasLiveBall =
         Number.isFinite(state.ball.x) &&
@@ -3413,21 +3932,21 @@ export function createSoccerArenaScene(
           override.focusX === undefined);
       const rawX = hasLiveBall ? state.ball.x : (override.focusX ?? 0);
       const rawZ = hasLiveBall ? state.ball.z : (override.focusZ ?? 0);
-      const tx = clamp(rawX, -arenaDim.pitchHalfX * 0.94, arenaDim.pitchHalfX * 0.94);
+      const tx = clamp(rawX, -arenaDim.pitchHalfX * 1.06, arenaDim.pitchHalfX * 1.06);
       const tz = clamp(rawZ, -arenaDim.pitchHalfZ * 0.86, arenaDim.pitchHalfZ * 0.86);
 
       const scaleCap = Math.min(arenaScale, 1.35);
-      const sweep = (p - 0.5) * 0.44;
-      const zoomDist = 3.05 * scaleCap; // ~58% of normal ~5.2m overhead distance
-      const camY = 2.28 * scaleCap;
+      const sweep = (p - 0.5) * 0.38;
+      const zoomDist = 3.75 * scaleCap;
+      const camY = 2.65 * scaleCap;
 
       desiredCamPos.set(
-        tx + Math.sin(sweep) * zoomDist * 0.62,
+        tx + Math.sin(sweep) * zoomDist * 0.58,
         camY,
-        tz + Math.cos(sweep) * zoomDist * 0.76 * zSign,
+        tz + Math.cos(sweep) * zoomDist * 0.78 * zSign,
       );
-      desiredCamTarget.set(tx, 0.12, tz);
-      targetFov = 46;
+      desiredCamTarget.set(tx, 0.14, tz);
+      targetFov = REPLAY_CAM_FOV;
       lerpRate = 8.5;
     }
 
@@ -3491,9 +4010,9 @@ export function createSoccerArenaScene(
       }
     }
 
-    if (cameraMode !== 'chase' && Math.abs(camera.fov - BASE_CAM_FOV) > 0.02) {
-      smoothChaseFov = BASE_CAM_FOV;
-      camera.fov = BASE_CAM_FOV;
+    if (cameraMode !== 'chase' && Math.abs(camera.fov - OVERHEAD_CAM_FOV) > 0.02) {
+      smoothChaseFov = OVERHEAD_CAM_FOV;
+      camera.fov = OVERHEAD_CAM_FOV;
       camera.updateProjectionMatrix();
     }
 
@@ -3624,16 +4143,18 @@ export function createSoccerArenaScene(
       animClock += clampedDt;
       lastRobots = state.robots;
 
-      // Adaptive GPU resolution governor (steps down smoothly if GPU drops below ~45fps, then auto-enables Fast 3D!)
-      const frameMs = Math.min(Math.max(dt * 1000, 4), 80);
-      frameEmaMs += (frameMs - frameEmaMs) * 0.12;
-      if (frameEmaMs > 23) {
+      // Adaptive GPU resolution governor: protects 60fps on slower hardware without ever dipping below 1.0x native CSS pixels
+      const rawFrameMs = dt * 1000;
+      if (rawFrameMs >= 4 && rawFrameMs <= 60) {
+        frameEmaMs += (rawFrameMs - frameEmaMs) * 0.12;
+      }
+      if (frameEmaMs > 26) {
         slowFrameStreak += 1;
         fastFrameStreak = 0;
-        if (slowFrameStreak >= 24) {
+        if (slowFrameStreak >= 30) {
           slowFrameStreak = 0;
-          if (adaptiveDprScale > 0.72) {
-            adaptiveDprScale = Math.max(0.72, adaptiveDprScale - 0.12);
+          if (adaptiveDprScale > 0.85) {
+            adaptiveDprScale = Math.max(0.85, adaptiveDprScale - 0.08);
             applyDprIfChanged();
           } else if (graphicsQuality !== 'fast') {
             applyGraphicsQuality('fast');
@@ -3686,6 +4207,12 @@ export function createSoccerArenaScene(
         lastReplayEventType = '';
         lastReplayEventX = Number.NaN;
         lastReplayEventZ = Number.NaN;
+        prevBallInLeftPocket = false;
+        prevBallInRightPocket = false;
+        prevBallHitLeftBackNet = false;
+        prevBallHitRightBackNet = false;
+        leftGoal.resetRipple();
+        rightGoal.resetRipple();
         for (let i = 0; i < TRAIL_SEGMENTS; i++) trailPts[i].alpha = 0;
         trailMesh.visible = false;
       }
@@ -3704,6 +4231,8 @@ export function createSoccerArenaScene(
         activeCinematicMode === 'zoom_out_in' ||
         state.phase === 'COUNTDOWN';
 
+      let leftGoalFlash = 0;
+      let rightGoalFlash = 0;
       if (state.goalBannerTimer > 1.2 && state.lastScorer) {
         const scorerHex = sideHex(state.lastScorer);
         const intensity = clamp((state.goalBannerTimer - 1.2) / 0.8, 0, 1);
@@ -3725,14 +4254,16 @@ export function createSoccerArenaScene(
         const otherGoal = state.lastScorer === 'home' ? leftGoal : rightGoal;
         scoredGoal.postMat.emissive.setHex(scorerHex);
         scoredGoal.postMat.emissiveIntensity = intensity * (0.85 + 0.45 * flash);
-        scoredGoal.netMat.opacity = 0.18 + intensity * 0.32;
         otherGoal.postMat.emissiveIntensity = 0;
-        otherGoal.netMat.opacity = 0.18;
+        const flashPower = intensity * (0.65 + 0.35 * flash);
+        if (state.lastScorer === 'home') {
+          rightGoalFlash = flashPower;
+        } else {
+          leftGoalFlash = flashPower;
+        }
       } else {
         leftGoal.postMat.emissiveIntensity = 0;
-        leftGoal.netMat.opacity = 0.18;
         rightGoal.postMat.emissiveIntensity = 0;
-        rightGoal.netMat.opacity = 0.18;
 
         if (activeCinematicMode === 'winner_closeup' && activeCinematic?.winnerSide) {
           const winHex = sideHex(activeCinematic.winnerSide);
@@ -3944,6 +4475,52 @@ export function createSoccerArenaScene(
       ballShadow.scale.setScalar(ballScale);
       ballMesh.position.set(state.ball.x, state.ball.radius * ballScale, state.ball.z);
       ballShadow.position.set(state.ball.x, 0.005, state.ball.z);
+
+      // Real 60fps Dynamic Goal Net Ripple Physics (works identically in live play AND 8.0s slow-mo final goal replay!)
+      const ballInGoalZ = Math.abs(state.ball.z) <= nextDim.goalHalfZ + state.ball.radius;
+      const inLeftPocket = ballInGoalZ && state.ball.x < -(nextDim.pitchHalfX + 0.02);
+      const inRightPocket = ballInGoalZ && state.ball.x > nextDim.pitchHalfX + 0.02;
+      const leftLocalX = state.ball.x + nextDim.pitchHalfX; // negative inside left goal
+      const rightLocalX = state.ball.x - nextDim.pitchHalfX; // positive inside right goal
+      const backTriggerDepth = nextDim.goalDepth - state.ball.radius * 1.45;
+      const hitLeftBack = inLeftPocket && -leftLocalX >= backTriggerDepth;
+      const hitRightBack = inRightPocket && rightLocalX >= backTriggerDepth;
+      const liveBallSpeed = Math.max(
+        Math.hypot(state.ball.vx, state.ball.vz),
+        dist < 1.2 ? dist / Math.max(clampedDt, 0.001) : 0,
+        1.5,
+      );
+
+      if ((inLeftPocket && !prevBallInLeftPocket) || (hitLeftBack && !prevBallHitLeftBackNet)) {
+        leftGoal.triggerRipple(state.ball.radius * 1.2, state.ball.z, liveBallSpeed);
+      }
+      if ((inRightPocket && !prevBallInRightPocket) || (hitRightBack && !prevBallHitRightBackNet)) {
+        rightGoal.triggerRipple(state.ball.radius * 1.2, state.ball.z, liveBallSpeed);
+      }
+      prevBallInLeftPocket = inLeftPocket;
+      prevBallInRightPocket = inRightPocket;
+      prevBallHitLeftBackNet = hitLeftBack;
+      prevBallHitRightBackNet = hitRightBack;
+
+      // Scale net wave speed cleanly in slow-mo replay so the elastic fabric wave rolls in slow motion with the ball!
+      const netDt = isReplayMode ? clampedDt * 0.42 : clampedDt;
+      leftGoal.updateNetPhysics(
+        netDt,
+        inLeftPocket ? leftLocalX : null,
+        state.ball.radius * ballScale,
+        state.ball.z,
+        state.ball.radius,
+        Math.max(leftGoalFlash, inLeftPocket ? 0.55 : 0),
+      );
+      rightGoal.updateNetPhysics(
+        netDt,
+        inRightPocket ? rightLocalX : null,
+        state.ball.radius * ballScale,
+        state.ball.z,
+        state.ball.radius,
+        Math.max(rightGoalFlash, inRightPocket ? 0.55 : 0),
+      );
+
       updateSparks(clampedDt);
       updateBallTrail(
         state.ball.x,
@@ -4165,10 +4742,12 @@ export function createSoccerArenaScene(
     setFlippedOverhead(flipped: boolean) {
       if (flippedOverhead === flipped) return;
       flippedOverhead = flipped;
-      // Instant clean 180° side-swap in Overhead / Top View so the camera never passes through the zenith gimbal singularity
+      // Instant exact 180° symmetric mirror around (0, 0, 0) in Overhead / Top View
       if (cameraMode !== 'chase') {
         camPos.z = -camPos.z;
         camTarget.z = -camTarget.z;
+        camera.position.copy(camPos);
+        camera.lookAt(camTarget);
       }
     },
 
@@ -4220,18 +4799,7 @@ export function createSoccerArenaScene(
     },
 
     resize() {
-      if (disposed) return;
-      cachedW = Math.max(container.clientWidth, 260);
-      cachedH = Math.max(container.clientHeight, 220);
-      cachedIsMobileDevice =
-        isCoarsePointer ||
-        Math.min(window.innerWidth, window.innerHeight) < 540 ||
-        window.innerWidth < 900;
-      lastAppliedDpr = Math.round(computeTargetDpr() * 20) / 20;
-      renderer.setPixelRatio(lastAppliedDpr);
-      camera.aspect = cachedW / cachedH;
-      camera.updateProjectionMatrix();
-      renderer.setSize(cachedW, cachedH, false);
+      syncRendererSizeAndDpr();
     },
 
     dispose() {
@@ -4239,6 +4807,7 @@ export function createSoccerArenaScene(
       disposed = true;
       container.removeEventListener('wheel', handleContainerWheelZoom);
       window.removeEventListener('keydown', handleWindowKeyZoom);
+      window.removeEventListener('resize', handleWindowDprResize);
       if (zoomPillHideTimer !== null) {
         window.clearTimeout(zoomPillHideTimer);
         zoomPillHideTimer = null;

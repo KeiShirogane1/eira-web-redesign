@@ -108,7 +108,7 @@ const BALL_WALL_RESTITUTION = 0.72;
 const BALL_ROBOT_RESTITUTION = 0.02; // smooth solid contact with zero micro-bounce jitter
 
 const GOAL_CELEBRATION_SECONDS = 2.0; // non-blocking GOAL! flash duration while play continues
-const GOAL_RESPAWN_DELAY_SECONDS = 0.55; // snappy net-ripple delay before center-line respawn
+const GOAL_RESPAWN_DELAY_SECONDS = 0.72; // crisp net-catch & ripple delay before center-line respawn
 const COUNTDOWN_SECONDS = 5.25; // Synchronized to paced broadcast intro (OTS Home -> OTS Away -> 2.0s READY -> 1.0s FIGHT!)
 const START_FLASH_SECONDS = 0.65; // brief "START!" banner after 3-2-1
 const DUAL_TOUCH_BOUNCE_SECONDS = 3.0; // 1 -> 2 -> 3 timer before stalled ball pops to center line
@@ -2188,6 +2188,89 @@ export interface StepMatchPhysicsOptions {
   flippedOverheadSlots?: Partial<Record<PlayerSlot, boolean>>;
 }
 
+export interface GoalNetStepResult {
+  hitBackNet: boolean;
+  hitSideNet: boolean;
+  impactSpeed: number;
+}
+
+/**
+ * Simulates realistic woven-net catch, drag, and damped pocket bounce once a scored ball
+ * enters a goal pocket, keeping it cradled inside the back-net & side-net bounds without clipping.
+ */
+export function stepBallInGoalNet(
+  ball: BallState,
+  dt: number,
+  dim: ArenaDimensions = activeDim,
+): GoalNetStepResult {
+  const r = ball.radius;
+  const backNetX = dim.pitchHalfX + dim.goalDepth - r;
+  const minGoalX = dim.pitchHalfX + r * 0.35;
+  const maxGoalZ = Math.max(0.05, dim.goalHalfZ - GOAL_POST_RADIUS - r);
+
+  const nearFabric =
+    Math.abs(ball.x) >= backNetX - 0.08 || Math.abs(ball.z) >= maxGoalZ - 0.06;
+  const netDrag = Math.exp(-(nearFabric ? 8.2 : 4.2) * dt);
+  ball.vx *= netDrag;
+  ball.vz *= netDrag;
+  if (ball.spin) {
+    ball.spin *= Math.exp(-5.0 * dt);
+    if (Math.abs(ball.spin) < 0.02) ball.spin = 0;
+  }
+
+  ball.x += ball.vx * dt;
+  ball.z += ball.vz * dt;
+
+  let hitBackNet = false;
+  let hitSideNet = false;
+  let impactSpeed = 0;
+
+  if (ball.x >= 0) {
+    if (ball.x > backNetX) {
+      impactSpeed = Math.max(impactSpeed, Math.abs(ball.vx));
+      ball.x = backNetX;
+      ball.vx = -Math.abs(ball.vx) * 0.24;
+      ball.vz *= 0.65;
+      hitBackNet = true;
+    } else if (ball.x < minGoalX) {
+      ball.x = minGoalX;
+      if (ball.vx < 0) ball.vx = Math.abs(ball.vx) * 0.14;
+    }
+  } else {
+    if (ball.x < -backNetX) {
+      impactSpeed = Math.max(impactSpeed, Math.abs(ball.vx));
+      ball.x = -backNetX;
+      ball.vx = Math.abs(ball.vx) * 0.24;
+      ball.vz *= 0.65;
+      hitBackNet = true;
+    } else if (ball.x > -minGoalX) {
+      ball.x = -minGoalX;
+      if (ball.vx > 0) ball.vx = -Math.abs(ball.vx) * 0.14;
+    }
+  }
+
+  if (ball.z > maxGoalZ) {
+    impactSpeed = Math.max(impactSpeed, Math.abs(ball.vz));
+    ball.z = maxGoalZ;
+    ball.vz = -Math.abs(ball.vz) * 0.24;
+    ball.vx *= 0.72;
+    hitSideNet = true;
+  } else if (ball.z < -maxGoalZ) {
+    impactSpeed = Math.max(impactSpeed, Math.abs(ball.vz));
+    ball.z = -maxGoalZ;
+    ball.vz = Math.abs(ball.vz) * 0.24;
+    ball.vx *= 0.72;
+    hitSideNet = true;
+  }
+
+  if (Math.hypot(ball.vx, ball.vz) < 0.015) {
+    ball.vx = 0;
+    ball.vz = 0;
+  }
+
+  return { hitBackNet, hitSideNet, impactSpeed };
+}
+
 /** Advance match physics by dt seconds using sub-stepping for all active robots */
 export function stepMatchPhysics(
   state: MatchState,
@@ -2211,6 +2294,17 @@ export function stepMatchPhysics(
     state.phase === 'PAUSED' ||
     state.phase === 'GAME_OVER'
   ) {
+    // Allow a match-winning ball inside the goal pocket to finish its realistic net catch & settle cleanly
+    if (
+      state.phase === 'GAME_OVER' &&
+      Math.abs(state.ball.x) > activeDim.pitchHalfX &&
+      Math.hypot(state.ball.vx, state.ball.vz) > 0.015
+    ) {
+      const settleSubDt = dt / PHYSICS_SUBSTEPS;
+      for (let step = 0; step < PHYSICS_SUBSTEPS; step++) {
+        stepBallInGoalNet(state.ball, settleSubDt, activeDim);
+      }
+    }
     state.telemetry.pwmLeft = 0;
     state.telemetry.pwmRight = 0;
     state.telemetry.ballSpeed = Math.hypot(state.ball.vx, state.ball.vz);
@@ -2366,10 +2460,10 @@ export function stepMatchPhysics(
 
   if (state.phase === 'GOAL_CELEBRATION') {
     state.goalBannerTimer -= dt;
-    state.ball.vx *= Math.exp(-4.0 * dt);
-    state.ball.vz *= Math.exp(-4.0 * dt);
-    state.ball.x += state.ball.vx * dt;
-    state.ball.z += state.ball.vz * dt;
+    const celebSubDt = dt / PHYSICS_SUBSTEPS;
+    for (let step = 0; step < PHYSICS_SUBSTEPS; step++) {
+      stepBallInGoalNet(state.ball, celebSubDt, activeDim);
+    }
 
     if (state.goalBannerTimer <= 0) {
       startKickoffCountdown(state);
@@ -2542,42 +2636,8 @@ export function stepMatchPhysics(
     }
 
     if (inGoalRipple) {
-      // Ball visibly ripples and settles inside the goal net for 0.55s before center-line respawn
-      const netDrag = Math.exp(-6.5 * subDt);
-      state.ball.vx *= netDrag;
-      state.ball.vz *= netDrag;
-      state.ball.x += state.ball.vx * subDt;
-      state.ball.z += state.ball.vz * subDt;
-
-      const r = state.ball.radius;
-      const backNetX = activeDim.pitchHalfX + activeDim.goalDepth - r;
-      const minGoalX = activeDim.pitchHalfX + r * 0.25;
-      const maxGoalZ = Math.max(0.05, activeDim.goalHalfZ - GOAL_POST_RADIUS - r);
-
-      if (state.ball.x >= 0) {
-        if (state.ball.x > backNetX) {
-          state.ball.x = backNetX;
-          state.ball.vx = -Math.abs(state.ball.vx) * 0.2;
-        } else if (state.ball.x < minGoalX) {
-          state.ball.x = minGoalX;
-          state.ball.vx = Math.abs(state.ball.vx) * 0.2;
-        }
-      } else {
-        if (state.ball.x < -backNetX) {
-          state.ball.x = -backNetX;
-          state.ball.vx = Math.abs(state.ball.vx) * 0.2;
-        } else if (state.ball.x > -minGoalX) {
-          state.ball.x = -minGoalX;
-          state.ball.vx = -Math.abs(state.ball.vx) * 0.2;
-        }
-      }
-      if (state.ball.z > maxGoalZ) {
-        state.ball.z = maxGoalZ;
-        state.ball.vz = -Math.abs(state.ball.vz) * 0.2;
-      } else if (state.ball.z < -maxGoalZ) {
-        state.ball.z = -maxGoalZ;
-        state.ball.vz = Math.abs(state.ball.vz) * 0.2;
-      }
+      // Ball visibly catches, ripples, softly bounces, and settles cradled inside the woven goal net
+      stepBallInGoalNet(state.ball, subDt, activeDim);
       continue;
     }
 
@@ -2902,10 +2962,19 @@ export function stepMatchPhysics(
       state.targetScore !== null &&
       (state.scoreHome >= state.targetScore || state.scoreAway >= state.targetScore);
 
+    // Immediate woven-net entry drag so shots cushion cleanly into the goal pocket
+    const goalDir = scorer === 'home' ? 1 : -1;
+    state.ball.vx *= 0.65;
+    state.ball.vz *= 0.78;
+    if (state.ball.vx * goalDir < 0.45) {
+      state.ball.vx = goalDir * 0.45;
+    }
+    // Clamp cleanly inside net mouth bounds on scoring frame
+    const entryMaxZ = Math.max(0.05, activeDim.goalHalfZ - GOAL_POST_RADIUS - state.ball.radius);
+    state.ball.z = clamp(state.ball.z, -entryMaxZ, entryMaxZ);
+
     if (reachedTarget || state.overtime) {
       state.goalRespawnTimer = 0;
-      state.ball.vx = 0;
-      state.ball.vz = 0;
       for (const r of state.robots) {
         r.vx = 0;
         r.vz = 0;
@@ -2915,10 +2984,10 @@ export function stepMatchPhysics(
       }
       state.telemetry.pwmLeft = 0;
       state.telemetry.pwmRight = 0;
-      state.telemetry.ballSpeed = 0;
+      state.telemetry.ballSpeed = Math.hypot(state.ball.vx, state.ball.vz);
       state.phase = 'GAME_OVER';
     } else {
-      // Snappy 0.55s net-ripple delay so players/spectators see the ball hit the net before live center respawn
+      // Crisp net-catch & ripple delay so players/spectators see the ball hit & settle in the net before center respawn
       state.goalRespawnTimer = GOAL_RESPAWN_DELAY_SECONDS;
     }
   } else if (!scorer) {

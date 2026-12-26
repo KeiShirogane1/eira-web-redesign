@@ -2109,7 +2109,7 @@ export function SpectatorPage({
           if (targetCode.length < 4 || targetCode === activeRoomCodeRef.current) return;
 
           // Guard against premature Management onTransferSpectators:
-          // Never cut off the 2.5s end banner, 8.0s slow-mo final goal replay, 5.0s bracket slide, or Champion Podium!
+          // Never cut off the 2.5s end banner, 8.0s slow-mo final goal replay, 6.8s elimination bracket slide, or Champion Podium!
           const curFrame = frameHudRef.current;
           const inEndCinematic =
             broadcastRef.current.isEndActive ||
@@ -2123,7 +2123,7 @@ export function SpectatorPage({
               targetRoomCode: targetCode,
               roomLabel: pkt.roomLabel,
             };
-            // If the 5s bracket slide modal is already visible without a target room code yet, hydrate it live!
+            // If the 6.8s elimination bracket slide modal is already visible without a target room code yet, hydrate it live!
             setSpecOutcomeModal((prev) => {
               if (!prev || prev.outcome === 'champion' || prev.nextRoomCode) return prev;
               const matchedDest = prev.bracket.find(
@@ -2719,7 +2719,7 @@ export function SpectatorPage({
       return;
     }
 
-    // 2. Standard / Semifinal / Placement match finished -> 5.0s Cinematic Bracket Slide + Auto-Follow Winner!
+    // 2. Standard / Semifinal / Placement match finished -> 6.8s Elimination Bracket Slide + Auto-Follow Winner!
     const nextTarget = resolveWinnerNextTarget(
       payload,
       nodes,
@@ -2732,7 +2732,7 @@ export function SpectatorPage({
     if (nodes.length > 0) {
       const patchedBracket = patchOutcomeBracketForWinner(nodes, payload, nextTarget.destMatchId);
       const nextLabel = nextTarget.nextRoomLabel;
-      setSpecOutcomeModal({
+      const nextModal: SpectatorOutcomeModalState = {
         outcome: 'win',
         matchId: payload.matchId,
         destMatchId: nextTarget.destMatchId,
@@ -2749,7 +2749,10 @@ export function SpectatorPage({
           : `${payload.winnerName} wins ${payload.scoreHome} – ${payload.scoreAway}!`,
         autoTransition: Boolean(nextTarget.nextRoomCode),
         bracket: patchedBracket,
-      });
+      };
+      // Sync ref immediately so a same-tick Management onTransfer packet cannot interrupt the 6.8s elimination slide.
+      specOutcomeModalRef.current = nextModal;
+      setSpecOutcomeModal(nextModal);
       return;
     }
 
@@ -6099,7 +6102,7 @@ export function SpectatorPage({
           />
         )}
 
-        {/* Cinematic 5.0s Bracket Slide + Auto-Follow Winner (Fixed h-[86dvh] Modal) */}
+        {/* Cinematic 6.8s Elimination Bracket Slide + Auto-Follow Winner (Fixed h-[86dvh] Modal) */}
         {specOutcomeModal && (
           <TournamentOutcomeBracketModal
             outcome={specOutcomeModal.outcome}

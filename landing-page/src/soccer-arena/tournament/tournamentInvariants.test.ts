@@ -24,6 +24,14 @@ import {
   ReplayRingBuffer,
   sampleReplayFrameAt,
 } from '../../shared/cinematics';
+import {
+  createArenaWirelessHost,
+  evaluateAuthoritativeRecovery,
+  isPlaceholderTeamLabel,
+  parseControllerQrUrl,
+  resolveFailoverTeamAndVisibility,
+  type ArenaWirelessHost,
+} from '../wirelessLink';
 
 function makeSavedState(teamCount: number): SavedTournamentState {
   const roomCount = Math.ceil(teamCount / 2);
@@ -591,5 +599,205 @@ describe('Tournament Bracket & Failover Invariants', () => {
     expect(archived.archivedTournaments?.length).toBe(1);
     expect(archived.archivedTournaments?.[0].championName).toBe('CHARLIE');
     expect(archived.archivedTournaments?.[0].runnerUpName).toBe('ALPHA');
+  });
+
+  it('Bug 1 regression: stale MgmtHubDO snapshot from before Management closed NEVER reverts a Phone from Grand Final back to dead Room 1', () => {
+    // 4-team bracket: Room 1 (MARK vs AI 1) -> Grand Final (MARK vs AI 3)
+    const seed4: SeedRoomConfig[] = [
+      { roomId: 1, mode: '2p-1v1', targetScore: 7, homeTeam: 'MARK', awayTeam: 'Erovoutika AI Hard 1' },
+      { roomId: 2, mode: '2p-1v1', targetScore: 7, homeTeam: 'Erovoutika AI Hard 2', awayTeam: 'Erovoutika AI Hard 3' },
+    ];
+    const staleBeforeMgmtClose: SavedTournamentState = {
+      ...makeSavedState(4),
+      seedRooms: seed4,
+      bracket: buildDynamicBracket(seed4, 4, 'placement'),
+      roomCodesByMatchId: { 'r0-m0': 'R1AA', 'r0-m1': 'R2BB' },
+    };
+    // Simulate Live Host finishing Room 1 + AI sibling room while Management is closed
+    let liveAfterWin = applyMatchResultToBracket(staleBeforeMgmtClose, 'r0-m0', 7, 6, 'home').nextState;
+    liveAfterWin = applyMatchResultToBracket(liveAfterWin, 'r0-m1', 4, 7, 'away').nextState;
+    const gfNode = liveAfterWin.bracket.find((m) => isGrandFinalMatch(m))!;
+    const gfCode = deriveFailoverRoomCode(gfNode.id, 'FAILOVER_TEST');
+    liveAfterWin.roomCodesByMatchId = {
+      ...(liveAfterWin.roomCodesByMatchId ?? {}),
+      [gfNode.id]: gfCode,
+    };
+
+    const myKnownTeams = new Set(['MARK']);
+    const finishedMatchIds = new Set(['r0-m0']);
+    const deadRoomCodes = new Set(['R1AA']);
+
+    // 1. Stale MgmtHubDO snapshot still has r0-m0 WAITING/LIVE with roomCode 'R1AA' -> MUST be rejected as stale!
+    const staleEval = evaluateAuthoritativeRecovery({
+      bracket: staleBeforeMgmtClose.bracket,
+      getRoomCode: (m) => staleBeforeMgmtClose.roomCodesByMatchId?.[m.id] ?? null,
+      currentRoomCode: gfCode,
+      myKnownTeams,
+      finishedMatchIds,
+      deadRoomCodes,
+      currentTarget: { matchId: gfNode.id, roomCode: gfCode },
+    });
+    expect(staleEval.isStale).toBe(true);
+    expect(staleEval.keepRetryingCurrent).toBe(true);
+    expect(staleEval.nextActiveMatch).toBeNull();
+    expect(staleEval.nextActiveRoomCode).toBe('');
+
+    // 2. While Phone is already connecting to Grand Final (gfCode) during a 0.5-3s failover boot, keep retrying gfCode!
+    const liveEvalOnTarget = evaluateAuthoritativeRecovery({
+      bracket: liveAfterWin.bracket,
+      getRoomCode: (m) => liveAfterWin.roomCodesByMatchId?.[m.id] ?? null,
+      currentRoomCode: gfCode,
+      myKnownTeams,
+      finishedMatchIds,
+      deadRoomCodes,
+      currentTarget: { matchId: gfNode.id, roomCode: gfCode },
+    });
+    expect(liveEvalOnTarget.isStale).toBe(false);
+    expect(liveEvalOnTarget.keepRetryingCurrent).toBe(true);
+    expect(liveEvalOnTarget.nextActiveMatch).toBeNull();
+
+    // 3. If a cross-device Phone is still stuck on dead Room 1 ('R1AA') and receives updated bracket meta with gfCode,
+    // it MUST cleanly discover Grand Final (gfCode) and NEVER pick a dead room!
+    const recoverFromDeadRoom1 = evaluateAuthoritativeRecovery({
+      bracket: liveAfterWin.bracket,
+      getRoomCode: (m) => liveAfterWin.roomCodesByMatchId?.[m.id] ?? null,
+      currentRoomCode: 'R1AA',
+      myKnownTeams,
+      finishedMatchIds: new Set(),
+      deadRoomCodes: new Set(),
+      currentTarget: null,
+    });
+    expect(recoverFromDeadRoom1.isStale).toBe(false);
+    expect(recoverFromDeadRoom1.nextActiveMatch?.id).toBe(gfNode.id);
+    expect(recoverFromDeadRoom1.nextActiveSide).toBe('home');
+    expect(recoverFromDeadRoom1.nextActiveRoomCode).toBe(gfCode);
+  });
+
+  it('Bug 2 regression: scanning Phone QR with ?team=home&teamName=MARK never sets Team Name to HOME and never hides the connected human robot', () => {
+    // 1. In-app Phone QR scanner must parse ?team=home as lockedTeam='home' and ?teamName=MARK as teamName='MARK'
+    const qrWithTeamName = parseControllerQrUrl(
+      'https://eira.erovoutika.ph/?view=controller&room=FGEB&mode=2p-1v1&team=home&teamName=MARK',
+    );
+    expect(qrWithTeamName).toEqual({
+      roomCode: 'FGEB',
+      lockedTeam: 'home',
+      teamName: 'MARK',
+      mode: '2p-1v1',
+    });
+
+    // Even when ?teamName is omitted, ?team=home or ?team=away MUST NEVER become teamName='HOME'/'AWAY'!
+    const qrSideOnly = parseControllerQrUrl(
+      'https://eira.erovoutika.ph/?view=controller&room=FGEB&mode=2p-1v1&team=home',
+    );
+    expect(qrSideOnly).toEqual({
+      roomCode: 'FGEB',
+      lockedTeam: 'home',
+      teamName: '',
+      mode: '2p-1v1',
+    });
+    expect(isPlaceholderTeamLabel('HOME')).toBe(true);
+    expect(isPlaceholderTeamLabel('AWAY')).toBe(true);
+    expect(isPlaceholderTeamLabel('MARK')).toBe(false);
+
+    // 2. Failover team & visibility resolver must NEVER overwrite 'MARK' with 'HOME' and NEVER hide P1 when connected or active!
+    const resolved = resolveFailoverTeamAndVisibility({
+      bracketHome: 'HOME',
+      bracketAway: 'Erovoutika AI Hard 3',
+      prevHome: 'MARK',
+      prevAway: 'Erovoutika AI Hard 3',
+      activeTeamName: 'MARK',
+      mySide: 'home',
+      homeIsCpu: false,
+      awayIsCpu: true,
+      connectedSlots: { p1: true },
+    });
+    expect(resolved.homeTeam).toBe('MARK');
+    expect(resolved.awayTeam).toBe('Erovoutika AI Hard 3');
+    expect(resolved.homeReal).toBe(true);
+    expect(resolved.isRobotHidden('p1', 'home')).toBe(false);
+    expect(resolved.isRobotHidden('p2', 'away')).toBe(false);
+
+    // Even if both bracketHome & prevHome were temporarily placeholder, connected slot p1 MUST STILL stay visible!
+    const resolvedFallback = resolveFailoverTeamAndVisibility({
+      bracketHome: 'TBD',
+      bracketAway: 'Erovoutika AI Hard 3',
+      prevHome: 'HOME',
+      prevAway: 'Erovoutika AI Hard 3',
+      activeTeamName: '',
+      mySide: 'home',
+      homeIsCpu: false,
+      awayIsCpu: true,
+      connectedSlots: { p1: true },
+    });
+    expect(resolvedFallback.isRobotHidden('p1', 'home')).toBe(false);
+    expect(resolvedFallback.isRobotHidden('p2', 'away')).toBe(false);
+  });
+
+  it('TDZ regression: createArenaWirelessHost never invokes onStatus synchronously before returning the host handle', async () => {
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevWs = (globalThis as { WebSocket?: unknown }).WebSocket;
+
+    class MockWebSocket {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      static CLOSING = 2;
+      static CLOSED = 3;
+      readyState = MockWebSocket.CONNECTING;
+      bufferedAmount = 0;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: unknown }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: ((ev: { reason?: string }) => void) | null = null;
+      send() {}
+      close() {
+        this.readyState = MockWebSocket.CLOSED;
+      }
+    }
+
+    (globalThis as { window?: unknown }).window = {
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      location: { protocol: 'https:', hostname: 'eira.erovoutika.ph', search: '' },
+      sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    };
+    (globalThis as { WebSocket?: unknown }).WebSocket = MockWebSocket;
+
+    try {
+      const seenMap = new Map<ArenaWirelessHost, boolean>();
+      let statusCalls = 0;
+      // Mirrors `const fHost = createArenaWirelessHost({ onStatus: () => map.get(fHost) })`:
+      // If createArenaWirelessHost called onStatus synchronously, this would throw ReferenceError (TDZ)!
+      const hostHandle: ArenaWirelessHost = createArenaWirelessHost({
+        roomCode: 'ZU7N',
+        initialMode: '2p-1v1',
+        initialTeamNames: { home: 'MARK', away: 'Erovoutika AI Hard 3' },
+        initialMatchPhase: 'READY',
+        onStatus: () => {
+          statusCalls += 1;
+          expect(seenMap.get(hostHandle)).toBe(true);
+        },
+        onProfileChange: () => {},
+        onDrive: () => {},
+        onAction: () => {},
+      });
+      seenMap.set(hostHandle, true);
+      expect(statusCalls).toBe(0);
+      await Promise.resolve();
+      expect(statusCalls).toBe(1);
+      hostHandle.destroy({ silent: true });
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+      if (prevWs === undefined) {
+        delete (globalThis as { WebSocket?: unknown }).WebSocket;
+      } else {
+        (globalThis as { WebSocket?: unknown }).WebSocket = prevWs;
+      }
+    }
   });
 });

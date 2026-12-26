@@ -55,6 +55,7 @@ import {
   DEFAULT_CPU_DIFFICULTY,
   DEFAULT_SPEED_LEVEL,
   DEFAULT_TARGET_SCORE,
+  getArenaDimForMode,
   getMatchDurationSeconds,
   repairRobot,
   resetFullMatch,
@@ -65,6 +66,7 @@ import {
   speedLevelToPwm,
   startCountdownInPlace,
   startKickoffCountdown,
+  stepBallInGoalNet,
   stepMatchPhysics,
   triggerRobotBreakdown,
   updateRobotRepairProgress,
@@ -1061,6 +1063,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     const controller = createSoccerArenaScene(container, {
       darkMode,
       cameraMode,
+      flippedOverhead: flippedOverheadRef.current,
       onModelLoaded: (ok) => setGlbReady(ok),
       onAutoPerfDowngrade: () => {
         setAutoPerfToast(true);
@@ -2571,11 +2574,40 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
           replayBufferRef.current.record(now, () => cloneSoccerReplaySnapshot(liveState));
         }
 
-        // Trigger 2.5s YOU WIN / YOU LOSE -> 5.0s Winning-Goal Highlight Replay -> Game Over Modal
+        // Trigger 2.5s YOU WIN / YOU LOSE -> 8.0s Slow-Mo Winning-Goal Highlight Replay -> Game Over Modal
         if (liveState.phase === 'GAME_OVER' && !endTriggeredRef.current) {
           endTriggeredRef.current = true;
-          // Capture final climax goal-in-net frame right before freezing the last 5.0 seconds
-          replayBufferRef.current.record(now + 40, () => cloneSoccerReplaySnapshot(liveState));
+          const dim = getArenaDimForMode(liveState.mode);
+          const endedOnGoal =
+            liveState.lastScorer !== null && Math.abs(liveState.ball.x) > dim.pitchHalfX;
+          if (endedOnGoal) {
+            // Capture the winning ball slamming into the back woven net, rebounding softly, and settling
+            const simBall = { ...liveState.ball };
+            const baseSnap = cloneSoccerReplaySnapshot(liveState);
+            replayBufferRef.current.record(now + 20, () => ({ ...baseSnap }));
+            const tailFrames = 18;
+            const tailFrameMs = 33;
+            const tailSubDt = (tailFrameMs / 1000) / 6;
+            for (let f = 1; f <= tailFrames; f += 1) {
+              for (let s = 0; s < 6; s += 1) {
+                stepBallInGoalNet(simBall, tailSubDt, dim);
+              }
+              const snapBallX = simBall.x;
+              const snapBallZ = simBall.z;
+              const snapBallVx = simBall.vx;
+              const snapBallVz = simBall.vz;
+              replayBufferRef.current.record(now + 20 + f * tailFrameMs, () => ({
+                ...baseSnap,
+                ballX: snapBallX,
+                ballZ: snapBallZ,
+                ballVx: snapBallVx,
+                ballVz: snapBallVz,
+              }));
+            }
+          } else {
+            // Capture final climax frame right before freezing the last 5.0 seconds
+            replayBufferRef.current.record(now + 40, () => cloneSoccerReplaySnapshot(liveState));
+          }
           const frozen = replayBufferRef.current.freezeForPlayback(5000);
           frozenReplayFramesRef.current = frozen;
 
@@ -2626,6 +2658,18 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
               setShowGameOverModal(true);
             },
           });
+        }
+      } else if (
+        matchRef.current.phase === 'GAME_OVER' &&
+        Math.hypot(matchRef.current.ball.vx, matchRef.current.ball.vz) > 0.015
+      ) {
+        // Continue live net-catch settle during the 2.5s YOU WIN banner so the ball visibly cradles into the net
+        const dim = getArenaDimForMode(matchRef.current.mode);
+        if (Math.abs(matchRef.current.ball.x) > dim.pitchHalfX) {
+          const settleSubDt = dt / 6;
+          for (let s = 0; s < 6; s += 1) {
+            stepBallInGoalNet(matchRef.current.ball, settleSubDt, dim);
+          }
         }
       }
 

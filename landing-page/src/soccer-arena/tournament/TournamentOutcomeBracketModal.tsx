@@ -10,12 +10,49 @@ import {
 
 export type OutcomeBracketNode = ManagementBracketNode;
 
-type BracketCinemaPhase = 'spotlight-result' | 'slide-next' | 'fade-enter' | 'overview';
+export type BracketCinemaPhase = 'spotlight-result' | 'slide-next' | 'fade-enter' | 'overview';
+export type BracketEliminationStage = 'lock' | 'eliminate' | 'hold' | null;
 
-const BEAT1_END_MS = 2000;
-const BEAT2_END_MS = 4300;
-const BEAT3_FIRE_MS = 4950;
-const BEAT3_TOTAL_MS = 5000;
+// Slower, expressive 6.8s 3-beat elimination bracket choreography:
+// - Beat 1 (0 -> 3600ms): 0–700ms tight camera lock -> 700–2500ms opponent elimination sequence -> 2500–3600ms clean 1.1s hold
+// - Beat 2 (3600 -> 6000ms): 2.4s smooth glide along glowing connector into next room
+// - Beat 3 (6000 -> 6800ms): 0.8s smooth dark fade & auto-enter next room
+export const BEAT1_LOCK_END_MS = 700;
+export const BEAT1_ELIM_END_MS = 2500;
+export const BEAT1_END_MS = 3600;
+export const BEAT2_END_MS = 6000;
+export const BEAT3_FIRE_MS = 6750;
+export const BEAT3_TOTAL_MS = 6800;
+
+export function getOutcomeBracketTimelineState(
+  elapsedMs: number,
+  shouldAutoTransition: boolean,
+): {
+  phase: BracketCinemaPhase;
+  elimStage: BracketEliminationStage;
+} {
+  const safeMs = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
+  const phase: BracketCinemaPhase = shouldAutoTransition
+    ? safeMs < BEAT1_END_MS
+      ? 'spotlight-result'
+      : safeMs < BEAT2_END_MS
+        ? 'slide-next'
+        : 'fade-enter'
+    : safeMs < BEAT1_END_MS
+      ? 'spotlight-result'
+      : 'overview';
+
+  if (phase !== 'spotlight-result') {
+    return { phase, elimStage: null };
+  }
+  const elimStage: BracketEliminationStage =
+    safeMs < BEAT1_LOCK_END_MS
+      ? 'lock'
+      : safeMs < BEAT1_ELIM_END_MS
+        ? 'eliminate'
+        : 'hold';
+  return { phase, elimStage };
+}
 
 export interface TournamentOutcomeBracketModalProps {
   outcome: 'win' | 'lose' | 'champion';
@@ -87,14 +124,19 @@ export function TournamentOutcomeBracketModal({
     hasHighlightInBracket,
     hasDestInBracket,
     hasGrandFinalWinner,
+    foughtMatchNode,
   } = useMemo(() => {
     const roundSet = new Set<number>();
     let consolation = false;
     let hasHighlight = false;
     let hasDest = false;
     let gfWinner = false;
+    let foughtNode: OutcomeBracketNode | null = null;
     for (const m of bracket) {
-      if (highlightMatchId && m.id === highlightMatchId) hasHighlight = true;
+      if (highlightMatchId && m.id === highlightMatchId) {
+        hasHighlight = true;
+        foughtNode = m;
+      }
       if (destMatchId && m.id === destMatchId) hasDest = true;
       if (isGrandFinalNode(m) && (m.winner === 'home' || m.winner === 'away')) {
         gfWinner = true;
@@ -111,8 +153,24 @@ export function TournamentOutcomeBracketModal({
       hasHighlightInBracket: hasHighlight,
       hasDestInBracket: hasDest,
       hasGrandFinalWinner: gfWinner,
+      foughtMatchNode: foughtNode,
     };
   }, [bracket, highlightMatchId, destMatchId]);
+
+  const defeatedTeamName = useMemo(() => {
+    const cleanName = (raw?: string | null) => {
+      const t = (raw ?? '').trim();
+      const u = t.toUpperCase();
+      if (!t || u === 'TBD' || u === 'BYE' || u === 'WAITING' || u === 'OPEN') return null;
+      return t;
+    };
+    if (foughtMatchNode?.winner === 'home') return cleanName(foughtMatchNode.awayTeam);
+    if (foughtMatchNode?.winner === 'away') return cleanName(foughtMatchNode.homeTeam);
+    if (scoreHome !== undefined && scoreAway !== undefined && scoreHome !== scoreAway) {
+      return scoreHome > scoreAway ? cleanName(awayTeam) : cleanName(homeTeam);
+    }
+    return null;
+  }, [awayTeam, foughtMatchNode, homeTeam, scoreAway, scoreHome]);
 
   const hasCrownedChampion = isChampion || hasGrandFinalWinner;
 
@@ -131,7 +189,7 @@ export function TournamentOutcomeBracketModal({
     setElapsedMs(0);
   }, [sequenceKey]);
 
-  // Pause-safe 3-beat choreography clock (auto-enters at ~4950ms over 5.0s; pulls back to overview at 2000ms if final)
+  // Pause-safe 3-beat choreography clock (auto-enters at ~6750ms over 6.8s; pulls back to overview at 3600ms if final)
   useEffect(() => {
     if (pauseAutoTransition) return;
     if (enteredNextRoomRef.current) return;
@@ -174,15 +232,7 @@ export function TournamentOutcomeBracketModal({
     onEnterNextRoomRef.current?.();
   }, []);
 
-  const phase: BracketCinemaPhase = shouldAutoTransition
-    ? elapsedMs < BEAT1_END_MS
-      ? 'spotlight-result'
-      : elapsedMs < BEAT2_END_MS
-        ? 'slide-next'
-        : 'fade-enter'
-    : elapsedMs < BEAT1_END_MS
-      ? 'spotlight-result'
-      : 'overview';
+  const { phase, elimStage } = getOutcomeBracketTimelineState(elapsedMs, shouldAutoTransition);
 
   const isFadingOut = shouldAutoTransition && phase === 'fade-enter';
   const progressPct = shouldAutoTransition
@@ -236,13 +286,14 @@ export function TournamentOutcomeBracketModal({
       role="dialog"
       aria-modal="true"
       data-cinema-phase={phase}
-      className={`fixed inset-0 z-50 flex items-center justify-center transition-opacity duration-[650ms] ease-out ${
+      data-elim-stage={elimStage ?? undefined}
+      className={`fixed inset-0 z-50 flex items-center justify-center transition-opacity duration-[750ms] ease-out ${
         isFullscreen ? 'bg-[#020612] p-0' : 'bg-[#020612]/90 p-1.5 sm:p-4'
       } ${isFadingOut ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
     >
       {isChampion && <ChampionConfetti />}
       <div
-        className={`flex flex-col overflow-hidden bg-[#070d19] transition-[transform,opacity] duration-[650ms] ease-out ${
+        className={`flex flex-col overflow-hidden bg-[#070d19] transition-[transform,opacity] duration-[750ms] ease-out ${
           isFullscreen
             ? 'h-full w-full max-w-none max-h-none rounded-none border-0'
             : `h-[86dvh] max-h-[86dvh] sm:h-[88dvh] sm:max-h-[88dvh] w-full rounded-2xl border border-white/[0.12] shadow-[0_24px_72px_rgba(0,0,0,0.85)] ${modalWidthClass}`
@@ -297,6 +348,18 @@ export function TournamentOutcomeBracketModal({
                     {matchLabel}
                   </span>
                 )}
+                {phase === 'spotlight-result' &&
+                  (elimStage === 'eliminate' || elimStage === 'hold') &&
+                  isWin &&
+                  defeatedTeamName && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-red-400/60 bg-red-500/18 px-2.5 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider text-red-200">
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-400"
+                        aria-hidden="true"
+                      />
+                      <span>{`${defeatedTeamName.toUpperCase()} ELIMINATED`}</span>
+                    </span>
+                  )}
                 {shouldAutoTransition && (phase === 'slide-next' || phase === 'fade-enter') && (
                   <span
                     className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider ${
@@ -329,10 +392,14 @@ export function TournamentOutcomeBracketModal({
                 {shouldAutoTransition
                   ? phase === 'slide-next' || phase === 'fade-enter'
                     ? `Entering ${nextRoomDisplay} automatically — tap Ready once inside to start.`
-                    : subtitle ||
-                      (isWin
-                        ? `Victory locked — advancing to ${nextRoomDisplay}.`
-                        : `Match recorded — sliding to ${nextRoomDisplay}.`)
+                    : elimStage === 'lock'
+                      ? `Final score locked — spotlighting ${matchLabel || 'match result'}…`
+                      : isWin && defeatedTeamName
+                        ? `${defeatedTeamName} eliminated — advancing to ${nextRoomDisplay}.`
+                        : subtitle ||
+                          (isWin
+                            ? `Victory locked — advancing to ${nextRoomDisplay}.`
+                            : `Match recorded — sliding to ${nextRoomDisplay}.`)
                   : subtitle ||
                     (isChampion
                       ? `${myTeamName || homeTeam || 'YOUR TEAM'} won the Tournament!`
@@ -377,8 +444,10 @@ export function TournamentOutcomeBracketModal({
             destMatchId={destMatchId}
             destTone={isWin ? 'emerald' : 'amber'}
             cameraFocusMatchId={cameraFocusMatchId}
-            cameraFocusScale={1.5}
+            cameraFocusScale={phase === 'spotlight-result' ? 1.62 : 1.48}
             animateResultMatchId={animateResultMatchId}
+            resultAnimStage={elimStage}
+            pauseCinema={pauseAutoTransition}
             dimUnfocused={dimUnfocused}
             pulseDestMatchId={pulseDestMatchId}
             showPlacementSection={showPlacementSection}
@@ -431,7 +500,11 @@ export function TournamentOutcomeBracketModal({
                   {pauseAutoTransition
                     ? `Paused · ${nextRoomDisplay}`
                     : phase === 'spotlight-result'
-                      ? `Result · Next: ${nextRoomDisplay}`
+                      ? elimStage === 'lock'
+                        ? `Match Result · Next: ${nextRoomDisplay}`
+                        : isWin && defeatedTeamName
+                          ? `${defeatedTeamName} Eliminated · Next: ${nextRoomDisplay}`
+                          : `Result Locked · Next: ${nextRoomDisplay}`
                       : `Get Ready · Entering ${nextRoomDisplay}…`}
                 </span>
                 <span className="shrink-0 tabular-nums text-slate-300">

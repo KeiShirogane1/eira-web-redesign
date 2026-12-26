@@ -642,6 +642,266 @@ export function sanitizeRoomCode(raw: string): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
 }
 
+export function isPlaceholderTeamLabel(raw?: string | null): boolean {
+  const n = (raw || '').trim().toUpperCase();
+  return (
+    !n ||
+    n === 'TBD' ||
+    n === 'WAITING' ||
+    n === 'HOME' ||
+    n === 'AWAY' ||
+    n === 'BYE' ||
+    /^TEAM\s+\d+$/.test(n)
+  );
+}
+
+/**
+ * Pure anti-regression filter for Phone Controller recovery (MgmtHubDO / localStorage / bracket meta).
+ * Prevents a stale Management Hub snapshot (captured before Management closed and before Live Host finished
+ * Room 1) from yanking a Phone backwards from its newly transferred destination room (e.g. Grand Final)
+ * onto the dead Round 1 room.
+ */
+export function evaluateAuthoritativeRecovery<
+  TMatch extends {
+    id: string;
+    roundIndex: number;
+    homeTeam: string;
+    awayTeam: string;
+    isBye: boolean;
+    status: string;
+    winner: 'home' | 'away' | null;
+  },
+>(params: {
+  bracket: TMatch[];
+  getRoomCode: (match: TMatch) => string | null | undefined;
+  currentRoomCode: string;
+  myKnownTeams: ReadonlySet<string>;
+  finishedMatchIds: ReadonlySet<string>;
+  deadRoomCodes: ReadonlySet<string>;
+  currentTarget?: { matchId?: string; roomCode: string } | null;
+}): {
+  isStale: boolean;
+  keepRetryingCurrent: boolean;
+  nextActiveMatch: TMatch | null;
+  nextActiveSide: TeamSide | null;
+  nextActiveRoomCode: string;
+} {
+  const {
+    bracket,
+    getRoomCode,
+    currentRoomCode,
+    myKnownTeams,
+    finishedMatchIds,
+    deadRoomCodes,
+    currentTarget,
+  } = params;
+  const cleanCurrent = sanitizeRoomCode(currentRoomCode);
+
+  // 1. Stale-snapshot check: if ANY match we already saw finish is still NOT FINISHED here,
+  // this snapshot predates our match completion (e.g. stale MgmtHubDO cache while Management was closed).
+  if (finishedMatchIds.size > 0) {
+    for (const m of bracket) {
+      if (finishedMatchIds.has(m.id) && m.status !== 'FINISHED') {
+        return {
+          isStale: true,
+          keepRetryingCurrent: true,
+          nextActiveMatch: null,
+          nextActiveSide: null,
+          nextActiveRoomCode: '',
+        };
+      }
+    }
+  }
+
+  // 2. If we explicitly transferred onto `currentRoomCode` (e.g. Grand Final booting on Live Host) and
+  // that target match is NOT finished in this bracket, stay on `currentRoomCode` and never revert!
+  if (
+    currentTarget &&
+    sanitizeRoomCode(currentTarget.roomCode) === cleanCurrent &&
+    cleanCurrent.length >= 4
+  ) {
+    const targetNode = currentTarget.matchId
+      ? bracket.find((m) => m.id === currentTarget.matchId)
+      : undefined;
+    if (!targetNode || targetNode.status !== 'FINISHED') {
+      return {
+        isStale: false,
+        keepRetryingCurrent: true,
+        nextActiveMatch: null,
+        nextActiveSide: null,
+        nextActiveRoomCode: '',
+      };
+    }
+  }
+
+  if (myKnownTeams.size === 0) {
+    return {
+      isStale: false,
+      keepRetryingCurrent: false,
+      nextActiveMatch: null,
+      nextActiveSide: null,
+      nextActiveRoomCode: '',
+    };
+  }
+
+  const resolveSide = (m: TMatch): TeamSide | null => {
+    const h = m.homeTeam.trim().toUpperCase();
+    const a = m.awayTeam.trim().toUpperCase();
+    if (myKnownTeams.has(h)) return 'home';
+    if (myKnownTeams.has(a)) return 'away';
+    return null;
+  };
+
+  const candidates = bracket
+    .filter((m) => {
+      if (m.isBye || m.status === 'FINISHED') return false;
+      if (finishedMatchIds.has(m.id)) return false;
+      if (resolveSide(m) === null) return false;
+      const code = sanitizeRoomCode(getRoomCode(m) || '');
+      if (code.length < 4 || code === cleanCurrent) return false;
+      if (deadRoomCodes.has(code)) return false;
+      return true;
+    })
+    .sort((a, b) => b.roundIndex - a.roundIndex);
+
+  const best = candidates[0] ?? null;
+  if (!best) {
+    return {
+      isStale: false,
+      keepRetryingCurrent: false,
+      nextActiveMatch: null,
+      nextActiveSide: null,
+      nextActiveRoomCode: '',
+    };
+  }
+  return {
+    isStale: false,
+    keepRetryingCurrent: false,
+    nextActiveMatch: best,
+    nextActiveSide: resolveSide(best),
+    nextActiveRoomCode: sanitizeRoomCode(getRoomCode(best) || ''),
+  };
+}
+
+/**
+ * Pure failover team-name & robot-visibility resolver used by `TournamentTeamPortal`.
+ * Guarantees:
+ * 1. Placeholder labels ('HOME', 'AWAY', 'TBD', 'WAITING', 'BYE') NEVER overwrite a real team name.
+ * 2. A robot is NEVER hidden when its side has a real team name, is CPU-controlled, has a connected
+ *    human controller on that slot, or belongs to this portal's active human side.
+ */
+export function resolveFailoverTeamAndVisibility(params: {
+  bracketHome?: string | null;
+  bracketAway?: string | null;
+  prevHome?: string | null;
+  prevAway?: string | null;
+  activeTeamName?: string | null;
+  mySide?: TeamSide | null;
+  homeIsCpu: boolean;
+  awayIsCpu: boolean;
+  connectedSlots?: Partial<Record<PlayerSlot, boolean>>;
+}): {
+  homeTeam: string;
+  awayTeam: string;
+  homeReal: boolean;
+  awayReal: boolean;
+  isRobotHidden: (slot: PlayerSlot, team: TeamSide) => boolean;
+} {
+  const pickValid = (...candidates: Array<string | null | undefined>): string => {
+    for (const c of candidates) {
+      if (c && !isPlaceholderTeamLabel(c)) return c.trim();
+    }
+    for (const c of candidates) {
+      if (c && c.trim()) return c.trim();
+    }
+    return 'TBD';
+  };
+  const activeValid =
+    params.activeTeamName && !isPlaceholderTeamLabel(params.activeTeamName)
+      ? params.activeTeamName.trim()
+      : undefined;
+  const homeTeam = pickValid(
+    params.bracketHome,
+    params.prevHome,
+    params.mySide === 'home' ? activeValid : undefined,
+    'HOME',
+  );
+  const awayTeam = pickValid(
+    params.bracketAway,
+    params.prevAway,
+    params.mySide === 'away' ? activeValid : undefined,
+    'AWAY',
+  );
+  const homeReal = !isPlaceholderTeamLabel(homeTeam);
+  const awayReal = !isPlaceholderTeamLabel(awayTeam);
+
+  return {
+    homeTeam,
+    awayTeam,
+    homeReal,
+    awayReal,
+    isRobotHidden: (slot: PlayerSlot, team: TeamSide): boolean => {
+      if (params.connectedSlots?.[slot]) return false;
+      if (params.mySide === team && Boolean(activeValid)) return false;
+      if (team === 'home') return !(homeReal || params.homeIsCpu);
+      return !(awayReal || params.awayIsCpu);
+    },
+  };
+}
+
+export interface ParsedControllerQr {
+  roomCode: string;
+  lockedTeam: TeamSide | null;
+  teamName: string;
+  mode: GameMode | null;
+}
+
+/**
+ * Parses a scanned Phone Controller QR URL (or raw room code) cleanly:
+ * - `?team=home|away` -> `lockedTeam` (NEVER treated as a team name!)
+ * - `?teamName=...` -> sanitized `teamName` (rejects placeholders like HOME/AWAY/TBD/BYE)
+ * - `?mode=...` -> optional `GameMode`
+ */
+export function parseControllerQrUrl(rawText: string): ParsedControllerQr | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  let roomCode = '';
+  let lockedTeam: TeamSide | null = null;
+  let teamName = '';
+  let mode: GameMode | null = null;
+  try {
+    const parsedUrl = new URL(trimmed);
+    roomCode = sanitizeRoomCode(parsedUrl.searchParams.get('room') || '');
+    const rawSide = (parsedUrl.searchParams.get('team') || '').trim().toLowerCase();
+    if (rawSide === 'home' || rawSide === 'away') {
+      lockedTeam = rawSide;
+    }
+    const rawTeamName = (parsedUrl.searchParams.get('teamName') || '').trim().slice(0, 14);
+    if (rawTeamName && !isPlaceholderTeamLabel(rawTeamName)) {
+      teamName = rawTeamName.toUpperCase();
+    } else if (rawSide && rawSide !== 'home' && rawSide !== 'away') {
+      const legacyTeam = rawSide.toUpperCase().slice(0, 14);
+      if (!isPlaceholderTeamLabel(legacyTeam)) {
+        teamName = legacyTeam;
+      }
+    }
+    const rawMode = parsedUrl.searchParams.get('mode');
+    if (
+      rawMode === '1v1-cpu' ||
+      rawMode === '2p-1v1' ||
+      rawMode === '2v2-cpu' ||
+      rawMode === '3v3-cpu' ||
+      rawMode === '5v5-cpu'
+    ) {
+      mode = rawMode;
+    }
+  } catch {
+    roomCode = sanitizeRoomCode(trimmed);
+  }
+  if (roomCode.length < 4) return null;
+  return { roomCode, lockedTeam, teamName, mode };
+}
+
 export function buildRoomJoinUrl(
   roomCode: string,
   mode: GameMode,
@@ -656,7 +916,7 @@ export function buildRoomJoinUrl(
   if (lockedTeam) {
     url.searchParams.set('team', lockedTeam.side);
     const cleanTeam = lockedTeam.teamName?.trim().toUpperCase().slice(0, 14);
-    if (cleanTeam && cleanTeam !== 'TBD') {
+    if (cleanTeam && !isPlaceholderTeamLabel(cleanTeam)) {
       url.searchParams.set('teamName', cleanTeam);
     }
   }
@@ -1045,11 +1305,6 @@ export function createArenaWirelessHost(callbacks: {
     sendRaw({ _to: clientId, pkt });
   };
 
-  const broadcastToTag = (tag: 'all' | 'spectators' | 'players', pkt: HostPacket): void => {
-    if (destroyed || isWsBackpressured(ws)) return;
-    sendRaw({ _broadcast: tag, pkt });
-  };
-
   const closeClient = (clientId: string): void => {
     sendRaw({ _close: clientId });
   };
@@ -1140,7 +1395,7 @@ export function createArenaWirelessHost(callbacks: {
 
   const applyTeamNameIfPresent = (slot: PlayerSlot, rawTeam?: string) => {
     const cleaned = rawTeam?.trim().toUpperCase().slice(0, 14);
-    if (!cleaned) return;
+    if (!cleaned || isPlaceholderTeamLabel(cleaned)) return;
     const isHome =
       currentMode === '5v5-cpu'
         ? slot === 'p1' || slot === 'p2' || slot === 'p3' || slot === 'p4' || slot === 'p5'
@@ -1548,7 +1803,11 @@ export function createArenaWirelessHost(callbacks: {
   };
 
   openSocket();
-  emitStatus();
+  // Defer initial onStatus emit by 1 microtask so `const host = createArenaWirelessHost({ onStatus: () => ... host ... })`
+  // can NEVER hit a synchronous Temporal Dead Zone (ReferenceError) before the handle is assigned!
+  queueMicrotask(() => {
+    if (!destroyed) emitStatus();
+  });
 
   return {
     roomCode,
@@ -1623,20 +1882,25 @@ export function createArenaWirelessHost(callbacks: {
     broadcastTournamentMeta(availableRooms, bracket) {
       latestTournamentMeta = { availableRooms, bracket };
       if (destroyed || allClients.size === 0) return;
-      broadcastToTag('all', {
-        kind: 'tournament_meta',
-        availableRooms,
-        bracket,
+      // Critical control packet (carries next-room codes on GAME_OVER): NEVER drop on the 8KB motion-frame guard!
+      sendRaw({
+        _broadcast: 'all',
+        pkt: {
+          kind: 'tournament_meta',
+          availableRooms,
+          bracket,
+        },
       });
     },
     broadcastSpectatorFrame(frame) {
       latestSpectatorFrame = frame;
       if (destroyed || allClients.size === 0) return;
-      if (isWsBackpressured(ws, MAX_WS_BACKPRESSURE_BYTES)) return;
+      const isGameOverFrame = frame.phase === 'GAME_OVER';
+      if (!isGameOverFrame && isWsBackpressured(ws, MAX_WS_BACKPRESSURE_BYTES)) return;
 
       const now = performance.now();
       const eventSig = `${frame.phase}|${frame.sumoPhase ?? ''}|${frame.sumoP1Ready ? 1 : 0}|${frame.sumoP2Ready ? 1 : 0}|${frame.sumoRoundNumber ?? ''}|${frame.sumoLastRoundWinner ?? ''}|${frame.sumoBothOut ? 1 : 0}|${frame.scoreHome}:${frame.scoreAway}|${frame.overtime ? 1 : 0}|${frame.deadlockCount ?? ''}|${frame.lastScorer ?? ''}|${Math.ceil(frame.countdownTimer)}|${Math.ceil(frame.matchTimeRemaining)}`;
-      const urgentEvent = eventSig !== lastPlayerEventSig;
+      const urgentEvent = isGameOverFrame || eventSig !== lastPlayerEventSig;
 
       // Drop non-urgent motion frames early when socket queue exceeds tight 8KB guard (avoids string/buffer allocations)
       if (!urgentEvent && isWsBackpressured(ws, BACKPRESSURE_LIMIT_BYTES)) return;
@@ -1663,10 +1927,10 @@ export function createArenaWirelessHost(callbacks: {
         spectatorClients.size > 0 &&
         (urgentEvent || now - lastSpectatorFrameAt >= spectatorInterval) &&
         ws &&
-        !isWsBackpressured(ws, bpLimit)
+        (isGameOverFrame || !isWsBackpressured(ws, bpLimit))
       ) {
         lastSpectatorFrameAt = now;
-        if (relaySupportsBinary && templateSig === lastSpectatorTemplateSig) {
+        if (!isGameOverFrame && relaySupportsBinary && templateSig === lastSpectatorTemplateSig) {
           try {
             ws.send(encodeBinaryFrameEnvelope(1, frame));
           } catch {
@@ -1674,7 +1938,12 @@ export function createArenaWirelessHost(callbacks: {
           }
         } else {
           lastSpectatorTemplateSig = templateSig;
-          const spectatorFrame = latestTournamentMeta ? stripMetaFromFrame(frame) : frame;
+          const spectatorFrame =
+            isGameOverFrame && frame.bracket
+              ? frame
+              : latestTournamentMeta
+                ? stripMetaFromFrame(frame)
+                : frame;
           sendRaw({
             _broadcast: 'spectators',
             pkt: {
@@ -1691,10 +1960,10 @@ export function createArenaWirelessHost(callbacks: {
         hasPlayerClients &&
         (urgentEvent || now - lastPlayerFrameAt >= playerInterval) &&
         ws &&
-        !isWsBackpressured(ws, bpLimit)
+        (isGameOverFrame || !isWsBackpressured(ws, bpLimit))
       ) {
         lastPlayerFrameAt = now;
-        if (relaySupportsBinary && templateSig === lastPlayerTemplateSig) {
+        if (!isGameOverFrame && relaySupportsBinary && templateSig === lastPlayerTemplateSig) {
           try {
             ws.send(encodeBinaryFrameEnvelope(2, frame));
           } catch {
@@ -1706,7 +1975,7 @@ export function createArenaWirelessHost(callbacks: {
             _broadcast: 'players',
             pkt: {
               kind: 'spectator_frame',
-              frame: stripMetaFromFrame(frame),
+              frame: isGameOverFrame && frame.bracket ? frame : stripMetaFromFrame(frame),
             },
           });
         }
@@ -1735,10 +2004,13 @@ export function createArenaWirelessHost(callbacks: {
     },
     transferSpectators(targetRoomCode, nextRoomLabel) {
       if (destroyed || spectatorClients.size === 0) return;
-      broadcastToTag('spectators', {
-        kind: 'spectator_transfer',
-        targetRoomCode: sanitizeRoomCode(targetRoomCode),
-        roomLabel: nextRoomLabel,
+      sendRaw({
+        _broadcast: 'spectators',
+        pkt: {
+          kind: 'spectator_transfer',
+          targetRoomCode: sanitizeRoomCode(targetRoomCode),
+          roomLabel: nextRoomLabel,
+        },
       });
     },
     notifyEliminated(slot, message, spectatorRoomCode, meta) {
@@ -2261,8 +2533,9 @@ export function connectPhoneController(options: {
         return;
       }
       if (evt._event === 'host_offline') {
-        if (!hostOnline && !lastJoinedProfile) {
-          // Host is still spinning up during initial setup — stay in 'connecting' smoothly
+        if (!hostOnline) {
+          // Host is still spinning up during initial setup or a next-room failover handoff:
+          // keep this WebSocket open on the target room so `host_online` immediately auto-joins!
           options.onStateChange('connecting', `Waiting for Room ${cleanCode} host…`);
           return;
         }
@@ -2275,7 +2548,7 @@ export function connectPhoneController(options: {
           hostOfflineConfirmTimer = window.setTimeout(() => {
             hostOfflineConfirmTimer = null;
             if (closed || ws !== sock) return;
-            if (lastHostOnlineAt >= offlineReceivedAt || lastHostPacketAt >= offlineReceivedAt) {
+            if (lastHostOnlineAt > offlineReceivedAt || lastHostPacketAt > offlineReceivedAt) {
               return;
             }
             closeRtcFastPath();
@@ -2877,7 +3150,7 @@ export function connectSpectatorClient(options: {
           hostOfflineConfirmTimer = window.setTimeout(() => {
             hostOfflineConfirmTimer = null;
             if (closed || ws !== sock) return;
-            if (lastHostOnlineAt >= offlineReceivedAt || lastDataAt >= offlineReceivedAt) {
+            if (lastHostOnlineAt > offlineReceivedAt || lastDataAt > offlineReceivedAt) {
               return;
             }
             hostOnline = false;
@@ -3356,6 +3629,32 @@ export function createManagementHubServer(callbacks: {
 export interface ManagementHubClient {
   sendCommand(cmd: ManagementHubCommand): void;
   disconnect(): void;
+}
+
+/**
+ * Probes Cloudflare MgmtHubDO's HTTP status endpoint (`/ws/hub/<id>`) to check whether at least one
+ * live Management `role=host` tab is actually connected (as opposed to only an open client WS with 0 hosts).
+ * Returns `true` if hosts > 0, `false` if hosts === 0, or `null` if the probe fails.
+ */
+export async function checkManagementHubHostOnline(
+  tournamentId?: string | null,
+): Promise<boolean | null> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
+  const hubPeerId = getManagementHubPeerId(tournamentId);
+  try {
+    const res = await fetch(`${getActiveRelayHttpBase()}/ws/hub/${encodeURIComponent(hubPeerId)}`, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { hosts?: unknown };
+    if (typeof data?.hosts === 'number') {
+      return data.hosts > 0;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export function connectToManagementHub(callbacks: {

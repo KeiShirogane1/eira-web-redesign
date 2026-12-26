@@ -748,18 +748,22 @@ const checks = [
         return 'ChampionPodiumOverlay.tsx contains forbidden backdrop-blur or violet/purple/indigo/fuchsia class';
       }
 
-      // 3. Fixed modal height on zoom + 5.0s bracket transition + onViewPodium + no overlapping floating leaderboard
+      // 3. Fixed modal height on zoom + 6.8s expressive elimination bracket transition + onViewPodium + no overlapping floating leaderboard
       const outcomeModal = read('src/soccer-arena/tournament/TournamentOutcomeBracketModal.tsx');
       for (const token of [
         'h-[86dvh] max-h-[86dvh] sm:h-[88dvh] sm:max-h-[88dvh]',
-        'const BEAT1_END_MS = 2000;',
-        'const BEAT2_END_MS = 4300;',
-        'const BEAT3_FIRE_MS = 4950;',
-        'const BEAT3_TOTAL_MS = 5000;',
+        'export const BEAT1_LOCK_END_MS = 700;',
+        'export const BEAT1_ELIM_END_MS = 2500;',
+        'export const BEAT1_END_MS = 3600;',
+        'export const BEAT2_END_MS = 6000;',
+        'export const BEAT3_FIRE_MS = 6750;',
+        'export const BEAT3_TOTAL_MS = 6800;',
+        'export function getOutcomeBracketTimelineState(',
+        'resultAnimStage={elimStage}',
         'onViewPodium?: () => void;',
       ]) {
         if (!outcomeModal.includes(token)) {
-          return `TournamentOutcomeBracketModal.tsx missing fixed-height / 5.0s pacing / podium token: ${token}`;
+          return `TournamentOutcomeBracketModal.tsx missing fixed-height / 6.8s elimination pacing / podium token: ${token}`;
         }
       }
 
@@ -821,9 +825,15 @@ const checks = [
         '2ND · LOSE',
         'border-amber-400/90',
         'border-rose-500/85',
+        '@keyframes msbElimSlash',
+        '@keyframes msbElimCrimsonFlash',
+        '@keyframes msbElimLoserDim',
+        'data-elim-slash="true"',
+        "'ELIMINATED'",
+        "'ADVANCES'",
       ]) {
         if (!bracket.includes(token)) {
-          return `ManagementStyleBracket.tsx missing Grand Final Gold/Red styling token: ${token}`;
+          return `ManagementStyleBracket.tsx missing Grand Final Gold/Red or expressive elimination token: ${token}`;
         }
       }
 
@@ -838,15 +848,15 @@ const checks = [
         'isGrandFinalFinishedCard',
         '1ST · WIN',
         '2ND · LOSE',
-        'SPECTATOR_AUTO_TRANSFER_FALLBACK_MS = 16500',
-        'FINISHED_ROOM_HOST_KEEPALIVE_MS = 25000',
+        'SPECTATOR_AUTO_TRANSFER_FALLBACK_MS = 18500',
+        'FINISHED_ROOM_HOST_KEEPALIVE_MS = 35000',
         'pendingSlotTransfers',
         'scheduleOrderedSideTransfers',
         'pendingTeamTransfers',
         'h-[68dvh] max-h-[68dvh]',
       ]) {
         if (!hub.includes(token)) {
-          return `TournamentHubPage.tsx missing Grand Final reconciliation / keep-alive / Gold-Red border / 16500ms transfer / fixed zoom token: ${token}`;
+          return `TournamentHubPage.tsx missing Grand Final reconciliation / keep-alive / Gold-Red border / 18500ms transfer / fixed zoom token: ${token}`;
         }
       }
 
@@ -902,6 +912,76 @@ const checks = [
         if (!sumo.includes(token)) {
           return `SumoBotGame.tsx missing Practice Ready ColorWheelPicker or 8s slow-mo replay token: ${token}`;
         }
+      }
+
+      return null;
+    },
+  },
+  {
+    name: 'Soccer Live Host failover anti-regression, QR team/robot preservation, HD telephoto/flip + 3D woven-net physics, and 6.8s expressive elimination bracket',
+    run() {
+      const link = read('src/soccer-arena/wirelessLink.ts');
+      for (const token of [
+        'checkManagementHubHostOnline',
+        'evaluateAuthoritativeRecovery',
+        'isPlaceholderTeamLabel',
+        'parseControllerQrUrl',
+        'resolveFailoverTeamAndVisibility',
+      ]) {
+        if (!link.includes(token)) {
+          return `wirelessLink.ts missing failover/QR preservation export: ${token}`;
+        }
+      }
+
+      const portal = read('src/soccer-arena/tournament/TournamentTeamPortal.tsx');
+      for (const token of [
+        'FAILOVER_RETIRING_HOST_KEEPALIVE_MS',
+        'retiringFailoverHostsRef',
+        'resolveFailoverTeamAndVisibility',
+      ]) {
+        if (!portal.includes(token)) {
+          return `TournamentTeamPortal.tsx missing retiring-host keepalive / visibility guard: ${token}`;
+        }
+      }
+
+      const phone = read('src/soccer-arena/PhoneControllerPage.tsx');
+      for (const token of [
+        'parseControllerQrUrl',
+        'evaluateAuthoritativeRecovery',
+        'finishedMatchIdsRef',
+        'deadRoomCodesRef',
+      ]) {
+        if (!phone.includes(token)) {
+          return `PhoneControllerPage.tsx missing QR parser / anti-regression recovery guard: ${token}`;
+        }
+      }
+
+      const scene = read('src/soccer-arena/scene.ts');
+      for (const token of ['OVERHEAD_CAM_FOV', 'computeTargetDpr', 'updateNetPhysics']) {
+        if (!scene.includes(token)) {
+          return `scene.ts missing HD DPR / telephoto camera / 3D woven-net ripple token: ${token}`;
+        }
+      }
+
+      const physics = read('src/soccer-arena/physics.ts');
+      if (!physics.includes('stepBallInGoalNet')) {
+        return 'physics.ts missing stepBallInGoalNet ball-in-net goaling physics';
+      }
+
+      const modal = read('src/soccer-arena/tournament/TournamentOutcomeBracketModal.tsx');
+      for (const token of [
+        'BEAT1_END_MS = 3600',
+        'BEAT2_END_MS = 6000',
+        'BEAT3_TOTAL_MS = 6800',
+      ]) {
+        if (!modal.includes(token)) {
+          return `TournamentOutcomeBracketModal.tsx missing 6.8s elimination timeline constant: ${token}`;
+        }
+      }
+
+      const bracket = read('src/soccer-arena/tournament/ManagementStyleBracket.tsx');
+      if (!bracket.includes('msbElimSlash')) {
+        return 'ManagementStyleBracket.tsx missing msbElimSlash red strikethrough slash animation';
       }
 
       return null;
