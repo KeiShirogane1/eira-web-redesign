@@ -75,6 +75,10 @@ import {
 import { ManagementStyleBracket } from './tournament/ManagementStyleBracket';
 import { PlayerHistoryModal } from '../shared/PlayerHistoryModal';
 import {
+  VersusFaceOffOverlay,
+  type VersusFaceOffOverlayProps,
+} from '../shared/cinematics/VersusFaceOffOverlay';
+import {
   cameraModeLabel,
   resolveRobotHex,
   type ControlMode,
@@ -86,17 +90,25 @@ import {
 } from './types';
 import {
   connectPhoneController,
+  connectToManagementHub,
   getOrCreateClientReconnectId,
   sanitizeRoomCode,
   type ControllerAction,
   type HostChampionPacket,
   type HostTransferPacket,
   type LobbySnapshot,
+  type ManagementHubClient,
   type PhoneControllerClient,
   type SpectatorBracketItem,
   type SpectatorRoomDirectoryItem,
   type SpectatorStateSnapshot,
 } from './wirelessLink';
+import {
+  isPlaceholderTeamName,
+  loadSavedTournamentState,
+  type SavedTournamentState,
+} from './tournament/tournamentTypes';
+import { isGrandFinalMatch } from './tournament/tournamentEngine';
 
 type ConnState = 'idle' | 'connecting' | 'lobby' | 'connected' | 'disconnected';
 type ControlStyle = 'erovoutika' | 'joystick' | 'keyboard';
@@ -306,6 +318,17 @@ function isHomeSlot(slot: PlayerSlot, mode: GameMode): boolean {
   if (mode === '3v3-cpu') return slot === 'p1' || slot === 'p2' || slot === 'p3';
   if (mode === '2v2-cpu') return slot === 'p1' || slot === 'p2';
   return slot === 'p1';
+}
+
+function remapSlotToSide(slot: PlayerSlot, side: TeamSide, mode: GameMode): PlayerSlot {
+  const all = getAvailableSlotsForMode(mode);
+  const homeSlots = all.filter((s) => isHomeSlot(s, mode));
+  const awaySlots = all.filter((s) => !isHomeSlot(s, mode));
+  const prevHomeIdx = homeSlots.indexOf(slot);
+  const prevAwayIdx = awaySlots.indexOf(slot);
+  const memberIdx = prevHomeIdx >= 0 ? prevHomeIdx : prevAwayIdx >= 0 ? prevAwayIdx : 0;
+  const targetPool = side === 'home' ? homeSlots : awaySlots;
+  return targetPool[Math.min(memberIdx, Math.max(0, targetPool.length - 1))] ?? targetPool[0] ?? 'p1';
 }
 
 function isTeamTbd(teamName?: string): boolean {
@@ -1059,6 +1082,9 @@ export function PhoneControllerPage({
     destMatchId?: string;
     bracket: OutcomeBracketNode[];
   } | null>(null);
+  const outcomeModalRef = useRef<typeof outcomeModal>(null);
+  outcomeModalRef.current = outcomeModal;
+  const metaRecoveryTimerRef = useRef<number | null>(null);
   const [transferCountdown, setTransferCountdown] = useState<number | null>(null);
   const [transferringInfo, setTransferringInfo] = useState<{
     targetRoomCode: string;
@@ -1208,6 +1234,23 @@ export function PhoneControllerPage({
   const pressedKeysRef = useRef<Set<string>>(new Set());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [liveBracketModalOpen, setLiveBracketModalOpen] = useState(false);
+  type PhoneVsOverlayData = Pick<
+    VersusFaceOffOverlayProps,
+    | 'bannerLabel'
+    | 'stakesSubline'
+    | 'homeTeam'
+    | 'awayTeam'
+    | 'homePlayerName'
+    | 'awayPlayerName'
+    | 'homeBodyColor'
+    | 'homeArmColor'
+    | 'awayBodyColor'
+    | 'awayArmColor'
+  > & { key: string };
+  const [phoneVsOverlay, setPhoneVsOverlay] = useState<PhoneVsOverlayData | null>(null);
+  const shownPhoneVsKeysRef = useRef<Set<string>>(new Set());
+  const prevPhoneTourneyStartedRef = useRef<boolean | undefined>(undefined);
+  const pendingPhoneVsStartRef = useRef<boolean>(false);
   const [slotSwitcherOpen, setSlotSwitcherOpen] = useState(false);
   const switchingSlotRef = useRef(false);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
@@ -1425,10 +1468,158 @@ export function PhoneControllerPage({
   effectiveMatchPhaseRef.current = effectiveMatchPhase;
 
   useEffect(() => {
+    const prevStarted = prevPhoneTourneyStartedRef.current;
+    prevPhoneTourneyStartedRef.current = lobby?.tournamentStarted;
     if (lobby?.tournamentStarted === false) {
       setIsReady(false);
+      isReadyRef.current = false;
+      pendingPhoneVsStartRef.current = false;
+      shownPhoneVsKeysRef.current.clear();
+      setPhoneVsOverlay(null);
+    } else if (lobby?.tournamentStarted === true && prevStarted === false) {
+      pendingPhoneVsStartRef.current = true;
     }
   }, [lobby?.tournamentStarted]);
+
+  useEffect(() => {
+    if (connState !== 'connected') return;
+    if (lobby?.tournamentStarted !== true) return;
+    const cd = lobby?.tournamentCountdown;
+    if (cd !== null && cd !== undefined && cd > 0) return;
+    if (
+      settingsOpen ||
+      outcomeModal ||
+      outcomeModalRef.current ||
+      pendingNextRoomConnectRef.current ||
+      isReconnecting ||
+      showBracketHub ||
+      liveBracketModalOpen
+    ) {
+      return;
+    }
+    const isReadyOrSumoPos =
+      effectiveMatchPhase === 'READY' ||
+      frameHud?.sumoPhase === 'READY' ||
+      frameHud?.sumoPhase === 'POSITIONING';
+    if (!isReadyOrSumoPos) return;
+    if (lobby?.waitingForOpponent) return;
+
+    const homeTeam = (lobby?.teamNames?.home || frameHud?.teamNames?.home || '').trim();
+    const awayTeam = (lobby?.teamNames?.away || frameHud?.teamNames?.away || '').trim();
+    const homePaired = !isTeamTbd(homeTeam) && homeTeam.toUpperCase() !== 'BYE';
+    const awayPaired = !isTeamTbd(awayTeam) && awayTeam.toUpperCase() !== 'BYE';
+    if (!homePaired || !awayPaired) return;
+
+    const roomKey = (connectedRoomCode || roomInput || 'ROOM').trim().toUpperCase();
+    const vsKey = `${roomKey}:${homeTeam.toUpperCase()}:${awayTeam.toUpperCase()}`;
+    if (shownPhoneVsKeysRef.current.has(vsKey)) return;
+    shownPhoneVsKeysRef.current.add(vsKey);
+
+    const isStartTrigger = pendingPhoneVsStartRef.current || cd === 0;
+    pendingPhoneVsStartRef.current = false;
+    const bannerLabel = isStartTrigger
+      ? 'TOURNAMENT STARTED'
+      : (lobby?.matchTitle || lobby?.roomLabel || 'NEXT BATTLE').toUpperCase();
+    const stakesSubline = isStartTrigger
+      ? lobby?.matchTitle || lobby?.matchStakes || lobby?.roomLabel || 'TOURNAMENT MATCH'
+      : lobby?.matchStakes || lobby?.roomLabel || undefined;
+
+    const myIsHome = isHomeSlot(selectedSlot, activeMode);
+    const homePrimarySlot: PlayerSlot = 'p1';
+    const awayPrimarySlot: PlayerSlot =
+      activeMode === '5v5-cpu'
+        ? 'p6'
+        : activeMode === '3v3-cpu'
+          ? 'p4'
+          : activeMode === '2v2-cpu'
+            ? 'p3'
+            : 'p2';
+    const homeSlotInfo = lobby?.slots?.[homePrimarySlot];
+    const awaySlotInfo = lobby?.slots?.[awayPrimarySlot];
+    const frameRobots = liveFrameRef.current?.robots;
+    const homeFrameBot = frameRobots?.find((r) => r.slot === homePrimarySlot);
+    const awayFrameBot = frameRobots?.find((r) => r.slot === awayPrimarySlot);
+
+    const resolvedHomeBody = myIsHome
+      ? resolveRobotHex(bodyColor)
+      : homeSlotInfo?.bodyColor
+        ? resolveRobotHex(homeSlotInfo.bodyColor)
+        : homeFrameBot?.color
+          ? resolveRobotHex(homeFrameBot.color)
+          : '#F05A1A';
+    const resolvedHomeArm = myIsHome
+      ? resolveRobotHex(armColor)
+      : homeSlotInfo?.armColor
+        ? resolveRobotHex(homeSlotInfo.armColor)
+        : homeFrameBot?.armColor
+          ? resolveRobotHex(homeFrameBot.armColor)
+          : '#F8FAFC';
+    const resolvedAwayBody = !myIsHome
+      ? resolveRobotHex(bodyColor)
+      : awaySlotInfo?.bodyColor
+        ? resolveRobotHex(awaySlotInfo.bodyColor)
+        : awayFrameBot?.color
+          ? resolveRobotHex(awayFrameBot.color)
+          : '#0EA5E9';
+    const resolvedAwayArm = !myIsHome
+      ? resolveRobotHex(armColor)
+      : awaySlotInfo?.armColor
+        ? resolveRobotHex(awaySlotInfo.armColor)
+        : awayFrameBot?.armColor
+          ? resolveRobotHex(awayFrameBot.armColor)
+          : '#F8FAFC';
+
+    const myCleanName = playerName.trim();
+    const resolvedHomePlayer = myIsHome
+      ? myCleanName || homeSlotInfo?.playerName || homeTeam
+      : homeSlotInfo?.playerName || homeFrameBot?.playerName || homeTeam;
+    const resolvedAwayPlayer = !myIsHome
+      ? myCleanName || awaySlotInfo?.playerName || awayTeam
+      : awaySlotInfo?.playerName || awayFrameBot?.playerName || awayTeam;
+
+    setIsReady(false);
+    isReadyRef.current = false;
+    setPhoneVsOverlay({
+      key: vsKey,
+      bannerLabel,
+      stakesSubline,
+      homeTeam,
+      awayTeam,
+      homePlayerName: resolvedHomePlayer,
+      awayPlayerName: resolvedAwayPlayer,
+      homeBodyColor: resolvedHomeBody,
+      homeArmColor: resolvedHomeArm,
+      awayBodyColor: resolvedAwayBody,
+      awayArmColor: resolvedAwayArm,
+    });
+  }, [
+    connState,
+    lobby?.tournamentStarted,
+    lobby?.tournamentCountdown,
+    lobby?.waitingForOpponent,
+    lobby?.teamNames?.home,
+    lobby?.teamNames?.away,
+    lobby?.matchTitle,
+    lobby?.matchStakes,
+    lobby?.roomLabel,
+    lobby?.slots,
+    frameHud?.teamNames?.home,
+    frameHud?.teamNames?.away,
+    frameHud?.sumoPhase,
+    effectiveMatchPhase,
+    settingsOpen,
+    outcomeModal,
+    isReconnecting,
+    showBracketHub,
+    liveBracketModalOpen,
+    connectedRoomCode,
+    roomInput,
+    selectedSlot,
+    activeMode,
+    bodyColor,
+    armColor,
+    playerName,
+  ]);
 
   const canPlayerPause = lobby?.allowPlayerPause !== false;
   const canPlayerPauseRef = useRef<boolean>(canPlayerPause);
@@ -1523,6 +1714,10 @@ export function PhoneControllerPage({
     if (silentSwitchFallbackTimerRef.current !== null) {
       window.clearTimeout(silentSwitchFallbackTimerRef.current);
       silentSwitchFallbackTimerRef.current = null;
+    }
+    if (metaRecoveryTimerRef.current !== null) {
+      window.clearTimeout(metaRecoveryTimerRef.current);
+      metaRecoveryTimerRef.current = null;
     }
   }, []);
 
@@ -1935,6 +2130,577 @@ export function PhoneControllerPage({
     }
   }, []);
 
+  const handleConnectRoomRef = useRef<
+    | ((
+        codeOverride?: string,
+        autoRejoin?: boolean,
+        opts?: {
+          isTransfer?: boolean;
+          targetMode?: GameMode;
+          preserveOverlay?: boolean;
+          silentBracketBg?: boolean;
+        },
+      ) => void)
+    | null
+  >(null);
+
+  // Keep the browser URL (?view=controller&room=XXXX) pinned to the active transferred room code
+  // so reloads, wake-from-sleep, and reconnects ALWAYS target the live room (e.g. Grand Final FGEB)
+  // and NEVER drift back to an old finished warmup/Round-1 room (e.g. 6S7B / R5JY)!
+  const syncControllerUrlRoomCode = useCallback((rawCode?: string | null) => {
+    const clean = sanitizeRoomCode(rawCode || '');
+    if (clean.length < 4 || typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      if (sanitizeRoomCode(url.searchParams.get('room') || '') === clean) return;
+      url.searchParams.set('view', 'controller');
+      url.searchParams.set('room', clean);
+      window.history.replaceState(null, '', url.toString());
+    } catch {
+      // ignore history errors
+    }
+  }, []);
+
+  // Build normalized candidate team/player names for matching this Phone Controller against tournament brackets
+  const collectMyKnownTeamNames = useCallback((): Set<string> => {
+    const prevSlot = profileRef.current.slot;
+    const prevMode = activeModeRef.current;
+    const prevSideBySlot: TeamSide = isHomeSlot(prevSlot, prevMode) ? 'home' : 'away';
+    const names = new Set<string>();
+    const addName = (raw?: string | null) => {
+      const clean = (raw || '').trim().toUpperCase();
+      if (
+        !clean ||
+        isTeamTbd(clean) ||
+        isPlaceholderTeamName(clean) ||
+        clean === 'BYE' ||
+        clean === 'HOME' ||
+        clean === 'AWAY' ||
+        clean === 'WAITING'
+      ) {
+        return;
+      }
+      names.add(clean);
+    };
+    addName(profileRef.current.teamName);
+    addName(
+      prevSideBySlot === 'home' ? lobbyRef.current?.teamNames?.home : lobbyRef.current?.teamNames?.away,
+    );
+    addName(
+      prevSideBySlot === 'home'
+        ? liveFrameRef.current?.teamNames?.home
+        : liveFrameRef.current?.teamNames?.away,
+    );
+    addName(profileRef.current.playerName);
+    addName(savedSession.current?.teamName);
+    addName(savedSession.current?.playerName);
+    return names;
+  }, []);
+
+  // Bracket-Meta Fallback Recovery (Walkover / dropped-socket immunity):
+  // If the current room finished in the tournament bracket (e.g. Walkover) OR our team has already advanced to a newer room
+  // while the old room socket closed/reconnected without delivering onTransfer, recover cleanly onto the new room!
+  const tryRecoverFinishedRoomFromBracket = useCallback(
+    (currentCode: string, items: SpectatorBracketItem[]): boolean => {
+      if (
+        manualDisconnectRef.current ||
+        outcomeModalRef.current ||
+        pendingNextRoomConnectRef.current ||
+        !items ||
+        items.length === 0
+      ) {
+        return false;
+      }
+      const cleanCode = sanitizeRoomCode(currentCode);
+      if (cleanCode.length < 4) return false;
+
+      const prevSlot = profileRef.current.slot;
+      const prevMode = activeModeRef.current;
+      const prevSideBySlot: TeamSide = isHomeSlot(prevSlot, prevMode) ? 'home' : 'away';
+
+      const myKnownTeams = new Set<string>();
+      const addCandidateTeam = (raw?: string | null) => {
+        const clean = (raw || '').trim().toUpperCase();
+        if (
+          !clean ||
+          isTeamTbd(clean) ||
+          clean === 'BYE' ||
+          clean === 'HOME' ||
+          clean === 'AWAY' ||
+          clean === 'WAITING'
+        ) {
+          return;
+        }
+        myKnownTeams.add(clean);
+      };
+      addCandidateTeam(profileRef.current.teamName);
+      addCandidateTeam(
+        prevSideBySlot === 'home' ? lobbyRef.current?.teamNames?.home : lobbyRef.current?.teamNames?.away,
+      );
+      addCandidateTeam(
+        prevSideBySlot === 'home'
+          ? liveFrameRef.current?.teamNames?.home
+          : liveFrameRef.current?.teamNames?.away,
+      );
+      addCandidateTeam(profileRef.current.playerName);
+
+      const resolveSideInBracketItem = (m: SpectatorBracketItem): TeamSide | null => {
+        const h = m.homeTeam.trim().toUpperCase();
+        const a = m.awayTeam.trim().toUpperCase();
+        if (myKnownTeams.has(h)) return 'home';
+        if (myKnownTeams.has(a)) return 'away';
+        return null;
+      };
+
+      const matchAtCleanCode = items.find(
+        (m) => !m.isBye && m.roomCode && sanitizeRoomCode(m.roomCode) === cleanCode,
+      );
+      let curMatch =
+        matchAtCleanCode && matchAtCleanCode.status === 'FINISHED' && matchAtCleanCode.winner
+          ? matchAtCleanCode
+          : undefined;
+
+      // Fallback when old room's roomCode was already cleared/reassigned in bracket meta:
+      // detect if our known team already moved to a newer unfinished match with a different roomCode!
+      const newerActiveDestForKnownTeam =
+        myKnownTeams.size > 0
+          ? items
+              .filter(
+                (m) =>
+                  !m.isBye &&
+                  m.status !== 'FINISHED' &&
+                  Boolean(m.roomCode) &&
+                  sanitizeRoomCode(m.roomCode || '') !== cleanCode &&
+                  resolveSideInBracketItem(m) !== null,
+              )
+              .sort((a, b) => b.roundIndex - a.roundIndex)[0]
+          : undefined;
+
+      const cleanCodeIsActiveForMe = Boolean(
+        matchAtCleanCode && matchAtCleanCode.status !== 'FINISHED',
+      );
+
+      if (!curMatch && !cleanCodeIsActiveForMe && myKnownTeams.size > 0) {
+        const finishedMine = items
+          .filter(
+            (m) =>
+              !m.isBye &&
+              m.status === 'FINISHED' &&
+              m.winner !== null &&
+              resolveSideInBracketItem(m) !== null,
+          )
+          .sort((a, b) => b.roundIndex - a.roundIndex);
+        if (finishedMine.length > 0 && (newerActiveDestForKnownTeam || !matchAtCleanCode)) {
+          curMatch = finishedMine[0];
+        }
+      }
+
+      // If no finished match record is present yet, but bracket meta clearly shows our team already moved
+      // onto a newer active roomCode while the old room is dead/reconnecting, switch cleanly onto the new room!
+      if (!curMatch) {
+        if (
+          newerActiveDestForKnownTeam &&
+          !cleanCodeIsActiveForMe &&
+          newerActiveDestForKnownTeam.roomCode
+        ) {
+          const directDestCode = sanitizeRoomCode(newerActiveDestForKnownTeam.roomCode);
+          const directSide = resolveSideInBracketItem(newerActiveDestForKnownTeam);
+          if (directDestCode.length >= 4 && directSide) {
+            const destSlot = remapSlotToSide(prevSlot, directSide, newerActiveDestForKnownTeam.mode);
+            connectSessionIdRef.current += 1;
+            clientRef.current?.disconnect();
+            clientRef.current = null;
+            clearPendingTimers();
+            clearBracketTimers();
+            resetAllPads();
+            setPhoneVsOverlay(null);
+            setRoomInput(directDestCode);
+            roomInputRef.current = directDestCode;
+            syncControllerUrlRoomCode(directDestCode);
+            setSelectedSlot(destSlot);
+            setLockedTeam(directSide);
+            lockedTeamRef.current = directSide;
+            activeModeRef.current = newerActiveDestForKnownTeam.mode;
+            profileRef.current = { ...profileRef.current, slot: destSlot };
+            joinedOnceRef.current = true;
+            transferInFlightRef.current = true;
+            reconnectAttemptRef.current = 0;
+            setReconnectExhausted(false);
+            setReconnectStatus(`Entering ${newerActiveDestForKnownTeam.label || 'Next Room'}…`);
+            setIsReconnecting(true);
+            handleConnectRoomRef.current?.(directDestCode, true, {
+              isTransfer: true,
+              targetMode: newerActiveDestForKnownTeam.mode,
+              preserveOverlay: true,
+              silentBracketBg: false,
+            });
+            return true;
+          }
+        }
+        return false;
+      }
+
+      const curMode = curMatch.mode ?? prevMode;
+      const resolvedCurSide = resolveSideInBracketItem(curMatch);
+      const mySide: TeamSide =
+        resolvedCurSide ?? (isHomeSlot(prevSlot, curMode) ? 'home' : 'away');
+      const myTeamName = mySide === 'home' ? curMatch.homeTeam : curMatch.awayTeam;
+      const myTeamUpper = myTeamName.trim().toUpperCase();
+      const didWin = curMatch.winner === mySide;
+
+      const destMatch =
+        items
+          .filter(
+            (m) =>
+              m.id !== curMatch.id &&
+              !m.isBye &&
+              m.status !== 'FINISHED' &&
+              (m.homeTeam.trim().toUpperCase() === myTeamUpper ||
+                m.awayTeam.trim().toUpperCase() === myTeamUpper),
+          )
+          .sort((a, b) => b.roundIndex - a.roundIndex)[0] ?? newerActiveDestForKnownTeam;
+
+      const destCode = destMatch?.roomCode ? sanitizeRoomCode(destMatch.roomCode) : '';
+      if (destMatch && destCode.length >= 4) {
+        const destSide: TeamSide =
+          destMatch.homeTeam.trim().toUpperCase() === myTeamUpper ? 'home' : 'away';
+        const destSlot = remapSlotToSide(prevSlot, destSide, destMatch.mode);
+        const oppName = destSide === 'home' ? destMatch.awayTeam : destMatch.homeTeam;
+        const transferOutcome: 'win' | 'lose' = didWin ? 'win' : 'lose';
+
+        connectSessionIdRef.current += 1;
+        clientRef.current?.disconnect();
+        clientRef.current = null;
+        clearPendingTimers();
+        clearBracketTimers();
+        resetAllPads();
+        setPhoneVsOverlay(null);
+        setIsReconnecting(false);
+        setReconnectExhausted(false);
+        setSettingsOpen(false);
+        setLiveBracketModalOpen(false);
+        setFixSetupOpen(false);
+        setJustEnteredTurnRoom(false);
+        setIsReady(false);
+        isReadyRef.current = false;
+        setConnectedRoomCode('');
+        setLobby(null);
+        connStateRef.current = 'idle';
+        setConnState('idle');
+
+        setRoomInput(destCode);
+        roomInputRef.current = destCode;
+        syncControllerUrlRoomCode(destCode);
+        setSelectedSlot(destSlot);
+        setLockedTeam(destSide);
+        lockedTeamRef.current = destSide;
+        activeModeRef.current = destMatch.mode;
+        profileRef.current = { ...profileRef.current, slot: destSlot };
+        joinedOnceRef.current = true;
+        reconnectAttemptRef.current = 0;
+
+        pendingNextRoomConnectRef.current = {
+          roomCode: destCode,
+          targetSlot: destSlot,
+          targetMode: destMatch.mode,
+          targetSide: destSide,
+        };
+
+        const nextModal = {
+          outcome: transferOutcome,
+          hasNextRoom: true,
+          myTeamName,
+          homeTeam: curMatch.homeTeam,
+          awayTeam: curMatch.awayTeam,
+          scoreHome: curMatch.scoreHome,
+          scoreAway: curMatch.scoreAway,
+          matchLabel: curMatch.label,
+          nextRoomLabel: destMatch.label,
+          opponentAlreadyHere: !isTeamTbd(oppName) && oppName.trim().toUpperCase() !== 'BYE',
+          subtitle: didWin
+            ? `Advancing to ${destMatch.label} — tap Ready once inside to start!`
+            : `Moving to ${destMatch.label} — tap Ready once inside to start!`,
+          highlightMatchId: curMatch.id,
+          destMatchId: destMatch.id,
+          bracket: items,
+        };
+        outcomeModalRef.current = nextModal;
+        setOutcomeModal(nextModal);
+        fireHaptic('goal');
+        return true;
+      }
+
+      // No next room — check if this finished match was the Grand Final (Champion) or final Elimination
+      const titleBlob = `${curMatch.roundTitle} ${curMatch.label}`;
+      const isConsolation =
+        /^placement-/i.test(curMatch.id || '') ||
+        /\b(?:2nd|3rd|4th|5th|6th|7th|8th|9th|\d+th)\s*(?:place|sf|decider|playoff)|placement|consolation/i.test(
+          titleBlob,
+        );
+      const isGrandFinalMatch =
+        !isConsolation &&
+        !/\b(?:quarter|semi)[\s-]*final/i.test(titleBlob) &&
+        /\b(?:grand\s*final|championship|final)\b/i.test(titleBlob);
+      const finalOutcome: 'champion' | 'lose' = isGrandFinalMatch && didWin ? 'champion' : 'lose';
+
+      connectSessionIdRef.current += 1;
+      clientRef.current?.disconnect();
+      clientRef.current = null;
+      clearPendingTimers();
+      clearBracketTimers();
+      resetAllPads();
+      setPhoneVsOverlay(null);
+      setIsReconnecting(false);
+      setReconnectExhausted(false);
+      setSettingsOpen(false);
+      setLiveBracketModalOpen(false);
+      setFixSetupOpen(false);
+      setIsReady(false);
+      isReadyRef.current = false;
+      manualDisconnectRef.current = true;
+      joinedOnceRef.current = false;
+      saveActiveSession(null);
+
+      const finalModal = {
+        outcome: finalOutcome,
+        myTeamName,
+        homeTeam: curMatch.homeTeam,
+        awayTeam: curMatch.awayTeam,
+        scoreHome: curMatch.scoreHome,
+        scoreAway: curMatch.scoreAway,
+        matchLabel: curMatch.label,
+        subtitle:
+          finalOutcome === 'champion'
+            ? `${myTeamName} won the Tournament (${curMatch.scoreHome} - ${curMatch.scoreAway})!`
+            : `${curMatch.winner === 'home' ? curMatch.homeTeam : curMatch.awayTeam} won ${curMatch.label} (${curMatch.scoreHome} - ${curMatch.scoreAway}).`,
+        highlightMatchId: curMatch.id,
+        bracket: items,
+      };
+      outcomeModalRef.current = finalModal;
+      setOutcomeModal(finalModal);
+      if (finalOutcome === 'champion') {
+        playChampionFanfare();
+        fireHaptic('champion');
+      }
+      return true;
+    },
+    [clearBracketTimers, clearPendingTimers, fireHaptic, resetAllPads, syncControllerUrlRoomCode],
+  );
+  const tryRecoverFinishedRoomRef = useRef(tryRecoverFinishedRoomFromBracket);
+  tryRecoverFinishedRoomRef.current = tryRecoverFinishedRoomFromBracket;
+
+  // Authoritative Tournament Recovery (both same-origin localStorage AND cross-device read-only Management Hub):
+  // If Phone is stuck in RECONNECTING on an old room (e.g. 6S7B/LHRR or R5JY after Room 1 Walkover) and
+  // bracketItemsRef was stale/empty, resolve the authoritative bracket + roomCodesByMatchId and jump cleanly
+  // straight into the player's new live room (e.g. Grand Final FGEB) OR the finished/Champion ceremony!
+  const recoverFromAuthoritativeTournamentState = useCallback(
+    (state: SavedTournamentState | null | undefined, currentCode: string, directSwitch = true): boolean => {
+      if (
+        !state ||
+        !Array.isArray(state.bracket) ||
+        state.bracket.length === 0 ||
+        manualDisconnectRef.current ||
+        outcomeModalRef.current ||
+        pendingNextRoomConnectRef.current
+      ) {
+        return false;
+      }
+      const cleanCode = sanitizeRoomCode(currentCode);
+      const codes = state.roomCodesByMatchId ?? {};
+      const items: SpectatorBracketItem[] = state.bracket.map((bm) => ({
+        id: bm.id,
+        roundIndex: bm.roundIndex,
+        roundTitle: bm.roundTitle,
+        label: bm.label,
+        roomCode: codes[bm.id] ?? null,
+        mode: bm.mode,
+        targetScore: bm.targetScore,
+        homeTeam: bm.homeTeam,
+        awayTeam: bm.awayTeam,
+        scoreHome: bm.scoreHome,
+        scoreAway: bm.scoreAway,
+        isBye: bm.isBye,
+        status: bm.status,
+        winner: bm.winner,
+      }));
+      bracketItemsRef.current = items;
+      setBracketItems(items);
+
+      const myKnownTeams = collectMyKnownTeamNames();
+      const resolveSide = (homeTeam: string, awayTeam: string): TeamSide | null => {
+        const h = homeTeam.trim().toUpperCase();
+        const a = awayTeam.trim().toUpperCase();
+        if (myKnownTeams.has(h)) return 'home';
+        if (myKnownTeams.has(a)) return 'away';
+        return null;
+      };
+
+      const activeDest =
+        myKnownTeams.size > 0
+          ? state.bracket
+              .filter(
+                (m) =>
+                  !m.isBye &&
+                  m.status !== 'FINISHED' &&
+                  resolveSide(m.homeTeam, m.awayTeam) !== null &&
+                  sanitizeRoomCode(codes[m.id] || '').length >= 4 &&
+                  sanitizeRoomCode(codes[m.id] || '') !== cleanCode,
+              )
+              .sort((a, b) => b.roundIndex - a.roundIndex)[0]
+          : undefined;
+
+      if (activeDest) {
+        const destCode = sanitizeRoomCode(codes[activeDest.id] || '');
+        const destSide = resolveSide(activeDest.homeTeam, activeDest.awayTeam);
+        if (destCode.length >= 4 && destSide) {
+          if (!directSwitch) {
+            return tryRecoverFinishedRoomRef.current(cleanCode, items);
+          }
+          const destSlot = remapSlotToSide(profileRef.current.slot, destSide, activeDest.mode);
+          connectSessionIdRef.current += 1;
+          clientRef.current?.disconnect();
+          clientRef.current = null;
+          clearPendingTimers();
+          clearBracketTimers();
+          resetAllPads();
+          setPhoneVsOverlay(null);
+          pendingNextRoomConnectRef.current = null;
+          outcomeModalRef.current = null;
+          setOutcomeModal(null);
+          setIsReady(false);
+          isReadyRef.current = false;
+          setSettingsOpen(false);
+          setLiveBracketModalOpen(false);
+          setFixSetupOpen(false);
+          setJustEnteredTurnRoom(true);
+          setConnectedRoomCode('');
+          setLobby(null);
+          setRoomInput(destCode);
+          roomInputRef.current = destCode;
+          syncControllerUrlRoomCode(destCode);
+          setSelectedSlot(destSlot);
+          setLockedTeam(destSide);
+          lockedTeamRef.current = destSide;
+          activeModeRef.current = activeDest.mode;
+          profileRef.current = { ...profileRef.current, slot: destSlot };
+          joinedOnceRef.current = true;
+          transferInFlightRef.current = true;
+          reconnectAttemptRef.current = 0;
+          setReconnectExhausted(false);
+          setReconnectStatus(`Entering ${activeDest.label || 'Next Room'}…`);
+          setIsReconnecting(false);
+          connStateRef.current = 'connecting';
+          setConnState('connecting');
+          handleConnectRoomRef.current?.(destCode, true, {
+            isTransfer: true,
+            targetMode: activeDest.mode,
+            preserveOverlay: true,
+            silentBracketBg: false,
+          });
+          fireHaptic('goal');
+          return true;
+        }
+      }
+
+      // Check if our team's final match or the Grand Final already finished (e.g. Grand Final Walkover while reconnecting!)
+      const myFinishedMatches =
+        myKnownTeams.size > 0
+          ? state.bracket
+              .filter(
+                (m) =>
+                  !m.isBye &&
+                  m.status === 'FINISHED' &&
+                  m.winner !== null &&
+                  resolveSide(m.homeTeam, m.awayTeam) !== null,
+              )
+              .sort((a, b) => {
+                const aGf = isGrandFinalMatch(a) ? 1 : 0;
+                const bGf = isGrandFinalMatch(b) ? 1 : 0;
+                if (aGf !== bGf) return bGf - aGf;
+                return b.roundIndex - a.roundIndex;
+              })
+          : [];
+      const hasAnyActiveMatchForMe =
+        myKnownTeams.size > 0 &&
+        state.bracket.some(
+          (m) => !m.isBye && m.status !== 'FINISHED' && resolveSide(m.homeTeam, m.awayTeam) !== null,
+        );
+      if (
+        !hasAnyActiveMatchForMe &&
+        (state.tournamentStatus === 'FINISHED' || myFinishedMatches.length > 0)
+      ) {
+        const finalMatch =
+          myFinishedMatches[0] ??
+          state.bracket.find((m) => isGrandFinalMatch(m) && m.status === 'FINISHED' && m.winner !== null);
+        if (finalMatch && finalMatch.winner) {
+          const mySide = resolveSide(finalMatch.homeTeam, finalMatch.awayTeam);
+          const didWin = mySide !== null && finalMatch.winner === mySide;
+          const isChamp = isGrandFinalMatch(finalMatch) && didWin;
+          const winnerName =
+            finalMatch.winner === 'home' ? finalMatch.homeTeam : finalMatch.awayTeam;
+          const myTeamName =
+            mySide === 'home'
+              ? finalMatch.homeTeam
+              : mySide === 'away'
+                ? finalMatch.awayTeam
+                : winnerName;
+
+          connectSessionIdRef.current += 1;
+          clientRef.current?.disconnect();
+          clientRef.current = null;
+          clearPendingTimers();
+          clearBracketTimers();
+          resetAllPads();
+          setPhoneVsOverlay(null);
+          setIsReconnecting(false);
+          setReconnectExhausted(false);
+          setSettingsOpen(false);
+          setLiveBracketModalOpen(false);
+          setFixSetupOpen(false);
+          setIsReady(false);
+          isReadyRef.current = false;
+          manualDisconnectRef.current = true;
+          joinedOnceRef.current = false;
+          saveActiveSession(null);
+
+          const finishedModal = {
+            outcome: (isChamp ? 'champion' : 'lose') as 'champion' | 'lose',
+            myTeamName,
+            homeTeam: finalMatch.homeTeam,
+            awayTeam: finalMatch.awayTeam,
+            scoreHome: finalMatch.scoreHome,
+            scoreAway: finalMatch.scoreAway,
+            matchLabel: finalMatch.label,
+            subtitle: isChamp
+              ? `${myTeamName} won the Tournament (${finalMatch.scoreHome} - ${finalMatch.scoreAway})!`
+              : `${winnerName} won ${finalMatch.label} (${finalMatch.scoreHome} - ${finalMatch.scoreAway}).`,
+            highlightMatchId: finalMatch.id,
+            bracket: items,
+          };
+          outcomeModalRef.current = finishedModal;
+          setOutcomeModal(finishedModal);
+          if (isChamp) {
+            playChampionFanfare();
+            fireHaptic('champion');
+          }
+          return true;
+        }
+      }
+
+      return tryRecoverFinishedRoomRef.current(cleanCode, items);
+    },
+    [
+      clearBracketTimers,
+      clearPendingTimers,
+      collectMyKnownTeamNames,
+      fireHaptic,
+      resetAllPads,
+      syncControllerUrlRoomCode,
+    ],
+  );
+  const recoverFromAuthoritativeRef = useRef(recoverFromAuthoritativeTournamentState);
+  recoverFromAuthoritativeRef.current = recoverFromAuthoritativeTournamentState;
+
   const handleConnectRoom = useCallback(
     (
       codeOverride?: string,
@@ -2006,14 +2772,145 @@ export function PhoneControllerPage({
         clientReconnectId: clientReconnectIdRef.current,
         onTournamentMeta: (meta) => {
           if (sessionId !== connectSessionIdRef.current) return;
+          bracketItemsRef.current = meta.bracket;
           setBracketItems(meta.bracket);
           setAvailableRooms(meta.availableRooms);
+          // If this room just finished via Walkover in bracket meta (or our team already moved to a newer room)
+          // and onTransfer hasn't fired yet, recover seamlessly into the 5.0s bracket slide -> next room!
+          const finishedHere = meta.bracket.some(
+            (m) =>
+              !m.isBye &&
+              m.roomCode &&
+              sanitizeRoomCode(m.roomCode) === code &&
+              m.status === 'FINISHED' &&
+              m.winner !== null,
+          );
+          const curSideGuess: TeamSide = isHomeSlot(profileRef.current.slot, activeModeRef.current)
+            ? 'home'
+            : 'away';
+          const knownNames = [
+            profileRef.current.teamName,
+            curSideGuess === 'home'
+              ? lobbyRef.current?.teamNames?.home
+              : lobbyRef.current?.teamNames?.away,
+            profileRef.current.playerName,
+          ]
+            .map((v) => (v || '').trim().toUpperCase())
+            .filter((v) => Boolean(v) && !isTeamTbd(v) && v !== 'BYE' && v !== 'HOME' && v !== 'AWAY');
+          const curStillActive = meta.bracket.some(
+            (m) =>
+              !m.isBye &&
+              m.status !== 'FINISHED' &&
+              m.roomCode &&
+              sanitizeRoomCode(m.roomCode) === code,
+          );
+          const movedToNewerRoom =
+            !curStillActive &&
+            knownNames.length > 0 &&
+            meta.bracket.some(
+              (m) =>
+                !m.isBye &&
+                m.status !== 'FINISHED' &&
+                Boolean(m.roomCode) &&
+                sanitizeRoomCode(m.roomCode || '') !== code &&
+                (knownNames.includes(m.homeTeam.trim().toUpperCase()) ||
+                  knownNames.includes(m.awayTeam.trim().toUpperCase())),
+            );
+          if (
+            (finishedHere || movedToNewerRoom) &&
+            !outcomeModalRef.current &&
+            !pendingNextRoomConnectRef.current
+          ) {
+            if (isReconnectingRef.current) {
+              tryRecoverFinishedRoomRef.current(code, meta.bracket);
+            } else if (metaRecoveryTimerRef.current === null) {
+              metaRecoveryTimerRef.current = window.setTimeout(() => {
+                metaRecoveryTimerRef.current = null;
+                if (sessionId !== connectSessionIdRef.current) return;
+                tryRecoverFinishedRoomRef.current(code, bracketItemsRef.current);
+              }, 450);
+            }
+          }
         },
         onFrame: (frame) => {
           if (sessionId !== connectSessionIdRef.current) return;
           liveFrameRef.current = frame;
           if (frame.gameType) {
             lastGameTypeRef.current = frame.gameType;
+          }
+          if (frame.bracket && frame.bracket.length > 0) {
+            bracketItemsRef.current = frame.bracket;
+            setBracketItems(frame.bracket);
+          }
+          if (
+            frame.phase === 'GAME_OVER' &&
+            !outcomeModalRef.current &&
+            !pendingNextRoomConnectRef.current &&
+            metaRecoveryTimerRef.current === null
+          ) {
+            const hasFinishedOrGf =
+              (frame.isGrandFinal && Boolean(frame.championName)) ||
+              bracketItemsRef.current.some(
+                (m) =>
+                  !m.isBye &&
+                  m.roomCode &&
+                  sanitizeRoomCode(m.roomCode) === code &&
+                  m.status === 'FINISHED' &&
+                  m.winner !== null,
+              );
+            if (hasFinishedOrGf) {
+              const snapFrame = frame;
+              metaRecoveryTimerRef.current = window.setTimeout(() => {
+                metaRecoveryTimerRef.current = null;
+                if (
+                  sessionId !== connectSessionIdRef.current ||
+                  outcomeModalRef.current ||
+                  pendingNextRoomConnectRef.current
+                ) {
+                  return;
+                }
+                if (tryRecoverFinishedRoomRef.current(code, bracketItemsRef.current)) {
+                  return;
+                }
+                if (snapFrame.isGrandFinal && snapFrame.championName) {
+                  const mySideNow: TeamSide = isHomeSlot(
+                    profileRef.current.slot,
+                    snapFrame.mode ?? activeModeRef.current,
+                  )
+                    ? 'home'
+                    : 'away';
+                  const myTeamNow =
+                    mySideNow === 'home' ? snapFrame.teamNames.home : snapFrame.teamNames.away;
+                  const iWonGf =
+                    myTeamNow.trim().toUpperCase() === snapFrame.championName.trim().toUpperCase();
+                  manualDisconnectRef.current = true;
+                  joinedOnceRef.current = false;
+                  saveActiveSession(null);
+                  setIsReconnecting(false);
+                  setReconnectExhausted(false);
+                  setPhoneVsOverlay(null);
+                  const fallbackGfModal = {
+                    outcome: (iWonGf ? 'champion' : 'lose') as 'champion' | 'lose',
+                    myTeamName: myTeamNow,
+                    homeTeam: snapFrame.teamNames.home,
+                    awayTeam: snapFrame.teamNames.away,
+                    scoreHome: snapFrame.scoreHome,
+                    scoreAway: snapFrame.scoreAway,
+                    matchLabel: snapFrame.roomLabel || 'Grand Final',
+                    subtitle: iWonGf
+                      ? `${snapFrame.championName} won the Tournament (${snapFrame.scoreHome} - ${snapFrame.scoreAway})!`
+                      : `${snapFrame.championName} won Grand Final (${snapFrame.scoreHome} - ${snapFrame.scoreAway}).`,
+                    bracket: bracketItemsRef.current,
+                  };
+                  outcomeModalRef.current = fallbackGfModal;
+                  setOutcomeModal(fallbackGfModal);
+                  if (iWonGf) {
+                    playChampionFanfare();
+                    fireHaptic('champion');
+                  }
+                }
+              }, 650);
+            }
           }
 
           const countdownInt = frame.phase === 'COUNTDOWN' ? Math.max(0, Math.ceil(frame.countdownTimer)) : 0;
@@ -2238,9 +3135,11 @@ export function PhoneControllerPage({
           clearBracketTimers();
           resetAllPads();
 
+          const cleanTargetCode = sanitizeRoomCode(pkt.targetRoomCode);
           const liveBracket =
             pkt.bracket && pkt.bracket.length > 0 ? pkt.bracket : bracketItemsRef.current;
           if (pkt.bracket && pkt.bracket.length > 0) {
+            bracketItemsRef.current = pkt.bracket;
             setBracketItems(pkt.bracket);
           }
           if (pkt.availableRooms && pkt.availableRooms.length > 0) {
@@ -2286,7 +3185,7 @@ export function PhoneControllerPage({
             mode: 'winner_waiting',
             sourceMatchId: pkt.sourceMatchId,
             destMatchId: pkt.destMatchId,
-            destRoomCode: pkt.targetRoomCode,
+            destRoomCode: cleanTargetCode || pkt.targetRoomCode,
             destRoomLabel,
             winnerSide: pkt.winnerSide,
             loserSide: pkt.winnerSide ? (pkt.winnerSide === 'home' ? 'away' : 'home') : undefined,
@@ -2307,7 +3206,7 @@ export function PhoneControllerPage({
           setBracketHubContext(nextCtx);
           showBracketHubRef.current = false;
           setShowBracketHub(false);
-          setOutcomeModal({
+          const nextTransferModal = {
             outcome: transferOutcome,
             hasNextRoom: true,
             myTeamName: myTeamLabel,
@@ -2327,7 +3226,10 @@ export function PhoneControllerPage({
             highlightMatchId: pkt.sourceMatchId,
             destMatchId: pkt.destMatchId,
             bracket: liveBracket,
-          });
+          };
+          outcomeModalRef.current = nextTransferModal;
+          setPhoneVsOverlay(null);
+          setOutcomeModal(nextTransferModal);
           yourTurnNoticeRef.current = null;
           setYourTurnNotice(null);
           pendingTransferRef.current = null;
@@ -2345,9 +3247,11 @@ export function PhoneControllerPage({
           isReadyRef.current = false;
 
           // Update target room/slot/mode while preserving custom name, team & robot colors
+          const resolvedTransferCode = cleanTargetCode || sanitizeRoomCode(pkt.targetRoomCode);
           const nextTransferSide: TeamSide = isHomeSlot(pkt.targetSlot, pkt.targetMode) ? 'home' : 'away';
-          setRoomInput(pkt.targetRoomCode);
-          roomInputRef.current = pkt.targetRoomCode;
+          setRoomInput(resolvedTransferCode);
+          roomInputRef.current = resolvedTransferCode;
+          syncControllerUrlRoomCode(resolvedTransferCode);
           setSelectedSlot(pkt.targetSlot);
           setLockedTeam(nextTransferSide);
           lockedTeamRef.current = nextTransferSide;
@@ -2362,7 +3266,7 @@ export function PhoneControllerPage({
           // Hold connection to the next room until the player explicitly taps "Go to Next Room" on the outcome modal!
           // Disconnect cleanly from the finished match socket so the next match NEVER starts prematurely without Ready!
           pendingNextRoomConnectRef.current = {
-            roomCode: pkt.targetRoomCode,
+            roomCode: resolvedTransferCode,
             targetSlot: pkt.targetSlot,
             targetMode: pkt.targetMode,
             targetSide: nextTransferSide,
@@ -2422,8 +3326,8 @@ export function PhoneControllerPage({
           yourTurnNoticeRef.current = null;
           setYourTurnNotice(null);
           setEliminatedInfo(null);
-          setOutcomeModal({
-            outcome: 'lose',
+          const elimModal = {
+            outcome: 'lose' as const,
             myTeamName: pkt?.loserName,
             homeTeam: srcMatch?.homeTeam || pkt?.winnerName,
             awayTeam: srcMatch?.awayTeam || pkt?.loserName,
@@ -2433,7 +3337,10 @@ export function PhoneControllerPage({
             subtitle: msg,
             highlightMatchId: pkt?.sourceMatchId,
             bracket: elimBracket,
-          });
+          };
+          outcomeModalRef.current = elimModal;
+          setPhoneVsOverlay(null);
+          setOutcomeModal(elimModal);
           if (spectatorRoomCode) {
             setEliminatedInfo({ message: msg, spectatorRoomCode });
           }
@@ -2461,14 +3368,17 @@ export function PhoneControllerPage({
           setFixSetupOpen(false);
           resetAllPads();
           setChampionPacket(pkt);
-          setOutcomeModal({
-            outcome: 'champion',
+          const champModal = {
+            outcome: 'champion' as const,
             myTeamName: pkt.championName,
             scoreHome: pkt.scoreHome,
             scoreAway: pkt.scoreAway,
             subtitle: pkt.message,
             bracket: bracketItemsRef.current,
-          });
+          };
+          outcomeModalRef.current = champModal;
+          setPhoneVsOverlay(null);
+          setOutcomeModal(champModal);
           playChampionFanfare();
           fireHaptic('champion');
         },
@@ -2742,7 +3652,24 @@ export function PhoneControllerPage({
 
           if (state === 'connecting') {
             if (msg) setStatusMsg(msg);
+            // If an outcome bracket slide or next-room handoff is already active, never show RECONNECTING over it!
+            if (pendingNextRoomConnectRef.current || outcomeModalRef.current) {
+              setIsReconnecting(false);
+              return;
+            }
             if (joinedOnceRef.current && !manualDisconnectRef.current) {
+              // On Walkover / room finish, wirelessLink fires 'connecting' (host_offline) for 18s before 'disconnected':
+              // recover immediately onto the next room if bracket meta (or same-origin saved state) already shows we advanced!
+              if (tryRecoverFinishedRoomRef.current(code, bracketItemsRef.current)) {
+                return;
+              }
+              try {
+                if (recoverFromAuthoritativeRef.current(loadSavedTournamentState(7, null), code, false)) {
+                  return;
+                }
+              } catch {
+                // ignore storage read errors
+              }
               // Keep connState === 'connected' while already joined so controller pads NEVER unmount or disconnect on Management close!
               setReconnectStatus(msg || `Reconnecting to Room ${code}…`);
               setReconnectExhausted(false);
@@ -2788,6 +3715,7 @@ export function PhoneControllerPage({
               !switchingSlotRef.current &&
               !transferInFlightRef.current;
             setConnectedRoomCode(code);
+            syncControllerUrlRoomCode(code);
             if (acceptedSlot) {
               setSelectedSlot(acceptedSlot);
               profileRef.current = {
@@ -2839,6 +3767,25 @@ export function PhoneControllerPage({
           if (state === 'disconnected') {
             resetAllPads();
             setIsReady(false);
+
+            // If a transfer or outcome bracket slide is already active, NEVER reconnect to the old finished room!
+            if (pendingNextRoomConnectRef.current || outcomeModalRef.current) {
+              setIsReconnecting(false);
+              return;
+            }
+
+            // If this room finished in the tournament bracket (e.g. Walkover) before closing, recover cleanly
+            // into the 5.0s Outcome Bracket Slide -> Next Room (e.g. Grand Final) instead of reconnecting forever!
+            if (tryRecoverFinishedRoomRef.current(code, bracketItemsRef.current)) {
+              return;
+            }
+            try {
+              if (recoverFromAuthoritativeRef.current(loadSavedTournamentState(7, null), code, true)) {
+                return;
+              }
+            } catch {
+              // ignore storage read errors
+            }
 
             // If a disconnect happens while the 3s Victory -> Next Match modal is open, advance immediately instead of reconnecting to the finished room
             if (pendingTransferRef.current && !manualDisconnectRef.current) {
@@ -2937,8 +3884,116 @@ export function PhoneControllerPage({
         },
       });
     },
-    [clearBracketTimers, clearPendingTimers, fireHaptic, resetAllPads, resetEventTrackers],
+    [
+      clearBracketTimers,
+      clearPendingTimers,
+      fireHaptic,
+      resetAllPads,
+      resetEventTrackers,
+      syncControllerUrlRoomCode,
+    ],
   );
+  handleConnectRoomRef.current = handleConnectRoom;
+
+  // 1.2s Authoritative Reconnect Watchdog (Soccer + E-Sumo, Same-Origin + Cross-Device):
+  // If Phone ever sits in RECONNECTING / connecting for > 1.2s after Walkover or room transition,
+  // probe BOTH localStorage (loadSavedTournamentState) AND a lightweight read-only Management Hub socket
+  // so Phone jumps straight into the player's active next room (e.g. Grand Final FGEB) or Finished/Champion view!
+  useEffect(() => {
+    const stuckReconnecting =
+      (isReconnecting || connState === 'connecting' || connState === 'disconnected') &&
+      joinedOnceRef.current &&
+      !manualDisconnectRef.current &&
+      !outcomeModal &&
+      !pendingNextRoomConnectRef.current &&
+      !roomDeletedNotice;
+    if (!stuckReconnecting) return;
+
+    let cancelled = false;
+    let hubClient: ManagementHubClient | null = null;
+    let hubCloseTimer: number | null = null;
+    let pollInterval: number | null = null;
+
+    const cleanupHub = () => {
+      if (hubCloseTimer !== null) {
+        window.clearTimeout(hubCloseTimer);
+        hubCloseTimer = null;
+      }
+      if (hubClient) {
+        try {
+          hubClient.disconnect();
+        } catch {
+          // ignore
+        }
+        hubClient = null;
+      }
+    };
+
+    const runLocalProbe = (): boolean => {
+      if (cancelled || outcomeModalRef.current || pendingNextRoomConnectRef.current) return true;
+      const curCode = sanitizeRoomCode(roomInputRef.current || connectedRoomCodeRef.current);
+      if (curCode.length < 4) return false;
+      if (tryRecoverFinishedRoomRef.current(curCode, bracketItemsRef.current)) {
+        return true;
+      }
+      try {
+        const savedSt = loadSavedTournamentState(7, null);
+        if (recoverFromAuthoritativeRef.current(savedSt, curCode, true)) {
+          return true;
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return false;
+    };
+
+    const startTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      if (runLocalProbe()) return;
+
+      // Lightweight read-only cross-device Management Hub probe (auto-closes on match or after 6s)
+      try {
+        hubClient = connectToManagementHub({
+          tournamentId: null,
+          onState: (raw) => {
+            if (cancelled) return;
+            const incoming = raw as SavedTournamentState;
+            const curCode = sanitizeRoomCode(roomInputRef.current || connectedRoomCodeRef.current);
+            if (
+              incoming &&
+              Array.isArray(incoming.bracket) &&
+              incoming.bracket.length > 0 &&
+              recoverFromAuthoritativeRef.current(incoming, curCode, true)
+            ) {
+              cleanupHub();
+            }
+          },
+        });
+        hubCloseTimer = window.setTimeout(() => {
+          cleanupHub();
+        }, 6000);
+      } catch {
+        // ignore hub errors
+      }
+
+      pollInterval = window.setInterval(() => {
+        if (runLocalProbe()) {
+          if (pollInterval !== null) {
+            window.clearInterval(pollInterval);
+            pollInterval = null;
+          }
+          cleanupHub();
+        }
+      }, 2500);
+    }, 1200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimer);
+      if (pollInterval !== null) window.clearInterval(pollInterval);
+      cleanupHub();
+    };
+  }, [isReconnecting, connState, outcomeModal, roomDeletedNotice]);
 
   // Keep active controller session in localStorage up-to-date when profile or gameType updates while connected
   useEffect(() => {
@@ -2995,7 +4050,7 @@ export function PhoneControllerPage({
 
       if (connStateRef.current === 'disconnected' || connStateRef.current === 'idle') {
         // Wait for cinematic outcome bracket auto-transition to invoke onEnterNextRoom before connecting!
-        if (pendingNextRoomConnectRef.current) return;
+        if (pendingNextRoomConnectRef.current || outcomeModalRef.current) return;
         if (joinedOnceRef.current) {
           reconnectAttemptRef.current = 0;
           setIsReconnecting(true);
@@ -3335,7 +4390,15 @@ export function PhoneControllerPage({
 
   const handleToggleReady = useCallback(() => {
     if (connStateRef.current !== 'connected') return;
-    if (lobby?.tournamentStarted === false) return;
+    const bracketProgressed = bracketItemsRef.current.some(
+      (b) => !b.isBye && (b.status === 'LIVE' || b.status === 'FINISHED'),
+    );
+    if (
+      lobby?.tournamentStarted === false &&
+      (lobby?.roomLabel === '1v1 Queue Standby' || !bracketProgressed)
+    ) {
+      return;
+    }
     unlockAudioOnce();
     setIsReady((prev) => {
       const next = !prev;
@@ -3344,7 +4407,7 @@ export function PhoneControllerPage({
       clientRef.current?.setReady(next);
       return next;
     });
-  }, [fireHaptic, lobby?.tournamentStarted, unlockAudioOnce]);
+  }, [fireHaptic, lobby?.roomLabel, lobby?.tournamentStarted, unlockAudioOnce]);
 
   const sendAction = useCallback(
     (action: ControllerAction, payload?: string) => {
@@ -3405,6 +4468,7 @@ export function PhoneControllerPage({
     clientRef.current?.disconnect();
     clientRef.current = null;
     setPendingTransfer(null);
+    outcomeModalRef.current = null;
     setOutcomeModal(null);
     setPhoneHistoryOpen(false);
     setTransferringInfo(null);
@@ -3420,6 +4484,9 @@ export function PhoneControllerPage({
     setShowStandaloneSummary(false);
     setSettingsOpen(false);
     setLiveBracketModalOpen(false);
+    setPhoneVsOverlay(null);
+    shownPhoneVsKeysRef.current.clear();
+    pendingPhoneVsStartRef.current = false;
     setLeaveConfirmOpen(false);
     setIsReady(false);
     isReadyRef.current = false;
@@ -5178,6 +6245,12 @@ export function PhoneControllerPage({
 
         {/* PRE-MATCH POSITIONING READY / FIX SETUP BUTTONS (Always pops up in READY or Standby!) */}
         {(effectiveMatchPhase === 'READY' || lobby?.tournamentStarted === false) && (() => {
+          const bracketAlreadyProgressed = bracketItems.some(
+            (b) => !b.isBye && (b.status === 'LIVE' || b.status === 'FINISHED'),
+          );
+          const isLockedInPreTournamentStandby =
+            lobby?.tournamentStarted === false &&
+            (lobby?.roomLabel === '1v1 Queue Standby' || !bracketAlreadyProgressed);
           const isSumoPositioning = frameHud?.gameType === 'sumo';
           const sumoMyReady =
             selectedSlot === 'p1' ? Boolean(frameHud?.sumoP1Ready) : Boolean(frameHud?.sumoP2Ready);
@@ -5193,7 +6266,7 @@ export function PhoneControllerPage({
             {!isCompactControls && (
               <div className="flex items-center justify-between font-mono text-[8.5px] uppercase text-sky-300">
                 <span className="truncate">
-                  {lobby?.tournamentStarted === false
+                  {isLockedInPreTournamentStandby
                     ? lobby?.roomLabel === '1v1 Queue Standby'
                       ? 'In Queue · Waiting for Next Opponent'
                       : 'Standby · Waiting for Management to Start'
@@ -5230,17 +6303,17 @@ export function PhoneControllerPage({
               </button>
               <button
                 type="button"
-                disabled={lobby?.tournamentStarted === false}
+                disabled={isLockedInPreTournamentStandby}
                 onClick={handleToggleReady}
                 className={`flex flex-1 items-center justify-center gap-1 rounded-xl border-2 py-1 font-display text-[10.5px] font-extrabold tracking-wider transition-all sm:py-1.5 sm:text-[11px] ${
-                  lobby?.tournamentStarted === false
+                  isLockedInPreTournamentStandby
                     ? 'cursor-not-allowed border-amber-500/50 bg-amber-500/15 text-amber-200 opacity-90'
                     : effectiveReady
                       ? 'cursor-pointer border-red-400/80 bg-red-500/20 text-red-200 hover:bg-red-500/30 active:scale-95'
                       : 'animate-pulse cursor-pointer border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/35 hover:bg-emerald-400 active:scale-95'
                 }`}
               >
-                {lobby?.tournamentStarted === false ? (
+                {isLockedInPreTournamentStandby ? (
                   <>
                     <Lock className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
                     <span className="truncate">
@@ -5901,7 +6974,8 @@ export function PhoneControllerPage({
       {connState === 'connected' &&
         !settingsOpen &&
         lobby?.tournamentCountdown !== null &&
-        lobby?.tournamentCountdown !== undefined && (
+        lobby?.tournamentCountdown !== undefined &&
+        !(lobby.tournamentCountdown === 0 && phoneVsOverlay) && (
           <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-[#020612]/70 px-4">
             <div
               className={`flex flex-col items-center gap-1.5 rounded-3xl border-2 px-8 py-5 text-center shadow-2xl ${
@@ -6153,7 +7227,7 @@ export function PhoneControllerPage({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="flex max-h-[94dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-amber-400/45 bg-[#070d19] text-slate-100 shadow-2xl sm:rounded-3xl"
+              className="flex h-[90dvh] max-h-[90dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-amber-400/45 bg-[#070d19] text-slate-100 shadow-2xl sm:rounded-3xl"
             >
               <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#040914] px-3.5 py-2.5 sm:px-5 sm:py-3">
                 <div className="flex min-w-0 items-center gap-2">
@@ -6278,11 +7352,13 @@ export function PhoneControllerPage({
                   setIsReconnecting(true);
                   connStateRef.current = 'connecting';
                   setConnState('connecting');
+                  outcomeModalRef.current = null;
                   setOutcomeModal(null);
 
                   if (targetCode.length >= 4) {
                     setRoomInput(targetCode);
                     roomInputRef.current = targetCode;
+                    syncControllerUrlRoomCode(targetCode);
                     setSelectedSlot(targetSlot);
                     setLockedTeam(targetSide);
                     lockedTeamRef.current = targetSide;
@@ -7569,6 +8645,34 @@ export function PhoneControllerPage({
             }}
           />
         )}
+
+      {/* SYNCHRONIZED 5.0s VS. FACE-OFF OVERLAY (Tournament Start & Next Rooms — keeps fullscreen!) */}
+      <VersusFaceOffOverlay
+        open={Boolean(phoneVsOverlay)}
+        gameType={
+          (frameHud?.gameType ?? liveFrameRef.current?.gameType ?? lastGameTypeRef.current) ===
+          'sumo'
+            ? 'sumo'
+            : 'soccer'
+        }
+        bannerLabel={phoneVsOverlay?.bannerLabel}
+        stakesSubline={phoneVsOverlay?.stakesSubline}
+        homeTeam={phoneVsOverlay?.homeTeam ?? 'HOME'}
+        awayTeam={phoneVsOverlay?.awayTeam ?? 'AWAY'}
+        homePlayerName={phoneVsOverlay?.homePlayerName}
+        awayPlayerName={phoneVsOverlay?.awayPlayerName}
+        homeBodyColor={phoneVsOverlay?.homeBodyColor}
+        homeArmColor={phoneVsOverlay?.homeArmColor}
+        awayBodyColor={phoneVsOverlay?.awayBodyColor}
+        awayArmColor={phoneVsOverlay?.awayArmColor}
+        durationMs={5000}
+        isFullscreen={isFullscreen}
+        onComplete={() => {
+          setPhoneVsOverlay(null);
+          setIsReady(false);
+          isReadyRef.current = false;
+        }}
+      />
 
       <PlayerHistoryModal
         open={phoneHistoryOpen}

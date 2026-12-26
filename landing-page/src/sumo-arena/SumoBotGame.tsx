@@ -326,6 +326,9 @@ export function SumoBotGame({
   const [colorModalOpen, setColorModalOpen] = useState<boolean>(false);
   const [colorEditSlot, setColorEditSlot] = useState<'p1' | 'p2'>('p1');
   const [colorEditPart, setColorEditPart] = useState<'body' | 'arm'>('body');
+  const [readyColorSlot, setReadyColorSlot] = useState<'p1' | 'p2'>('p1');
+  const [readyColorPart, setReadyColorPart] = useState<'body' | 'arm'>('body');
+  const [readyColorWheelOpen, setReadyColorWheelOpen] = useState<boolean>(false);
   const [copiedJoinUrl, setCopiedJoinUrl] = useState<boolean>(false);
 
   // Global Erovoutika Phone QR Controller (identical to E-Robot Soccer)
@@ -690,6 +693,7 @@ export function SumoBotGame({
 
   const handleStartFight = useCallback(() => {
     unlockRobotAnnouncer();
+    setReadyColorWheelOpen(false);
     const st = matchRef.current;
     if (st.phase === 'POSITIONING') {
       st.p1Ready = true;
@@ -1178,7 +1182,7 @@ export function SumoBotGame({
             voiceLine,
             hasHighlight: frozen.length >= 2,
             bannerDurationMs: 2500,
-            highlightDurationMs: 5000,
+            highlightDurationMs: 8000,
             onComplete: () => {
               setShowMatchOverModal(true);
             },
@@ -1969,64 +1973,91 @@ export function SumoBotGame({
         )}
 
         {hud.phase === 'READY' && hud.roundNumber === 1 && hud.scoreP1 === 0 && hud.scoreP2 === 0 && (
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#040812]/86 p-4">
-            <div className="relative w-full max-w-[440px] overflow-hidden rounded-2xl border border-white/[0.12] bg-[#0b1324] p-5 shadow-[0_28px_64px_-20px_rgba(0,0,0,0.92)] sm:p-6">
+          <div className="absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-[#040812]/72 p-2 sm:p-4">
+            <div className="relative my-auto max-h-full w-full max-w-[440px] overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0b1324] p-4 shadow-[0_28px_64px_-20px_rgba(0,0,0,0.92)] sm:p-5">
               <span
                 className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#F05A1A]"
                 aria-hidden="true"
               />
-              <div className="flex items-center justify-between border-b border-white/[0.08] pb-3.5">
+              <div className="flex items-center justify-between border-b border-white/[0.08] pb-2.5">
                 <div>
                   <p className="font-mono text-[10px] font-bold uppercase tracking-[0.22em] text-[#F05A1A]">
                     Erovoutika Autonomous Dohyo
                   </p>
-                  <h1 className="mt-0.5 font-display text-2xl font-bold tracking-tight text-white">
+                  <h1 className="mt-0.5 font-display text-xl font-bold tracking-tight text-white sm:text-2xl">
                     E-SUMO ARENA
                   </h1>
                 </div>
-                <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/[0.10] bg-white/[0.04] text-[#F05A1A]">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.10] bg-white/[0.04] text-[#F05A1A]">
                   <Swords className="h-5 w-5" />
                 </span>
               </div>
 
-              <div className="mt-4 space-y-3.5">
-                {/* Mode Selector */}
-                <div>
-                  <div className="mb-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
-                    Match Mode
+              <div className="mt-3 space-y-2.5">
+                {/* Match Mode + Series Format side-by-side so full card + Color Wheel fits cleanly at 1280x720 */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <div className="mb-1 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">
+                      Match Mode
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/[0.08] bg-[#060c18] p-1">
+                      <button
+                        type="button"
+                        onClick={() => configureMatch('1vcpu', difficulty, targetWins, false)}
+                        className={`flex h-8 cursor-pointer items-center justify-center gap-1 rounded-lg font-mono text-[11px] font-bold transition-colors ${
+                          playMode === '1vcpu'
+                            ? 'bg-[#F05A1A] text-white'
+                            : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
+                        }`}
+                      >
+                        <Bot className="h-3.5 w-3.5 shrink-0" />
+                        <span>1vCPU</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => configureMatch('1v1-local', difficulty, targetWins, false)}
+                        className={`flex h-8 cursor-pointer items-center justify-center gap-1 rounded-lg font-mono text-[11px] font-bold transition-colors ${
+                          playMode === '1v1-local'
+                            ? 'bg-[#F05A1A] text-white'
+                            : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
+                        }`}
+                      >
+                        <Users className="h-3.5 w-3.5 shrink-0" />
+                        <span>1v1</span>
+                      </button>
+                    </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/[0.08] bg-[#060c18] p-1">
-                    <button
-                      type="button"
-                      onClick={() => configureMatch('1vcpu', difficulty, targetWins, false)}
-                      className={`flex h-9 cursor-pointer items-center justify-center gap-2 rounded-lg font-mono text-xs font-bold transition-colors ${
-                        playMode === '1vcpu'
-                          ? 'bg-[#F05A1A] text-white'
-                          : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
-                      }`}
-                    >
-                      <Bot className="h-4 w-4" />
-                      <span>1vCPU</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => configureMatch('1v1-local', difficulty, targetWins, false)}
-                      className={`flex h-9 cursor-pointer items-center justify-center gap-2 rounded-lg font-mono text-xs font-bold transition-colors ${
-                        playMode === '1v1-local'
-                          ? 'bg-[#F05A1A] text-white'
-                          : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
-                      }`}
-                    >
-                      <Users className="h-4 w-4" />
-                      <span>1v1 Local</span>
-                    </button>
+
+                  <div>
+                    <div className="mb-1 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">
+                      Series Format
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/[0.08] bg-[#060c18] p-1">
+                      {[
+                        { label: 'Best of 3', wins: 2 },
+                        { label: 'Best of 5', wins: 3 },
+                      ].map((opt) => (
+                        <button
+                          key={opt.wins}
+                          type="button"
+                          onClick={() => configureMatch(playMode, difficulty, opt.wins, false)}
+                          className={`h-8 cursor-pointer rounded-lg font-mono text-[11px] font-bold transition-colors ${
+                            targetWins === opt.wins
+                              ? 'bg-white/[0.14] text-white'
+                              : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
                 {/* CPU Difficulty (only in 1vCPU) */}
                 {playMode === '1vcpu' && (
                   <div>
-                    <div className="mb-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
+                    <div className="mb-1 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">
                       CPU Difficulty
                     </div>
                     <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-white/[0.08] bg-[#060c18] p-1">
@@ -2035,7 +2066,7 @@ export function SumoBotGame({
                           key={d}
                           type="button"
                           onClick={() => configureMatch(playMode, d, targetWins, false)}
-                          className={`h-9 cursor-pointer rounded-lg font-mono text-xs font-bold capitalize transition-colors ${
+                          className={`h-8 cursor-pointer rounded-lg font-mono text-xs font-bold capitalize transition-colors ${
                             difficulty === d
                               ? 'bg-[#F05A1A] text-white'
                               : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
@@ -2048,43 +2079,17 @@ export function SumoBotGame({
                   </div>
                 )}
 
-                {/* Match Length */}
-                <div>
-                  <div className="mb-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
-                    Series Format
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/[0.08] bg-[#060c18] p-1">
-                    {[
-                      { label: 'Best of 3', wins: 2 },
-                      { label: 'Best of 5', wins: 3 },
-                    ].map((opt) => (
-                      <button
-                        key={opt.wins}
-                        type="button"
-                        onClick={() => configureMatch(playMode, difficulty, opt.wins, false)}
-                        className={`h-9 cursor-pointer rounded-lg font-mono text-xs font-bold transition-colors ${
-                          targetWins === opt.wins
-                            ? 'bg-white/[0.14] text-white'
-                            : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
                 {/* Phone-Only Control Style Picker (Exact Soccer parity) */}
                 {isTouchDevice && playMode !== '1v1-local' && (
                   <div>
-                    <div className="mb-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
+                    <div className="mb-1 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">
                       Phone Controls
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
                         onClick={() => setTouchControlStyle('erovoutika')}
-                        className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl border px-2 py-2 font-mono transition-colors ${
+                        className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl border px-2 py-1.5 font-mono transition-colors ${
                           touchControlStyle === 'erovoutika'
                             ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-white'
                             : 'border-white/12 bg-[#0B1526] text-slate-300 hover:border-white/25'
@@ -2099,7 +2104,7 @@ export function SumoBotGame({
                       <button
                         type="button"
                         onClick={() => setTouchControlStyle('joystick')}
-                        className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl border px-2 py-2 font-mono transition-colors ${
+                        className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-xl border px-2 py-1.5 font-mono transition-colors ${
                           touchControlStyle === 'joystick'
                             ? 'border-sky-400 bg-sky-500/20 text-white'
                             : 'border-white/12 bg-[#0B1526] text-slate-300 hover:border-white/25'
@@ -2115,34 +2120,192 @@ export function SumoBotGame({
                   </div>
                 )}
 
-                {/* Quick Soccer-parity Customization Row */}
-                <div className="grid grid-cols-2 gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setColorModalOpen(true)}
-                    className="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#0B1526] font-mono text-[11px] font-semibold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-white"
-                  >
-                    <Palette className="h-3.5 w-3.5 text-amber-400" />
-                    <span>Car Color</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleOpenPhoneQr}
-                    className="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#0B1526] font-mono text-[11px] font-semibold text-slate-200 transition-colors hover:border-[#F05A1A]/60 hover:text-white"
-                  >
-                    <QrCode className="h-3.5 w-3.5 text-[#F05A1A]" />
-                    <span>Phone QR</span>
-                  </button>
-                </div>
+                {/* Compact Robot Color Picker + Inline ColorWheelPicker (1:1 Soccer Parity, Live 3D Sync) */}
+                {(() => {
+                  const canSwitchP2 = playMode === '1v1-local';
+                  const targetSlot: 'p1' | 'p2' = canSwitchP2 ? readyColorSlot : 'p1';
+                  const bodyHex = targetSlot === 'p1' ? p1ColorHex : p2ColorHex;
+                  const armHex = targetSlot === 'p1' ? p1ArmColorHex : p2ArmColorHex;
+                  const activeHex = readyColorPart === 'arm' ? armHex : bodyHex;
+                  const applyReadyColor = (hex: string) => {
+                    if (targetSlot === 'p1') {
+                      if (readyColorPart === 'arm') setP1ArmColorHex(hex);
+                      else setP1ColorHex(hex);
+                    } else {
+                      if (readyColorPart === 'arm') setP2ArmColorHex(hex);
+                      else setP2ColorHex(hex);
+                    }
+                  };
+                  return (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="w-full rounded-xl border border-white/[0.10] bg-[#060c18] px-3 py-2 text-left"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <Palette className="h-3.5 w-3.5 shrink-0 text-[#F05A1A]" aria-hidden="true" />
+                          <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                            Robot Color
+                          </span>
+                          <span
+                            title={`Body ${bodyHex} · Arm ${armHex}`}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/15 bg-[#0b1324] px-1.5 py-0.5"
+                          >
+                            <span
+                              className="h-2.5 w-2.5 rounded-full border border-white/70"
+                              style={{ backgroundColor: bodyHex }}
+                            />
+                            <span
+                              className="h-2.5 w-2.5 rounded-full border border-white/70"
+                              style={{ backgroundColor: armHex }}
+                            />
+                          </span>
+                          {canSwitchP2 && (
+                            <div className="inline-flex rounded-md border border-white/10 bg-[#0b1324] p-0.5 font-mono text-[9.5px] font-bold">
+                              {(['p1', 'p2'] as const).map((slotKey) => (
+                                <button
+                                  key={slotKey}
+                                  type="button"
+                                  onClick={() => setReadyColorSlot(slotKey)}
+                                  className={`cursor-pointer rounded px-1.5 py-0.5 uppercase transition-colors ${
+                                    targetSlot === slotKey
+                                      ? 'bg-white/15 text-white'
+                                      : 'text-slate-400 hover:text-white'
+                                  }`}
+                                >
+                                  {slotKey}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="inline-flex shrink-0 rounded-lg border border-white/10 bg-[#0b1324] p-0.5 font-mono text-[10px] font-bold">
+                          <button
+                            type="button"
+                            aria-pressed={readyColorPart === 'body'}
+                            onClick={() => setReadyColorPart('body')}
+                            className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 uppercase transition-colors ${
+                              readyColorPart === 'body'
+                                ? 'bg-[#F05A1A] text-white'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            <span
+                              className="h-2 w-2 rounded-full border border-white/70"
+                              style={{ backgroundColor: bodyHex }}
+                            />
+                            Body
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={readyColorPart === 'arm'}
+                            onClick={() => setReadyColorPart('arm')}
+                            className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 uppercase transition-colors ${
+                              readyColorPart === 'arm'
+                                ? 'bg-[#F05A1A] text-white'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            <span
+                              className="h-2 w-2 rounded-full border border-white/70"
+                              style={{ backgroundColor: armHex }}
+                            />
+                            Arm
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="mt-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          {COLOR_PRESETS.map((hex) => {
+                            const selected = activeHex.toUpperCase() === hex.toUpperCase();
+                            return (
+                              <button
+                                key={hex}
+                                type="button"
+                                aria-label={`Set ${targetSlot.toUpperCase()} ${readyColorPart} color to ${hex}`}
+                                onClick={() => applyReadyColor(hex)}
+                                style={{ backgroundColor: hex }}
+                                className={`h-6 w-6 cursor-pointer rounded-full border-2 transition-transform hover:scale-110 active:scale-95 sm:h-7 sm:w-7 ${
+                                  selected
+                                    ? 'scale-105 border-white ring-2 ring-white/40'
+                                    : 'border-white/25'
+                                }`}
+                              />
+                            );
+                          })}
+                        </div>
+
+                        <button
+                          type="button"
+                          aria-expanded={readyColorWheelOpen}
+                          onClick={() => setReadyColorWheelOpen((v) => !v)}
+                          className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[10px] font-bold transition-colors ${
+                            readyColorWheelOpen
+                              ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-[#fdba74]'
+                              : 'border-white/15 bg-white/[0.05] text-slate-200 hover:border-[#F05A1A]/60 hover:text-white'
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="h-3 w-3 shrink-0 rounded-full border border-white/60"
+                            style={{
+                              background:
+                                'conic-gradient(#EF4444, #F59E0B, #10B981, #0EA5E9, #F05A1A, #EF4444)',
+                            }}
+                          />
+                          <span>{readyColorWheelOpen ? 'Hide Wheel' : 'Color Wheel'}</span>
+                        </button>
+                      </div>
+
+                      {readyColorWheelOpen && (
+                        <div className="mt-2 flex justify-center rounded-xl border border-white/10 bg-[#040914] px-3 py-2">
+                          <ColorWheelPicker
+                            value={activeHex}
+                            onChange={applyReadyColor}
+                            size={viewport.h <= 500 ? 96 : 112}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               <button
                 type="button"
                 onClick={handleStartFight}
-                className="mt-5 flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#F05A1A] font-display text-base font-extrabold tracking-wide text-white shadow-[0_10px_28px_rgba(240,90,26,0.45)] transition-colors hover:bg-[#ff6a2b] active:scale-[0.99]"
+                className="mt-3.5 flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#F05A1A] font-display text-base font-extrabold tracking-wide text-white shadow-[0_10px_28px_rgba(240,90,26,0.45)] transition-colors hover:bg-[#ff6a2b] active:scale-[0.99]"
               >
                 <span>READY · FIGHT!</span>
               </button>
+
+              <div className={`mt-2.5 grid gap-2 ${isTouchDevice ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                <button
+                  type="button"
+                  onClick={handleOpenPhoneQr}
+                  className="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#F05A1A]/50 bg-[#F05A1A]/12 font-mono text-[11px] font-semibold text-[#fdba74] transition-colors hover:bg-[#F05A1A]/22 hover:text-white"
+                >
+                  <QrCode className="h-3.5 w-3.5 text-[#F05A1A]" />
+                  <span>
+                    {wirelessStatus &&
+                    Object.values(wirelessStatus.connectedSlots).some(Boolean)
+                      ? `Phone Connected (${Object.values(wirelessStatus.connectedSlots).filter(Boolean).length})`
+                      : 'Connect Phone (QR)'}
+                  </span>
+                </button>
+                {!isTouchDevice && (
+                  <button
+                    type="button"
+                    onClick={() => setKbControlsOpen(true)}
+                    className="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/12 font-mono text-[11px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/22 hover:text-white"
+                  >
+                    <Keyboard className="h-3.5 w-3.5 text-sky-400" />
+                    <span>PC Controls</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -2924,7 +3087,7 @@ export function SumoBotGame({
             </div>
           </div>
         )}
-        {/* Tekken Broadcast Cinematics & 5.0s Highlight Replay Overlay */}
+        {/* Tekken Broadcast Cinematics & 8.0s Slow-Mo Highlight Replay Overlay */}
         <MatchBroadcastOverlay
           phase={broadcast.phase}
           gameType="sumo"
@@ -2935,6 +3098,7 @@ export function SumoBotGame({
           outcomeSubtitle={broadcast.outcomeSubtitle}
           scoreText={`${hud.scoreP1} – ${hud.scoreP2}`}
           highlightProgress={broadcast.highlightProgress}
+          highlightLinearProgress={broadcast.highlightLinearProgress}
           onSkipHighlight={broadcast.skipHighlight}
         />
 

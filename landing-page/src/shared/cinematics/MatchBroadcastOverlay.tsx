@@ -1,10 +1,11 @@
 import React from 'react';
-import type {
-  BroadcastCinematicPhase,
-  BroadcastGameType,
-  BroadcastOutcomeKind,
-  BroadcastStakesBanner,
-  BroadcastStakesTone,
+import {
+  getHighlightVisualState,
+  type BroadcastCinematicPhase,
+  type BroadcastGameType,
+  type BroadcastOutcomeKind,
+  type BroadcastStakesBanner,
+  type BroadcastStakesTone,
 } from './matchBroadcastTypes';
 
 export interface MatchBroadcastOverlayProps {
@@ -17,6 +18,7 @@ export interface MatchBroadcastOverlayProps {
   outcomeSubtitle?: string;
   scoreText?: string;
   highlightProgress?: number;
+  highlightLinearProgress?: number;
   onSkipHighlight?: () => void;
 }
 
@@ -54,34 +56,35 @@ const OVERLAY_KEYFRAMES_CSS = `
 }
 @keyframes eira-bc-ready-in {
   0% { opacity: 0; transform: scale3d(1.42, 1.42, 1); filter: blur(5px); }
-  20% { opacity: 1; transform: scale3d(0.98, 0.98, 1); filter: blur(0px); }
-  88% { opacity: 1; transform: scale3d(1, 1, 1); filter: blur(0px); }
-  100% { opacity: 0.82; transform: scale3d(0.97, 0.97, 1); filter: blur(0px); }
+  12% { opacity: 1; transform: scale3d(0.98, 0.98, 1); filter: blur(0px); }
+  20% { opacity: 1; transform: scale3d(1, 1, 1); filter: blur(0px); }
+  90% { opacity: 1; transform: scale3d(1.02, 1.02, 1); filter: blur(0px); }
+  100% { opacity: 0.85; transform: scale3d(0.98, 0.98, 1); filter: blur(0px); }
 }
 @keyframes eira-bc-fight-slam {
   0% { opacity: 0.25; transform: scale3d(3.4, 3.4, 1); filter: blur(12px); }
-  18% { opacity: 1; transform: scale3d(0.95, 0.95, 1); filter: blur(0px); }
-  26% { opacity: 1; transform: scale3d(1.03, 1.03, 1); filter: blur(0px); }
-  76% { opacity: 1; transform: scale3d(1, 1, 1); filter: blur(0px); }
+  12% { opacity: 1; transform: scale3d(0.95, 0.95, 1); filter: blur(0px); }
+  20% { opacity: 1; transform: scale3d(1.03, 1.03, 1); filter: blur(0px); }
+  78% { opacity: 1; transform: scale3d(1, 1, 1); filter: blur(0px); }
   100% { opacity: 0; transform: scale3d(1.12, 1.12, 1); filter: blur(2px); }
 }
 @keyframes eira-bc-fight-ghost {
   0% { opacity: 0.92; transform: scale3d(3.5, 3.5, 1); filter: blur(14px); }
-  24% { opacity: 0.45; transform: scale3d(1.24, 1.24, 1); filter: blur(5px); }
-  58% { opacity: 0; transform: scale3d(1.52, 1.52, 1); filter: blur(9px); }
+  18% { opacity: 0.45; transform: scale3d(1.24, 1.24, 1); filter: blur(5px); }
+  52% { opacity: 0; transform: scale3d(1.52, 1.52, 1); filter: blur(9px); }
   100% { opacity: 0; transform: scale3d(1.6, 1.6, 1); filter: blur(10px); }
 }
 @keyframes eira-bc-slash-line {
   0% { opacity: 0; transform: scaleX(0); }
-  15% { opacity: 1; transform: scaleX(1.15); }
-  32% { opacity: 1; transform: scaleX(1); }
-  76% { opacity: 0.85; transform: scaleX(0.98); }
+  12% { opacity: 1; transform: scaleX(1.15); }
+  26% { opacity: 1; transform: scaleX(1); }
+  78% { opacity: 0.85; transform: scaleX(0.98); }
   100% { opacity: 0; transform: scaleX(0.35); }
 }
 @keyframes eira-bc-flare-core {
   0% { opacity: 0; transform: scale3d(0.4, 0.4, 1); }
-  20% { opacity: 1; transform: scale3d(1.3, 1.3, 1); }
-  55% { opacity: 0.8; transform: scale3d(1, 1, 1); }
+  16% { opacity: 1; transform: scale3d(1.3, 1.3, 1); }
+  62% { opacity: 0.8; transform: scale3d(1, 1, 1); }
   100% { opacity: 0; transform: scale3d(0.5, 0.5, 1); }
 }
 @keyframes eira-bc-outcome-in {
@@ -114,19 +117,19 @@ const OVERLAY_KEYFRAMES_CSS = `
   animation: eira-bc-round-in 680ms cubic-bezier(0.18, 1, 0.3, 1) both;
 }
 .eira-bc-ready-in {
-  animation: eira-bc-ready-in 460ms cubic-bezier(0.2, 1, 0.32, 1) both;
+  animation: eira-bc-ready-in 2000ms cubic-bezier(0.2, 1, 0.32, 1) both;
 }
 .eira-bc-fight-slam {
-  animation: eira-bc-fight-slam 680ms cubic-bezier(0.14, 1, 0.28, 1) both;
+  animation: eira-bc-fight-slam 1350ms cubic-bezier(0.14, 1, 0.28, 1) both;
 }
 .eira-bc-fight-ghost {
-  animation: eira-bc-fight-ghost 760ms cubic-bezier(0.14, 1, 0.28, 1) both;
+  animation: eira-bc-fight-ghost 1250ms cubic-bezier(0.14, 1, 0.28, 1) both;
 }
 .eira-bc-slash-line {
-  animation: eira-bc-slash-line 840ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: eira-bc-slash-line 1350ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .eira-bc-flare-core {
-  animation: eira-bc-flare-core 720ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: eira-bc-flare-core 1300ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .eira-bc-outcome-in {
   animation: eira-bc-outcome-in 2480ms cubic-bezier(0.2, 1, 0.32, 1) both;
@@ -283,6 +286,7 @@ export const MatchBroadcastOverlay: React.FC<MatchBroadcastOverlayProps> = ({
   outcomeSubtitle,
   scoreText,
   highlightProgress = 0,
+  highlightLinearProgress,
   onSkipHighlight,
 }) => {
   if (phase === 'idle') return null;
@@ -293,7 +297,9 @@ export const MatchBroadcastOverlay: React.FC<MatchBroadcastOverlayProps> = ({
   const isMaze = gameType === 'mazebot';
   const fightWord = isMaze ? 'GO!' : 'FIGHT';
   const palette = TONE_PALETTES[stakes?.tone ?? (isMaze ? 'sky' : 'crimson')];
-  const clampedProgress = Math.max(0, Math.min(1, Number.isFinite(highlightProgress) ? highlightProgress : 0));
+  const rawLinear = highlightLinearProgress ?? highlightProgress ?? 0;
+  const clampedProgress = Math.max(0, Math.min(1, Number.isFinite(rawLinear) ? rawLinear : 0));
+  const highlightVisual = phase === 'end_highlight' ? getHighlightVisualState(clampedProgress) : null;
   const outcomeVisual = outcome ? getOutcomeVisual(outcome) : null;
 
   // Detect Tekken "ROUND 1" / "ROUND 2" style headline to render Ref 3 chrome + tall crimson numeral
@@ -617,25 +623,98 @@ export const MatchBroadcastOverlay: React.FC<MatchBroadcastOverlayProps> = ({
         </div>
       )}
 
-      {/* 5.0s Instant Replay HUD */}
-      {phase === 'end_highlight' && (
+      {/* 8.0s Slow-Mo Final Goal / Ring-Out Instant Replay HUD */}
+      {phase === 'end_highlight' && highlightVisual && (
         <>
+          {/* Subtle cinema letterbox bars during slow-mo finish window */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 bg-[#020612]"
+            style={{
+              height: highlightVisual.isSlowMo ? 'clamp(20px, 4.4vh, 42px)' : '0px',
+              transition: 'height 320ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 bg-[#020612]"
+            style={{
+              height: highlightVisual.isSlowMo ? 'clamp(20px, 4.4vh, 42px)' : '0px',
+              transition: 'height 320ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          />
+
+          {/* Subtle golden/crimson impact pulse flash at the decisive climax */}
+          {highlightVisual.impactFlashOpacity > 0.005 && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{
+                opacity: highlightVisual.impactFlashOpacity,
+                background:
+                  'radial-gradient(ellipse at center, rgba(251, 191, 36, 0.56) 0%, rgba(239, 68, 68, 0.28) 52%, transparent 84%)',
+                transition: 'opacity 60ms linear',
+              }}
+            />
+          )}
+
           <div className="absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-red-700 via-orange-500 to-red-700 opacity-85" />
 
-          <div className="eira-safe-top eira-safe-x absolute left-3 top-3 sm:left-6 sm:top-5">
+          <div className="eira-safe-top eira-safe-x absolute left-3 top-3 z-10 flex flex-wrap items-center gap-2 sm:left-6 sm:top-5">
             <div className="inline-flex items-center gap-2 border border-red-500/45 bg-[#090d16]/94 px-3 py-1.5 shadow-[0_8px_20px_rgba(2,6,18,0.72)]">
               <span className="eira-bc-rec-dot inline-block h-2.5 w-2.5 rounded-full bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.9)]" />
               <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-100 sm:text-xs">
                 MATCH HIGHLIGHT · REPLAY
               </span>
             </div>
+
+            {highlightVisual.isSlowMo ? (
+              <div
+                data-slowmo-badge="true"
+                className="inline-flex items-center gap-2 border border-amber-400/80 bg-gradient-to-r from-rose-900/95 via-red-800/95 to-amber-700/95 px-3 py-1.5 shadow-[0_0_24px_rgba(245,158,11,0.45)]"
+              >
+                <span className="inline-block h-2 w-2 rounded-full bg-amber-300 shadow-[0_0_8px_rgba(252,211,77,0.95)]" />
+                <span
+                  className="text-xs font-black italic uppercase tracking-[0.12em] text-amber-100 sm:text-sm"
+                  style={{ fontFamily: TEKKEN_FONT }}
+                >
+                  {highlightVisual.speedLabel}
+                </span>
+              </div>
+            ) : (
+              <div className="inline-flex items-center border border-slate-600/60 bg-[#090d16]/90 px-2.5 py-1.5 text-[11px] font-bold tabular-nums tracking-[0.14em] text-slate-300">
+                {highlightVisual.speedLabel}
+              </div>
+            )}
           </div>
 
-          <div className="eira-safe-bottom eira-safe-x absolute inset-x-0 bottom-0 px-3 pb-3 sm:px-6 sm:pb-5">
+          {/* Full-bleed dark #020612 fade-out curtain into Bracket / Podium */}
+          {highlightVisual.fadeOutOpacity > 0 && (
+            <div
+              aria-hidden="true"
+              data-replay-fadeout="true"
+              className="pointer-events-none fixed inset-0 z-20 bg-[#020612]"
+              style={{
+                opacity: highlightVisual.fadeOutOpacity,
+                transition: 'opacity 75ms linear',
+              }}
+            />
+          )}
+
+          <div className="eira-safe-bottom eira-safe-x absolute inset-x-0 bottom-0 z-30 px-3 pb-3 sm:px-6 sm:pb-5">
             <div className="mx-auto flex max-w-4xl items-center gap-3">
               <div className="relative h-1.5 flex-1 overflow-hidden bg-slate-900/95 ring-1 ring-white/15">
+                {/* Slow-mo zone marker at 50% */}
                 <div
-                  className="h-full w-full origin-left bg-gradient-to-r from-red-600 via-orange-500 to-amber-400"
+                  aria-hidden="true"
+                  className="absolute inset-y-0 left-1/2 z-10 w-[2px] bg-amber-300/75"
+                />
+                <div
+                  className={`h-full w-full origin-left ${
+                    highlightVisual.isSlowMo
+                      ? 'bg-gradient-to-r from-rose-600 via-amber-400 to-yellow-200'
+                      : 'bg-gradient-to-r from-red-600 via-orange-500 to-amber-400'
+                  }`}
                   style={{
                     transform: `scaleX(${clampedProgress})`,
                     transition: 'transform 75ms linear',

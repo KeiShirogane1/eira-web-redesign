@@ -58,6 +58,7 @@ import {
   type MatchPhase,
   type MatchState,
   type PlayerSlot,
+  type RobotColor,
 } from '../types';
 import {
   connectSpectatorClient,
@@ -79,11 +80,35 @@ import {
   type SavedTournamentState,
   type TournamentLeaderboardEntry,
 } from './tournamentTypes';
-import { ManagementStyleBracket } from './ManagementStyleBracket';
+import {
+  ManagementStyleBracket,
+  type ManagementBracketNode,
+} from './ManagementStyleBracket';
+import {
+  TournamentOutcomeBracketModal,
+  type OutcomeBracketNode,
+} from './TournamentOutcomeBracketModal';
+import {
+  ReplayRingBuffer,
+  deriveStakesBanner,
+  sampleReplayFramePair,
+  lerpAngle,
+  type BroadcastCameraOverride,
+  type ReplayFrame,
+  type ReplayFramePair,
+} from '../../shared/cinematics/matchBroadcastTypes';
+import { useMatchBroadcastSequence } from '../../shared/cinematics/useMatchBroadcastSequence';
+import { MatchBroadcastOverlay } from '../../shared/cinematics/MatchBroadcastOverlay';
+import { VersusFaceOffOverlay } from '../../shared/cinematics/VersusFaceOffOverlay';
+import {
+  ChampionPodiumOverlay,
+  type PodiumPlacer,
+} from '../../shared/cinematics/ChampionPodiumOverlay';
+import { unlockRobotAnnouncer } from '../../shared/cinematics/robotAnnouncer';
+import { PlayerHistoryModal } from '../../shared/PlayerHistoryModal';
 import {
   computeTournamentLeaderboard,
   DEFAULT_TOURNAMENT_VISIBILITY,
-  extractChampionName,
   formatEventDate,
   formatScheduleWindow,
   getDefaultTournamentEventMeta,
@@ -191,18 +216,67 @@ function loadGameSlotsFromStorage(
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
+function isStrictGrandFinalMatch(m: {
+  placementTier?: string | null;
+  nextMatchId?: string | null;
+  roundTitle?: string;
+  label?: string;
+}): boolean {
+  if (m.placementTier === 'grand-final') return true;
+  if (m.placementTier) return false;
+  const combined = `${m.roundTitle ?? ''} ${m.label ?? ''}`;
+  if (
+    /\b(2nd|3rd|4th|5th|6th|7th|8th)\s*place\b|\bbronze\b|\bconsolation\b|\bplacement\b/i.test(
+      combined,
+    )
+  ) {
+    return false;
+  }
+  return m.nextMatchId === null || /\bgrand\s*final\b/i.test(combined);
+}
+
+function isConsolationOrPlacementText(
+  placementTier?: string | null,
+  roundTitle?: string,
+  label?: string,
+): boolean {
+  if (placementTier && placementTier !== 'grand-final') return true;
+  const combined = `${roundTitle ?? ''} ${label ?? ''}`;
+  return /\b(2nd|3rd|4th|5th|6th|7th|8th)\s*place\b|\bbronze\b|\bconsolation\b/i.test(combined);
+}
+
+function extractStrictChampionName(bracket?: BracketMatch[] | null): string | null {
+  if (!bracket || bracket.length === 0) return null;
+  const gf = bracket.find((m) => !m.isBye && isStrictGrandFinalMatch(m));
+  if (!gf) return null;
+  if (gf.status !== 'FINISHED' || !gf.winner) return null;
+  const champ = gf.winner === 'home' ? gf.homeTeam : gf.awayTeam;
+  return champ && !isTbdTeam(champ) ? champ : null;
+}
+
 function isSlotFinished(slot: SavedTournamentSlot): boolean {
+  const bracket = slot.bracket ?? [];
+  const gf = bracket.find((m) => !m.isBye && isStrictGrandFinalMatch(m));
+  // Never bucket an active tournament under Finished while Grand Final is still WAITING/LIVE!
+  if (gf && (gf.status !== 'FINISHED' || !gf.winner)) {
+    return false;
+  }
   return (
     slot.tournamentStatus === 'FINISHED' ||
-    Boolean(slot.championName) ||
-    Boolean(extractChampionName(slot.bracket ?? []))
+    Boolean(extractStrictChampionName(bracket)) ||
+    (bracket.length === 0 && Boolean(slot.championName))
   );
 }
 
 function isStateFinished(state: SavedTournamentState): boolean {
+  const bracket = state.bracket ?? [];
+  const gf = bracket.find((m) => !m.isBye && isStrictGrandFinalMatch(m));
+  if (gf && (gf.status !== 'FINISHED' || !gf.winner)) {
+    return false;
+  }
   return (
     state.tournamentStatus === 'FINISHED' ||
-    Boolean(extractChampionName(state.bracket ?? []))
+    Boolean(extractStrictChampionName(bracket))
   );
 }
 
@@ -287,10 +361,482 @@ interface AudioTransitionState {
   championFired: boolean;
 }
 
+interface SpectatorReplayRobot {
+  id: string;
+  slot: PlayerSlot;
+  team: 'home' | 'away';
+  x: number;
+  z: number;
+  heading: number;
+  wheelAngleLeft: number;
+  wheelAngleRight: number;
+  color: RobotColor;
+  armColor: RobotColor;
+  playerName?: string;
+  hidden: boolean;
+}
+
+interface SpectatorReplaySnapshot {
+  ballX: number;
+  ballZ: number;
+  robots: SpectatorReplayRobot[];
+}
+
+function blendSpectatorReplaySnapshot(
+  out: SpectatorReplaySnapshot,
+  a: SpectatorReplaySnapshot,
+  b: SpectatorReplaySnapshot,
+  alpha: number,
+): SpectatorReplaySnapshot {
+  out.ballX = a.ballX + (b.ballX - a.ballX) * alpha;
+  out.ballZ = a.ballZ + (b.ballZ - a.ballZ) * alpha;
+  const n = a.robots.length;
+  while (out.robots.length < n) {
+    out.robots.push({ ...a.robots[out.robots.length] });
+  }
+  out.robots.length = n;
+  for (let i = 0; i < n; i += 1) {
+    const ra = a.robots[i];
+    let rb = b.robots[i];
+    if (!rb || rb.slot !== ra.slot) {
+      rb = ra;
+      for (let j = 0; j < b.robots.length; j += 1) {
+        if (b.robots[j].slot === ra.slot) {
+          rb = b.robots[j];
+          break;
+        }
+      }
+    }
+    const o = out.robots[i];
+    o.id = ra.id;
+    o.slot = ra.slot;
+    o.team = ra.team;
+    o.x = ra.x + (rb.x - ra.x) * alpha;
+    o.z = ra.z + (rb.z - ra.z) * alpha;
+    o.heading = lerpAngle(ra.heading, rb.heading, alpha);
+    o.wheelAngleLeft = ra.wheelAngleLeft + (rb.wheelAngleLeft - ra.wheelAngleLeft) * alpha;
+    o.wheelAngleRight = ra.wheelAngleRight + (rb.wheelAngleRight - ra.wheelAngleRight) * alpha;
+    o.color = ra.color;
+    o.armColor = ra.armColor;
+    o.playerName = ra.playerName;
+    o.hidden = alpha < 0.5 ? ra.hidden : rb.hidden;
+  }
+  return out;
+}
+
+interface SpectatorVsOverlayData {
+  key: string;
+  bannerLabel: string;
+  stakesSubline?: string;
+  homeTeam: string;
+  awayTeam: string;
+  homePlayerName?: string;
+  awayPlayerName?: string;
+  homeBodyColor?: string;
+  homeArmColor?: string;
+  awayBodyColor?: string;
+  awayArmColor?: string;
+}
+
+interface SpectatorEndPayload {
+  roomCode: string;
+  matchId?: string;
+  matchLabel: string;
+  homeTeam: string;
+  awayTeam: string;
+  scoreHome: number;
+  scoreAway: number;
+  winnerSide: 'home' | 'away';
+  winnerName: string;
+  isGrandFinal: boolean;
+  championName: string | null;
+}
+
+interface SpectatorOutcomeModalState {
+  outcome: 'win' | 'champion';
+  matchId?: string;
+  destMatchId?: string;
+  matchLabel: string;
+  homeTeam: string;
+  awayTeam: string;
+  scoreHome: number;
+  scoreAway: number;
+  winnerName: string;
+  nextRoomCode?: string;
+  nextRoomLabel?: string;
+  subtitle: string;
+  autoTransition: boolean;
+  bracket: OutcomeBracketNode[];
+}
+
+interface SpectatorPodiumData {
+  tournamentName: string;
+  first: PodiumPlacer;
+  second: PodiumPlacer | null;
+  third: PodiumPlacer | null;
+}
+
+interface FollowingWinnerBannerState {
+  winnerName: string;
+  nextRoomLabel: string;
+  roomCode: string;
+}
+
+interface RememberedTeamStyle {
+  bodyColor: string;
+  armColor: string;
+  playerName?: string;
+}
+
+function inferPlacementTierFromText(roundTitle?: string, label?: string): string | null {
+  const combined = `${roundTitle ?? ''} ${label ?? ''}`;
+  if (/\bgrand\s*final\b/i.test(combined)) return 'grand-final';
+  if (/\b2nd\s*place\b/i.test(combined)) return '2nd-place';
+  if (/\b3rd\s*place\b|\bbronze\b/i.test(combined)) return '3rd-place';
+  if (/\b5th\s*place\b/i.test(combined)) return '5th-place';
+  if (/\b7th\s*place\b/i.test(combined)) return '7th-place';
+  return null;
+}
+
+function nodeToBracketMatchForStats(
+  node: OutcomeBracketNode,
+  fallbackMode: GameMode,
+): BracketMatch {
+  const status: BracketMatch['status'] =
+    node.status === 'FINISHED'
+      ? 'FINISHED'
+      : node.status === 'LIVE'
+        ? 'LIVE'
+        : node.status === 'POSITIONING'
+          ? 'POSITIONING'
+          : 'WAITING';
+  return {
+    id: node.id,
+    roundIndex: node.roundIndex,
+    roundTitle: node.roundTitle,
+    roomId: null,
+    label: node.label,
+    mode: node.mode ?? fallbackMode,
+    targetScore: node.targetScore ?? null,
+    homeTeam: node.homeTeam,
+    awayTeam: node.awayTeam,
+    scoreHome: node.scoreHome,
+    scoreAway: node.scoreAway,
+    isBye: Boolean(node.isBye),
+    status,
+    winner: node.winner,
+    nextMatchId: node.nextMatchId ?? null,
+    nextSide: node.nextSide ?? null,
+    placementTier: node.placementTier ?? null,
+    placementBadge: node.placementBadge,
+    placementGroup: node.placementGroup,
+  };
+}
+
+function resolveWinnerNextTarget(
+  payload: SpectatorEndPayload,
+  nodes: OutcomeBracketNode[],
+  liveRoomsList: SpectatorRoomDirectoryItem[],
+  allRoomsList: SpectatorRoomDirectoryItem[],
+  roomCodesMap: Record<string, string>,
+  queuedTransfer: { targetRoomCode: string; roomLabel: string } | null,
+): { destMatchId?: string; nextRoomCode?: string; nextRoomLabel?: string } {
+  const curCode = sanitizeRoomCode(payload.roomCode);
+  const winnerNorm = payload.winnerName.trim().toUpperCase();
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const finishedNode =
+    (payload.matchId ? byId.get(payload.matchId) : undefined) ??
+    nodes.find((n) => n.roomCode && sanitizeRoomCode(n.roomCode) === curCode);
+
+  const pickRoomCodeForNode = (node: OutcomeBracketNode | undefined): string | undefined => {
+    if (!node) return undefined;
+    const direct = sanitizeRoomCode(node.roomCode || roomCodesMap[node.id] || '');
+    if (direct.length >= 4 && direct !== curCode) return direct;
+    const labelNorm = node.label.trim().toUpperCase();
+    const matched = [...liveRoomsList, ...allRoomsList].find(
+      (r) =>
+        sanitizeRoomCode(r.roomCode) !== curCode &&
+        !isFinishedRoomPhase(r.phase) &&
+        r.label.trim().toUpperCase() === labelNorm,
+    );
+    return matched ? sanitizeRoomCode(matched.roomCode) : undefined;
+  };
+
+  // 1. Follow explicit nextMatchId chain (skipping BYEs)
+  if (finishedNode?.nextMatchId) {
+    let curId: string | null | undefined = finishedNode.nextMatchId;
+    const seen = new Set<string>();
+    while (curId && !seen.has(curId)) {
+      seen.add(curId);
+      const nextNode = byId.get(curId);
+      if (!nextNode) break;
+      if (!nextNode.isBye) {
+        const nextCode =
+          pickRoomCodeForNode(nextNode) ??
+          (queuedTransfer && sanitizeRoomCode(queuedTransfer.targetRoomCode) !== curCode
+            ? sanitizeRoomCode(queuedTransfer.targetRoomCode)
+            : undefined);
+        return {
+          destMatchId: nextNode.id,
+          nextRoomCode: nextCode,
+          nextRoomLabel: nextNode.label || queuedTransfer?.roomLabel,
+        };
+      }
+      curId = nextNode.nextMatchId;
+    }
+  }
+
+  // 2. Match a non-finished bracket node that already contains the winner team
+  if (winnerNorm && !isTbdTeam(winnerNorm)) {
+    const destByTeam = nodes.find(
+      (n) =>
+        !n.isBye &&
+        n.id !== finishedNode?.id &&
+        n.status !== 'FINISHED' &&
+        (n.homeTeam.trim().toUpperCase() === winnerNorm ||
+          n.awayTeam.trim().toUpperCase() === winnerNorm),
+    );
+    if (destByTeam) {
+      const nextCode =
+        pickRoomCodeForNode(destByTeam) ??
+        (queuedTransfer && sanitizeRoomCode(queuedTransfer.targetRoomCode) !== curCode
+          ? sanitizeRoomCode(queuedTransfer.targetRoomCode)
+          : undefined);
+      return {
+        destMatchId: destByTeam.id,
+        nextRoomCode: nextCode,
+        nextRoomLabel: destByTeam.label || queuedTransfer?.roomLabel,
+      };
+    }
+  }
+
+  // 3. Queued Management spectator_transfer packet
+  if (queuedTransfer) {
+    const qCode = sanitizeRoomCode(queuedTransfer.targetRoomCode);
+    if (qCode.length >= 4 && qCode !== curCode) {
+      const qLabelNorm = queuedTransfer.roomLabel.trim().toUpperCase();
+      const matchedNode = nodes.find(
+        (n) =>
+          (n.roomCode && sanitizeRoomCode(n.roomCode) === qCode) ||
+          n.label.trim().toUpperCase() === qLabelNorm,
+      );
+      return {
+        destMatchId: matchedNode?.id,
+        nextRoomCode: qCode,
+        nextRoomLabel: matchedNode?.label || queuedTransfer.roomLabel,
+      };
+    }
+  }
+
+  // 4. Live room directory matching the winner team
+  if (winnerNorm && !isTbdTeam(winnerNorm)) {
+    const roomWithWinner = liveRoomsList.find(
+      (r) =>
+        sanitizeRoomCode(r.roomCode) !== curCode &&
+        !isFinishedRoomPhase(r.phase) &&
+        (r.teamHome.trim().toUpperCase() === winnerNorm ||
+          r.teamAway.trim().toUpperCase() === winnerNorm),
+    );
+    if (roomWithWinner) {
+      const rCode = sanitizeRoomCode(roomWithWinner.roomCode);
+      const matchedNode = nodes.find(
+        (n) =>
+          (n.roomCode && sanitizeRoomCode(n.roomCode) === rCode) ||
+          n.label.trim().toUpperCase() === roomWithWinner.label.trim().toUpperCase(),
+      );
+      return {
+        destMatchId: matchedNode?.id,
+        nextRoomCode: rCode,
+        nextRoomLabel: matchedNode?.label || roomWithWinner.label,
+      };
+    }
+  }
+
+  // 5. Fallback: next round main-bracket node still waiting for a winner
+  if (finishedNode && !finishedNode.placementTier) {
+    const nextRoundNode = nodes.find(
+      (n) =>
+        !n.isBye &&
+        !n.placementTier &&
+        n.status !== 'FINISHED' &&
+        n.roundIndex === finishedNode.roundIndex + 1 &&
+        (isTbdTeam(n.homeTeam) || isTbdTeam(n.awayTeam)),
+    );
+    if (nextRoundNode) {
+      return {
+        destMatchId: nextRoundNode.id,
+        nextRoomCode: pickRoomCodeForNode(nextRoundNode),
+        nextRoomLabel: nextRoundNode.label,
+      };
+    }
+  }
+
+  return {};
+}
+
+function patchOutcomeBracketForWinner(
+  nodes: OutcomeBracketNode[],
+  payload: SpectatorEndPayload,
+  destMatchId?: string,
+): OutcomeBracketNode[] {
+  const curCode = sanitizeRoomCode(payload.roomCode);
+  const finishedNode =
+    (payload.matchId ? nodes.find((n) => n.id === payload.matchId) : undefined) ??
+    nodes.find((n) => n.roomCode && sanitizeRoomCode(n.roomCode) === curCode);
+  const nextSide = finishedNode?.nextSide;
+
+  return nodes.map((node) => {
+    if (finishedNode && node.id === finishedNode.id) {
+      return {
+        ...node,
+        status: 'FINISHED',
+        winner: payload.winnerSide,
+        scoreHome: payload.scoreHome,
+        scoreAway: payload.scoreAway,
+      };
+    }
+    if (destMatchId && node.id === destMatchId && !isTbdTeam(payload.winnerName)) {
+      const winnerNorm = payload.winnerName.trim().toUpperCase();
+      const alreadyPresent =
+        node.homeTeam.trim().toUpperCase() === winnerNorm ||
+        node.awayTeam.trim().toUpperCase() === winnerNorm;
+      if (!alreadyPresent) {
+        if (nextSide === 'home' || (!nextSide && isTbdTeam(node.homeTeam))) {
+          return { ...node, homeTeam: payload.winnerName };
+        }
+        if (nextSide === 'away' || (!nextSide && isTbdTeam(node.awayTeam))) {
+          return { ...node, awayTeam: payload.winnerName };
+        }
+      }
+    }
+    return node;
+  });
+}
+
+function buildSpectatorPodiumData(
+  payload: SpectatorEndPayload,
+  nodes: OutcomeBracketNode[],
+  frame: SpectatorStateSnapshot | null,
+  teamStyles: Map<string, RememberedTeamStyle>,
+  fallbackMode: GameMode,
+  isSumo: boolean,
+  tournamentName?: string,
+): SpectatorPodiumData {
+  const patchedNodes = patchOutcomeBracketForWinner(nodes, payload);
+  const statsMatches = patchedNodes.map((n) => nodeToBracketMatchForStats(n, fallbackMode));
+  const leaderboard = computeTournamentLeaderboard(statsMatches, 'all');
+  const lbByTeam = new Map(
+    leaderboard.map((entry) => [entry.teamName.trim().toUpperCase(), entry]),
+  );
+
+  const gfNode = patchedNodes.find((n) => !n.isBye && isStrictGrandFinalMatch(n));
+  const firstTeamName =
+    (payload.championName && !isTbdTeam(payload.championName) ? payload.championName : null) ??
+    (gfNode?.winner === 'home'
+      ? gfNode.homeTeam
+      : gfNode?.winner === 'away'
+        ? gfNode.awayTeam
+        : null) ??
+    payload.winnerName;
+
+  const secondTeamName =
+    (gfNode?.winner === 'home'
+      ? gfNode.awayTeam
+      : gfNode?.winner === 'away'
+        ? gfNode.homeTeam
+        : null) ??
+    (payload.winnerSide === 'home' ? payload.awayTeam : payload.homeTeam);
+
+  const firstNorm = firstTeamName.trim().toUpperCase();
+  const secondNorm = (secondTeamName || '').trim().toUpperCase();
+
+  const thirdPlaceNode = patchedNodes.find(
+    (n) =>
+      !n.isBye &&
+      (n.placementTier === '3rd-place' || /\b3rd\s*place\b|\bbronze\b/i.test(n.label)),
+  );
+  let thirdTeamName: string | null = null;
+  if (thirdPlaceNode && thirdPlaceNode.winner) {
+    const candidate =
+      thirdPlaceNode.winner === 'home' ? thirdPlaceNode.homeTeam : thirdPlaceNode.awayTeam;
+    if (
+      !isTbdTeam(candidate) &&
+      candidate.trim().toUpperCase() !== firstNorm &&
+      candidate.trim().toUpperCase() !== secondNorm
+    ) {
+      thirdTeamName = candidate;
+    }
+  }
+  if (!thirdTeamName) {
+    const lbThird = leaderboard.find((row) => {
+      const norm = row.teamName.trim().toUpperCase();
+      return !isTbdTeam(row.teamName) && norm !== firstNorm && norm !== secondNorm;
+    });
+    if (lbThird) {
+      thirdTeamName = lbThird.teamName;
+    }
+  }
+
+  const makePlacer = (
+    teamName: string,
+    defaultBody: string,
+    defaultArm: string,
+    frameSide?: 'home' | 'away',
+  ): PodiumPlacer => {
+    const norm = teamName.trim().toUpperCase();
+    const remembered = teamStyles.get(norm);
+    const liveBot = frameSide
+      ? frame?.robots.find((r) => r.team === frameSide)
+      : undefined;
+    const lb = lbByTeam.get(norm);
+    const unitLabel = isSumo ? 'RO' : 'GF';
+    const againstLabel = isSumo ? 'L' : 'GA';
+    return {
+      teamName,
+      playerName: liveBot?.playerName || remembered?.playerName,
+      bodyColor: liveBot ? resolveRobotHex(liveBot.color) : remembered?.bodyColor || defaultBody,
+      armColor: liveBot ? resolveRobotHex(liveBot.armColor) : remembered?.armColor || defaultArm,
+      record: lb ? `${lb.wins}W - ${lb.losses}L` : undefined,
+      scoreLine: lb ? `${lb.goalsFor} ${unitLabel} / ${lb.goalsAgainst} ${againstLabel}` : undefined,
+    };
+  };
+
+  const firstSide: 'home' | 'away' | undefined =
+    payload.homeTeam.trim().toUpperCase() === firstNorm
+      ? 'home'
+      : payload.awayTeam.trim().toUpperCase() === firstNorm
+        ? 'away'
+        : undefined;
+  const secondSide: 'home' | 'away' | undefined =
+    payload.homeTeam.trim().toUpperCase() === secondNorm
+      ? 'home'
+      : payload.awayTeam.trim().toUpperCase() === secondNorm
+        ? 'away'
+        : undefined;
+
+  return {
+    tournamentName:
+      tournamentName?.trim() ||
+      (isSumo ? 'E-SUMO CHAMPIONSHIP' : 'E-ROBOT SOCCER CHAMPIONSHIP'),
+    first: makePlacer(firstTeamName, '#F59E0B', '#F8FAFC', firstSide),
+    second:
+      secondTeamName && !isTbdTeam(secondTeamName) && secondNorm !== firstNorm
+        ? makePlacer(secondTeamName, '#0EA5E9', '#E2E8F0', secondSide)
+        : null,
+    third: thirdTeamName ? makePlacer(thirdTeamName, '#10B981', '#F8FAFC') : null,
+  };
+}
+
 function getInitialRoomCode(): string {
   if (typeof window === 'undefined') return '';
   const params = new URLSearchParams(window.location.search);
   return sanitizeRoomCode(params.get('room') || '');
+}
+
+function getInitialTournamentId(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const tid = new URLSearchParams(window.location.search).get('tid')?.trim();
+  return tid || undefined;
 }
 
 function syncRoomUrlParam(code: string | null): void {
@@ -415,6 +961,10 @@ function computeHudSignature(f: SpectatorStateSnapshot): string {
     f.matchStakes ?? '',
     f.mode,
     f.phase,
+    f.sumoPhase ?? '',
+    f.sumoRoundNumber ?? '',
+    f.sumoP1Ready ? 1 : 0,
+    f.sumoP2Ready ? 1 : 0,
     f.overtime ? 1 : 0,
     f.scoreHome,
     f.scoreAway,
@@ -590,11 +1140,11 @@ export function SpectatorPage({
     readLiveRoomsFromStorage(),
   );
   const [syncedSoccerState, setSyncedSoccerState] = useState<SavedTournamentState | null>(() => {
-    const loaded = loadSavedTournamentState();
+    const loaded = loadSavedTournamentState(7, getInitialTournamentId());
     return isMatchingGameTournament(loaded.eventMeta, undefined, gameFilter) ? loaded : null;
   });
   const [soccerArchives, setSoccerArchives] = useState<ArchivedTournamentRecord[]>(() =>
-    filterGameArchives(loadSavedTournamentState().archivedTournaments, gameFilter),
+    filterGameArchives(loadSavedTournamentState(7, getInitialTournamentId()).archivedTournaments, gameFilter),
   );
   const [soccerSlots, setSoccerSlots] = useState<SavedTournamentSlot[]>(() =>
     loadGameSlotsFromStorage(gameFilter),
@@ -637,6 +1187,44 @@ export function SpectatorPage({
   const [frameHud, setFrameHud] = useState<SpectatorStateSnapshot | null>(null);
   const [availableRooms, setAvailableRooms] = useState<SpectatorRoomDirectoryItem[]>([]);
   const [bracketItems, setBracketItems] = useState<SpectatorBracketItem[]>([]);
+
+  // Broadcast Cinematics, 30Hz Slow-Mo Replay, VS Face-Off, 5s Bracket Slide & Champion Podium (1:1 Soccer & E-Sumo)
+  const broadcast = useMatchBroadcastSequence();
+  const broadcastRef = useRef(broadcast);
+  broadcastRef.current = broadcast;
+  const replayBufferRef = useRef<ReplayRingBuffer<SpectatorReplaySnapshot>>(
+    new ReplayRingBuffer<SpectatorReplaySnapshot>(260, 33),
+  );
+  const frozenHighlightRef = useRef<Array<ReplayFrame<SpectatorReplaySnapshot>>>([]);
+  const replayRenderMatchRef = useRef<MatchState | null>(null);
+  const teamRobotColorsRef = useRef<Map<string, RememberedTeamStyle>>(new Map());
+  const [vsOverlayData, setVsOverlayData] = useState<SpectatorVsOverlayData | null>(null);
+  const shownVsKeysRef = useRef<Set<string>>(new Set());
+  const autoFollowedRoomRef = useRef<string | null>(null);
+  const lastIntroTriggerKeyRef = useRef<string>('');
+  const prevSpecPhaseRef = useRef<MatchPhase | null>(null);
+  const prevSpecSumoPhaseRef = useRef<SpectatorStateSnapshot['sumoPhase'] | undefined>(undefined);
+  const prevTournamentStatusRef = useRef<string | undefined>(syncedSoccerState?.tournamentStatus);
+  const endSequenceKeysRef = useRef<Set<string>>(new Set());
+  const pendingEndPayloadRef = useRef<SpectatorEndPayload | null>(null);
+  const pendingTransferRef = useRef<{ targetRoomCode: string; roomLabel: string } | null>(null);
+  const [specOutcomeModal, setSpecOutcomeModal] = useState<SpectatorOutcomeModalState | null>(null);
+  const specOutcomeModalRef = useRef<SpectatorOutcomeModalState | null>(null);
+  specOutcomeModalRef.current = specOutcomeModal;
+  const [podiumOpen, setPodiumOpen] = useState<boolean>(false);
+  const podiumOpenRef = useRef<boolean>(false);
+  podiumOpenRef.current = podiumOpen;
+  const [podiumData, setPodiumData] = useState<SpectatorPodiumData | null>(null);
+  const [historyModalOpen, setHistoryModalOpen] = useState<boolean>(false);
+  const [followingWinnerBanner, setFollowingWinnerBanner] =
+    useState<FollowingWinnerBannerState | null>(null);
+  const frameHudRef = useRef<SpectatorStateSnapshot | null>(null);
+  frameHudRef.current = frameHud;
+  const mergedBracketNodesRef = useRef<OutcomeBracketNode[]>([]);
+  const roomCodesByMatchIdRef = useRef<Record<string, string>>({});
+  const activeEventNameRef = useRef<string | undefined>(undefined);
+  const watchedMatchIdRef = useRef<string | null>(null);
+  const isWatchedMatchFinishedRef = useRef<boolean>(false);
 
   const canvasHostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<SoccerArenaSceneController | null>(null);
@@ -720,9 +1308,11 @@ export function SpectatorPage({
       setSoccerSlots(loadGameSlotsFromStorage(gameFilter));
     };
 
+    const urlTournamentId = getInitialTournamentId();
+
     const refreshTournamentStores = () => {
       if (disposed) return;
-      applyIncomingTournamentState(loadSavedTournamentState());
+      applyIncomingTournamentState(loadSavedTournamentState(7, urlTournamentId));
     };
 
     const refreshPlayerHistory = () => {
@@ -761,7 +1351,7 @@ export function SpectatorPage({
     let tourneyChannel: BroadcastChannel | null = null;
     try {
       if (typeof BroadcastChannel !== 'undefined') {
-        tourneyChannel = new BroadcastChannel(getTournamentSyncChannel());
+        tourneyChannel = new BroadcastChannel(getTournamentSyncChannel(urlTournamentId));
         tourneyChannel.onmessage = (ev) => {
           const data = ev.data as { type?: string; payload?: SavedTournamentState } | null;
           if (data?.type === 'TOURNAMENT_STATE_SYNC' && data.payload) {
@@ -774,6 +1364,7 @@ export function SpectatorPage({
     }
 
     const mgmtHub = connectToManagementHub({
+      tournamentId: urlTournamentId,
       onState: (raw) => {
         if (raw && typeof raw === 'object' && Array.isArray((raw as SavedTournamentState).seedRooms)) {
           applyIncomingTournamentState(raw as SavedTournamentState);
@@ -821,10 +1412,11 @@ export function SpectatorPage({
     }
   }, []);
 
-  // Unlock Web Audio cleanly on the first user interaction
+  // Unlock Web Audio + Tekken-Ultron announcer cleanly on the first user interaction
   useEffect(() => {
     const onFirstGesture = () => {
       unlockAudio();
+      unlockRobotAnnouncer();
       window.removeEventListener('pointerdown', onFirstGesture);
       window.removeEventListener('keydown', onFirstGesture);
     };
@@ -905,11 +1497,95 @@ export function SpectatorPage({
 
     let rafId = 0;
     let lastTime = performance.now();
+    const sceneWithCinematics = scene as SoccerArenaSceneController & {
+      setCinematicOverride?: (override: BroadcastCameraOverride | null) => void;
+    };
+    const replayPairOut: ReplayFramePair<SpectatorReplaySnapshot> = {
+      a: { ballX: 0, ballZ: 0, robots: [] },
+      b: { ballX: 0, ballZ: 0, robots: [] },
+      alpha: 0,
+    };
+    const replayBlend: SpectatorReplaySnapshot = { ballX: 0, ballZ: 0, robots: [] };
+
+    const applyReplaySnapshotToMatch = (
+      target: MatchState,
+      snap: SpectatorReplaySnapshot,
+    ) => {
+      target.ball.x = snap.ballX;
+      target.ball.z = snap.ballZ;
+      (target as MatchState & { shakeIntensity?: number }).shakeIntensity = 0;
+      for (let i = 0; i < target.robots.length; i += 1) {
+        const r = target.robots[i];
+        let sr: SpectatorReplayRobot | undefined;
+        for (let j = 0; j < snap.robots.length; j += 1) {
+          if (snap.robots[j].slot === r.slot) {
+            sr = snap.robots[j];
+            break;
+          }
+        }
+        if (sr) {
+          r.x = sr.x;
+          r.z = sr.z;
+          r.heading = sr.heading;
+          r.wheelAngleLeft = sr.wheelAngleLeft;
+          r.wheelAngleRight = sr.wheelAngleRight;
+          r.color = sr.color;
+          r.armColor = sr.armColor;
+          r.playerName = sr.playerName;
+          r.hidden = sr.hidden;
+        }
+      }
+    };
 
     const tick = (now: number) => {
       rafId = window.requestAnimationFrame(tick);
       const dt = Math.min((now - lastTime) / 1000, 0.05);
       lastTime = now;
+
+      const bc = broadcastRef.current;
+      const camOverride = bc.cameraOverrideRef.current;
+
+      // During the 2.5s end banner and 8.0s slow-mo final goal / ring-out replay, render
+      // smoothly at 60fps from the frozen 30Hz replay ring buffer with zero shake!
+      if (
+        (bc.phase === 'end_banner' || bc.phase === 'end_highlight') &&
+        replayRenderMatchRef.current &&
+        frozenHighlightRef.current.length > 0
+      ) {
+        const rMatch = replayRenderMatchRef.current;
+        let sampled: SpectatorReplaySnapshot | null = null;
+        if (bc.phase === 'end_highlight') {
+          const pair = sampleReplayFramePair(
+            frozenHighlightRef.current,
+            bc.highlightProgressRef.current,
+            replayPairOut,
+          );
+          if (pair) {
+            sampled = blendSpectatorReplaySnapshot(replayBlend, pair.a, pair.b, pair.alpha);
+          }
+        } else {
+          sampled = frozenHighlightRef.current[frozenHighlightRef.current.length - 1]?.data ?? null;
+        }
+        if (sampled) {
+          applyReplaySnapshotToMatch(rMatch, sampled);
+          if (camOverride && bc.phase === 'end_highlight') {
+            if (isSumoSpectator) {
+              const r0 = sampled.robots[0];
+              const r1 = sampled.robots[1];
+              if (r0 && r1) {
+                camOverride.focusX = (r0.x + r1.x) * 0.5;
+                camOverride.focusZ = (r0.z + r1.z) * 0.5;
+              }
+            } else {
+              camOverride.focusX = sampled.ballX;
+              camOverride.focusZ = sampled.ballZ;
+            }
+          }
+        }
+        sceneWithCinematics.setCinematicOverride?.(camOverride);
+        scene.syncState(rMatch, dt);
+        return;
+      }
 
       const buf = interpRef.current;
       const snaps = buf.snapshots;
@@ -1091,12 +1767,53 @@ export function SpectatorPage({
           }
         }
 
+        if (isSumoSpectator) {
+          const sumoExt = s as MatchState & {
+            sumoPhase?: SpectatorStateSnapshot['sumoPhase'];
+            hideOpponentSide?: 'left' | 'right' | 'both' | null;
+            sumoP1Ready?: boolean;
+            sumoP2Ready?: boolean;
+            sumoRoundNumber?: number;
+          };
+          sumoExt.sumoPhase = nextF.sumoPhase;
+          sumoExt.sumoP1Ready = nextF.sumoP1Ready;
+          sumoExt.sumoP2Ready = nextF.sumoP2Ready;
+          sumoExt.sumoRoundNumber = nextF.sumoRoundNumber;
+          sumoExt.hideOpponentSide = null;
+        }
+
         if (roomOrModeChanged) {
           scene.setSpectateTarget(followTargetRef.current);
         }
         buf.needsSnap = false;
+
+        // Record live 30Hz replay frames while PLAYING (and Sumo ROUND_OVER ring-out tumble)
+        if (
+          s.phase === 'PLAYING' ||
+          (isSumoSpectator && nextF.sumoPhase === 'ROUND_OVER')
+        ) {
+          replayBufferRef.current.record(now, () => ({
+            ballX: s.ball.x,
+            ballZ: s.ball.z,
+            robots: s.robots.map((r) => ({
+              id: r.id,
+              slot: r.slot,
+              team: r.team,
+              x: r.x,
+              z: r.z,
+              heading: r.heading,
+              wheelAngleLeft: r.wheelAngleLeft,
+              wheelAngleRight: r.wheelAngleRight,
+              color: r.color,
+              armColor: r.armColor,
+              playerName: r.playerName,
+              hidden: Boolean(r.hidden),
+            })),
+          }));
+        }
       }
 
+      sceneWithCinematics.setCinematicOverride?.(camOverride);
       scene.syncState(matchRef.current, dt);
     };
 
@@ -1125,6 +1842,26 @@ export function SpectatorPage({
   );
 
   const handleAudioAndEvents = useCallback((frame: SpectatorStateSnapshot) => {
+    // Remember live robot colors per team so VS Face-Off & Champion Podium show authentic team colors
+    const homeTeamNorm = (frame.teamNames?.home || '').trim().toUpperCase();
+    const awayTeamNorm = (frame.teamNames?.away || '').trim().toUpperCase();
+    const homeLeadBot = frame.robots.find((r) => r.team === 'home');
+    const awayLeadBot = frame.robots.find((r) => r.team === 'away');
+    if (homeTeamNorm && !isTbdTeam(homeTeamNorm) && homeLeadBot) {
+      teamRobotColorsRef.current.set(homeTeamNorm, {
+        bodyColor: resolveRobotHex(homeLeadBot.color),
+        armColor: resolveRobotHex(homeLeadBot.armColor),
+        playerName: homeLeadBot.playerName,
+      });
+    }
+    if (awayTeamNorm && !isTbdTeam(awayTeamNorm) && awayLeadBot) {
+      teamRobotColorsRef.current.set(awayTeamNorm, {
+        bodyColor: resolveRobotHex(awayLeadBot.color),
+        armColor: resolveRobotHex(awayLeadBot.armColor),
+        playerName: awayLeadBot.playerName,
+      });
+    }
+
     const curCountdown =
       frame.phase === 'COUNTDOWN'
         ? Math.min(3, Math.max(1, Math.ceil(frame.countdownTimer)))
@@ -1150,13 +1887,19 @@ export function SpectatorPage({
       return;
     }
 
-    if (curCountdown >= 1 && curCountdown <= 3 && curCountdown !== prev.countdownInt) {
+    if (
+      !broadcastRef.current.isIntroActive &&
+      curCountdown >= 1 &&
+      curCountdown <= 3 &&
+      curCountdown !== prev.countdownInt
+    ) {
       playCountdownTick(curCountdown as 3 | 2 | 1);
     }
 
     if (
-      (prev.phase === 'COUNTDOWN' && frame.phase === 'PLAYING') ||
-      (!prev.startFlashActive && curStartFlash)
+      !broadcastRef.current.isIntroActive &&
+      ((prev.phase === 'COUNTDOWN' && frame.phase === 'PLAYING') ||
+        (!prev.startFlashActive && curStartFlash))
     ) {
       playWhistleStart();
     }
@@ -1221,14 +1964,24 @@ export function SpectatorPage({
   const connectToRoomRef = useRef<
     (
       codeOverride?: string,
-      opts?: { label?: string; isReconnect?: boolean; manualEntry?: boolean },
+      opts?: {
+        label?: string;
+        isReconnect?: boolean;
+        manualEntry?: boolean;
+        preserveFollowBanner?: boolean;
+      },
     ) => void
   >(() => {});
 
   const connectToRoom = useCallback(
     (
       codeOverride?: string,
-      opts?: { label?: string; isReconnect?: boolean; manualEntry?: boolean },
+      opts?: {
+        label?: string;
+        isReconnect?: boolean;
+        manualEntry?: boolean;
+        preserveFollowBanner?: boolean;
+      },
     ) => {
       const code = sanitizeRoomCode(codeOverride ?? roomInput);
       if (code.length < 4) {
@@ -1264,6 +2017,25 @@ export function SpectatorPage({
         interpRef.current = { snapshots: [], needsSnap: true };
         audioStateRef.current = null;
         setOvertimeFlash(false);
+
+        // Reset broadcast cinematics & replay buffers for the freshly watched room
+        broadcastRef.current.resetSequence();
+        replayBufferRef.current.clear();
+        frozenHighlightRef.current = [];
+        replayRenderMatchRef.current = null;
+        pendingEndPayloadRef.current = null;
+        pendingTransferRef.current = null;
+        watchedMatchIdRef.current = null;
+        lastIntroTriggerKeyRef.current = '';
+        prevSpecPhaseRef.current = null;
+        prevSpecSumoPhaseRef.current = undefined;
+        setVsOverlayData(null);
+        setSpecOutcomeModal(null);
+        setPodiumOpen(false);
+        if (!opts?.preserveFollowBanner) {
+          setFollowingWinnerBanner(null);
+          autoFollowedRoomRef.current = null;
+        }
 
         if (
           opts?.manualEntry &&
@@ -1322,45 +2094,6 @@ export function SpectatorPage({
             lastHudSigRef.current = sig;
             if (frame.phase !== 'GAME_OVER') {
               setDismissedChampion(false);
-            } else if (transferTimerRef.current === null) {
-              // Backup auto-advance: if the watched room just finished and Management already opened
-              // the winning team's next room (or another active match), follow automatically after a 2.5s beat!
-              const rooms = liveSwitchableRoomsRef.current;
-              const curCode = activeRoomCodeRef.current;
-              const winnerTeam =
-                frame.scoreHome >= frame.scoreAway
-                  ? frame.teamNames?.home
-                  : frame.teamNames?.away;
-              const winnerNorm = (winnerTeam || '').trim().toUpperCase();
-              const nextRoomWithWinner =
-                winnerNorm && winnerNorm !== 'TBD'
-                  ? rooms.find(
-                      (r) =>
-                        r.roomCode !== curCode &&
-                        !isFinishedRoomPhase(r.phase) &&
-                        (r.teamHome.trim().toUpperCase() === winnerNorm ||
-                          r.teamAway.trim().toUpperCase() === winnerNorm),
-                    )
-                  : undefined;
-              const fallbackLiveRoom = !nextRoomWithWinner
-                ? rooms.find(
-                    (r) =>
-                      r.roomCode !== curCode &&
-                      !isFinishedRoomPhase(r.phase) &&
-                      (r.teamHome !== 'TBD' || r.teamAway !== 'TBD'),
-                  )
-                : undefined;
-              const autoTarget = nextRoomWithWinner ?? fallbackLiveRoom;
-              if (autoTarget) {
-                const note = nextRoomWithWinner
-                  ? `${winnerTeam} won → Following to ${autoTarget.label}…`
-                  : `Match complete → Switching to ${autoTarget.label}…`;
-                setTransferToast(note);
-                transferTimerRef.current = window.setTimeout(() => {
-                  transferTimerRef.current = null;
-                  connectToRoomRef.current(autoTarget.roomCode, { label: autoTarget.label });
-                }, 2500);
-              }
             }
             setFrameHud(frame);
           }
@@ -1372,14 +2105,70 @@ export function SpectatorPage({
         },
         onTransfer: (pkt) => {
           if (connectSeqRef.current !== mySeq) return;
+          const targetCode = sanitizeRoomCode(pkt.targetRoomCode);
+          if (targetCode.length < 4 || targetCode === activeRoomCodeRef.current) return;
+
+          // Guard against premature Management onTransferSpectators:
+          // Never cut off the 2.5s end banner, 8.0s slow-mo final goal replay, 5.0s bracket slide, or Champion Podium!
+          const curFrame = frameHudRef.current;
+          const inEndCinematic =
+            broadcastRef.current.isEndActive ||
+            Boolean(specOutcomeModalRef.current) ||
+            podiumOpenRef.current ||
+            curFrame?.phase === 'GAME_OVER' ||
+            (isSumoSpectator && curFrame?.sumoPhase === 'MATCH_OVER');
+
+          if (inEndCinematic) {
+            pendingTransferRef.current = {
+              targetRoomCode: targetCode,
+              roomLabel: pkt.roomLabel,
+            };
+            // If the 5s bracket slide modal is already visible without a target room code yet, hydrate it live!
+            setSpecOutcomeModal((prev) => {
+              if (!prev || prev.outcome === 'champion' || prev.nextRoomCode) return prev;
+              const matchedDest = prev.bracket.find(
+                (n) =>
+                  (n.roomCode && sanitizeRoomCode(n.roomCode) === targetCode) ||
+                  n.label.trim().toUpperCase() === pkt.roomLabel.trim().toUpperCase(),
+              );
+              return {
+                ...prev,
+                destMatchId: prev.destMatchId ?? matchedDest?.id,
+                nextRoomCode: targetCode,
+                nextRoomLabel: prev.nextRoomLabel || pkt.roomLabel,
+                autoTransition: true,
+                subtitle: `${prev.winnerName} advances to ${prev.nextRoomLabel || pkt.roomLabel} — following winner automatically!`,
+              };
+            });
+            return;
+          }
+
+          const winnerHint =
+            pendingEndPayloadRef.current?.winnerName ||
+            (curFrame
+              ? curFrame.scoreHome >= curFrame.scoreAway
+                ? curFrame.teamNames.home
+                : curFrame.teamNames.away
+              : '');
           const note = `Winners advanced → Following to ${pkt.roomLabel}…`;
           setTransferToast(note);
+          autoFollowedRoomRef.current = targetCode;
+          if (winnerHint && !isTbdTeam(winnerHint)) {
+            setFollowingWinnerBanner({
+              winnerName: winnerHint,
+              nextRoomLabel: pkt.roomLabel || `Room ${targetCode}`,
+              roomCode: targetCode,
+            });
+          }
           if (transferTimerRef.current !== null) {
             window.clearTimeout(transferTimerRef.current);
           }
           transferTimerRef.current = window.setTimeout(() => {
             transferTimerRef.current = null;
-            connectToRoomRef.current(pkt.targetRoomCode, { label: pkt.roomLabel });
+            connectToRoomRef.current(targetCode, {
+              label: pkt.roomLabel,
+              preserveFollowBanner: true,
+            });
           }, 150);
           if (transferToastTimerRef.current !== null) {
             window.clearTimeout(transferToastTimerRef.current);
@@ -1408,6 +2197,34 @@ export function SpectatorPage({
             handledDisconnect = true;
             client.disconnect();
 
+            // Never show reconnect spinners or "Could not reach Room" if the watched match already finished
+            // (e.g. Room 1 Walkover -> Management Hub bracket FINISHED -> 5s slide -> auto-follow winner!).
+            const curCode = sanitizeRoomCode(code);
+            const watchedNodeNow = mergedBracketNodesRef.current.find(
+              (n) =>
+                (watchedMatchIdRef.current && n.id === watchedMatchIdRef.current) ||
+                (n.roomCode && sanitizeRoomCode(n.roomCode) === curCode) ||
+                (roomCodesByMatchIdRef.current[n.id] &&
+                  sanitizeRoomCode(roomCodesByMatchIdRef.current[n.id]) === curCode),
+            );
+            const matchAlreadyFinishedOrAdvancing =
+              isWatchedMatchFinishedRef.current ||
+              broadcastRef.current.isEndActive ||
+              Boolean(specOutcomeModalRef.current) ||
+              podiumOpenRef.current ||
+              Boolean(
+                watchedNodeNow &&
+                  watchedNodeNow.status === 'FINISHED' &&
+                  watchedNodeNow.winner !== null,
+              );
+            if (matchAlreadyFinishedOrAdvancing) {
+              reconnectAttemptRef.current = 0;
+              setReconnectAttempt(0);
+              setSwitchingTo(null);
+              setHardDisconnected(false);
+              return;
+            }
+
             if (hasConnectedOnceRef.current) {
               const attempt = reconnectAttemptRef.current;
               if (attempt < RECONNECT_DELAYS_MS.length) {
@@ -1419,6 +2236,7 @@ export function SpectatorPage({
                 reconnectTimerRef.current = window.setTimeout(() => {
                   reconnectTimerRef.current = null;
                   if (connectSeqRef.current !== mySeq) return;
+                  if (isWatchedMatchFinishedRef.current) return;
                   connectToRoomRef.current(code, { isReconnect: true });
                 }, delay);
               } else {
@@ -1434,7 +2252,7 @@ export function SpectatorPage({
       });
       clientRef.current = client;
     },
-    [applyMetaIfChanged, clearPendingTimers, embeddedModal, handleAudioAndEvents, roomInput],
+    [applyMetaIfChanged, clearPendingTimers, embeddedModal, handleAudioAndEvents, isSumoSpectator, roomInput],
   );
 
   connectToRoomRef.current = connectToRoom;
@@ -1447,6 +2265,17 @@ export function SpectatorPage({
     if (!embeddedModal) {
       syncRoomUrlParam(null);
     }
+    broadcastRef.current.resetSequence();
+    replayBufferRef.current.clear();
+    frozenHighlightRef.current = [];
+    replayRenderMatchRef.current = null;
+    pendingEndPayloadRef.current = null;
+    pendingTransferRef.current = null;
+    watchedMatchIdRef.current = null;
+    autoFollowedRoomRef.current = null;
+    lastIntroTriggerKeyRef.current = '';
+    prevSpecPhaseRef.current = null;
+    prevSpecSumoPhaseRef.current = undefined;
     activeRoomCodeRef.current = '';
     hasConnectedOnceRef.current = false;
     setActiveRoomCode('');
@@ -1455,6 +2284,10 @@ export function SpectatorPage({
     setSwitchingTo(null);
     setSwitchModalOpen(false);
     setBracketView('hidden');
+    setVsOverlayData(null);
+    setSpecOutcomeModal(null);
+    setPodiumOpen(false);
+    setFollowingWinnerBanner(null);
     setConnState('idle');
     setFrameHud(null);
     lastHudSigRef.current = '';
@@ -1611,19 +2444,705 @@ export function SpectatorPage({
     }
   }, [activeRoomCode, autoWatchLive, liveSwitchableRooms, viewMode]);
 
-  // If the currently spectated room finishes (GAME_OVER), auto-switch to the next LIVE room after a 2.5s winner banner beat
+  // Unified bracket view merging live Management Hub syncedSoccerState.bracket + WS bracketItems.
+  // CRITICAL: Never let stale WS bracketItems shadow fresher Management Hub FINISHED status, winner, teams, or roomCodes!
+  const mergedBracketNodes = useMemo<OutcomeBracketNode[]>(() => {
+    const syncedMatches =
+      syncedSoccerState &&
+      isMatchingGameTournament(syncedSoccerState.eventMeta, undefined, gameFilter)
+        ? syncedSoccerState.bracket ?? []
+        : [];
+    const syncedById = new Map(syncedMatches.map((m) => [m.id, m]));
+    const codesMap =
+      syncedSoccerState &&
+      isMatchingGameTournament(syncedSoccerState.eventMeta, undefined, gameFilter)
+        ? syncedSoccerState.roomCodesByMatchId ?? {}
+        : {};
+
+    const rankStatus = (st?: string): number =>
+      st === 'FINISHED' ? 3 : st === 'LIVE' ? 2 : st === 'POSITIONING' ? 1 : 0;
+
+    if (bracketItems.length > 0) {
+      const seenIds = new Set<string>();
+      const merged: OutcomeBracketNode[] = bracketItems.map((b) => {
+        seenIds.add(b.id);
+        const rich = syncedById.get(b.id);
+        const inferredTier =
+          rich?.placementTier ?? inferPlacementTierFromText(b.roundTitle, b.label);
+
+        const richFinished = Boolean(rich && (rich.status === 'FINISHED' || rich.winner !== null));
+        const wsFinished = b.status === 'FINISHED' || b.winner !== null;
+        const preferRichOutcome =
+          richFinished && (!wsFinished || rankStatus(rich?.status) >= rankStatus(b.status));
+        const preferRichProgress =
+          Boolean(rich) && rankStatus(rich?.status) > rankStatus(b.status);
+
+        const homeTeam =
+          rich && (!isTbdTeam(rich.homeTeam) && (isTbdTeam(b.homeTeam) || preferRichOutcome || preferRichProgress))
+            ? rich.homeTeam
+            : b.homeTeam;
+        const awayTeam =
+          rich && (!isTbdTeam(rich.awayTeam) && (isTbdTeam(b.awayTeam) || preferRichOutcome || preferRichProgress))
+            ? rich.awayTeam
+            : b.awayTeam;
+        const status = preferRichOutcome || preferRichProgress ? rich!.status : b.status;
+        const winner = preferRichOutcome ? (rich!.winner ?? b.winner) : (b.winner ?? rich?.winner ?? null);
+        const scoreHome = preferRichOutcome || preferRichProgress ? rich!.scoreHome : b.scoreHome;
+        const scoreAway = preferRichOutcome || preferRichProgress ? rich!.scoreAway : b.scoreAway;
+        const liveCode = codesMap[b.id] || b.roomCode || null;
+
+        const node: ManagementBracketNode = {
+          id: b.id,
+          roundIndex: rich?.roundIndex ?? b.roundIndex,
+          roundTitle: rich?.roundTitle || b.roundTitle,
+          label: rich?.label || b.label,
+          mode: rich?.mode ?? b.mode,
+          targetScore: rich?.targetScore ?? b.targetScore,
+          homeTeam,
+          awayTeam,
+          scoreHome,
+          scoreAway,
+          isBye: rich?.isBye ?? b.isBye,
+          status,
+          winner,
+          roomCode: liveCode,
+          nextMatchId: rich?.nextMatchId ?? null,
+          nextSide: rich?.nextSide ?? null,
+          placementTier: inferredTier,
+          placementBadge: rich?.placementBadge,
+          placementGroup: rich?.placementGroup,
+        };
+        return node;
+      });
+
+      // Include any newly created / synced Management Hub bracket nodes (e.g. Grand Final / 3rd Place)
+      // when both lists belong to the same tournament.
+      const sharesTournament = syncedMatches.some((m) => seenIds.has(m.id));
+      if (sharesTournament) {
+        for (const m of syncedMatches) {
+          if (seenIds.has(m.id)) continue;
+          merged.push({
+            id: m.id,
+            roundIndex: m.roundIndex,
+            roundTitle: m.roundTitle,
+            label: m.label,
+            mode: m.mode,
+            targetScore: m.targetScore,
+            homeTeam: m.homeTeam,
+            awayTeam: m.awayTeam,
+            scoreHome: m.scoreHome,
+            scoreAway: m.scoreAway,
+            isBye: m.isBye,
+            status: m.status,
+            winner: m.winner,
+            roomCode: codesMap[m.id] ?? null,
+            nextMatchId: m.nextMatchId,
+            nextSide: m.nextSide,
+            placementTier: m.placementTier ?? inferPlacementTierFromText(m.roundTitle, m.label),
+            placementBadge: m.placementBadge,
+            placementGroup: m.placementGroup,
+          });
+        }
+      }
+      return merged;
+    }
+
+    return syncedMatches.map((m) => ({
+      id: m.id,
+      roundIndex: m.roundIndex,
+      roundTitle: m.roundTitle,
+      label: m.label,
+      mode: m.mode,
+      targetScore: m.targetScore,
+      homeTeam: m.homeTeam,
+      awayTeam: m.awayTeam,
+      scoreHome: m.scoreHome,
+      scoreAway: m.scoreAway,
+      isBye: m.isBye,
+      status: m.status,
+      winner: m.winner,
+      roomCode: codesMap[m.id] ?? null,
+      nextMatchId: m.nextMatchId,
+      nextSide: m.nextSide,
+      placementTier: m.placementTier ?? inferPlacementTierFromText(m.roundTitle, m.label),
+      placementBadge: m.placementBadge,
+      placementGroup: m.placementGroup,
+    }));
+  }, [bracketItems, gameFilter, syncedSoccerState]);
+
+  mergedBracketNodesRef.current = mergedBracketNodes;
+  roomCodesByMatchIdRef.current =
+    syncedSoccerState &&
+    isMatchingGameTournament(syncedSoccerState.eventMeta, undefined, gameFilter)
+      ? syncedSoccerState.roomCodesByMatchId ?? {}
+      : {};
+  activeEventNameRef.current =
+    syncedSoccerState &&
+    isMatchingGameTournament(syncedSoccerState.eventMeta, undefined, gameFilter)
+      ? syncedSoccerState.eventMeta?.eventName
+      : undefined;
+
+  const watchedBracketMatch = useMemo<OutcomeBracketNode | null>(() => {
+    const cleanActive = sanitizeRoomCode(activeRoomCode);
+    if (cleanActive.length >= 4) {
+      const byCode = mergedBracketNodes.find(
+        (n) =>
+          (n.roomCode && sanitizeRoomCode(n.roomCode) === cleanActive) ||
+          (roomCodesByMatchIdRef.current[n.id] &&
+            sanitizeRoomCode(roomCodesByMatchIdRef.current[n.id]) === cleanActive),
+      );
+      if (byCode) return byCode;
+    }
+    if (watchedMatchIdRef.current) {
+      const byTrackedId = mergedBracketNodes.find((n) => n.id === watchedMatchIdRef.current);
+      if (byTrackedId) return byTrackedId;
+    }
+    if (frameHud?.roomLabel) {
+      const labelNorm = frameHud.roomLabel.trim().toUpperCase();
+      const byLabel = mergedBracketNodes.find(
+        (n) => !n.isBye && n.label.trim().toUpperCase() === labelNorm,
+      );
+      if (byLabel) return byLabel;
+    }
+    if (frameHud?.teamNames) {
+      const h = frameHud.teamNames.home.trim().toUpperCase();
+      const a = frameHud.teamNames.away.trim().toUpperCase();
+      if (!isTbdTeam(h) && !isTbdTeam(a)) {
+        const byTeams = mergedBracketNodes.find(
+          (n) =>
+            !n.isBye &&
+            n.homeTeam.trim().toUpperCase() === h &&
+            n.awayTeam.trim().toUpperCase() === a,
+        );
+        if (byTeams) return byTeams;
+      }
+    }
+    return null;
+  }, [activeRoomCode, frameHud?.roomLabel, frameHud?.teamNames, mergedBracketNodes]);
+
+  if (watchedBracketMatch) {
+    watchedMatchIdRef.current = watchedBracketMatch.id;
+  }
+
+  const isWatchedMatchFinishedOrTransitioning = Boolean(
+    broadcast.isEndActive ||
+      specOutcomeModal ||
+      podiumOpen ||
+      (watchedBracketMatch &&
+        watchedBracketMatch.status === 'FINISHED' &&
+        watchedBracketMatch.winner !== null) ||
+      Boolean(
+        activeRoomCode &&
+          pendingEndPayloadRef.current &&
+          sanitizeRoomCode(pendingEndPayloadRef.current.roomCode) ===
+            sanitizeRoomCode(activeRoomCode),
+      ),
+  );
+  isWatchedMatchFinishedRef.current = isWatchedMatchFinishedOrTransitioning;
+
+  const followWinnerIntoRoom = useCallback(
+    (targetRoomCode: string, targetRoomLabel: string | undefined, winnerName: string) => {
+      const cleanCode = sanitizeRoomCode(targetRoomCode);
+      if (cleanCode.length < 4) return;
+      const label = targetRoomLabel || `Room ${cleanCode}`;
+      pendingTransferRef.current = null;
+      setSpecOutcomeModal(null);
+      setPodiumOpen(false);
+      setBracketView('hidden');
+      autoFollowedRoomRef.current = cleanCode;
+      if (winnerName && !isTbdTeam(winnerName)) {
+        setFollowingWinnerBanner({
+          winnerName,
+          nextRoomLabel: label,
+          roomCode: cleanCode,
+        });
+      }
+      connectToRoomRef.current(cleanCode, {
+        label,
+        preserveFollowBanner: true,
+      });
+    },
+    [],
+  );
+
+  const openChampionBracketModal = useCallback(() => {
+    const payload = pendingEndPayloadRef.current;
+    const nodes = mergedBracketNodesRef.current;
+    if (nodes.length === 0) {
+      returnToHub();
+      return;
+    }
+    const gfNode = nodes.find((n) => !n.isBye && isStrictGrandFinalMatch(n));
+    const patched = payload ? patchOutcomeBracketForWinner(nodes, payload) : nodes;
+    const winnerName =
+      payload?.championName ||
+      payload?.winnerName ||
+      podiumData?.first.teamName ||
+      (gfNode?.winner === 'home' ? gfNode.homeTeam : gfNode?.awayTeam) ||
+      'CHAMPION';
+    setSpecOutcomeModal({
+      outcome: 'champion',
+      matchId: payload?.matchId ?? gfNode?.id,
+      matchLabel: payload?.matchLabel ?? gfNode?.label ?? 'Grand Final',
+      homeTeam: payload?.homeTeam ?? gfNode?.homeTeam ?? 'HOME',
+      awayTeam: payload?.awayTeam ?? gfNode?.awayTeam ?? 'AWAY',
+      scoreHome: payload?.scoreHome ?? gfNode?.scoreHome ?? 0,
+      scoreAway: payload?.scoreAway ?? gfNode?.scoreAway ?? 0,
+      winnerName,
+      subtitle: `${winnerName} won the Tournament!`,
+      autoTransition: false,
+      bracket: patched,
+    });
+  }, [podiumData?.first.teamName, returnToHub]);
+
+  const handleEndSequenceComplete = useCallback(() => {
+    const payload = pendingEndPayloadRef.current;
+    if (!payload) return;
+    const nodes = mergedBracketNodesRef.current;
+    const fallbackMode: GameMode =
+      frameHudRef.current?.mode ?? (isSumoSpectator ? '2p-1v1' : '2v2-cpu');
+
+    // 1. Grand Final finished -> open 3-tier Olympic Champion Podium Ceremony!
+    if (payload.isGrandFinal) {
+      pendingTransferRef.current = null;
+      const computedPodium = buildSpectatorPodiumData(
+        payload,
+        nodes,
+        frameHudRef.current,
+        teamRobotColorsRef.current,
+        fallbackMode,
+        isSumoSpectator,
+        activeEventNameRef.current,
+      );
+      setPodiumData(computedPodium);
+      setPodiumOpen(true);
+      return;
+    }
+
+    // 2. Standard / Semifinal / Placement match finished -> 5.0s Cinematic Bracket Slide + Auto-Follow Winner!
+    const nextTarget = resolveWinnerNextTarget(
+      payload,
+      nodes,
+      liveSwitchableRoomsRef.current,
+      availableRoomsRef.current,
+      roomCodesByMatchIdRef.current,
+      pendingTransferRef.current,
+    );
+
+    if (nodes.length > 0) {
+      const patchedBracket = patchOutcomeBracketForWinner(nodes, payload, nextTarget.destMatchId);
+      const nextLabel = nextTarget.nextRoomLabel;
+      setSpecOutcomeModal({
+        outcome: 'win',
+        matchId: payload.matchId,
+        destMatchId: nextTarget.destMatchId,
+        matchLabel: payload.matchLabel,
+        homeTeam: payload.homeTeam,
+        awayTeam: payload.awayTeam,
+        scoreHome: payload.scoreHome,
+        scoreAway: payload.scoreAway,
+        winnerName: payload.winnerName,
+        nextRoomCode: nextTarget.nextRoomCode,
+        nextRoomLabel: nextLabel,
+        subtitle: nextLabel
+          ? `${payload.winnerName} advances to ${nextLabel} — auto-following winner!`
+          : `${payload.winnerName} wins ${payload.scoreHome} – ${payload.scoreAway}!`,
+        autoTransition: Boolean(nextTarget.nextRoomCode),
+        bracket: patchedBracket,
+      });
+      return;
+    }
+
+    // 3. No bracket present (non-tournament or standalone room) -> apply queued transfer if present
+    if (nextTarget.nextRoomCode) {
+      followWinnerIntoRoom(nextTarget.nextRoomCode, nextTarget.nextRoomLabel, payload.winnerName);
+    }
+  }, [followWinnerIntoRoom, isSumoSpectator]);
+
+  // Broadcast 1: 5.0s Dramatic VS. Face-Off on newly paired/started tournament rooms OR auto-follow winner entry
   useEffect(() => {
-    if (viewMode !== 'live' || !frameHud || frameHud.phase !== 'GAME_OVER') return;
-    if (transferTimerRef.current !== null) return;
-    const nextLive = liveSwitchableRooms.find((r) => r.roomCode !== activeRoomCode);
-    if (!nextLive) return;
-    const note = `Match complete → Switching to ${nextLive.label}…`;
-    setTransferToast(note);
-    transferTimerRef.current = window.setTimeout(() => {
+    const prevTStatus = prevTournamentStatusRef.current;
+    const curTStatus = syncedSoccerState?.tournamentStatus;
+    prevTournamentStatusRef.current = curTStatus;
+    const tournamentJustStarted = curTStatus === 'STARTED' && prevTStatus !== 'STARTED';
+
+    if (viewMode !== 'live' || !frameHud || !activeRoomCode) return;
+    if (broadcast.isEndActive || specOutcomeModal || podiumOpen || bracketView !== 'hidden') return;
+    if (frameHud.waitingForOpponent || frameHud.phase === 'GAME_OVER') return;
+    if (isSumoSpectator && frameHud.sumoPhase === 'MATCH_OVER') return;
+
+    const homeTeam = (frameHud.teamNames?.home || '').trim();
+    const awayTeam = (frameHud.teamNames?.away || '').trim();
+    if (isTbdTeam(homeTeam) || isTbdTeam(awayTeam)) return;
+
+    const vsKey = `${activeRoomCode}:${homeTeam.toUpperCase()}:${awayTeam.toUpperCase()}`;
+    if (shownVsKeysRef.current.has(vsKey)) return;
+
+    const isTournamentRoom = Boolean(
+      watchedBracketMatch ||
+        mergedBracketNodes.length > 0 ||
+        frameHud.matchTitle ||
+        frameHud.isGrandFinal ||
+        autoFollowedRoomRef.current === activeRoomCode,
+    );
+    if (!isTournamentRoom) return;
+
+    const isAutoFollowedEntry = autoFollowedRoomRef.current === activeRoomCode;
+    const isFreshMatchEntry =
+      frameHud.phase === 'READY' ||
+      (isSumoSpectator && frameHud.sumoPhase === 'POSITIONING') ||
+      (frameHud.phase === 'COUNTDOWN' && !broadcast.isIntroActive) ||
+      (frameHud.scoreHome === 0 && frameHud.scoreAway === 0 && frameHud.phase === 'PLAYING' && isAutoFollowedEntry);
+
+    if (!isAutoFollowedEntry && !isFreshMatchEntry && !tournamentJustStarted) {
+      shownVsKeysRef.current.add(vsKey);
+      return;
+    }
+
+    shownVsKeysRef.current.add(vsKey);
+    if (isAutoFollowedEntry) {
+      autoFollowedRoomRef.current = null;
+    }
+
+    const isSingleElim = (syncedSoccerState?.topPlacersCount ?? 3) <= 2;
+    const stakes = deriveStakesBanner({
+      gameType: isSumoSpectator ? 'sumo' : 'soccer',
+      placementTier:
+        watchedBracketMatch?.placementTier ??
+        (frameHud.isGrandFinal ? 'grand-final' : undefined),
+      roundTitle: watchedBracketMatch?.roundTitle,
+      matchLabel: watchedBracketMatch?.label ?? frameHud.roomLabel ?? frameHud.matchTitle,
+      matchStakes: frameHud.matchStakes,
+      isTournament: true,
+      isSingleElim,
+    });
+
+    const isRoundOneStart =
+      tournamentJustStarted ||
+      (watchedBracketMatch?.roundIndex === 0 && !watchedBracketMatch.placementTier);
+    const bannerLabel = isRoundOneStart ? 'TOURNAMENT STARTED' : stakes.headline;
+    const stakesSubline = isRoundOneStart
+      ? stakes.headline !== 'ROUND 1'
+        ? stakes.headline
+        : watchedBracketMatch?.label || frameHud.roomLabel || stakes.subline
+      : stakes.subline;
+
+    const homeBot = frameHud.robots.find((r) => r.team === 'home');
+    const awayBot = frameHud.robots.find((r) => r.team === 'away');
+    const homeStyle = teamRobotColorsRef.current.get(homeTeam.toUpperCase());
+    const awayStyle = teamRobotColorsRef.current.get(awayTeam.toUpperCase());
+
+    setVsOverlayData({
+      key: vsKey,
+      bannerLabel,
+      stakesSubline,
+      homeTeam,
+      awayTeam,
+      homePlayerName: homeBot?.playerName || homeStyle?.playerName,
+      awayPlayerName: awayBot?.playerName || awayStyle?.playerName,
+      homeBodyColor: homeBot ? resolveRobotHex(homeBot.color) : homeStyle?.bodyColor,
+      homeArmColor: homeBot ? resolveRobotHex(homeBot.armColor) : homeStyle?.armColor,
+      awayBodyColor: awayBot ? resolveRobotHex(awayBot.color) : awayStyle?.bodyColor,
+      awayArmColor: awayBot ? resolveRobotHex(awayBot.armColor) : awayStyle?.armColor,
+    });
+  }, [
+    activeRoomCode,
+    bracketView,
+    broadcast.isEndActive,
+    broadcast.isIntroActive,
+    frameHud,
+    isSumoSpectator,
+    mergedBracketNodes.length,
+    podiumOpen,
+    specOutcomeModal,
+    syncedSoccerState?.topPlacersCount,
+    syncedSoccerState?.tournamentStatus,
+    viewMode,
+    watchedBracketMatch,
+  ]);
+
+  // Broadcast 2: Intro Shot 1 -> Shot 2 -> 2.0s READY -> 1.0s FIGHT! on COUNTDOWN / Sumo REVEAL
+  useEffect(() => {
+    if (viewMode !== 'live' || !frameHud || !activeRoomCode) return;
+    const prevPhase = prevSpecPhaseRef.current;
+    const prevSumo = prevSpecSumoPhaseRef.current;
+    prevSpecPhaseRef.current = frameHud.phase;
+    prevSpecSumoPhaseRef.current = frameHud.sumoPhase;
+
+    if (broadcast.isEndActive || specOutcomeModal || podiumOpen) return;
+
+    const homeDisplay = frameHud.teamNames?.home || watchedBracketMatch?.homeTeam || 'HOME';
+    const awayDisplay = frameHud.teamNames?.away || watchedBracketMatch?.awayTeam || 'AWAY';
+    const isTournamentMatch = Boolean(
+      watchedBracketMatch || mergedBracketNodes.length > 0 || frameHud.matchTitle,
+    );
+    const isSingleElim = (syncedSoccerState?.topPlacersCount ?? 3) <= 2;
+    const matchKeyBase = `${activeRoomCode}:${watchedBracketMatch?.id ?? 'live'}`;
+
+    if (isSumoSpectator) {
+      const sumoPhase = frameHud.sumoPhase;
+      const enteredSumoKickoff =
+        ((sumoPhase === 'REVEAL' || sumoPhase === 'COUNTDOWN') &&
+          prevSumo !== 'REVEAL' &&
+          prevSumo !== 'COUNTDOWN') ||
+        (frameHud.phase === 'COUNTDOWN' && prevPhase !== 'COUNTDOWN' && prevPhase !== 'PAUSED');
+      if (!enteredSumoKickoff) return;
+
+      const roundNum = frameHud.sumoRoundNumber ?? 1;
+      const triggerKey = `${matchKeyBase}:sumo-r${roundNum}`;
+      if (lastIntroTriggerKeyRef.current === triggerKey) return;
+      lastIntroTriggerKeyRef.current = triggerKey;
+      if (roundNum <= 1) {
+        replayBufferRef.current.clear();
+      }
+      setVsOverlayData(null);
+
+      const stakes = deriveStakesBanner({
+        gameType: 'sumo',
+        placementTier:
+          watchedBracketMatch?.placementTier ??
+          (frameHud.isGrandFinal ? 'grand-final' : undefined),
+        roundTitle: watchedBracketMatch?.roundTitle,
+        matchLabel: watchedBracketMatch?.label ?? frameHud.roomLabel,
+        matchStakes: frameHud.matchStakes,
+        roundNumber: roundNum,
+        isTournament: isTournamentMatch,
+        isSingleElim,
+      });
+      broadcastRef.current.startIntro({
+        gameType: 'sumo',
+        stakes,
+        homeName: homeDisplay,
+        awayName: awayDisplay,
+        fastRound: roundNum > 1,
+      });
+      return;
+    }
+
+    const enteredSoccerKickoff =
+      frameHud.phase === 'COUNTDOWN' && prevPhase !== 'COUNTDOWN' && prevPhase !== 'PAUSED';
+    if (!enteredSoccerKickoff) return;
+
+    const triggerKey = `${matchKeyBase}:soccer`;
+    if (lastIntroTriggerKeyRef.current === triggerKey) return;
+    lastIntroTriggerKeyRef.current = triggerKey;
+    replayBufferRef.current.clear();
+    setVsOverlayData(null);
+
+    const stakes = deriveStakesBanner({
+      gameType: 'soccer',
+      placementTier:
+        watchedBracketMatch?.placementTier ??
+        (frameHud.isGrandFinal ? 'grand-final' : undefined),
+      roundTitle: watchedBracketMatch?.roundTitle,
+      matchLabel: watchedBracketMatch?.label ?? frameHud.roomLabel,
+      matchStakes: frameHud.matchStakes,
+      isTournament: isTournamentMatch,
+      isSingleElim,
+    });
+    broadcastRef.current.startIntro({
+      gameType: 'soccer',
+      stakes,
+      homeName: homeDisplay,
+      awayName: awayDisplay,
+    });
+  }, [
+    activeRoomCode,
+    broadcast.isEndActive,
+    frameHud,
+    isSumoSpectator,
+    mergedBracketNodes.length,
+    podiumOpen,
+    specOutcomeModal,
+    syncedSoccerState?.topPlacersCount,
+    viewMode,
+    watchedBracketMatch,
+  ]);
+
+  // Broadcast 3: Match End Banner (2.5s) -> Slow-Mo Last-Goal / Ring-Out Replay (8.0s) -> Podium or 5.0s Bracket Slide
+  // Fires from EITHER the live room WebSocket GAME_OVER frame OR live Management Hub bracket FINISHED + winner (Walkover-proof!)
+  useEffect(() => {
+    if (viewMode !== 'live' || !activeRoomCode) return;
+    const isFrameFinished = Boolean(
+      frameHud &&
+        (frameHud.phase === 'GAME_OVER' ||
+          (isSumoSpectator && frameHud.sumoPhase === 'MATCH_OVER')),
+    );
+    const isBracketMarkedFinished = Boolean(
+      watchedBracketMatch &&
+        watchedBracketMatch.status === 'FINISHED' &&
+        watchedBracketMatch.winner !== null,
+    );
+    if (!isFrameFinished && !isBracketMarkedFinished) return;
+
+    const homeTeam =
+      (watchedBracketMatch && !isTbdTeam(watchedBracketMatch.homeTeam)
+        ? watchedBracketMatch.homeTeam
+        : frameHud?.teamNames?.home) || 'HOME';
+    const awayTeam =
+      (watchedBracketMatch && !isTbdTeam(watchedBracketMatch.awayTeam)
+        ? watchedBracketMatch.awayTeam
+        : frameHud?.teamNames?.away) || 'AWAY';
+    const endKey = `${activeRoomCode}:${watchedBracketMatch?.id ?? 'match'}:${homeTeam.toUpperCase()}:${awayTeam.toUpperCase()}`;
+    if (endSequenceKeysRef.current.has(endKey)) return;
+    endSequenceKeysRef.current.add(endKey);
+
+    // Cancel any room-disconnect reconnect timers & suppress red DISCONNECTED overlay immediately!
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    reconnectAttemptRef.current = 0;
+    setReconnectAttempt(0);
+    setHardDisconnected(false);
+    setSwitchingTo(null);
+
+    const scoreHome =
+      watchedBracketMatch && watchedBracketMatch.status === 'FINISHED'
+        ? watchedBracketMatch.scoreHome
+        : (frameHud?.scoreHome ?? 0);
+    const scoreAway =
+      watchedBracketMatch && watchedBracketMatch.status === 'FINISHED'
+        ? watchedBracketMatch.scoreAway
+        : (frameHud?.scoreAway ?? 0);
+    const winnerSide: 'home' | 'away' =
+      watchedBracketMatch?.winner ??
+      (scoreHome > scoreAway
+        ? 'home'
+        : scoreAway > scoreHome
+          ? 'away'
+          : isSumoSpectator && frameHud?.sumoLastRoundWinner === 'p2'
+            ? 'away'
+            : 'home');
+    const winnerName = winnerSide === 'home' ? homeTeam : awayTeam;
+
+    // Strictly exclude 3rd Place / consolation placement matches from ever being treated as Grand Final / Champion!
+    const isWatchedConsolation = Boolean(
+      (watchedBracketMatch &&
+        isConsolationOrPlacementText(
+          watchedBracketMatch.placementTier,
+          watchedBracketMatch.roundTitle,
+          watchedBracketMatch.label,
+        )) ||
+        isConsolationOrPlacementText(undefined, frameHud?.matchTitle, frameHud?.roomLabel),
+    );
+    const isWatchedGrandFinal =
+      !isWatchedConsolation &&
+      Boolean(
+        (watchedBracketMatch && isStrictGrandFinalMatch(watchedBracketMatch)) ||
+          frameHud?.isGrandFinal ||
+          (frameHud?.matchTitle && /\bgrand\s*final\b/i.test(frameHud.matchTitle)) ||
+          (frameHud?.roomLabel && /\bgrand\s*final\b/i.test(frameHud.roomLabel)),
+      );
+
+    const frozen = replayBufferRef.current.freezeForPlayback(5200);
+    frozenHighlightRef.current = frozen;
+    const srcMatch = matchRef.current;
+    replayRenderMatchRef.current = {
+      ...srcMatch,
+      ball: { ...srcMatch.ball },
+      robots: srcMatch.robots.map((r) => ({ ...r })),
+    };
+
+    const lastFrame = frozen.length > 0 ? frozen[frozen.length - 1].data : null;
+    let focusX = 0;
+    let focusZ = 0;
+    if (isSumoSpectator) {
+      const winBot =
+        lastFrame?.robots.find((r) => r.team === winnerSide) ??
+        srcMatch.robots.find((r) => r.team === winnerSide);
+      if (winBot) {
+        focusX = winBot.x;
+        focusZ = winBot.z;
+      }
+    } else if (lastFrame) {
+      focusX = lastFrame.ballX;
+      focusZ = lastFrame.ballZ;
+    } else {
+      focusX = srcMatch.ball.x;
+      focusZ = srcMatch.ball.z;
+    }
+
+    pendingEndPayloadRef.current = {
+      roomCode: activeRoomCode,
+      matchId: watchedBracketMatch?.id,
+      matchLabel: watchedBracketMatch?.label || frameHud?.roomLabel || `Room ${activeRoomCode}`,
+      homeTeam,
+      awayTeam,
+      scoreHome,
+      scoreAway,
+      winnerSide,
+      winnerName,
+      isGrandFinal: isWatchedGrandFinal,
+      championName: isWatchedGrandFinal
+        ? (frameHud?.championName && !isTbdTeam(frameHud.championName)
+            ? frameHud.championName
+            : winnerName)
+        : null,
+    };
+
+    if (transferTimerRef.current !== null) {
+      window.clearTimeout(transferTimerRef.current);
       transferTimerRef.current = null;
-      connectToRoomRef.current(nextLive.roomCode, { label: nextLive.label });
-    }, 2500);
-  }, [activeRoomCode, frameHud, liveSwitchableRooms, viewMode]);
+    }
+    setVsOverlayData(null);
+    setBracketView('hidden');
+
+    broadcastRef.current.startEndSequence({
+      outcome: 'win',
+      outcomeSubtitle: `${winnerName} WINS · ${scoreHome} – ${scoreAway}`,
+      winnerSide,
+      focusX,
+      focusZ,
+      hasHighlight: frozen.length >= 2 && Boolean(replayRenderMatchRef.current),
+      bannerDurationMs: 2500,
+      highlightDurationMs: 8000,
+      onComplete: () => {
+        frozenHighlightRef.current = [];
+        replayRenderMatchRef.current = null;
+        handleEndSequenceComplete();
+      },
+    });
+  }, [
+    activeRoomCode,
+    frameHud,
+    handleEndSequenceComplete,
+    isSumoSpectator,
+    viewMode,
+    watchedBracketMatch,
+  ]);
+
+  // Hydrate nextRoomCode into an open non-champion specOutcomeModal if live rooms / bracket finish syncing mid-slide
+  useEffect(() => {
+    if (!specOutcomeModal || specOutcomeModal.outcome === 'champion' || specOutcomeModal.nextRoomCode) {
+      return;
+    }
+    const payload = pendingEndPayloadRef.current;
+    if (!payload) return;
+    const nextTarget = resolveWinnerNextTarget(
+      payload,
+      mergedBracketNodes,
+      liveSwitchableRooms,
+      availableRooms,
+      roomCodesByMatchIdRef.current,
+      pendingTransferRef.current,
+    );
+    if (!nextTarget.nextRoomCode) return;
+    setSpecOutcomeModal((prev) => {
+      if (!prev || prev.outcome === 'champion' || prev.nextRoomCode) return prev;
+      const nextLabel = nextTarget.nextRoomLabel || prev.nextRoomLabel;
+      return {
+        ...prev,
+        destMatchId: prev.destMatchId ?? nextTarget.destMatchId,
+        nextRoomCode: nextTarget.nextRoomCode,
+        nextRoomLabel: nextLabel,
+        autoTransition: true,
+        subtitle: nextLabel
+          ? `${prev.winnerName} advances to ${nextLabel} — auto-following winner!`
+          : prev.subtitle,
+      };
+    });
+  }, [availableRooms, liveSwitchableRooms, mergedBracketNodes, specOutcomeModal]);
 
   // Left/Right arrow carousel strictly cycles through LIVE non-finished rooms only
   const stepRooms = liveSwitchableRooms;
@@ -1675,7 +3194,8 @@ export function SpectatorPage({
   const showJoinModal =
     viewMode === 'live' &&
     !showNoLiveEmptyState &&
-    (!hasConnectedOnce || hardDisconnected || switchModalOpen);
+    (switchModalOpen ||
+      (!isWatchedMatchFinishedOrTransitioning && (!hasConnectedOnce || hardDisconnected)));
 
   // Broadcast keyboard shortcuts (active only in Live 3D view)
   useEffect(() => {
@@ -1685,7 +3205,11 @@ export function SpectatorPage({
       if (isEditableTarget(e.target)) return;
 
       if (e.key === 'Escape') {
-        if (bracketView !== 'hidden') {
+        if (historyModalOpen) {
+          setHistoryModalOpen(false);
+        } else if (podiumOpen) {
+          setPodiumOpen(false);
+        } else if (bracketView !== 'hidden') {
           setBracketView('hidden');
         } else if (switchModalOpen && hasConnectedOnce && !hardDisconnected) {
           setSwitchModalOpen(false);
@@ -1702,7 +3226,7 @@ export function SpectatorPage({
         e.preventDefault();
         handleStepRoom(1);
       } else if (e.key === 'b' || e.key === 'B') {
-        if (bracketItems.length > 0) {
+        if (mergedBracketNodes.length > 0) {
           e.preventDefault();
           setBracketView((v) => (v === 'hidden' ? 'compact' : 'hidden'));
         }
@@ -1726,11 +3250,13 @@ export function SpectatorPage({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    bracketItems.length,
     bracketView,
     handleStepRoom,
     hardDisconnected,
     hasConnectedOnce,
+    historyModalOpen,
+    mergedBracketNodes.length,
+    podiumOpen,
     showJoinModal,
     switchModalOpen,
     toggleFullscreen,
@@ -1908,7 +3434,7 @@ export function SpectatorPage({
     for (const slot of soccerSlots) {
       if (!isMatchingGameTournament(slot.eventMeta, slot.gameType, gameFilter)) continue;
       if (!isSlotFinished(slot)) continue;
-      const champion = slot.championName || extractChampionName(slot.bracket ?? []) || 'Champion';
+      const champion = extractStrictChampionName(slot.bracket) || slot.championName || 'Champion';
       const eventName = slot.eventMeta?.eventName || 'Finished Tournament';
       const matchesSyncedSlot =
         syncedSoccerState &&
@@ -1937,7 +3463,7 @@ export function SpectatorPage({
     ) {
       const id =
         syncedSoccerState.activeSlotId || syncedSoccerState.tournamentId || `finished-active-${gameFilter}`;
-      const champion = extractChampionName(syncedSoccerState.bracket ?? []) || 'Champion';
+      const champion = extractStrictChampionName(syncedSoccerState.bracket) || 'Champion';
       const eventName = syncedSoccerState.eventMeta?.eventName || 'Finished Tournament';
       addItem({
         id,
@@ -3281,7 +4807,7 @@ export function SpectatorPage({
             >
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="flex max-h-[90dvh] w-full max-w-[1180px] flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-[#0b1324] shadow-2xl"
+                className="flex h-[86dvh] max-h-[86dvh] w-full max-w-[1180px] flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-[#0b1324] shadow-2xl"
               >
                 {/* Modal Header */}
                 <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] px-4 py-4 sm:px-6">
@@ -3481,7 +5007,7 @@ export function SpectatorPage({
                     </section>
 
                     {/* Full Tournament Bracket */}
-                    <section className="flex min-h-[380px] flex-col rounded-xl border border-white/[0.08] bg-[#070d19]/75 p-4">
+                    <section className="flex h-[54dvh] min-h-[380px] flex-col rounded-xl border border-white/[0.08] bg-[#070d19]/75 p-4 lg:h-full">
                       <div className="mb-3 flex items-center justify-between gap-2 border-b border-white/[0.08] pb-2.5">
                         <div className="flex items-center gap-2">
                           <Trophy className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
@@ -3504,7 +5030,7 @@ export function SpectatorPage({
                         </div>
                       ) : (
                         <ManagementStyleBracket
-                          className="max-h-[62vh] min-h-[360px] flex-1"
+                          className="h-full min-h-0 flex-1"
                           nodes={finishedDetailArchive.matches}
                           layoutKey={`finished-modal-${finishedDetailArchive.id}`}
                         />
@@ -3542,8 +5068,21 @@ export function SpectatorPage({
       frameHud.matchTimeRemaining > 0 &&
       frameHud.matchTimeRemaining <= 10,
   );
+  const isWatchedNodeConsolation = Boolean(
+    (watchedBracketMatch &&
+      isConsolationOrPlacementText(
+        watchedBracketMatch.placementTier,
+        watchedBracketMatch.roundTitle,
+        watchedBracketMatch.label,
+      )) ||
+      isConsolationOrPlacementText(undefined, frameHud?.matchTitle, frameHud?.roomLabel),
+  );
   const isGrandFinalChampion = Boolean(
-    frameHud && frameHud.phase === 'GAME_OVER' && frameHud.isGrandFinal && frameHud.championName,
+    !isWatchedNodeConsolation &&
+      frameHud &&
+      frameHud.phase === 'GAME_OVER' &&
+      frameHud.isGrandFinal &&
+      frameHud.championName,
   );
 
   const is3v3Mode =
@@ -3649,8 +5188,8 @@ export function SpectatorPage({
             </button>
           </div>
 
-          {/* Show Bracket Button */}
-          {bracketItems.length > 0 && showBracketPublic && (
+          {/* Show / Back to Bracket Button */}
+          {mergedBracketNodes.length > 0 && showBracketPublic && (
             <button
               type="button"
               onClick={() => setBracketView((v) => (v === 'hidden' ? 'compact' : 'hidden'))}
@@ -3662,7 +5201,7 @@ export function SpectatorPage({
               title="Toggle Live Bracket (B)"
             >
               <Trophy className="h-3.5 w-3.5" />
-              {bracketView === 'hidden' ? 'Show Bracket' : 'Hide Bracket'}
+              {bracketView === 'hidden' ? 'Back to Bracket' : 'Hide Bracket'}
             </button>
           )}
 
@@ -3674,18 +5213,20 @@ export function SpectatorPage({
           >
             {connState === 'connected' ? (
               <Wifi className="h-3 w-3 text-emerald-400" />
-            ) : switchingTo || reconnectAttempt > 0 ? (
+            ) : switchingTo || isWatchedMatchFinishedOrTransitioning || reconnectAttempt > 0 ? (
               <Loader2 className="h-3 w-3 animate-spin text-amber-300" />
             ) : (
               <WifiOff className="h-3 w-3 text-amber-400" />
             )}
             {connState === 'connected'
               ? `CODE ${activeRoomCode}`
-              : reconnectAttempt > 0
-                ? `RETRY ${reconnectAttempt}/3`
-                : switchingTo
-                  ? 'SWITCHING'
-                  : connState.toUpperCase()}
+              : isWatchedMatchFinishedOrTransitioning
+                ? 'ADVANCING'
+                : reconnectAttempt > 0
+                  ? `RETRY ${reconnectAttempt}/3`
+                  : switchingTo
+                    ? 'SWITCHING'
+                    : connState.toUpperCase()}
           </button>
         </div>
 
@@ -3798,8 +5339,8 @@ export function SpectatorPage({
           </div>
         )}
 
-        {/* Non-Blocking Auto-Reconnect Badge */}
-        {reconnectAttempt > 0 && !showJoinModal && (
+        {/* Non-Blocking Auto-Reconnect Badge (suppressed when watched match finished or auto-following winner!) */}
+        {reconnectAttempt > 0 && !showJoinModal && !isWatchedMatchFinishedOrTransitioning && (
           <div className="pointer-events-none absolute inset-x-0 top-20 z-30 flex justify-center px-4">
             <div className="pointer-events-auto inline-flex items-center gap-2.5 rounded-full border border-amber-400/60 bg-slate-950/90 px-4 py-2 font-mono text-xs font-extrabold text-amber-200 shadow-2xl">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-300" />
@@ -3847,6 +5388,51 @@ export function SpectatorPage({
             </div>
           </div>
         )}
+
+        {/* Auto-Follow Winner Subtle Top-Right Pill + 1-Click Escape to Bracket for Loser Watchers */}
+        {followingWinnerBanner &&
+          bracketView === 'hidden' &&
+          !broadcast.isEndActive &&
+          !specOutcomeModal &&
+          !podiumOpen &&
+          !vsOverlayData && (
+            <div className="pointer-events-none absolute right-2 top-[60px] z-30 flex justify-end sm:right-6 sm:top-[68px]">
+              <div className="pointer-events-auto inline-flex max-w-[92vw] items-center gap-2 rounded-full border border-emerald-400/55 bg-[#070d19]/95 py-1 pl-3 pr-1.5 font-mono text-[11px] font-bold text-slate-100 shadow-[0_8px_28px_rgba(2,6,18,0.75)]">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" aria-hidden="true" />
+                <span className="truncate">
+                  Following Winner:{' '}
+                  <span className="font-extrabold text-emerald-300">
+                    {followingWinnerBanner.winnerName}
+                  </span>{' '}
+                  →{' '}
+                  <span className="text-amber-200">{followingWinnerBanner.nextRoomLabel}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (mergedBracketNodes.length > 0 && showBracketPublic) {
+                      setBracketView('fullscreen');
+                    } else {
+                      returnToHub();
+                    }
+                  }}
+                  className="inline-flex min-h-[30px] shrink-0 cursor-pointer items-center gap-1 rounded-full border border-amber-400/60 bg-amber-500/18 px-2.5 py-0.5 font-mono text-[10.5px] font-extrabold text-amber-200 transition-colors hover:border-amber-300 hover:bg-amber-500/30 hover:text-white"
+                  title="Open full bracket to watch another match (e.g. 3rd Place Match)"
+                >
+                  <Trophy className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>Back to Bracket</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFollowingWinnerBanner(null)}
+                  aria-label="Dismiss following banner"
+                  className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-white/[0.08] hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          )}
 
         {/* Broadcast Scoreboard */}
         {frameHud && (
@@ -4026,8 +5612,12 @@ export function SpectatorPage({
           </div>
         )}
 
-        {/* Countdown Banner (3 · 2 · 1 · START!) */}
-        {countdownLabel && bracketView === 'hidden' && (
+        {/* Countdown Banner (Pause-resume 3 · 2 · 1 · START! — suppressed during Tekken broadcast intro/VS) */}
+        {countdownLabel &&
+          !broadcast.isIntroActive &&
+          !broadcast.isEndActive &&
+          !vsOverlayData &&
+          bracketView === 'hidden' && (
           <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
             <div
               className={`rounded-2xl border px-10 py-5 font-display font-extrabold text-white shadow-2xl ${
@@ -4092,8 +5682,14 @@ export function SpectatorPage({
             </div>
           )}
 
-        {/* GRAND FINAL TOURNAMENT CHAMPION CELEBRATION OVERLAY */}
-        {isGrandFinalChampion && !dismissedChampion && frameHud && bracketView === 'hidden' && (
+        {/* GRAND FINAL TOURNAMENT CHAMPION CELEBRATION FALLBACK (only when Podium & Replay are closed) */}
+        {isGrandFinalChampion &&
+          !dismissedChampion &&
+          !broadcast.isEndActive &&
+          !podiumOpen &&
+          !specOutcomeModal &&
+          frameHud &&
+          bracketView === 'hidden' && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4">
             <div className="relative flex w-full max-w-lg flex-col items-center gap-3.5 rounded-3xl border-2 border-amber-400/85 bg-gradient-to-b from-amber-950/90 via-slate-950/95 to-slate-950/95 px-8 py-7 text-center shadow-[0_0_80px_rgba(245,158,11,0.4)]">
               <button
@@ -4133,24 +5729,39 @@ export function SpectatorPage({
                 </span>
               )}
 
-              {bracketItems.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setBracketView('fullscreen')}
-                  className="mt-1 inline-flex cursor-pointer items-center gap-2 rounded-2xl bg-amber-400 px-6 py-2.5 font-mono text-xs font-black uppercase tracking-wider text-slate-950 shadow-lg transition-transform hover:scale-[1.03] hover:bg-amber-300 active:scale-[0.98]"
-                >
-                  <Trophy className="h-4 w-4" />
-                  View Final Bracket
-                </button>
-              )}
+              <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                {podiumData && (
+                  <button
+                    type="button"
+                    onClick={() => setPodiumOpen(true)}
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-2xl bg-amber-400 px-5 py-2.5 font-mono text-xs font-black uppercase tracking-wider text-slate-950 shadow-lg transition-transform hover:scale-[1.03] hover:bg-amber-300 active:scale-[0.98]"
+                  >
+                    <Crown className="h-4 w-4" />
+                    Champion Podium
+                  </button>
+                )}
+                {mergedBracketNodes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setBracketView('fullscreen')}
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-2xl border border-amber-400/60 bg-amber-500/15 px-5 py-2.5 font-mono text-xs font-black uppercase tracking-wider text-amber-200 shadow-lg transition-transform hover:scale-[1.03] hover:bg-amber-500/25 active:scale-[0.98]"
+                  >
+                    <Trophy className="h-4 w-4" />
+                    View Final Bracket
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}
 
-        {/* Standard Full-Time / Target Score Winner Announcement */}
+        {/* Standard Full-Time / Target Score Winner Announcement (suppressed during Replay / Bracket Slide / Podium) */}
         {frameHud &&
           frameHud.phase === 'GAME_OVER' &&
           !isGrandFinalChampion &&
+          !broadcast.isEndActive &&
+          !specOutcomeModal &&
+          !podiumOpen &&
           bracketView === 'hidden' && (
             <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-slate-950/60 p-4">
               <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-emerald-400/60 bg-slate-950/95 px-8 py-6 text-center shadow-2xl">
@@ -4220,94 +5831,124 @@ export function SpectatorPage({
           </div>
         )}
 
-        {/* INTERACTIVE SPECTATOR BRACKET OVERLAY */}
-        {bracketView !== 'hidden' && bracketItems.length > 0 && (
+        {/* INTERACTIVE SPECTATOR BRACKET OVERLAY (Fixed h-[86dvh] so 35%↔200% zoom never shifts border, zero backdrop-blur) */}
+        {bracketView !== 'hidden' && mergedBracketNodes.length > 0 && (
           <div
-            className={`absolute z-40 flex flex-col overflow-hidden border border-amber-400/45 bg-slate-950/95 shadow-2xl transition-all ${
-              bracketView === 'fullscreen'
-                ? 'inset-0 rounded-none p-5'
-                : 'inset-x-4 bottom-4 top-16 mx-auto max-w-4xl rounded-3xl p-4'
+            className={`fixed inset-0 z-40 flex items-center justify-center ${
+              bracketView === 'fullscreen' ? 'bg-[#060d19] p-0' : 'bg-[#020612]/82 p-3 sm:p-5'
             }`}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <Trophy className="h-5 w-5 text-amber-400" />
-                <h2 className="font-display text-base font-extrabold uppercase tracking-wider text-white sm:text-lg">
-                  Live Tournament Bracket
-                </h2>
-                <span className="hidden font-mono text-[11px] text-slate-400 sm:inline">
-                  · Click any active room to watch live
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setBracketView((v) => (v === 'fullscreen' ? 'compact' : 'fullscreen'))
-                  }
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-sky-400/45 bg-sky-500/15 px-3 py-1.5 font-mono text-[11px] font-bold text-sky-300 hover:bg-sky-500/25"
-                >
-                  {bracketView === 'fullscreen' ? (
-                    <>
-                      <Minimize2 className="h-3.5 w-3.5" />
-                      Compact
-                    </>
-                  ) : (
-                    <>
-                      <Maximize2 className="h-3.5 w-3.5" />
-                      Fullscreen Bracket
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBracketView('hidden')}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800"
-                  title="Close Bracket (B / Esc)"
-                >
-                  <X className="h-3.5 w-3.5" />
-                  Minimize
-                </button>
-              </div>
-            </div>
-
-            <div className="mt-4 flex min-h-0 flex-1">
-              <ManagementStyleBracket
-                className="min-h-0 flex-1"
-                nodes={bracketItems}
-                layoutKey={`live-overlay-${bracketView}`}
-                getStatusBadge={(node) => {
-                  if (node.roomCode && node.roomCode === activeRoomCode) {
-                    return { label: 'WATCHING', tone: 'sky' };
-                  }
-                  if (!node.roomCode && !node.isBye && node.status !== 'FINISHED') {
-                    return { label: 'UPCOMING', tone: 'slate' };
-                  }
-                  return null;
-                }}
-                getCardClassName={(node) =>
-                  node.roomCode && node.roomCode === activeRoomCode ? 'ring-2 ring-sky-400/50' : ''
-                }
-                renderCardFooter={(node) => {
-                  const roomCode = node.roomCode;
-                  const isBothTbd = isTbdTeam(node.homeTeam) && isTbdTeam(node.awayTeam);
-                  if (!roomCode || node.isBye || isBothTbd || roomCode === activeRoomCode) return null;
-                  return (
+            <div
+              className={`flex flex-col overflow-hidden border border-amber-400/45 bg-[#070d19] shadow-2xl ${
+                bracketView === 'fullscreen'
+                  ? 'h-full w-full rounded-none border-0 p-4 sm:p-5'
+                  : 'h-[86dvh] max-h-[86dvh] w-full max-w-5xl rounded-3xl p-4 sm:p-5'
+              }`}
+            >
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <Trophy className="h-5 w-5 text-amber-400" />
+                  <h2 className="font-display text-base font-extrabold uppercase tracking-wider text-white sm:text-lg">
+                    Live Tournament Bracket
+                  </h2>
+                  <span className="hidden font-mono text-[11px] text-slate-400 sm:inline">
+                    · Click any active room (including 3rd Place Match) to watch live
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {podiumData && (
                     <button
                       type="button"
                       onClick={() => {
-                        connectToRoom(roomCode, { label: node.label });
                         setBracketView('hidden');
+                        setPodiumOpen(true);
                       }}
-                      className="inline-flex w-full cursor-pointer items-center justify-center gap-1 rounded-md border border-sky-400/50 bg-sky-500/20 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-sky-200 hover:bg-sky-500/35"
-                      title={`Watch ${node.label}`}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-amber-300/75 bg-amber-400 px-3 py-1.5 font-mono text-[11px] font-black text-slate-950 hover:bg-amber-300"
                     >
-                      <Eye className="h-2.5 w-2.5" />
-                      Watch 3D
+                      <Crown className="h-3.5 w-3.5" />
+                      Champion Podium
                     </button>
-                  );
-                }}
-              />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBracketView((v) => (v === 'fullscreen' ? 'compact' : 'fullscreen'))
+                    }
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-sky-400/45 bg-sky-500/15 px-3 py-1.5 font-mono text-[11px] font-bold text-sky-300 hover:bg-sky-500/25"
+                  >
+                    {bracketView === 'fullscreen' ? (
+                      <>
+                        <Minimize2 className="h-3.5 w-3.5" />
+                        Compact
+                      </>
+                    ) : (
+                      <>
+                        <Maximize2 className="h-3.5 w-3.5" />
+                        Fullscreen Bracket
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBracketView('hidden')}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-[11px] font-bold text-slate-200 hover:bg-slate-800"
+                    title="Close Bracket (B / Esc)"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    Close
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-4 flex min-h-0 flex-1">
+                <ManagementStyleBracket
+                  className="h-full min-h-0 flex-1"
+                  nodes={mergedBracketNodes}
+                  layoutKey={`live-overlay-${bracketView}`}
+                  getStatusBadge={(node) => {
+                    const nodeCode = node.roomCode || roomCodesByMatchIdRef.current[node.id] || null;
+                    if (nodeCode && sanitizeRoomCode(nodeCode) === sanitizeRoomCode(activeRoomCode)) {
+                      return { label: 'WATCHING', tone: 'sky' };
+                    }
+                    if (!nodeCode && !node.isBye && node.status !== 'FINISHED') {
+                      return { label: 'UPCOMING', tone: 'slate' };
+                    }
+                    return null;
+                  }}
+                  getCardClassName={(node) => {
+                    const nodeCode = node.roomCode || roomCodesByMatchIdRef.current[node.id] || null;
+                    return nodeCode && sanitizeRoomCode(nodeCode) === sanitizeRoomCode(activeRoomCode)
+                      ? 'ring-2 ring-sky-400/50'
+                      : '';
+                  }}
+                  renderCardFooter={(node) => {
+                    const roomCode = node.roomCode || roomCodesByMatchIdRef.current[node.id] || null;
+                    const isBothTbd = isTbdTeam(node.homeTeam) && isTbdTeam(node.awayTeam);
+                    if (
+                      !roomCode ||
+                      node.isBye ||
+                      isBothTbd ||
+                      sanitizeRoomCode(roomCode) === sanitizeRoomCode(activeRoomCode)
+                    ) {
+                      return null;
+                    }
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          connectToRoom(roomCode, { label: node.label });
+                          setBracketView('hidden');
+                        }}
+                        className="inline-flex w-full cursor-pointer items-center justify-center gap-1 rounded-md border border-sky-400/50 bg-sky-500/20 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-sky-200 hover:bg-sky-500/35"
+                        title={`Watch ${node.label}`}
+                      >
+                        <Eye className="h-2.5 w-2.5" />
+                        Watch 3D
+                      </button>
+                    );
+                  }}
+                />
+              </div>
             </div>
           </div>
         )}
@@ -4423,6 +6064,135 @@ export function SpectatorPage({
             </div>
           </div>
         )}
+        {/* Tekken-Style Broadcast Cinematics Overlay (Intro Shot 1/2 -> 2.0s READY -> 1.0s FIGHT! & 2.5s End -> 8.0s Slow-Mo Replay) */}
+        <MatchBroadcastOverlay
+          phase={broadcast.phase}
+          gameType={isSumoSpectator ? 'sumo' : 'soccer'}
+          stakes={broadcast.stakes}
+          homeName={broadcast.homeName}
+          awayName={broadcast.awayName}
+          outcome={broadcast.outcome}
+          outcomeSubtitle={broadcast.outcomeSubtitle}
+          highlightProgress={broadcast.highlightProgress}
+          highlightLinearProgress={broadcast.highlightLinearProgress}
+          onSkipHighlight={broadcast.skipHighlight}
+        />
+
+        {/* 5.0s Dramatic VS. Face-Off Overlay (Tournament Start & Auto-Follow Winner Next Room) */}
+        {vsOverlayData && (
+          <VersusFaceOffOverlay
+            open={true}
+            gameType={isSumoSpectator ? 'sumo' : 'soccer'}
+            bannerLabel={vsOverlayData.bannerLabel}
+            stakesSubline={vsOverlayData.stakesSubline}
+            homeTeam={vsOverlayData.homeTeam}
+            awayTeam={vsOverlayData.awayTeam}
+            homePlayerName={vsOverlayData.homePlayerName}
+            awayPlayerName={vsOverlayData.awayPlayerName}
+            homeBodyColor={vsOverlayData.homeBodyColor}
+            homeArmColor={vsOverlayData.homeArmColor}
+            awayBodyColor={vsOverlayData.awayBodyColor}
+            awayArmColor={vsOverlayData.awayArmColor}
+            durationMs={5000}
+            isFullscreen={isFullscreen}
+            onComplete={() => setVsOverlayData(null)}
+          />
+        )}
+
+        {/* Cinematic 5.0s Bracket Slide + Auto-Follow Winner (Fixed h-[86dvh] Modal) */}
+        {specOutcomeModal && (
+          <TournamentOutcomeBracketModal
+            outcome={specOutcomeModal.outcome}
+            myTeamName={specOutcomeModal.winnerName}
+            homeTeam={specOutcomeModal.homeTeam}
+            awayTeam={specOutcomeModal.awayTeam}
+            scoreHome={specOutcomeModal.scoreHome}
+            scoreAway={specOutcomeModal.scoreAway}
+            matchLabel={specOutcomeModal.matchLabel}
+            nextRoomLabel={specOutcomeModal.nextRoomLabel}
+            subtitle={specOutcomeModal.subtitle}
+            bracket={specOutcomeModal.bracket}
+            highlightMatchId={specOutcomeModal.matchId}
+            destMatchId={specOutcomeModal.destMatchId}
+            autoTransition={Boolean(
+              specOutcomeModal.autoTransition && specOutcomeModal.nextRoomCode,
+            )}
+            pauseAutoTransition={historyModalOpen}
+            isFullscreen={isFullscreen}
+            onEnterNextRoom={
+              specOutcomeModal.nextRoomCode
+                ? () =>
+                    followWinnerIntoRoom(
+                      specOutcomeModal.nextRoomCode!,
+                      specOutcomeModal.nextRoomLabel,
+                      specOutcomeModal.winnerName,
+                    )
+                : undefined
+            }
+            onViewPodium={
+              podiumData
+                ? () => {
+                    setSpecOutcomeModal(null);
+                    setPodiumOpen(true);
+                  }
+                : undefined
+            }
+            onViewRankingHistory={() => setHistoryModalOpen(true)}
+            onWatchLive={
+              specOutcomeModal.autoTransition
+                ? undefined
+                : () => {
+                    setSpecOutcomeModal(null);
+                    if (mergedBracketNodes.length > 0 && showBracketPublic) {
+                      setBracketView('fullscreen');
+                    } else {
+                      returnToHub();
+                    }
+                  }
+            }
+            onDismiss={() => {
+              setSpecOutcomeModal(null);
+              if (mergedBracketNodes.length > 0 && showBracketPublic) {
+                setBracketView('fullscreen');
+              }
+            }}
+            onExit={returnToHub}
+          />
+        )}
+
+        {/* Grand Final 3-Tier Olympic Champion Podium Ceremony */}
+        {podiumOpen && podiumData && (
+          <ChampionPodiumOverlay
+            open={true}
+            gameType={isSumoSpectator ? 'sumo' : 'soccer'}
+            tournamentName={podiumData.tournamentName}
+            first={podiumData.first}
+            second={podiumData.second}
+            third={podiumData.third}
+            isFullscreen={isFullscreen}
+            onViewBracket={() => {
+              setPodiumOpen(false);
+              openChampionBracketModal();
+            }}
+            onViewRankingHistory={() => setHistoryModalOpen(true)}
+            onClose={() => {
+              setPodiumOpen(false);
+              if (mergedBracketNodes.length > 0 && showBracketPublic) {
+                setBracketView('fullscreen');
+              } else {
+                returnToHub();
+              }
+            }}
+            onLeave={returnToHub}
+          />
+        )}
+
+        {/* Personal Ranking & History Modal */}
+        <PlayerHistoryModal
+          open={historyModalOpen}
+          onClose={() => setHistoryModalOpen(false)}
+          defaultGame={gameFilter}
+        />
       </div>
     </div>
   );

@@ -109,7 +109,7 @@ const BALL_ROBOT_RESTITUTION = 0.02; // smooth solid contact with zero micro-bou
 
 const GOAL_CELEBRATION_SECONDS = 2.0; // non-blocking GOAL! flash duration while play continues
 const GOAL_RESPAWN_DELAY_SECONDS = 0.55; // snappy net-ripple delay before center-line respawn
-const COUNTDOWN_SECONDS = 2.76; // Synchronized to snappy Tekken broadcast intro (OTS Home -> OTS Away -> READY-FIGHT!)
+const COUNTDOWN_SECONDS = 5.25; // Synchronized to paced broadcast intro (OTS Home -> OTS Away -> 2.0s READY -> 1.0s FIGHT!)
 const START_FLASH_SECONDS = 0.65; // brief "START!" banner after 3-2-1
 const DUAL_TOUCH_BOUNCE_SECONDS = 3.0; // 1 -> 2 -> 3 timer before stalled ball pops to center line
 const BETWEEN_CARS_MAX_SPEED = 0.24; // if moving faster than this between cars, keep ball there (no pop)

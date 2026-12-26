@@ -3,6 +3,7 @@ import { ArrowRight, BarChart3, Crown, Eye, LogOut, Trophy, X } from 'lucide-rea
 import { ChampionConfetti } from './ChampionConfetti';
 import {
   isConsolationPlacementNode,
+  isGrandFinalNode,
   ManagementStyleBracket,
   type ManagementBracketNode,
 } from './ManagementStyleBracket';
@@ -11,10 +12,10 @@ export type OutcomeBracketNode = ManagementBracketNode;
 
 type BracketCinemaPhase = 'spotlight-result' | 'slide-next' | 'fade-enter' | 'overview';
 
-const BEAT1_END_MS = 1600;
-const BEAT2_END_MS = 3400;
-const BEAT3_FIRE_MS = 4050;
-const BEAT3_TOTAL_MS = 4100;
+const BEAT1_END_MS = 2000;
+const BEAT2_END_MS = 4300;
+const BEAT3_FIRE_MS = 4950;
+const BEAT3_TOTAL_MS = 5000;
 
 export interface TournamentOutcomeBracketModalProps {
   outcome: 'win' | 'lose' | 'champion';
@@ -41,6 +42,7 @@ export interface TournamentOutcomeBracketModalProps {
   /** Expands modal to full-screen broadcast framing when the arena/controller is in fullscreen. */
   isFullscreen?: boolean;
   onEnterNextRoom?: () => void;
+  onViewPodium?: () => void;
   onViewRankingHistory?: () => void;
   onWatchLive?: () => void;
   onDismiss?: () => void;
@@ -66,6 +68,7 @@ export function TournamentOutcomeBracketModal({
   pauseAutoTransition = false,
   isFullscreen = false,
   onEnterNextRoom,
+  onViewPodium,
   onViewRankingHistory,
   onWatchLive,
   onDismiss,
@@ -78,28 +81,40 @@ export function TournamentOutcomeBracketModal({
   );
   const nextRoomDisplay = nextRoomLabel || 'Next Room';
 
-  const { mainRoundCount, hasConsolation, hasHighlightInBracket, hasDestInBracket } =
-    useMemo(() => {
-      const roundSet = new Set<number>();
-      let consolation = false;
-      let hasHighlight = false;
-      let hasDest = false;
-      for (const m of bracket) {
-        if (highlightMatchId && m.id === highlightMatchId) hasHighlight = true;
-        if (destMatchId && m.id === destMatchId) hasDest = true;
-        if (isConsolationPlacementNode(m)) {
-          if (!m.isBye) consolation = true;
-        } else {
-          roundSet.add(m.roundIndex);
-        }
+  const {
+    mainRoundCount,
+    hasConsolation,
+    hasHighlightInBracket,
+    hasDestInBracket,
+    hasGrandFinalWinner,
+  } = useMemo(() => {
+    const roundSet = new Set<number>();
+    let consolation = false;
+    let hasHighlight = false;
+    let hasDest = false;
+    let gfWinner = false;
+    for (const m of bracket) {
+      if (highlightMatchId && m.id === highlightMatchId) hasHighlight = true;
+      if (destMatchId && m.id === destMatchId) hasDest = true;
+      if (isGrandFinalNode(m) && (m.winner === 'home' || m.winner === 'away')) {
+        gfWinner = true;
       }
-      return {
-        mainRoundCount: roundSet.size,
-        hasConsolation: consolation,
-        hasHighlightInBracket: hasHighlight,
-        hasDestInBracket: hasDest,
-      };
-    }, [bracket, highlightMatchId, destMatchId]);
+      if (isConsolationPlacementNode(m)) {
+        if (!m.isBye) consolation = true;
+      } else {
+        roundSet.add(m.roundIndex);
+      }
+    }
+    return {
+      mainRoundCount: roundSet.size,
+      hasConsolation: consolation,
+      hasHighlightInBracket: hasHighlight,
+      hasDestInBracket: hasDest,
+      hasGrandFinalWinner: gfWinner,
+    };
+  }, [bracket, highlightMatchId, destMatchId]);
+
+  const hasCrownedChampion = isChampion || hasGrandFinalWinner;
 
   const onEnterNextRoomRef = useRef(onEnterNextRoom);
   onEnterNextRoomRef.current = onEnterNextRoom;
@@ -116,7 +131,7 @@ export function TournamentOutcomeBracketModal({
     setElapsedMs(0);
   }, [sequenceKey]);
 
-  // Pause-safe 3-beat choreography clock (auto-enters at ~4050ms; pulls back to overview at 1600ms if final)
+  // Pause-safe 3-beat choreography clock (auto-enters at ~4950ms over 5.0s; pulls back to overview at 2000ms if final)
   useEffect(() => {
     if (pauseAutoTransition) return;
     if (enteredNextRoomRef.current) return;
@@ -173,6 +188,9 @@ export function TournamentOutcomeBracketModal({
   const progressPct = shouldAutoTransition
     ? Math.min(100, Math.max(0, (elapsedMs / BEAT3_FIRE_MS) * 100))
     : 0;
+  const remainingSecs = shouldAutoTransition
+    ? Math.max(0, Math.ceil((BEAT3_FIRE_MS - elapsedMs) / 1000))
+    : 0;
 
   const cameraFocusMatchId =
     phase === 'spotlight-result'
@@ -218,16 +236,16 @@ export function TournamentOutcomeBracketModal({
       role="dialog"
       aria-modal="true"
       data-cinema-phase={phase}
-      className={`fixed inset-0 z-50 flex items-center justify-center transition-opacity duration-[600ms] ease-out ${
+      className={`fixed inset-0 z-50 flex items-center justify-center transition-opacity duration-[650ms] ease-out ${
         isFullscreen ? 'bg-[#020612] p-0' : 'bg-[#020612]/90 p-1.5 sm:p-4'
       } ${isFadingOut ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
     >
       {isChampion && <ChampionConfetti />}
       <div
-        className={`flex flex-col overflow-hidden bg-[#070d19] transition-all duration-[600ms] ease-out ${
+        className={`flex flex-col overflow-hidden bg-[#070d19] transition-[transform,opacity] duration-[650ms] ease-out ${
           isFullscreen
             ? 'h-full w-full max-w-none max-h-none rounded-none border-0'
-            : `max-h-[96dvh] w-full rounded-2xl border border-white/[0.12] shadow-[0_24px_72px_rgba(0,0,0,0.85)] ${modalWidthClass}`
+            : `h-[86dvh] max-h-[86dvh] sm:h-[88dvh] sm:max-h-[88dvh] w-full rounded-2xl border border-white/[0.12] shadow-[0_24px_72px_rgba(0,0,0,0.85)] ${modalWidthClass}`
         } ${isFadingOut ? 'scale-[1.02] opacity-0' : 'scale-100 opacity-100'}`}
       >
         {/* Crisp 3px Top Status Accent Bar (clean architectural framing — no harsh neon box border) */}
@@ -368,7 +386,7 @@ export function TournamentOutcomeBracketModal({
             autoFit
             initialZoom={hasConsolation ? 0.9 : 0.96}
             emptyMessage="Match Complete"
-            className="min-h-0 flex-1"
+            className="h-full min-h-0 flex-1"
             layoutKey={`outcome-${outcome}-${bracket.length}-${highlightMatchId ?? ''}-${destMatchId ?? ''}`}
           />
         </div>
@@ -376,7 +394,17 @@ export function TournamentOutcomeBracketModal({
         {/* FOOTER: Compact auto-transition broadcast strip OR Full static post-tournament actions */}
         {shouldAutoTransition ? (
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.08] bg-[#050a15] px-3 py-2 sm:flex-nowrap sm:gap-4 sm:px-5 sm:py-2.5">
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {onViewPodium && hasCrownedChampion && (
+                <button
+                  type="button"
+                  onClick={onViewPodium}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-amber-300/75 bg-amber-400 px-3 py-1.5 font-mono text-[11px] font-extrabold text-slate-950 shadow-[0_0_16px_rgba(251,191,36,0.28)] transition-colors hover:bg-amber-300 active:scale-[0.98] sm:px-3.5 sm:text-xs"
+                >
+                  <Crown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>View Champion Podium</span>
+                </button>
+              )}
               {onViewRankingHistory && (
                 <button
                   type="button"
@@ -404,10 +432,10 @@ export function TournamentOutcomeBracketModal({
                     ? `Paused · ${nextRoomDisplay}`
                     : phase === 'spotlight-result'
                       ? `Result · Next: ${nextRoomDisplay}`
-                      : `Entering ${nextRoomDisplay}…`}
+                      : `Get Ready · Entering ${nextRoomDisplay}…`}
                 </span>
-                <span className="shrink-0 tabular-nums text-slate-400">
-                  {Math.round(progressPct)}%
+                <span className="shrink-0 tabular-nums text-slate-300">
+                  {pauseAutoTransition ? 'PAUSED' : `${remainingSecs}s`}
                 </span>
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
@@ -438,6 +466,16 @@ export function TournamentOutcomeBracketModal({
         ) : (
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] bg-[#050a15] px-3 py-2 sm:px-5 sm:py-3">
             <div className="flex flex-wrap items-center gap-2">
+              {onViewPodium && hasCrownedChampion && (
+                <button
+                  type="button"
+                  onClick={onViewPodium}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-amber-300/75 bg-amber-400 px-3.5 py-2 font-mono text-xs font-extrabold text-slate-950 shadow-[0_0_16px_rgba(251,191,36,0.28)] transition-colors hover:bg-amber-300 active:scale-[0.98]"
+                >
+                  <Crown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>View Champion Podium</span>
+                </button>
+              )}
               {onViewRankingHistory && (
                 <button
                   type="button"

@@ -502,3 +502,56 @@ export function sampleReplayFrameAt<T>(
   }
   return frames[lo].data;
 }
+
+export interface HighlightVisualState {
+  mappedProgress: number;
+  isSlowMo: boolean;
+  speedLabel: string;
+  impactFlashOpacity: number;
+  fadeOutOpacity: number;
+}
+
+/**
+ * Maps linear wall-clock highlight progress [0, 1] (default 8.0s) into replay clip progress [0, 1]:
+ * - [0.00, 0.50] (0.0s -> 4.0s): normal-speed build-up covering 0.00 -> 0.78 of the clip
+ * - (0.50, 0.88] (4.0s -> 7.04s): 3.04s dramatic slow-motion ease-out covering 0.78 -> 1.00 (~0.22x speed)
+ * - (0.88, 1.00] (7.04s -> 8.0s): holds iconic finish frame at 1.0 while smoothly fading out
+ */
+export function mapSlowMoReplayProgress(linearT: number): number {
+  if (!Number.isFinite(linearT) || linearT <= 0) return 0;
+  if (linearT >= 1) return 1;
+  if (linearT <= 0.5) {
+    return (linearT / 0.5) * 0.78;
+  }
+  if (linearT <= 0.88) {
+    const u = (linearT - 0.5) / 0.38;
+    return 0.78 + 0.22 * (1 - Math.pow(1 - u, 1.45));
+  }
+  return 1;
+}
+
+/**
+ * Derives slow-motion HUD badge, climax impact pulse, and obsidian fade-out curtain opacity
+ * from linear replay progress [0, 1].
+ */
+export function getHighlightVisualState(linearT: number): HighlightVisualState {
+  const t = !Number.isFinite(linearT) ? 0 : Math.max(0, Math.min(1, linearT));
+  const mappedProgress = mapSlowMoReplayProgress(t);
+  const isSlowMo = t >= 0.48 && t <= 0.92;
+  const speedLabel = isSlowMo ? 'SLOW-MO · 0.25×' : '1.0×';
+
+  // Brief golden/crimson climax flash peaking right at the decisive goal / ring-out moment (t ~= 0.82)
+  const impactDist = Math.abs(t - 0.82);
+  const impactFlashOpacity =
+    impactDist >= 0.06 ? 0 : Math.pow(1 - impactDist / 0.06, 2) * 0.42;
+
+  const fadeOutOpacity = t <= 0.86 ? 0 : Math.min(1, (t - 0.86) / 0.14);
+
+  return {
+    mappedProgress,
+    isSlowMo,
+    speedLabel,
+    impactFlashOpacity,
+    fadeOutOpacity,
+  };
+}

@@ -279,6 +279,15 @@ function removePracticeLiveRoom(roomCode: string, channel: BroadcastChannel | nu
   }
 }
 
+const PRACTICE_COLOR_PRESETS = [
+  '#F05A1A',
+  '#0EA5E9',
+  '#10B981',
+  '#F59E0B',
+  '#EF4444',
+  '#F8FAFC',
+] as const;
+
 function loadTouchControlStyle(): TouchControlStyle {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -652,7 +661,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     unlockRobotAnnouncer();
   }, []);
 
-  // Tekken broadcast intro + 2.5s YOU WIN/YOU LOSE + 5.0s Winning-Goal Highlight Replay controller
+  // Tekken broadcast intro + 2.5s YOU WIN/YOU LOSE + 8.0s Slow-Mo Winning-Goal Highlight Replay controller
   const broadcast = useMatchBroadcastSequence();
   const {
     phase: broadcastPhase,
@@ -666,6 +675,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     outcome: broadcastOutcome,
     outcomeSubtitle: broadcastOutcomeSubtitle,
     highlightProgress: broadcastHighlightProgress,
+    highlightLinearProgress: broadcastHighlightLinearProgress,
     startIntro: startBroadcastIntro,
     startEndSequence: startBroadcastEndSequence,
     skipHighlight: skipBroadcastHighlight,
@@ -723,6 +733,9 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
     slot: PlayerSlot;
     part: 'body' | 'arm';
   } | null>(null);
+  const [readyColorSlot, setReadyColorSlot] = useState<'p1' | 'p2'>('p1');
+  const [readyColorPart, setReadyColorPart] = useState<'body' | 'arm'>('body');
+  const [readyColorWheelOpen, setReadyColorWheelOpen] = useState<boolean>(false);
 
   const matchRef = useRef(
     (() => {
@@ -1375,6 +1388,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       setTeamNames(nextTeams);
       setCustomColors({});
       setActiveColorWheel(null);
+      setReadyColorWheelOpen(false);
+      setReadyColorSlot('p1');
       setPhoneModalOpen(false);
       setBoardMinimized(false);
       setModePicked(true);
@@ -1991,6 +2006,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
       customColorsRef.current = { ...customColorsRef.current, [desc.slot]: updated };
       setCustomColors(customColorsRef.current);
       setRobotColors(matchRef.current, desc.slot, updated.body, updated.arm, updated.name);
+      sceneRef.current?.syncState(matchRef.current, 0.016);
       phoneHostRef.current?.updateHostProfile({
         slot: desc.slot,
         playerName: updated.name ?? '',
@@ -2096,6 +2112,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
   const handleStartGameFromHub = useCallback(() => {
     setStartPromptOpen(false);
     setActiveColorWheel(null);
+    setReadyColorWheelOpen(false);
     setPhoneModalOpen(false);
     setPhoneSettingsOpen(false);
     setBoardMinimized(false);
@@ -2603,6 +2620,8 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             focusZ: liveState.ball.z,
             voiceLine,
             hasHighlight: frozen.length >= 2,
+            bannerDurationMs: 2500,
+            highlightDurationMs: 8000,
             onComplete: () => {
               setShowGameOverModal(true);
             },
@@ -3527,7 +3546,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                   className={`pointer-events-auto my-auto flex max-h-full flex-col items-center overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0b1324] shadow-2xl ${
                     isShortLandscape
                       ? 'w-[min(100%,580px)] gap-2 px-4 py-2.5'
-                      : 'w-[min(100%,400px)] gap-2.5 px-4 py-3.5 sm:gap-3 sm:px-6 sm:py-4'
+                      : 'w-[min(100%,430px)] gap-2 px-4 py-3 sm:gap-2.5 sm:px-5 sm:py-3.5'
                   }`}
                 >
                   <p className="font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-amber-400">
@@ -3749,6 +3768,154 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                       </button>
                     </div>
                   </div>
+
+                  {/* Compact Robot Color Picker + Inline ColorWheelPicker (Live 3D Arena Preview) */}
+                  {(() => {
+                    const availableSlots = getSlotsForMode(hud.mode);
+                    const canSwitchP2 = hud.mode === '2p-1v1' && availableSlots.length >= 2;
+                    const targetSlotKey: 'p1' | 'p2' = canSwitchP2 ? readyColorSlot : 'p1';
+                    const rawSlot =
+                      availableSlots.find((s) => s.slot === targetSlotKey) ?? availableSlots[0];
+                    if (!rawSlot) return null;
+                    const slotDesc = getEffectiveSlot(rawSlot);
+                    const bodyHex = resolveRobotHex(slotDesc.body);
+                    const armHex = resolveRobotHex(slotDesc.arm);
+                    const activeHex = readyColorPart === 'arm' ? armHex : bodyHex;
+                    return (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="w-full rounded-xl border border-white/[0.10] bg-[#060c18] px-3 py-2 text-left"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <Palette className="h-3.5 w-3.5 shrink-0 text-[#F05A1A]" aria-hidden="true" />
+                            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                              Robot Color
+                            </span>
+                            <span
+                              title={`Body ${bodyHex} · Arm ${armHex}`}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/15 bg-[#0b1324] px-1.5 py-0.5"
+                            >
+                              <span
+                                className="h-2.5 w-2.5 rounded-full border border-white/70"
+                                style={{ backgroundColor: bodyHex }}
+                              />
+                              <span
+                                className="h-2.5 w-2.5 rounded-full border border-white/70"
+                                style={{ backgroundColor: armHex }}
+                              />
+                            </span>
+                            {canSwitchP2 && (
+                              <div className="inline-flex rounded-md border border-white/10 bg-[#0b1324] p-0.5 font-mono text-[9.5px] font-bold">
+                                {(['p1', 'p2'] as const).map((slotKey) => (
+                                  <button
+                                    key={slotKey}
+                                    type="button"
+                                    onClick={() => setReadyColorSlot(slotKey)}
+                                    className={`cursor-pointer rounded px-1.5 py-0.5 uppercase transition-colors ${
+                                      targetSlotKey === slotKey
+                                        ? 'bg-white/15 text-white'
+                                        : 'text-slate-400 hover:text-white'
+                                    }`}
+                                  >
+                                    {slotKey}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="inline-flex shrink-0 rounded-lg border border-white/10 bg-[#0b1324] p-0.5 font-mono text-[10px] font-bold">
+                            <button
+                              type="button"
+                              aria-pressed={readyColorPart === 'body'}
+                              onClick={() => setReadyColorPart('body')}
+                              className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 uppercase transition-colors ${
+                                readyColorPart === 'body'
+                                  ? 'bg-[#F05A1A] text-white'
+                                  : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              <span
+                                className="h-2 w-2 rounded-full border border-white/70"
+                                style={{ backgroundColor: bodyHex }}
+                              />
+                              Body
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={readyColorPart === 'arm'}
+                              onClick={() => setReadyColorPart('arm')}
+                              className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 uppercase transition-colors ${
+                                readyColorPart === 'arm'
+                                  ? 'bg-[#F05A1A] text-white'
+                                  : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              <span
+                                className="h-2 w-2 rounded-full border border-white/70"
+                                style={{ backgroundColor: armHex }}
+                              />
+                              Arm
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="mt-2 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            {PRACTICE_COLOR_PRESETS.map((hex) => {
+                              const selected = activeHex.toUpperCase() === hex.toUpperCase();
+                              return (
+                                <button
+                                  key={hex}
+                                  type="button"
+                                  aria-label={`Set ${targetSlotKey.toUpperCase()} ${readyColorPart} color to ${hex}`}
+                                  onClick={() => handleCustomizeColor(slotDesc, readyColorPart, hex)}
+                                  style={{ backgroundColor: hex }}
+                                  className={`h-6 w-6 cursor-pointer rounded-full border-2 transition-transform hover:scale-110 active:scale-95 sm:h-7 sm:w-7 ${
+                                    selected
+                                      ? 'scale-105 border-white ring-2 ring-white/40'
+                                      : 'border-white/25'
+                                  }`}
+                                />
+                              );
+                            })}
+                          </div>
+
+                          <button
+                            type="button"
+                            aria-expanded={readyColorWheelOpen}
+                            onClick={() => setReadyColorWheelOpen((v) => !v)}
+                            className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[10px] font-bold transition-colors ${
+                              readyColorWheelOpen
+                                ? 'border-[#F05A1A] bg-[#F05A1A]/20 text-[#fdba74]'
+                                : 'border-white/15 bg-white/[0.05] text-slate-200 hover:border-[#F05A1A]/60 hover:text-white'
+                            }`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="h-3 w-3 shrink-0 rounded-full border border-white/60"
+                              style={{
+                                background:
+                                  'conic-gradient(#EF4444, #F59E0B, #10B981, #0EA5E9, #F05A1A, #EF4444)',
+                              }}
+                            />
+                            <span>{readyColorWheelOpen ? 'Hide Wheel' : 'Color Wheel'}</span>
+                          </button>
+                        </div>
+
+                        {readyColorWheelOpen && (
+                          <div className="mt-2 flex justify-center rounded-xl border border-white/10 bg-[#040914] px-3 py-2">
+                            <ColorWheelPicker
+                              value={activeHex}
+                              onChange={(hex) => handleCustomizeColor(slotDesc, readyColorPart, hex)}
+                              size={isShortLandscape ? 96 : 112}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <div className="flex flex-wrap items-center justify-center gap-2.5">
                     {phoneHostStatus &&
@@ -5379,7 +5546,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
             </div>
           )}
 
-          {/* Tekken Broadcast Intro + 2.5s YOU WIN/YOU LOSE + 5.0s Winning-Goal Highlight Replay Overlay */}
+          {/* Tekken Broadcast Intro + 2.5s YOU WIN/YOU LOSE + 8.0s Slow-Mo Winning-Goal Highlight Replay Overlay */}
           {broadcastPhase !== 'idle' && (
             <div className="pointer-events-none absolute inset-0 z-40 overflow-hidden [transform:translateZ(0)]">
               <MatchBroadcastOverlay
@@ -5392,6 +5559,7 @@ export function SoccerBotArena({ darkMode, practiceSolo = false }: SoccerBotAren
                 outcomeSubtitle={broadcastOutcomeSubtitle}
                 scoreText={endScoreText}
                 highlightProgress={broadcastHighlightProgress}
+                highlightLinearProgress={broadcastHighlightLinearProgress}
                 onSkipHighlight={skipBroadcastHighlight}
               />
             </div>

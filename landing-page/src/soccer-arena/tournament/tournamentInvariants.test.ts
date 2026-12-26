@@ -12,7 +12,11 @@ import {
   type SeedRoomConfig,
 } from './tournamentTypes';
 import {
+  archiveCurrentTournament,
+  computeTournamentLeaderboard,
   deleteTournamentSlot,
+  extractChampionName,
+  isGrandFinalMatch,
   upsertTournamentSlot,
 } from './tournamentEngine';
 import {
@@ -506,5 +510,86 @@ describe('Tournament Bracket & Failover Invariants', () => {
         delete (globalThis as { localStorage?: unknown }).localStorage;
       }
     }
+  });
+
+  it('extractChampionName and archiveCurrentTournament never treat finished 3rd/5th/7th placement matches as Champion while Grand Final is WAITING', () => {
+    // 4-team placement bracket: Room 1, Room 2 -> Grand Final + 3rd Place Match
+    const seed4: SeedRoomConfig[] = [
+      { roomId: 1, mode: '2p-1v1', targetScore: 7, homeTeam: 'ALPHA', awayTeam: 'BRAVO' },
+      { roomId: 2, mode: '2p-1v1', targetScore: 7, homeTeam: 'CHARLIE', awayTeam: 'DELTA' },
+    ];
+    let state4: SavedTournamentState = {
+      ...makeSavedState(4),
+      seedRooms: seed4,
+      bracket: buildDynamicBracket(seed4, 4, 'placement'),
+      topPlacersCount: 4,
+      placersAutoMode: false,
+    };
+
+    // Finish both semifinals so winners advance to Grand Final (WAITING) and losers drop to 3rd Place Match
+    state4 = applyMatchResultToBracket(state4, 'r0-m0', 7, 2, 'home').nextState;
+    state4 = applyMatchResultToBracket(state4, 'r0-m1', 7, 3, 'home').nextState;
+
+    const thirdPlace = state4.bracket.find((m) => m.placementTier === '3rd-place');
+    const grandFinal = state4.bracket.find((m) => m.placementTier === 'grand-final');
+    expect(thirdPlace).toBeDefined();
+    expect(grandFinal).toBeDefined();
+    expect(isGrandFinalMatch(thirdPlace!)).toBe(false);
+    expect(isGrandFinalMatch(grandFinal!)).toBe(true);
+
+    // Finish ONLY 3rd Place Match while Grand Final is still WAITING
+    state4 = applyMatchResultToBracket(state4, thirdPlace!.id, 7, 4, 'home').nextState;
+    const gfStillWaiting = state4.bracket.find((m) => m.id === grandFinal!.id)!;
+    expect(gfStillWaiting.status).toBe('WAITING');
+    expect(gfStillWaiting.winner).toBeNull();
+
+    // Must NOT crown the 3rd-place winner or archive the tournament!
+    expect(extractChampionName(state4.bracket)).toBeNull();
+    expect(archiveCurrentTournament(state4).archivedTournaments?.length ?? 0).toBe(0);
+    expect(
+      computeTournamentLeaderboard(state4.bracket, 'all', 4).some((e) => e.status === 'CHAMPION'),
+    ).toBe(false);
+
+    // 8-team placement bracket: finish ALL consolation matches (5th SF, 5th, 7th, 3rd) while Grand Final stays WAITING
+    const seed8: SeedRoomConfig[] = Array.from({ length: 4 }, (_, idx) => ({
+      roomId: idx + 1,
+      mode: '2p-1v1',
+      targetScore: 7,
+      homeTeam: `T${idx * 2 + 1}`,
+      awayTeam: `T${idx * 2 + 2}`,
+    }));
+    let state8: SavedTournamentState = {
+      ...makeSavedState(8),
+      seedRooms: seed8,
+      bracket: buildDynamicBracket(seed8, 8, 'placement'),
+      topPlacersCount: 8,
+      placersAutoMode: false,
+    };
+    let guard = 0;
+    while (guard < 32) {
+      const playableNonGf = state8.bracket.find(
+        (m) =>
+          !m.isBye &&
+          !isGrandFinalMatch(m) &&
+          m.status !== 'FINISHED' &&
+          m.homeTeam !== 'TBD' &&
+          m.awayTeam !== 'TBD',
+      );
+      if (!playableNonGf) break;
+      state8 = applyMatchResultToBracket(state8, playableNonGf.id, 7, 1, 'home').nextState;
+      guard += 1;
+    }
+    const gf8 = state8.bracket.find((m) => isGrandFinalMatch(m))!;
+    expect(gf8.status).toBe('WAITING');
+    expect(extractChampionName(state8.bracket)).toBeNull();
+    expect(archiveCurrentTournament(state8).archivedTournaments?.length ?? 0).toBe(0);
+
+    // Once Grand Final actually finishes, extractChampionName & archiveCurrentTournament return the true Champion
+    const afterGf4 = applyMatchResultToBracket(state4, grandFinal!.id, 7, 5, 'away').nextState;
+    expect(extractChampionName(afterGf4.bracket)).toBe('CHARLIE');
+    const archived = archiveCurrentTournament(afterGf4);
+    expect(archived.archivedTournaments?.length).toBe(1);
+    expect(archived.archivedTournaments?.[0].championName).toBe('CHARLIE');
+    expect(archived.archivedTournaments?.[0].runnerUpName).toBe('ALPHA');
   });
 });

@@ -646,6 +646,267 @@ const checks = [
       return null;
     },
   },
+  {
+    name: 'Slow-mo 8s final replay, paced 2s READY + 1s FIGHT intros, 5s VS face-off, 3-tier Champion Podium, zoom-locked modals, GF Gold/Red styling + reconciliation, Spectator broadcast, and Practice Ready Color Wheel (Soccer + E-Sumo 1:1)',
+    run() {
+      const forbiddenTokens =
+        /backdrop-blur|\b(?:bg|text|border|from|to|via|ring|shadow|decoration)-(?:violet|purple|indigo|fuchsia)(?:-\d{2,3})?\b/;
+
+      // 1. Slow-mo replay math + paced 2.0s READY / 1.0s FIGHT broadcast timings + physics sync
+      const bcTypes = read('src/shared/cinematics/matchBroadcastTypes.ts');
+      if (
+        !bcTypes.includes('export function mapSlowMoReplayProgress(') ||
+        !bcTypes.includes('export function getHighlightVisualState(') ||
+        !bcTypes.includes('SLOW-MO · 0.25×')
+      ) {
+        return 'matchBroadcastTypes.ts missing mapSlowMoReplayProgress, getHighlightVisualState, or SLOW-MO · 0.25× state';
+      }
+
+      const bcSeq = read('src/shared/cinematics/useMatchBroadcastSequence.ts');
+      for (const token of [
+        'const ARENA_READY_END = 4250;',
+        'const ARENA_UNLOCK_AT = 5250;',
+        'const FAST_ROUND_READY_END = 2900;',
+        'const FAST_ROUND_UNLOCK_AT = 3900;',
+        'const DEFAULT_END_HIGHLIGHT_MS = 8000;',
+        'highlightLinearProgress: number;',
+        'mapSlowMoReplayProgress(',
+      ]) {
+        if (!bcSeq.includes(token)) {
+          return `useMatchBroadcastSequence.ts missing paced intro / 8s slow-mo token: ${token}`;
+        }
+      }
+
+      const bcOverlay = read('src/shared/cinematics/MatchBroadcastOverlay.tsx');
+      if (
+        !bcOverlay.includes('getHighlightVisualState(') ||
+        !bcOverlay.includes('highlightLinearProgress?: number;') ||
+        !bcOverlay.includes('data-slowmo-badge="true"') ||
+        !bcOverlay.includes('data-replay-fadeout="true"')
+      ) {
+        return 'MatchBroadcastOverlay.tsx missing slow-mo badge, fade-out curtain, or highlightLinearProgress wiring';
+      }
+      if (forbiddenTokens.test(bcOverlay)) {
+        return 'MatchBroadcastOverlay.tsx contains forbidden backdrop-blur or violet/purple/indigo/fuchsia class';
+      }
+
+      const soccerPhys = read('src/soccer-arena/physics.ts');
+      if (!soccerPhys.includes('const COUNTDOWN_SECONDS = 5.25;')) {
+        return 'physics.ts COUNTDOWN_SECONDS must be synced to 5.25s';
+      }
+      const sumoPhys = read('src/sumo-arena/sumoPhysics.ts');
+      if (!sumoPhys.includes('state.revealTimer = state.roundNumber > 1 ? 3.90 : 5.25;')) {
+        return 'sumoPhysics.ts revealTimer must be synced to 3.90s (R2+) / 5.25s (R1)';
+      }
+
+      // 2. RobotHeroPreview3D, 5.0s 4-stage VersusFaceOffOverlay, and 3-tier ChampionPodiumOverlay
+      const hero3d = read('src/shared/cinematics/RobotHeroPreview3D.tsx');
+      if (!hero3d.includes('loadCachedGlbScene') || hero3d.includes('new DRACOLoader(')) {
+        return 'RobotHeroPreview3D.tsx must reuse loadCachedGlbScene and never instantiate new DRACOLoader()';
+      }
+      if (forbiddenTokens.test(hero3d)) {
+        return 'RobotHeroPreview3D.tsx contains forbidden backdrop-blur or violet/purple/indigo/fuchsia class';
+      }
+
+      const vsOverlay = read('src/shared/cinematics/VersusFaceOffOverlay.tsx');
+      for (const token of [
+        'export function getVersusStageForElapsed(',
+        "'vs-drop'",
+        "'vs-impact'",
+        "'split-slam'",
+        "'faceoff-hold'",
+        "'fade-out'",
+        'data-vs-stage={stage}',
+        '<RobotHeroPreview3D',
+        'facing="right"',
+        'facing="left"',
+      ]) {
+        if (!vsOverlay.includes(token)) {
+          return `VersusFaceOffOverlay.tsx missing required 5.0s storyboard token: ${token}`;
+        }
+      }
+      if (forbiddenTokens.test(vsOverlay)) {
+        return 'VersusFaceOffOverlay.tsx contains forbidden backdrop-blur or violet/purple/indigo/fuchsia class';
+      }
+
+      const podiumOverlay = read('src/shared/cinematics/ChampionPodiumOverlay.tsx');
+      for (const token of [
+        'data-podium-rank="1"',
+        'data-podium-rank="2"',
+        'data-podium-rank="3"',
+        'CHAMPION · GOLD MEDALIST',
+        '2ND · SILVER',
+        '3RD · BRONZE',
+        '<RobotHeroPreview3D',
+        'facing="front"',
+      ]) {
+        if (!podiumOverlay.includes(token)) {
+          return `ChampionPodiumOverlay.tsx missing required 3-tier Olympic podium token: ${token}`;
+        }
+      }
+      if (forbiddenTokens.test(podiumOverlay)) {
+        return 'ChampionPodiumOverlay.tsx contains forbidden backdrop-blur or violet/purple/indigo/fuchsia class';
+      }
+
+      // 3. Fixed modal height on zoom + 5.0s bracket transition + onViewPodium + no overlapping floating leaderboard
+      const outcomeModal = read('src/soccer-arena/tournament/TournamentOutcomeBracketModal.tsx');
+      for (const token of [
+        'h-[86dvh] max-h-[86dvh] sm:h-[88dvh] sm:max-h-[88dvh]',
+        'const BEAT1_END_MS = 2000;',
+        'const BEAT2_END_MS = 4300;',
+        'const BEAT3_FIRE_MS = 4950;',
+        'const BEAT3_TOTAL_MS = 5000;',
+        'onViewPodium?: () => void;',
+      ]) {
+        if (!outcomeModal.includes(token)) {
+          return `TournamentOutcomeBracketModal.tsx missing fixed-height / 5.0s pacing / podium token: ${token}`;
+        }
+      }
+
+      const portal = read('src/soccer-arena/tournament/TournamentTeamPortal.tsx');
+      if (portal.includes('OVERALL TOURNAMENT LEADERBOARD')) {
+        return 'TournamentTeamPortal.tsx regressed: overlapping floating OVERALL TOURNAMENT LEADERBOARD card must remain removed';
+      }
+      if (portal.includes('nextMatchId === null')) {
+        return 'TournamentTeamPortal.tsx must use strict isGrandFinalMatch(m) instead of raw nextMatchId === null (prevents 3rd-place false champion)';
+      }
+      for (const token of [
+        'isGrandFinalMatch',
+        'completedOutcomeMatchIdsRef',
+        'hasPendingPredecessorOutcome',
+        'reconcileTournamentBracketFromSpectator',
+        'endSequenceFallbackTimerRef',
+        'transferConnectedLocalPhonesTo',
+        'isTournamentEffectivelyStarted',
+        '<VersusFaceOffOverlay',
+        '<ChampionPodiumOverlay',
+        'highlightDurationMs: 8000',
+        'highlightLinearProgress={broadcast.highlightLinearProgress}',
+        'sumoMatch.roundNumber > 1 ? 3.90 : 5.25',
+        'h-[88dvh] max-h-[88dvh]',
+        'onViewPodium={',
+      ]) {
+        if (!portal.includes(token)) {
+          return `TournamentTeamPortal.tsx missing VS/Podium/8s-replay/Walkover/fixed-height token: ${token}`;
+        }
+      }
+
+      const phone = read('src/soccer-arena/PhoneControllerPage.tsx');
+      for (const token of [
+        '<VersusFaceOffOverlay',
+        'h-[90dvh] max-h-[90dvh]',
+        'tryRecoverFinishedRoomFromBracket',
+        'outcomeModalRef',
+        'syncControllerUrlRoomCode',
+        'recoverFromAuthoritativeTournamentState',
+      ]) {
+        if (!phone.includes(token)) {
+          return `PhoneControllerPage.tsx missing VS / Walkover bracket recovery / fixed h-[90dvh] token: ${token}`;
+        }
+      }
+
+      // 4. Strict Grand Final check (zero 3rd-place false champion) + Gold/Red borders + finished-room keep-alive + 16.5s spectator transfer
+      const engine = read('src/soccer-arena/tournament/tournamentEngine.ts');
+      if (
+        !engine.includes('export function isGrandFinalMatch(') ||
+        !engine.includes('isGrandFinalMatch(m)')
+      ) {
+        return 'tournamentEngine.ts must export and use strict isGrandFinalMatch(m) so consolation matches never crown a false champion';
+      }
+
+      const bracket = read('src/soccer-arena/tournament/ManagementStyleBracket.tsx');
+      for (const token of [
+        'isGfFinished',
+        '1ST · WIN',
+        '2ND · LOSE',
+        'border-amber-400/90',
+        'border-rose-500/85',
+      ]) {
+        if (!bracket.includes(token)) {
+          return `ManagementStyleBracket.tsx missing Grand Final Gold/Red styling token: ${token}`;
+        }
+      }
+
+      const hub = read('src/soccer-arena/tournament/TournamentHubPage.tsx');
+      if (hub.includes('nextMatchId === null')) {
+        return 'TournamentHubPage.tsx must delegate Grand Final checks to isGrandFinalMatch(m) (0 raw nextMatchId === null)';
+      }
+      for (const token of [
+        'function isGrandFinalBracketMatch(',
+        'return isGrandFinalMatch(m);',
+        'function reconcileBracketFinishedMatches(',
+        'isGrandFinalFinishedCard',
+        '1ST · WIN',
+        '2ND · LOSE',
+        'SPECTATOR_AUTO_TRANSFER_FALLBACK_MS = 16500',
+        'FINISHED_ROOM_HOST_KEEPALIVE_MS = 25000',
+        'pendingSlotTransfers',
+        'scheduleOrderedSideTransfers',
+        'pendingTeamTransfers',
+        'h-[68dvh] max-h-[68dvh]',
+      ]) {
+        if (!hub.includes(token)) {
+          return `TournamentHubPage.tsx missing Grand Final reconciliation / keep-alive / Gold-Red border / 16500ms transfer / fixed zoom token: ${token}`;
+        }
+      }
+
+      // 5. SpectatorPage full player-grade broadcast, slow-mo replay, VS face-off, Podium & Walkover auto-follow winner
+      const spectator = read('src/soccer-arena/tournament/SpectatorPage.tsx');
+      for (const token of [
+        'ReplayRingBuffer',
+        'sampleReplayFramePair',
+        'lerpAngle',
+        'useMatchBroadcastSequence',
+        '<MatchBroadcastOverlay',
+        '<VersusFaceOffOverlay',
+        '<ChampionPodiumOverlay',
+        '<TournamentOutcomeBracketModal',
+        'highlightDurationMs: 8000',
+        'highlightLinearProgress={broadcast.highlightLinearProgress}',
+        'setCinematicOverride',
+        'Following Winner:',
+        'Back to Bracket',
+        'pendingTransferRef',
+        'mergedBracketNodes',
+        'isStrictGrandFinalMatch',
+        'extractStrictChampionName',
+        'watchedMatchIdRef',
+        'isWatchedMatchFinishedOrTransitioning',
+        'h-[86dvh] max-h-[86dvh]',
+      ]) {
+        if (!spectator.includes(token)) {
+          return `SpectatorPage.tsx missing full broadcast / Walkover auto-follow / strict GF / fixed-height token: ${token}`;
+        }
+      }
+
+      // 6. Pre-match ColorWheelPicker & 8s slow-mo replay inside BOTH Soccer & Sumo Practice Ready modals
+      const soccer = read('src/soccer-arena/SoccerBotArena.tsx');
+      for (const token of [
+        'readyColorWheelOpen',
+        '<ColorWheelPicker',
+        'highlightDurationMs: 8000',
+        'highlightLinearProgress={broadcastHighlightLinearProgress}',
+      ]) {
+        if (!soccer.includes(token)) {
+          return `SoccerBotArena.tsx missing Practice Ready ColorWheelPicker or 8s slow-mo replay token: ${token}`;
+        }
+      }
+
+      const sumo = read('src/sumo-arena/SumoBotGame.tsx');
+      for (const token of [
+        'readyColorWheelOpen',
+        '<ColorWheelPicker',
+        'highlightDurationMs: 8000',
+        'highlightLinearProgress={broadcast.highlightLinearProgress}',
+      ]) {
+        if (!sumo.includes(token)) {
+          return `SumoBotGame.tsx missing Practice Ready ColorWheelPicker or 8s slow-mo replay token: ${token}`;
+        }
+      }
+
+      return null;
+    },
+  },
 ];
 
 let failed = 0;

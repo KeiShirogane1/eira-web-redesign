@@ -123,6 +123,27 @@ function isRealCompetitor(name: string | undefined | null): boolean {
 }
 
 /**
+ * Returns true ONLY for the tournament's Grand Final match.
+ * Consolation / placement matches (`3rd-place`, `5th-place`, `7th-place`, `2nd-place`, `5th-sf`, etc.)
+ * also terminate with `nextMatchId === null` and MUST NEVER be treated as the Grand Final.
+ */
+export function isGrandFinalMatch(m: BracketMatch): boolean {
+  if (m.isBye) return false;
+  if (m.placementTier === 'grand-final') return true;
+  if (m.placementTier) return false;
+  if (m.nextMatchId !== null) return false;
+  if (/^placement-/i.test(m.id || '')) return false;
+  if (
+    /\b(?:2nd|3rd|4th|5th|6th|7th|8th|9th|\d+th)\s*(?:place|sf|decider|playoff)|placement|consolation/i.test(
+      `${m.label || ''} ${m.roundTitle || ''}`,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Computes a sorted tournament leaderboard from bracket matches.
  * Sorting order: Champion -> Wins -> Finalist tiebreak -> Goal Diff -> Goals For -> Alphabetical.
  */
@@ -201,9 +222,7 @@ export function computeTournamentLeaderboard(
       const winnerEntry = m.winner === 'home' ? homeEntry : awayEntry;
       const loserEntry = m.winner === 'home' ? awayEntry : homeEntry;
 
-      const isGrandFinal =
-        m.placementTier === 'grand-final' ||
-        (!m.placementTier && m.nextMatchId === null);
+      const isGrandFinal = isGrandFinalMatch(m);
 
       if (winnerEntry) {
         winnerEntry.wins += 1;
@@ -336,7 +355,7 @@ export function archiveCurrentTournament(
   allowManualFinish = false,
 ): SavedTournamentState {
   const grandFinal = state.bracket.find(
-    (m) => m.nextMatchId === null && m.status === 'FINISHED' && m.winner !== null && !m.isBye,
+    (m) => isGrandFinalMatch(m) && m.status === 'FINISHED' && m.winner !== null,
   );
   const leaderboard = computeTournamentLeaderboard(state.bracket);
 
@@ -412,7 +431,7 @@ interface StoredTournamentsBundle {
 
 export function extractChampionName(bracket: BracketMatch[]): string | null {
   const gf = bracket.find(
-    (m) => m.nextMatchId === null && m.status === 'FINISHED' && m.winner !== null && !m.isBye,
+    (m) => isGrandFinalMatch(m) && m.status === 'FINISHED' && m.winner !== null,
   );
   if (!gf || !gf.winner) return null;
   const name = gf.winner === 'home' ? gf.homeTeam : gf.awayTeam;
@@ -427,6 +446,14 @@ function buildSlotFromState(
 ): SavedTournamentSlot {
   const resolvedGameType = state.eventMeta?.gameType ?? prevSlot?.gameType ?? 'soccer';
   const resolvedMazeConfig = state.eventMeta?.mazeConfig ?? prevSlot?.mazeConfig;
+  const bracketChampion = extractChampionName(state.bracket);
+  const resolvedChampion =
+    (championOverride && championOverride !== '—' ? championOverride : null) ??
+    (resolvedGameType !== 'mazebot' &&
+    state.bracket.length > 0 &&
+    state.tournamentStatus !== 'FINISHED'
+      ? bracketChampion
+      : (bracketChampion ?? prevSlot?.championName ?? null));
   return {
     id,
     gameType: resolvedGameType,
@@ -453,11 +480,7 @@ function buildSlotFromState(
     tournamentLocked: Boolean(state.tournamentLocked),
     playerActive: prevSlot?.playerActive !== undefined ? prevSlot.playerActive : true,
     visibility: state.visibility ?? { ...DEFAULT_TOURNAMENT_VISIBILITY },
-    championName:
-      (championOverride && championOverride !== '—' ? championOverride : null) ??
-      extractChampionName(state.bracket) ??
-      prevSlot?.championName ??
-      null,
+    championName: resolvedChampion,
     updatedAt: Date.now(),
   };
 }

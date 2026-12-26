@@ -895,8 +895,8 @@ export function stepSumoPhysics(
       state.bots[1].vz = 0;
       state.bots[1].omega = 0;
       state.phase = 'REVEAL';
-      // Synced directly to snappy Tekken intro unlock (Round 1: 2.76s full face-off, Rounds 2+: 1.39s fast round)
-      state.revealTimer = state.roundNumber > 1 ? 1.39 : 2.76;
+      // Synced directly to paced broadcast intro unlock (Round 1: 5.25s full face-off, Rounds 2+: 3.90s fast round)
+      state.revealTimer = state.roundNumber > 1 ? 3.90 : 5.25;
       meta.countdownEarlyBoostP1 = false;
       meta.countdownEarlyBoostP2 = false;
     }

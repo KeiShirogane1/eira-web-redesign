@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
-import type {
-  BroadcastCameraOverride,
-  BroadcastCinematicPhase,
-  BroadcastGameType,
-  BroadcastOutcomeKind,
-  BroadcastStakesBanner,
+import {
+  mapSlowMoReplayProgress,
+  type BroadcastCameraOverride,
+  type BroadcastCinematicPhase,
+  type BroadcastGameType,
+  type BroadcastOutcomeKind,
+  type BroadcastStakesBanner,
 } from './matchBroadcastTypes';
 import {
   announceFight,
@@ -55,35 +56,36 @@ export interface MatchBroadcastSequenceHandle {
   outcome: BroadcastOutcomeKind | null;
   outcomeSubtitle: string;
   highlightProgress: number;
+  highlightLinearProgress: number;
   startIntro: (options: StartIntroOptions) => void;
   startEndSequence: (options: StartEndSequenceOptions) => void;
   skipHighlight: () => void;
   resetSequence: () => void;
 }
 
-// Exact user-specified broadcast timelines (ms) — fast Tekken "Ready Fight!" cadence (460ms READY -> immediate FIGHT!)
+// Exact user-specified paced broadcast timelines (ms) — 2.0s full READY + 1.0s full FIGHT! before robots unlock
 const ARENA_SHOT_1_END = 1150;
 const ARENA_SHOT_2_END = 2250;
-const ARENA_READY_END = 2710;
-const ARENA_UNLOCK_AT = 2760;
-const ARENA_FIGHT_END = 3450;
+const ARENA_READY_END = 4250;
+const ARENA_UNLOCK_AT = 5250;
+const ARENA_FIGHT_END = 5600;
 
-const FAST_ROUND_CALL_END = 880;
-const FAST_ROUND_READY_END = 1340;
-const FAST_ROUND_UNLOCK_AT = 1390;
-const FAST_ROUND_FIGHT_END = 2050;
+const FAST_ROUND_CALL_END = 900;
+const FAST_ROUND_READY_END = 2900;
+const FAST_ROUND_UNLOCK_AT = 3900;
+const FAST_ROUND_FIGHT_END = 4250;
 
-const FAST_INSTANT_READY_END = 460;
-const FAST_INSTANT_UNLOCK_AT = 510;
-const FAST_INSTANT_FIGHT_END = 1180;
+const FAST_INSTANT_READY_END = 2000;
+const FAST_INSTANT_UNLOCK_AT = 3000;
+const FAST_INSTANT_FIGHT_END = 3350;
 
 const MAZE_FLYDOWN_END = 1100;
-const MAZE_READY_END = 1560;
-const MAZE_UNLOCK_AT = 1610;
-const MAZE_GO_END = 2250;
+const MAZE_READY_END = 3100;
+const MAZE_UNLOCK_AT = 4100;
+const MAZE_GO_END = 4450;
 
 const DEFAULT_END_BANNER_MS = 2500;
-const DEFAULT_END_HIGHLIGHT_MS = 5000;
+const DEFAULT_END_HIGHLIGHT_MS = 8000;
 
 function clamp01(value: number): number {
   if (value <= 0) return 0;
@@ -105,6 +107,7 @@ export function useMatchBroadcastSequence(): MatchBroadcastSequenceHandle {
   const [outcome, setOutcome] = useState<BroadcastOutcomeKind | null>(null);
   const [outcomeSubtitle, setOutcomeSubtitle] = useState<string>('');
   const [highlightProgress, setHighlightProgress] = useState<number>(0);
+  const [highlightLinearProgress, setHighlightLinearProgress] = useState<number>(0);
 
   const cameraOverrideRef = useRef<BroadcastCameraOverride | null>(null);
   const scratchCameraRef = useRef<BroadcastCameraOverride>({ mode: 'ots_home', progress: 0 });
@@ -150,6 +153,7 @@ export function useMatchBroadcastSequence(): MatchBroadcastSequenceHandle {
     setOutcome(null);
     setOutcomeSubtitle('');
     setHighlightProgress(0);
+    setHighlightLinearProgress(0);
   }, [cancelActiveLoop]);
 
   const skipHighlight = useCallback(() => {
@@ -162,6 +166,7 @@ export function useMatchBroadcastSequence(): MatchBroadcastSequenceHandle {
     setOutcome(null);
     setOutcomeSubtitle('');
     setHighlightProgress(0);
+    setHighlightLinearProgress(0);
     if (endCb && !endCb.completed) {
       endCb.completed = true;
       endCb.onComplete?.();
@@ -184,6 +189,7 @@ export function useMatchBroadcastSequence(): MatchBroadcastSequenceHandle {
       setOutcomeSubtitle('');
       highlightProgressRef.current = 0;
       setHighlightProgress(0);
+      setHighlightLinearProgress(0);
 
       const isFastNumberedRound =
         isFastRound &&
@@ -395,6 +401,7 @@ export function useMatchBroadcastSequence(): MatchBroadcastSequenceHandle {
       setOutcomeSubtitle(options.outcomeSubtitle?.trim() ?? '');
       highlightProgressRef.current = 0;
       setHighlightProgress(0);
+      setHighlightLinearProgress(0);
 
       let currentPhase: BroadcastCinematicPhase = 'end_banner';
       setPhase('end_banner');
@@ -410,7 +417,7 @@ export function useMatchBroadcastSequence(): MatchBroadcastSequenceHandle {
       announceMatchOutcome(options.outcome, options.voiceLine);
 
       let bannerEnded = false;
-      let lastPublishedProgress = -1;
+      let lastPublishedLinear = -1;
       const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
       const step = (now: number): void => {
@@ -433,19 +440,23 @@ export function useMatchBroadcastSequence(): MatchBroadcastSequenceHandle {
             playTekkenImpactSfx('replay_chime');
             options.onBannerEnd?.();
           }
-          const hProgress = highlightMs > 0 ? clamp01((elapsed - bannerMs) / highlightMs) : 1;
-          highlightProgressRef.current = hProgress;
+          const segElapsed = elapsed - bannerMs;
+          const lin = highlightMs > 0 ? clamp01(segElapsed / highlightMs) : 1;
+          const mapped = mapSlowMoReplayProgress(lin);
+          highlightProgressRef.current = mapped;
           writeCameraOverride(
             'highlight_track',
-            hProgress,
+            mapped,
             options.winnerSide ?? null,
             options.focusX,
             options.focusZ,
           );
-          // Publish UI rail progress at ~20Hz to keep React renders light while camera stays 60fps
-          if (Math.abs(hProgress - lastPublishedProgress) >= 0.02 || hProgress >= 0.995) {
-            lastPublishedProgress = hProgress;
-            setHighlightProgress(hProgress);
+          // Publish UI rail / slow-mo visual state smoothly (~20Hz normal, ~30Hz during impact flash & fade-out)
+          const stepThreshold = lin >= 0.74 ? 0.004 : 0.01;
+          if (Math.abs(lin - lastPublishedLinear) >= stepThreshold || lin >= 0.995) {
+            lastPublishedLinear = lin;
+            setHighlightProgress(mapped);
+            setHighlightLinearProgress(lin);
           }
         } else {
           if (!bannerEnded) {
@@ -461,6 +472,7 @@ export function useMatchBroadcastSequence(): MatchBroadcastSequenceHandle {
             setPhase('idle');
           }
           setHighlightProgress(0);
+          setHighlightLinearProgress(0);
           if (!cbState.completed) {
             cbState.completed = true;
             cbState.onComplete?.();
@@ -526,6 +538,7 @@ export function useMatchBroadcastSequence(): MatchBroadcastSequenceHandle {
     outcome,
     outcomeSubtitle,
     highlightProgress,
+    highlightLinearProgress,
     startIntro,
     startEndSequence,
     skipHighlight,

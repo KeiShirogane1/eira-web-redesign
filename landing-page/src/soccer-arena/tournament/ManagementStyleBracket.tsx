@@ -97,6 +97,17 @@ const BRACKET_CINEMA_KEYFRAMES = `
     box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.75), 0 0 16px rgba(16, 185, 129, 0.42);
   }
 }
+@keyframes msbGoldWinGlow {
+  0% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.95), 0 0 0 rgba(245, 158, 11, 0);
+  }
+  35% {
+    box-shadow: 0 0 0 2px rgba(253, 224, 71, 0.95), 0 0 28px rgba(251, 191, 36, 0.72);
+  }
+  100% {
+    box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.85), 0 0 18px rgba(245, 158, 11, 0.48);
+  }
+}
 @keyframes msbWinSheen {
   0% {
     transform: translateX(-130%) skewX(-20deg);
@@ -191,6 +202,18 @@ const BRACKET_CINEMA_KEYFRAMES = `
   background: linear-gradient(108deg, transparent 20%, rgba(167, 243, 208, 0.45) 48%, rgba(255, 255, 255, 0.55) 52%, transparent 78%);
   animation: msbWinSheen 1050ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
 }
+.msb-gold-win-row {
+  position: relative;
+  overflow: hidden;
+  animation: msbGoldWinGlow 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.msb-gold-win-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(108deg, transparent 20%, rgba(253, 224, 71, 0.5) 48%, rgba(255, 255, 255, 0.65) 52%, transparent 78%);
+  animation: msbWinSheen 1050ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+}
 .msb-lose-row {
   animation: msbLoseImpact 760ms cubic-bezier(0.36, 0.07, 0.19, 0.97) 90ms both;
 }
@@ -215,6 +238,8 @@ const BRACKET_CINEMA_KEYFRAMES = `
 @media (prefers-reduced-motion: reduce) {
   .msb-win-row,
   .msb-win-sheen,
+  .msb-gold-win-row,
+  .msb-gold-win-sheen,
   .msb-lose-row,
   .msb-stamp-win,
   .msb-stamp-lose,
@@ -985,6 +1010,8 @@ export function ManagementStyleBracket({
 
     const hasWinnerSide = m.winner === 'home' || m.winner === 'away';
     const isResultFinished = isFinished || hasWinnerSide;
+    const isGfCard = isGrandFinalNode(m);
+    const isGfFinished = isGfCard && isResultFinished && Boolean(m.winner);
     const homeWon = isResultFinished && m.winner === 'home';
     const awayWon = isResultFinished && m.winner === 'away';
     const homeLost = isResultFinished && m.winner === 'away';
@@ -1019,13 +1046,15 @@ export function ManagementStyleBracket({
             ? { label: 'BYE PASS', tone: 'amber' }
             : isBye
               ? { label: 'BYE', tone: 'amber' }
-              : isFinished
-                ? { label: 'DONE', tone: 'emerald' }
-                : isLive
-                  ? { label: 'LIVE', tone: 'orange' }
-                  : statusNorm === 'POSITIONING'
-                    ? { label: 'READY', tone: 'sky' }
-                    : { label: 'WAITING', tone: 'sky' }
+              : isGfFinished
+                ? { label: 'DONE', tone: 'amber' }
+                : isFinished
+                  ? { label: 'DONE', tone: 'emerald' }
+                  : isLive
+                    ? { label: 'LIVE', tone: 'orange' }
+                    : statusNorm === 'POSITIONING'
+                      ? { label: 'READY', tone: 'sky' }
+                      : { label: 'WAITING', tone: 'sky' }
     );
 
     const showFormatRow = !isBye && (m.mode !== undefined || m.targetScore !== undefined);
@@ -1044,13 +1073,15 @@ export function ManagementStyleBracket({
             : 'border-emerald-400 bg-emerald-500/10 ring-1 ring-emerald-400/45'
           : isPassedBye
             ? 'border-amber-400 bg-amber-500/15'
-            : isHighlight
-              ? 'border-sky-400 bg-sky-500/12'
-              : isLive
-                ? 'border-[#F05A1A]/75 bg-slate-900/95'
-                : isFinished
-                  ? 'border-emerald-500/40 bg-slate-900/75'
-                  : 'border-slate-700/80 bg-slate-900/90';
+            : isGfFinished
+              ? 'border-amber-400/90 bg-[#0b1322] shadow-[0_0_24px_rgba(251,191,36,0.22)]'
+              : isHighlight
+                ? 'border-sky-400 bg-sky-500/12'
+                : isLive
+                  ? 'border-[#F05A1A]/75 bg-slate-900/95'
+                  : isFinished
+                    ? 'border-emerald-500/40 bg-slate-900/75'
+                    : 'border-slate-700/80 bg-slate-900/90';
 
     const renderTeamRow = (side: 'home' | 'away') => {
       const isHome = side === 'home';
@@ -1069,13 +1100,21 @@ export function ManagementStyleBracket({
       const rowClasses = isByeRow
         ? 'border-dashed border-amber-500/40 bg-amber-500/10'
         : animateWinRow
-          ? 'msb-win-row border-emerald-300 bg-emerald-500/35 ring-1 ring-emerald-300/85'
+          ? isGfFinished
+            ? 'msb-gold-win-row border-amber-300 bg-amber-500/30 ring-1 ring-amber-300/85'
+            : 'msb-win-row border-emerald-300 bg-emerald-500/35 ring-1 ring-emerald-300/85'
           : animateLoseRow
-            ? 'msb-lose-row border-red-400 bg-red-500/35 ring-1 ring-red-400/80'
+            ? isGfFinished
+              ? 'msb-lose-row border-rose-400 bg-rose-500/30 ring-1 ring-rose-400/80'
+              : 'msb-lose-row border-red-400 bg-red-500/35 ring-1 ring-red-400/80'
             : won
-              ? 'border-emerald-400 bg-emerald-500/25'
+              ? isGfFinished
+                ? 'border-amber-400 bg-amber-500/20'
+                : 'border-emerald-400 bg-emerald-500/25'
               : lost
-                ? 'border-red-500/80 bg-red-500/20'
+                ? isGfFinished
+                  ? 'border-rose-500/85 bg-rose-500/20'
+                  : 'border-red-500/80 bg-red-500/20'
                 : highlightDestSlot
                   ? destTone === 'amber'
                     ? 'border-amber-300 bg-amber-500/25 ring-1 ring-amber-300/70'
@@ -1104,9 +1143,14 @@ export function ManagementStyleBracket({
         <div
           className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${rowClasses}`}
         >
-          {animateWinRow && <span aria-hidden="true" className="msb-win-sheen" />}
+          {animateWinRow && (
+            <span
+              aria-hidden="true"
+              className={isGfFinished ? 'msb-gold-win-sheen' : 'msb-win-sheen'}
+            />
+          )}
           <div className="relative z-10 flex min-w-0 flex-1 items-center gap-1.5">
-            {dot && !isFinished && !isByeRow && (
+            {dot && !isResultFinished && !isByeRow && (
               <span
                 className={`h-2 w-2 shrink-0 rounded-full ${
                   dot === 'ready'
@@ -1122,17 +1166,23 @@ export function ManagementStyleBracket({
               className={`min-w-0 truncate font-mono text-[11px] font-bold uppercase ${
                 isByeRow
                   ? 'text-amber-300'
-                  : animateWinRow
-                    ? 'text-emerald-100'
-                    : won
-                      ? 'text-emerald-200'
-                      : animateLoseRow
-                        ? 'text-red-100 line-through decoration-red-300 decoration-2'
-                        : lost
-                          ? 'text-red-200 line-through decoration-red-400/70'
-                          : isTbd
-                            ? 'text-slate-500'
-                            : 'text-white'
+                  : won
+                    ? isGfFinished
+                      ? 'text-amber-100'
+                      : animateWinRow
+                        ? 'text-emerald-100'
+                        : 'text-emerald-200'
+                    : lost
+                      ? isGfFinished
+                        ? animateLoseRow
+                          ? 'text-rose-100 line-through decoration-rose-300 decoration-2'
+                          : 'text-rose-200 line-through decoration-rose-400/75'
+                        : animateLoseRow
+                          ? 'text-red-100 line-through decoration-red-300 decoration-2'
+                          : 'text-red-200 line-through decoration-red-400/70'
+                      : isTbd
+                        ? 'text-slate-500'
+                        : 'text-white'
               }`}
               title={display}
             >
@@ -1148,33 +1198,46 @@ export function ManagementStyleBracket({
           <div className="relative z-10 flex shrink-0 items-center gap-1">
             {won && (
               <span
-                className={`rounded px-1 py-0.5 font-mono text-[8px] font-extrabold text-slate-950 ${
-                  animateWinRow
-                    ? 'msb-stamp-win bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.8)]'
-                    : 'bg-emerald-500'
+                className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-[8px] font-extrabold text-slate-950 ${
+                  isGfFinished
+                    ? animateWinRow
+                      ? 'msb-stamp-win bg-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.85)]'
+                      : 'bg-amber-400'
+                    : animateWinRow
+                      ? 'msb-stamp-win bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.8)]'
+                      : 'bg-emerald-500'
                 }`}
               >
-                WIN
+                {isGfFinished && <Crown className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />}
+                {isGfFinished ? '1ST · WIN' : 'WIN'}
               </span>
             )}
             {lost && (
               <span
                 className={`rounded px-1 py-0.5 font-mono text-[8px] font-extrabold text-white ${
-                  animateLoseRow
-                    ? 'msb-stamp-lose bg-red-500 shadow-[0_0_12px_rgba(239,68,68,0.8)]'
-                    : 'bg-red-500/85'
+                  isGfFinished
+                    ? animateLoseRow
+                      ? 'msb-stamp-lose bg-rose-500 shadow-[0_0_12px_rgba(244,63,94,0.85)]'
+                      : 'bg-rose-500'
+                    : animateLoseRow
+                      ? 'msb-stamp-lose bg-red-500 shadow-[0_0_12px_rgba(239,68,68,0.8)]'
+                      : 'bg-red-500/85'
                 }`}
               >
-                LOSE
+                {isGfFinished ? '2ND · LOSE' : 'LOSE'}
               </span>
             )}
             {!isBye && (
               <span
                 className={`font-mono text-xs font-extrabold tabular-nums ${
                   won
-                    ? 'text-emerald-300'
+                    ? isGfFinished
+                      ? 'text-amber-300'
+                      : 'text-emerald-300'
                     : lost
-                      ? 'text-red-300'
+                      ? isGfFinished
+                        ? 'text-rose-300'
+                        : 'text-red-300'
                       : isHome
                         ? 'text-sky-300'
                         : 'text-[#F05A1A]'
@@ -1201,7 +1264,13 @@ export function ManagementStyleBracket({
           isDimmed
             ? 'opacity-35 saturate-50'
             : isCameraFocused
-              ? `z-20 opacity-100 ${!isPulsingDest ? 'msb-card-focus-pop shadow-[0_0_28px_rgba(56,189,248,0.24)]' : ''}`
+              ? `z-20 opacity-100 ${
+                  !isPulsingDest
+                    ? isGfFinished
+                      ? 'msb-card-focus-pop shadow-[0_0_32px_rgba(251,191,36,0.34)]'
+                      : 'msb-card-focus-pop shadow-[0_0_28px_rgba(56,189,248,0.24)]'
+                    : ''
+                }`
               : ''
         } ${
           onCardClick ? 'cursor-pointer hover:border-sky-400/75' : ''
@@ -1216,7 +1285,14 @@ export function ManagementStyleBracket({
                   <span className="relative inline-flex h-2 w-2 rounded-full bg-[#F05A1A]" />
                 </span>
               )}
-              <span className="truncate whitespace-nowrap font-mono text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
+              {isGfFinished && (
+                <Crown className="h-3 w-3 shrink-0 text-amber-400" aria-hidden="true" />
+              )}
+              <span
+                className={`truncate whitespace-nowrap font-mono text-[10px] font-extrabold uppercase tracking-wider ${
+                  isGfFinished ? 'text-amber-300' : 'text-sky-300'
+                }`}
+              >
                 {m.label}
               </span>
             </div>
@@ -1284,7 +1360,7 @@ export function ManagementStyleBracket({
   if (rounds.length === 0 && placementGroups.length === 0) {
     return (
       <div
-        className={`flex items-center justify-center rounded-xl border border-white/[0.06] bg-[#060b16]/80 p-6 text-center font-mono text-xs text-slate-400 ${className}`}
+        className={`flex h-full w-full min-h-0 min-w-0 items-center justify-center rounded-xl border border-white/[0.06] bg-[#060b16]/80 p-6 text-center font-mono text-xs text-slate-400 ${className}`}
       >
         {emptyMessage}
       </div>
@@ -1303,7 +1379,7 @@ export function ManagementStyleBracket({
 
   return (
     <div
-      className={`relative flex flex-col overflow-hidden rounded-xl border border-white/[0.06] bg-[#060b16]/80 ${className}`}
+      className={`relative flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-white/[0.06] bg-[#060b16]/80 ${className}`}
     >
       {hasCinemaStyles && <style>{BRACKET_CINEMA_KEYFRAMES}</style>}
       {/* Scrollable + Desktop Drag-Pan + Ctrl+Scroll Zoom Viewport (safe centering never clips top/left!) */}

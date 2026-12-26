@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   deriveStakesBanner,
+  getHighlightVisualState,
   lerpAngle,
+  mapSlowMoReplayProgress,
   ReplayRingBuffer,
   sampleReplayFrameAt,
   sampleReplayFramePair,
   type ReplayFrame,
   type ReplayFramePair,
 } from './matchBroadcastTypes';
+import { getVersusStageForElapsed } from './VersusFaceOffOverlay';
 import {
   announceFight,
   announceMatchOutcome,
@@ -353,5 +356,92 @@ describe('robotAnnouncer clip resolution & headless/SSR safety', () => {
       playTekkenImpactSfx('replay_chime');
       stopRobotAnnouncer();
     }).not.toThrow();
+  });
+});
+
+describe('mapSlowMoReplayProgress & getHighlightVisualState (8.0s slow-mo final replay)', () => {
+  it('clamps out-of-range and NaN inputs cleanly to [0, 1]', () => {
+    expect(mapSlowMoReplayProgress(-0.5)).toBe(0);
+    expect(mapSlowMoReplayProgress(0)).toBe(0);
+    expect(mapSlowMoReplayProgress(Number.NaN)).toBe(0);
+    expect(mapSlowMoReplayProgress(1)).toBe(1);
+    expect(mapSlowMoReplayProgress(1.8)).toBe(1);
+  });
+
+  it('is monotonically non-decreasing, hits 0.78 at 0.50, slows down across 0.50..0.88, and holds 1.0 past 0.88', () => {
+    expect(mapSlowMoReplayProgress(0.25)).toBeCloseTo(0.39, 6);
+    expect(mapSlowMoReplayProgress(0.5)).toBeCloseTo(0.78, 6);
+
+    // Slow-motion dilation across (0.50, 0.88] covers the final 22% smoothly
+    const midSlow = mapSlowMoReplayProgress(0.69); // u = 0.5
+    expect(midSlow).toBeGreaterThan(0.78);
+    expect(midSlow).toBeLessThan(1.0);
+    expect(mapSlowMoReplayProgress(0.88)).toBeCloseTo(1.0, 6);
+
+    // Hold iconic finish frame at 1.0 during final fade-out (0.88..1.00)
+    expect(mapSlowMoReplayProgress(0.92)).toBe(1);
+    expect(mapSlowMoReplayProgress(0.99)).toBe(1);
+
+    // Monotonicity & lower average speed in slow-mo zone than normal build-up zone
+    let prev = -1;
+    for (let i = 0; i <= 200; i += 1) {
+      const t = i / 200;
+      const val = mapSlowMoReplayProgress(t);
+      expect(val).toBeGreaterThanOrEqual(prev - 1e-12);
+      expect(val).toBeGreaterThanOrEqual(0);
+      expect(val).toBeLessThanOrEqual(1);
+      prev = val;
+    }
+    const buildUpRate = (mapSlowMoReplayProgress(0.5) - mapSlowMoReplayProgress(0)) / 0.5;
+    const slowMoRate = (mapSlowMoReplayProgress(0.88) - mapSlowMoReplayProgress(0.5)) / 0.38;
+    expect(slowMoRate).toBeLessThan(buildUpRate * 0.5);
+  });
+
+  it('derives isSlowMo, speedLabel, impactFlashOpacity, and fadeOutOpacity accurately', () => {
+    const early = getHighlightVisualState(0.2);
+    expect(early.isSlowMo).toBe(false);
+    expect(early.speedLabel).toBe('1.0×');
+    expect(early.impactFlashOpacity).toBe(0);
+    expect(early.fadeOutOpacity).toBe(0);
+
+    const slowEntry = getHighlightVisualState(0.5);
+    expect(slowEntry.isSlowMo).toBe(true);
+    expect(slowEntry.speedLabel).toBe('SLOW-MO · 0.25×');
+    expect(slowEntry.mappedProgress).toBeCloseTo(0.78, 6);
+    expect(slowEntry.fadeOutOpacity).toBe(0);
+
+    const climax = getHighlightVisualState(0.82);
+    expect(climax.isSlowMo).toBe(true);
+    expect(climax.impactFlashOpacity).toBeGreaterThan(0.35);
+    expect(climax.fadeOutOpacity).toBe(0);
+
+    const midFade = getHighlightVisualState(0.93);
+    expect(midFade.isSlowMo).toBe(false);
+    expect(midFade.mappedProgress).toBe(1);
+    expect(midFade.fadeOutOpacity).toBeCloseTo(0.5, 4);
+
+    const endFade = getHighlightVisualState(1.0);
+    expect(endFade.fadeOutOpacity).toBe(1);
+    expect(endFade.mappedProgress).toBe(1);
+
+    const nanSafe = getHighlightVisualState(Number.NaN);
+    expect(nanSafe.mappedProgress).toBe(0);
+    expect(nanSafe.isSlowMo).toBe(false);
+    expect(nanSafe.fadeOutOpacity).toBe(0);
+  });
+});
+
+describe('getVersusStageForElapsed (5.0s Versus Face-Off storyboard)', () => {
+  it('transitions through all 5 storyboard stages at exact 5.0-second thresholds', () => {
+    expect(getVersusStageForElapsed(0)).toBe('vs-drop');
+    expect(getVersusStageForElapsed(749)).toBe('vs-drop');
+    expect(getVersusStageForElapsed(750)).toBe('vs-impact');
+    expect(getVersusStageForElapsed(1349)).toBe('vs-impact');
+    expect(getVersusStageForElapsed(1350)).toBe('split-slam');
+    expect(getVersusStageForElapsed(2149)).toBe('split-slam');
+    expect(getVersusStageForElapsed(2150)).toBe('faceoff-hold');
+    expect(getVersusStageForElapsed(4399)).toBe('faceoff-hold');
+    expect(getVersusStageForElapsed(4400)).toBe('fade-out');
+    expect(getVersusStageForElapsed(5000)).toBe('fade-out');
   });
 });
