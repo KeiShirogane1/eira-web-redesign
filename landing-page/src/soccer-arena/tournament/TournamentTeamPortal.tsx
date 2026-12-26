@@ -1561,6 +1561,23 @@ export function TournamentTeamPortal({
       ? tournamentState.roomCodesByMatchId[progress.currentMatch.id]
       : undefined;
 
+  // Hold subscribing/promoting the NEXT match room while the player is still viewing the previous match's
+  // end cinematic or YOU WIN / YOU LOSE outcome modal — they must click "Go to Next Room" first, then press READY!
+  const awaitingNextRoomConfirm = Boolean(
+    (pcOutcomeModal && (pcOutcomeModal.outcome === 'win' || pcOutcomeModal.hasMoreFights)) ||
+      (broadcast.isEndActive &&
+        pendingOutcomeModalRef.current &&
+        (pendingOutcomeModalRef.current.outcome === 'win' ||
+          pendingOutcomeModalRef.current.hasMoreFights)) ||
+      (progress?.currentMatch &&
+        prevMatchIdRef.current &&
+        prevMatchIdRef.current !== progress.currentMatch.id &&
+        formatBracket.some(
+          (m) => m.id === prevMatchIdRef.current && m.status === 'FINISHED' && !m.isBye,
+        )),
+  );
+  const subscriptionRoomCode = awaitingNextRoomConfirm ? undefined : managementRoomCode;
+
   const activeRoomCode = managementRoomCode || hostRef.current?.roomCode || '';
 
   // Persist a rock-solid localStorage rejoin backup (eira_portal_rejoin_backup_v1) whenever a team is active
@@ -2793,9 +2810,10 @@ export function TournamentTeamPortal({
     setVerifiedMgmtRoomCode('');
     mgmtLobbyRef.current = null;
     setMgmtLobby(null);
-    if ((step !== 'duel1v1' && step !== 'screen') || !managementRoomCode) {
+    if ((step !== 'duel1v1' && step !== 'screen') || !subscriptionRoomCode) {
       return;
     }
+    const targetRoomCode = subscriptionRoomCode;
     if (step === 'duel1v1' && !duelArenaOpen) {
       return;
     }
@@ -2988,10 +3006,18 @@ export function TournamentTeamPortal({
         for (const r of m.robots) r.hidden = false;
       } else {
         failoverSumoRef.current = null;
+        const snapWasActiveMatch = Boolean(
+          snap &&
+            (snap.scoreHome > 0 ||
+              snap.scoreAway > 0 ||
+              curMatch?.status === 'LIVE' ||
+              snap.phase === 'PAUSED'),
+        );
         if (snap) {
           mgmtInterpRef.current.applyToMatch(m, performance.now(), { hideMissingSlots: false });
           m.mode = snap.mode;
-          m.phase = snap.phase;
+          m.phase =
+            snap.phase === 'PLAYING' && !snapWasActiveMatch ? 'READY' : snap.phase;
           m.scoreHome = snap.scoreHome;
           m.scoreAway = snap.scoreAway;
           m.matchTimeRemaining = snap.matchTimeRemaining;
@@ -3342,7 +3368,7 @@ export function TournamentTeamPortal({
       if (cancelled || failoverActiveRef.current) return;
       mgmtSpecClientRef.current?.disconnect();
       const client = connectSpectatorClient({
-        roomCode: managementRoomCode,
+        roomCode: targetRoomCode,
         onLobbyUpdate: (snap) => {
           if (cancelled) return;
           mgmtConnected = true;
@@ -3359,9 +3385,9 @@ export function TournamentTeamPortal({
           mgmtInterpRef.current.push(frame, recvAt);
           mgmtSpecFrameRef.current = frame;
           mgmtSpecFrameAtRef.current = recvAt;
-          if (frame.roomCode === managementRoomCode) {
+          if (frame.roomCode === targetRoomCode) {
             setVerifiedMgmtRoomCode((prev) =>
-              prev === managementRoomCode ? prev : managementRoomCode,
+              prev === targetRoomCode ? prev : targetRoomCode,
             );
           }
           setLiveDuelPhase((prev) => (prev === frame.phase ? prev : frame.phase));
@@ -3470,7 +3496,7 @@ export function TournamentTeamPortal({
               failoverTimer = null;
             }
             setVerifiedMgmtRoomCode((prev) =>
-              prev === managementRoomCode ? prev : managementRoomCode,
+              prev === targetRoomCode ? prev : targetRoomCode,
             );
           } else if (st === 'disconnected') {
             mgmtConnected = false;
@@ -3530,7 +3556,7 @@ export function TournamentTeamPortal({
       mgmtLobbyRef.current = null;
       setMgmtLobby(null);
     };
-  }, [step, duelArenaOpen, managementRoomCode, isSumoPortal]);
+  }, [step, duelArenaOpen, subscriptionRoomCode, managementRoomCode, isSumoPortal]);
 
   // Background-safe 60Hz Failover Physics Loop:
   // Runs on a lightweight Blob Web Worker interval (falling back to setInterval(16)) whenever failoverHosting is active,
@@ -8528,13 +8554,13 @@ export function TournamentTeamPortal({
           },
           {
             id: 'leaderboard',
-            label: 'Leaderboard',
+            label: 'Rankings',
             visible: vis.showLeaderboard,
-            tip: 'View overall tournament standings, W-L, and Goals For/Against',
+            tip: 'View overall tournament rankings, W-L, and Goals For/Against',
           },
           {
             id: 'history',
-            label: `Previous Tournaments (${publicHistory.length})`,
+            label: `History (${publicHistory.length})`,
             visible: vis.showHistory,
             tip: 'Browse completed tournaments by date and time window',
           },
@@ -8606,6 +8632,20 @@ export function TournamentTeamPortal({
                       </button>
                     ))}
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBracketModalOpen(false);
+                      setPlayerHistoryOpen(true);
+                    }}
+                    title="Open My Personal History & Export PDF"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 font-mono text-[11px] font-bold text-amber-200 transition-colors hover:bg-amber-500/25 hover:text-white"
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">My History &amp; PDF</span>
+                    <span className="sm:hidden">PDF</span>
+                  </button>
 
                   <button
                     type="button"
@@ -9264,6 +9304,10 @@ export function TournamentTeamPortal({
                   }
                 : undefined
             }
+            onViewRankingHistory={() => {
+              setBracketViewTab('leaderboard');
+              setBracketModalOpen(true);
+            }}
             onWatchLive={
               !pcOutcomeModal.hasMoreFights && pcOutcomeModal.outcome === 'lose'
                 ? openLiveMatchSpectator

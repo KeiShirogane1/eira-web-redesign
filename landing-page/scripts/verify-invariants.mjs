@@ -460,6 +460,51 @@ const checks = [
       return null;
     },
   },
+  {
+    name: 'Next-round / placement rooms never auto-start before click + READY; outcome modal is widescreen with Ranking & History',
+    run() {
+      const hub = read('src/soccer-arena/tournament/TournamentHubPage.tsx');
+      if (!/const wasAlreadyLive\s*=/.test(hub)) {
+        return 'TournamentHubPage.tsx ensureRoomRuntime must define wasAlreadyLive before shouldAutoResumeLive';
+      }
+      if (!/const shouldAutoResumeLive\s*=[\s\S]{0,240}wasAlreadyLive/.test(hub)) {
+        return 'TournamentHubPage.tsx shouldAutoResumeLive must require wasAlreadyLive so brand-new next rooms never spawn in PLAYING';
+      }
+      if (!/const loserDestAllCpu\s*=/.test(hub) || !/const destAllCpu\s*=/.test(hub)) {
+        return 'TournamentHubPage.tsx handleMatchComplete must gate scheduleAutoStartIfReady on allCpu for destination rooms';
+      }
+
+      const phone = read('src/soccer-arena/PhoneControllerPage.tsx');
+      if (!phone.includes('pendingNextRoomConnectRef') || !phone.includes('Boolean(outcomeModal)')) {
+        return 'PhoneControllerPage.tsx must defer next-room socket connect via pendingNextRoomConnectRef and keep controller shell mounted while outcomeModal is open';
+      }
+      if (!phone.includes('onViewRankingHistory={() => {')) {
+        return 'PhoneControllerPage.tsx must wire onViewRankingHistory on TournamentOutcomeBracketModal';
+      }
+
+      const portal = read('src/soccer-arena/tournament/TournamentTeamPortal.tsx');
+      if (!portal.includes('awaitingNextRoomConfirm') || !portal.includes('subscriptionRoomCode')) {
+        return 'TournamentTeamPortal.tsx must hold subscriptionRoomCode via awaitingNextRoomConfirm until user clicks Go to Next Room';
+      }
+      if (!portal.includes('snapWasActiveMatch')) {
+        return 'TournamentTeamPortal.tsx promoteToFailoverHost must guard fresh next-room snapshots with snapWasActiveMatch so READY is required';
+      }
+
+      const bracket = read('src/soccer-arena/tournament/ManagementStyleBracket.tsx');
+      if (!bracket.includes('flex min-h-full w-max min-w-full items-center justify-center')) {
+        return 'ManagementStyleBracket.tsx must use safe w-max min-w-full min-h-full centering (never m-auto top/left clipping)';
+      }
+
+      const modal = read('src/soccer-arena/tournament/TournamentOutcomeBracketModal.tsx');
+      if (!modal.includes('max-w-5xl') || !modal.includes('View Ranking &amp; History') || !modal.includes('onViewRankingHistory')) {
+        return 'TournamentOutcomeBracketModal.tsx must use widescreen framing and expose View Ranking & History action';
+      }
+      if (/border-2 border-rose-500\/80/.test(modal)) {
+        return 'TournamentOutcomeBracketModal.tsx must not use the boxy neon red border-2 border-rose-500/80 frame';
+      }
+      return null;
+    },
+  },
 ];
 
 let failed = 0;

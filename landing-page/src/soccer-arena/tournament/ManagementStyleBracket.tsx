@@ -720,7 +720,7 @@ export function ManagementStyleBracket({
     <div
       className={`relative flex flex-col overflow-hidden rounded-xl border border-white/[0.06] bg-[#060b16]/80 ${className}`}
     >
-      {/* Scrollable + Desktop Drag-Pan + Ctrl+Scroll Zoom Viewport */}
+      {/* Scrollable + Desktop Drag-Pan + Ctrl+Scroll Zoom Viewport (safe centering never clips top/left!) */}
       <div
         ref={setViewportEl}
         onPointerDown={handlePointerDown}
@@ -733,18 +733,19 @@ export function ManagementStyleBracket({
           resetView();
         }}
         title="Ctrl + Scroll to zoom · Drag to pan · Double-click to reset"
-        className={`relative flex min-h-0 flex-1 overflow-auto overscroll-contain ${
+        className={`relative block min-h-0 flex-1 overflow-auto overscroll-contain ${
           dragging ? 'cursor-grabbing select-none' : 'cursor-grab'
         }`}
       >
-        <div
-          className="relative m-auto shrink-0 overflow-hidden"
-          style={
-            scaledW && scaledH
-              ? { width: `${scaledW}px`, height: `${scaledH}px` }
-              : undefined
-          }
-        >
+        <div className="flex min-h-full w-max min-w-full items-center justify-center">
+          <div
+            className="relative shrink-0 overflow-hidden"
+            style={
+              scaledW && scaledH
+                ? { width: `${scaledW}px`, height: `${scaledH}px` }
+                : undefined
+            }
+          >
           <div
             ref={contentRef}
             className={`inline-flex w-max flex-col items-center ${
@@ -853,6 +854,7 @@ export function ManagementStyleBracket({
                 </div>
               </div>
             )}
+          </div>
           </div>
         </div>
       </div>

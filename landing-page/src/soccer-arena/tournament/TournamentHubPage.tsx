@@ -8601,10 +8601,18 @@ export function TournamentHubPage({
           for (const s of teamSlotsForSide(existing.match.mode, 'home')) {
             existing.cpuFilledSlots[s] = true;
           }
+        } else {
+          for (const s of teamSlotsForSide(existing.match.mode, 'home')) {
+            existing.cpuFilledSlots[s] = false;
+          }
         }
         if (awayIsAi || m.isSfAiBye) {
           for (const s of teamSlotsForSide(existing.match.mode, 'away')) {
             existing.cpuFilledSlots[s] = true;
+          }
+        } else {
+          for (const s of teamSlotsForSide(existing.match.mode, 'away')) {
+            existing.cpuFilledSlots[s] = false;
           }
         }
         for (const r of existing.match.robots) {
@@ -8756,11 +8764,18 @@ export function TournamentHubPage({
           match.scoreHome > 0 ||
           match.scoreAway > 0 ||
           !waitingForOpponent);
+      const wasAlreadyLive =
+        savedSnap?.phase === 'PLAYING' ||
+        savedSnap?.phase === 'COUNTDOWN' ||
+        m.status === 'LIVE' ||
+        match.scoreHome > 0 ||
+        match.scoreAway > 0;
       const shouldAutoResumeLive =
         !shouldRestoreFinished &&
         !shouldRestorePaused &&
         tournamentStatusRef.current === 'STARTED' &&
-        !waitingForOpponent;
+        !waitingForOpponent &&
+        wasAlreadyLive;
       match.phase = shouldRestoreFinished
         ? 'GAME_OVER'
         : shouldRestorePaused
@@ -9650,6 +9665,20 @@ export function TournamentHubPage({
         !aiWonSemifinal && destMatch ? nextBracket.find((m) => m.id === destMatch.id) ?? null : null;
       if (updatedDest && destSide && updatedDest.roomId !== null && updatedDest.status !== 'FINISHED') {
         destRt = ensureRoomRuntime(updatedDest);
+        if (destRt && destRt.match.phase !== 'PLAYING' && destRt.match.scoreHome === 0 && destRt.match.scoreAway === 0) {
+          if (destRt.autoStartTimer !== null) {
+            window.clearTimeout(destRt.autoStartTimer);
+            destRt.autoStartTimer = null;
+          }
+          destRt.autoStartAt = null;
+          destRt.match.phase = 'READY';
+          destRt.lastLobbyPhase = 'READY';
+          for (const s of ALL_SLOTS) destRt.relayedReadySlots[s] = false;
+          for (const r of destRt.match.robots) {
+            r.isReady = Boolean(destRt.cpuFilledSlots[r.slot]);
+          }
+          destRt.host.resetReadyStates();
+        }
       }
 
       let loserDestRt: RoomRuntime | null = null;
@@ -9659,6 +9688,24 @@ export function TournamentHubPage({
           : null;
       if (updatedLoserDest && loserDestSide && updatedLoserDest.roomId !== null && updatedLoserDest.status !== 'FINISHED') {
         loserDestRt = ensureRoomRuntime(updatedLoserDest);
+        if (
+          loserDestRt &&
+          loserDestRt.match.scoreHome === 0 &&
+          loserDestRt.match.scoreAway === 0
+        ) {
+          if (loserDestRt.autoStartTimer !== null) {
+            window.clearTimeout(loserDestRt.autoStartTimer);
+            loserDestRt.autoStartTimer = null;
+          }
+          loserDestRt.autoStartAt = null;
+          loserDestRt.match.phase = 'READY';
+          loserDestRt.lastLobbyPhase = 'READY';
+          for (const s of ALL_SLOTS) loserDestRt.relayedReadySlots[s] = false;
+          for (const r of loserDestRt.match.robots) {
+            r.isReady = Boolean(loserDestRt.cpuFilledSlots[r.slot]);
+          }
+          loserDestRt.host.resetReadyStates();
+        }
       }
 
       if (options?.disqualifiedReason) {
@@ -9759,7 +9806,12 @@ export function TournamentHubPage({
           tournamentStarted: tournamentStatusRef.current === 'STARTED',
           tournamentCountdown: tournamentCountdownRef.current,
         });
-        scheduleAutoStartIfReady(loserDestRt);
+        const loserDestAllCpu = activeSlotsForMode(loserDestRt.match.mode).every(
+          (s) => Boolean(loserDestRt.cpuFilledSlots[s]),
+        );
+        if (loserDestAllCpu) {
+          scheduleAutoStartIfReady(loserDestRt);
+        }
 
         const loserOppRaw =
           loserDestSide === 'home' ? updatedLoserDest.awayTeam : updatedLoserDest.homeTeam;
@@ -9858,7 +9910,12 @@ export function TournamentHubPage({
           tournamentStarted: tournamentStatusRef.current === 'STARTED',
           tournamentCountdown: tournamentCountdownRef.current,
         });
-        scheduleAutoStartIfReady(destRt);
+        const destAllCpu = activeSlotsForMode(destRt.match.mode).every(
+          (s) => Boolean(destRt.cpuFilledSlots[s]),
+        );
+        if (destAllCpu) {
+          scheduleAutoStartIfReady(destRt);
+        }
 
         const opponentNameRaw = destSide === 'home' ? updatedDest.awayTeam : updatedDest.homeTeam;
         const opponentAlreadyHere = opponentNameRaw !== 'TBD';

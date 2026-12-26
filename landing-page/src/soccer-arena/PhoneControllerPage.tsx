@@ -73,6 +73,7 @@ import {
   type OutcomeBracketNode,
 } from './tournament/TournamentOutcomeBracketModal';
 import { ManagementStyleBracket } from './tournament/ManagementStyleBracket';
+import { PlayerHistoryModal } from '../shared/PlayerHistoryModal';
 import {
   cameraModeLabel,
   resolveRobotHex,
@@ -1106,6 +1107,13 @@ export function PhoneControllerPage({
   const bracketRevealUntilRef = useRef<number>(0);
   const silentBracketTransferTimerRef = useRef<number | null>(null);
   const opponentAlreadyHereTimerRef = useRef<number | null>(null);
+  const pendingNextRoomConnectRef = useRef<{
+    roomCode: string;
+    targetSlot: PlayerSlot;
+    targetMode: GameMode;
+    targetSide: TeamSide;
+  } | null>(null);
+  const [phoneHistoryOpen, setPhoneHistoryOpen] = useState<boolean>(false);
 
   // Player selection & customization persisted via localStorage
   const [selectedSlot, setSelectedSlot] = useState<PlayerSlot>(() => {
@@ -2320,17 +2328,19 @@ export function PhoneControllerPage({
           joinedOnceRef.current = true;
           reconnectAttemptRef.current = 0;
 
-          // Connect immediately to the next room in the background so READY button is live the instant they tap Enter Next Room!
+          // Hold connection to the next room until the player explicitly taps "Go to Next Room" on the outcome modal!
+          // Disconnect cleanly from the finished match socket so the next match NEVER starts prematurely without Ready!
+          pendingNextRoomConnectRef.current = {
+            roomCode: pkt.targetRoomCode,
+            targetSlot: pkt.targetSlot,
+            targetMode: pkt.targetMode,
+            targetSide: nextTransferSide,
+          };
           silentBracketBgRef.current = false;
-          silentBracketTransferTimerRef.current = window.setTimeout(() => {
-            silentBracketTransferTimerRef.current = null;
-            handleConnectRoom(pkt.targetRoomCode, true, {
-              isTransfer: true,
-              targetMode: pkt.targetMode,
-              preserveOverlay: true,
-              silentBracketBg: false,
-            });
-          }, 220);
+          connStateRef.current = 'idle';
+          setConnState('idle');
+          setConnectedRoomCode('');
+          setLobby(null);
 
           fireHaptic('goal');
         },
@@ -4250,6 +4260,8 @@ export function PhoneControllerPage({
     isReconnecting ||
     Boolean(championPacket) ||
     Boolean(eliminatedInfo) ||
+    Boolean(outcomeModal) ||
+    phoneHistoryOpen ||
     showBracketHub;
 
   // ============================================================================
@@ -6141,11 +6153,35 @@ export function PhoneControllerPage({
           onEnterNextRoom={
             outcomeModal.outcome === 'win' || outcomeModal.hasNextRoom
               ? () => {
+                  const pending = pendingNextRoomConnectRef.current;
+                  pendingNextRoomConnectRef.current = null;
                   setOutcomeModal(null);
+                  setIsReady(false);
                   setJustEnteredTurnRoom(true);
+                  if (pending) {
+                    setRoomInput(pending.roomCode);
+                    roomInputRef.current = pending.roomCode;
+                    setSelectedSlot(pending.targetSlot);
+                    setLockedTeam(pending.targetSide);
+                    lockedTeamRef.current = pending.targetSide;
+                    activeModeRef.current = pending.targetMode;
+                    profileRef.current = {
+                      ...profileRef.current,
+                      slot: pending.targetSlot,
+                    };
+                    handleConnectRoom(pending.roomCode, true, {
+                      isTransfer: true,
+                      targetMode: pending.targetMode,
+                      preserveOverlay: true,
+                      silentBracketBg: false,
+                    });
+                  }
                 }
               : undefined
           }
+          onViewRankingHistory={() => {
+            setPhoneHistoryOpen(true);
+          }}
           onWatchLive={
             outcomeModal.outcome === 'lose' && !outcomeModal.hasNextRoom && bracketHubContext
               ? () => {
@@ -7460,6 +7496,12 @@ export function PhoneControllerPage({
             }}
           />
         )}
+
+      <PlayerHistoryModal
+        open={phoneHistoryOpen}
+        onClose={() => setPhoneHistoryOpen(false)}
+        defaultGame={liveFrameRef.current?.gameType === 'sumo' ? 'sumo' : 'soccer'}
+      />
     </div>
   );
 }
