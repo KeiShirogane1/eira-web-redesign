@@ -62,11 +62,12 @@ export interface ManagementStyleBracketProps {
   emptyMessage?: string;
   compact?: boolean;
   initialZoom?: number;
+  autoFit?: boolean;
   className?: string;
   layoutKey?: string;
 }
 
-const MIN_ZOOM = 0.5;
+const MIN_ZOOM = 0.35;
 const MAX_ZOOM = 2.0;
 
 function clampZoom(z: number): number {
@@ -282,6 +283,7 @@ export function ManagementStyleBracket({
   emptyMessage = 'No bracket matches available yet.',
   compact = false,
   initialZoom = 1,
+  autoFit = false,
   className = '',
   layoutKey = '',
 }: ManagementStyleBracketProps): JSX.Element {
@@ -292,8 +294,10 @@ export function ManagementStyleBracket({
   const [zoom, setZoom] = useState<number>(() => clampZoom(initialZoom));
   const zoomRef = useRef<number>(zoom);
   zoomRef.current = zoom;
+  const userZoomedRef = useRef<boolean>(false);
 
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [dragging, setDragging] = useState<boolean>(false);
   const dragRef = useRef<{
     active: boolean;
@@ -377,13 +381,61 @@ export function ManagementStyleBracket({
     return () => ro.disconnect();
   }, [rounds.length, placementGroups.length, linkedNodes.length, compact, layoutKey]);
 
-  // Ctrl/Cmd + Wheel zoom anchored around pointer inside scrollable viewport
+  // Track visible scroll viewport dimensions for accurate Auto-Fit scaling on desktop & phones
+  useLayoutEffect(() => {
+    const el = viewportEl;
+    if (!el) return;
+    const update = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      setViewportSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [viewportEl]);
+
+  useEffect(() => {
+    userZoomedRef.current = false;
+  }, [layoutKey]);
+
+  const computeFitZoom = useCallback((): number => {
+    if (
+      viewportSize.w <= 0 ||
+      viewportSize.h <= 0 ||
+      naturalSize.w <= 0 ||
+      naturalSize.h <= 0
+    ) {
+      return clampZoom(initialZoom);
+    }
+    const padX = 12;
+    const padY = 12;
+    const fitW = (viewportSize.w - padX) / naturalSize.w;
+    const fitH = (viewportSize.h - padY) / naturalSize.h;
+    return clampZoom(Math.min(1, Math.max(MIN_ZOOM, Math.min(fitW, fitH))));
+  }, [viewportSize.w, viewportSize.h, naturalSize.w, naturalSize.h, initialZoom]);
+
+  useLayoutEffect(() => {
+    if (!autoFit || userZoomedRef.current) return;
+    if (viewportSize.w <= 0 || viewportSize.h <= 0 || naturalSize.w <= 0 || naturalSize.h <= 0) {
+      return;
+    }
+    const fit = computeFitZoom();
+    if (Math.abs(fit - zoomRef.current) > 0.01) {
+      zoomRef.current = fit;
+      setZoom(fit);
+    }
+  }, [autoFit, computeFitZoom, viewportSize.w, viewportSize.h, naturalSize.w, naturalSize.h]);
+
+  // Ctrl/Cmd + Wheel zoom on desktop AND native 2-finger pinch-to-zoom on phones/tablets
   useEffect(() => {
     const el = viewportEl;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
+      userZoomedRef.current = true;
       const prevZoom = zoomRef.current;
       const factor = Math.exp(-e.deltaY * 0.0022);
       const nextZoom = clampZoom(prevZoom * factor);
@@ -403,11 +455,70 @@ export function ManagementStyleBracket({
         el.scrollTop = Math.max(0, contentY * nextZoom - pointerY);
       });
     };
+
+    let pinchStartDist = 0;
+    let pinchStartZoom = 1;
+    let pinchContentX = 0;
+    let pinchContentY = 0;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2) {
+        pinchStartDist = 0;
+        return;
+      }
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      pinchStartDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      pinchStartZoom = zoomRef.current;
+      const rect = el.getBoundingClientRect();
+      const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
+      const midY = (t0.clientY + t1.clientY) / 2 - rect.top;
+      pinchContentX = (el.scrollLeft + midX) / pinchStartZoom;
+      pinchContentY = (el.scrollTop + midY) / pinchStartZoom;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 2 || pinchStartDist <= 10) return;
+      e.preventDefault();
+      userZoomedRef.current = true;
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const nextZoom = clampZoom(pinchStartZoom * (dist / pinchStartDist));
+      if (Math.abs(nextZoom - zoomRef.current) < 0.005) return;
+      const rect = el.getBoundingClientRect();
+      const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
+      const midY = (t0.clientY + t1.clientY) / 2 - rect.top;
+      zoomRef.current = nextZoom;
+      setZoom(nextZoom);
+      window.requestAnimationFrame(() => {
+        el.scrollLeft = Math.max(0, pinchContentX * nextZoom - midX);
+        el.scrollTop = Math.max(0, pinchContentY * nextZoom - midY);
+      });
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        pinchStartDist = 0;
+      }
+    };
+
     el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+    };
   }, [viewportEl]);
 
   const stepZoom = useCallback((delta: number) => {
+    userZoomedRef.current = true;
     setZoom((prev) => {
       const next = clampZoom(prev + delta);
       zoomRef.current = next;
@@ -415,7 +526,18 @@ export function ManagementStyleBracket({
     });
   }, []);
 
+  const fitView = useCallback(() => {
+    userZoomedRef.current = false;
+    const next = computeFitZoom();
+    zoomRef.current = next;
+    setZoom(next);
+    if (viewportEl) {
+      viewportEl.scrollTo({ left: 0, top: 0, behavior: 'smooth' });
+    }
+  }, [computeFitZoom, viewportEl]);
+
   const resetView = useCallback(() => {
+    userZoomedRef.current = true;
     zoomRef.current = 1;
     setZoom(1);
     if (viewportEl) {
@@ -730,16 +852,18 @@ export function ManagementStyleBracket({
         onDoubleClick={(e) => {
           const target = e.target as HTMLElement | null;
           if (target?.closest('button, a, input, [data-bracket-interactive="true"]')) return;
-          resetView();
+          if (autoFit) fitView();
+          else resetView();
         }}
-        title="Ctrl + Scroll to zoom · Drag to pan · Double-click to reset"
-        className={`relative block min-h-0 flex-1 overflow-auto overscroll-contain ${
+        title="Pinch or Ctrl+Scroll to zoom · Drag to pan · Double-click to fit"
+        style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-x pan-y' }}
+        className={`relative block min-h-0 flex-1 overflow-auto overscroll-contain touch-pan-x touch-pan-y ${
           dragging ? 'cursor-grabbing select-none' : 'cursor-grab'
         }`}
       >
-        <div className="flex min-h-full w-max min-w-full items-center justify-center">
+        <div className="flex min-h-full w-max min-w-full items-center justify-center p-1 pb-4">
           <div
-            className="relative shrink-0 overflow-hidden"
+            className="relative shrink-0"
             style={
               scaledW && scaledH
                 ? { width: `${scaledW}px`, height: `${scaledH}px` }
@@ -749,7 +873,7 @@ export function ManagementStyleBracket({
           <div
             ref={contentRef}
             className={`inline-flex w-max flex-col items-center ${
-              compact ? 'gap-4 p-3 pb-12 sm:p-4 sm:pb-12' : 'gap-5 p-4 pb-12 sm:p-5 sm:pb-12'
+              compact ? 'gap-4 p-2.5 sm:p-4' : 'gap-5 p-3.5 sm:p-5'
             }`}
             style={{
               position: scaledW && scaledH ? 'absolute' : 'relative',
@@ -859,42 +983,54 @@ export function ManagementStyleBracket({
         </div>
       </div>
 
-      {/* Floating Zoom Pill Bar (Solid obsidian — zero backdrop-blur, works cleanly on Desktop & Mobile!) */}
+      {/* Dedicated Non-Overlapping Zoom Footer Strip (Never covers Placement Matches on Desktop or Phone!) */}
       <div
         data-bracket-interactive="true"
         onPointerDown={(e) => e.stopPropagation()}
-        className="pointer-events-auto absolute bottom-2 right-2 z-20 flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#0b1324] p-1 font-mono text-[10px] text-[#cbd5e1] shadow-lg"
+        className="flex shrink-0 items-center justify-between gap-2 border-t border-white/[0.06] bg-[#070d19]/95 px-2.5 py-1.5 font-mono text-[10px] text-[#cbd5e1]"
       >
-        <span className="hidden px-1.5 text-[9.5px] text-[#7e93b0] sm:inline">
-          Ctrl+Scroll · Drag
+        <span className="truncate text-[9.5px] text-[#7e93b0]">
+          <span className="hidden sm:inline">Ctrl+Scroll · Drag to pan</span>
+          <span className="sm:hidden">Pinch to zoom · Swipe to scroll</span>
         </span>
-        <button
-          type="button"
-          onClick={() => stepZoom(-0.15)}
-          aria-label="Zoom out bracket"
-          title="Zoom out bracket"
-          className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] font-bold text-white transition-colors hover:bg-white/[0.1] sm:h-6 sm:w-6"
-        >
-          −
-        </button>
-        <button
-          type="button"
-          onClick={resetView}
-          aria-label="Reset bracket zoom to 100%"
-          title="Reset bracket zoom to 100%"
-          className="inline-flex h-7 min-w-[44px] cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] px-1.5 font-bold tabular-nums text-[#fcd34d] transition-colors hover:bg-white/[0.1] sm:h-6"
-        >
-          {Math.round(zoom * 100)}%
-        </button>
-        <button
-          type="button"
-          onClick={() => stepZoom(0.15)}
-          aria-label="Zoom in bracket"
-          title="Zoom in bracket"
-          className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#070d19] font-bold text-white transition-colors hover:bg-white/[0.1] sm:h-6 sm:w-6"
-        >
-          +
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={fitView}
+            aria-label="Fit entire bracket to screen"
+            title="Fit entire bracket to screen"
+            className="inline-flex h-7 cursor-pointer items-center justify-center rounded border border-sky-400/35 bg-sky-500/12 px-2 font-bold text-sky-200 transition-colors hover:bg-sky-500/25 hover:text-white sm:h-6"
+          >
+            Fit
+          </button>
+          <button
+            type="button"
+            onClick={() => stepZoom(-0.15)}
+            aria-label="Zoom out bracket"
+            title="Zoom out bracket"
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#040914] font-bold text-white transition-colors hover:bg-white/[0.1] sm:h-6 sm:w-6"
+          >
+            −
+          </button>
+          <button
+            type="button"
+            onClick={resetView}
+            aria-label="Reset bracket zoom to 100%"
+            title="Reset bracket zoom to 100%"
+            className="inline-flex h-7 min-w-[44px] cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#040914] px-1.5 font-bold tabular-nums text-[#fcd34d] transition-colors hover:bg-white/[0.1] sm:h-6"
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => stepZoom(0.15)}
+            aria-label="Zoom in bracket"
+            title="Zoom in bracket"
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded border border-white/[0.1] bg-[#040914] font-bold text-white transition-colors hover:bg-white/[0.1] sm:h-6 sm:w-6"
+          >
+            +
+          </button>
+        </div>
       </div>
     </div>
   );

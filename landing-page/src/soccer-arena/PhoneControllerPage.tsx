@@ -5366,10 +5366,21 @@ export function PhoneControllerPage({
 
   // ============================================================================
   // ACTIVE CONTROLLER SHELL (Responsive Landscape + Portrait + iOS Safe-Area Insets)
+  // Allow native touch scroll & 2-finger pinch-zoom whenever any modal/bracket is open!
   // ============================================================================
+  const anyModalOpen = Boolean(
+    outcomeModal ||
+      liveBracketModalOpen ||
+      phoneHistoryOpen ||
+      settingsOpen ||
+      showBracketHub ||
+      fixSetupOpen,
+  );
   return (
     <div
-      className="fixed flex select-none flex-col overflow-hidden overscroll-none bg-[#060d19] text-slate-100 touch-none"
+      className={`fixed flex select-none flex-col overflow-hidden overscroll-none bg-[#060d19] text-slate-100 ${
+        anyModalOpen ? 'touch-auto' : 'touch-none'
+      }`}
       style={{
         top: liveViewport ? `${liveViewport.top}px` : '0px',
         left: liveViewport ? `${liveViewport.left}px` : '0px',
@@ -6106,14 +6117,15 @@ export function PhoneControllerPage({
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2 sm:p-3.5">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-1.5 sm:p-3.5">
                 <ManagementStyleBracket
                   nodes={bracketItems}
                   myTeamName={myCurrentTeam}
                   highlightMatchId={currentMatchId}
                   showPlacementSection
                   compact
-                  className="min-h-[240px] flex-1 sm:min-h-[320px]"
+                  autoFit
+                  className="min-h-0 flex-1"
                   layoutKey={`phone-live-${bracketItems.length}-${currentMatchId ?? ''}`}
                 />
               </div>
@@ -6155,23 +6167,44 @@ export function PhoneControllerPage({
               ? () => {
                   const pending = pendingNextRoomConnectRef.current;
                   pendingNextRoomConnectRef.current = null;
-                  setOutcomeModal(null);
+                  const fallbackMatch = outcomeModal.destMatchId
+                    ? bracketItemsRef.current.find((b) => b.id === outcomeModal.destMatchId)
+                    : undefined;
+                  const targetCode = sanitizeRoomCode(
+                    pending?.roomCode || fallbackMatch?.roomCode || roomInputRef.current,
+                  );
+                  const targetSlot = pending?.targetSlot ?? profileRef.current.slot;
+                  const targetMode = pending?.targetMode ?? fallbackMatch?.mode ?? activeModeRef.current;
+                  const targetSide: TeamSide =
+                    pending?.targetSide ??
+                    (isHomeSlot(targetSlot, targetMode) ? 'home' : 'away');
+
+                  // Keep controller shell mounted BEFORE closing outcomeModal so phone NEVER bounces back to Setup!
+                  transferInFlightRef.current = true;
+                  joinedOnceRef.current = true;
                   setIsReady(false);
                   setJustEnteredTurnRoom(true);
-                  if (pending) {
-                    setRoomInput(pending.roomCode);
-                    roomInputRef.current = pending.roomCode;
-                    setSelectedSlot(pending.targetSlot);
-                    setLockedTeam(pending.targetSide);
-                    lockedTeamRef.current = pending.targetSide;
-                    activeModeRef.current = pending.targetMode;
+                  setReconnectExhausted(false);
+                  setReconnectStatus(`Entering ${outcomeModal.nextRoomLabel || 'Next Room'}…`);
+                  setIsReconnecting(true);
+                  connStateRef.current = 'connecting';
+                  setConnState('connecting');
+                  setOutcomeModal(null);
+
+                  if (targetCode.length >= 4) {
+                    setRoomInput(targetCode);
+                    roomInputRef.current = targetCode;
+                    setSelectedSlot(targetSlot);
+                    setLockedTeam(targetSide);
+                    lockedTeamRef.current = targetSide;
+                    activeModeRef.current = targetMode;
                     profileRef.current = {
                       ...profileRef.current,
-                      slot: pending.targetSlot,
+                      slot: targetSlot,
                     };
-                    handleConnectRoom(pending.roomCode, true, {
+                    handleConnectRoom(targetCode, true, {
                       isTransfer: true,
-                      targetMode: pending.targetMode,
+                      targetMode,
                       preserveOverlay: true,
                       silentBracketBg: false,
                     });

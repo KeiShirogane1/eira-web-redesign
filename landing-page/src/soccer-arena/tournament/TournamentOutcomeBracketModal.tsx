@@ -90,18 +90,18 @@ export function TournamentOutcomeBracketModal({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/90 p-2.5 sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#020612]/90 p-1.5 sm:p-4"
     >
       {isChampion && <ChampionConfetti />}
       <div
-        className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-[#070d19] shadow-[0_24px_72px_rgba(0,0,0,0.85)] ${modalWidthClass}`}
+        className={`flex max-h-[96dvh] w-full flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-[#070d19] shadow-[0_24px_72px_rgba(0,0,0,0.85)] ${modalWidthClass}`}
       >
         {/* Crisp 3px Top Status Accent Bar (clean architectural framing — no harsh neon box border) */}
         <div className={`h-[3px] w-full shrink-0 bg-gradient-to-r ${topAccentClass}`} aria-hidden="true" />
 
-        {/* BROADCAST RESULT HEADER (Widescreen single-row on desktop, clean stack on phones) */}
+        {/* BROADCAST RESULT HEADER (Widescreen single-row on desktop, compact stack on phones) */}
         <div
-          className={`flex shrink-0 flex-col gap-2.5 border-b border-white/[0.08] px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 sm:py-3.5 ${
+          className={`flex shrink-0 flex-col gap-1.5 border-b border-white/[0.08] px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 sm:py-3 ${
             isChampion
               ? 'bg-gradient-to-r from-amber-500/[0.12] via-[#0b1324] to-[#070d19]'
               : isWin
@@ -109,9 +109,9 @@ export function TournamentOutcomeBracketModal({
                 : 'bg-gradient-to-r from-rose-500/[0.12] via-[#0b1324] to-[#070d19]'
           }`}
         >
-          <div className="flex min-w-0 flex-1 items-center gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
             <div
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border sm:h-11 sm:w-11 ${
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border sm:h-11 sm:w-11 ${
                 isChampion
                   ? 'border-amber-400/50 bg-amber-400/15 text-amber-300'
                   : isWin
@@ -120,17 +120,17 @@ export function TournamentOutcomeBracketModal({
               }`}
             >
               {isChampion ? (
-                <Crown className="h-5 w-5 sm:h-6 sm:w-6" aria-hidden="true" />
+                <Crown className="h-4 w-4 sm:h-6 sm:w-6" aria-hidden="true" />
               ) : isWin ? (
-                <Trophy className="h-5 w-5 sm:h-6 sm:w-6" aria-hidden="true" />
+                <Trophy className="h-4 w-4 sm:h-6 sm:w-6" aria-hidden="true" />
               ) : (
-                <X className="h-5 w-5 stroke-[2.75] sm:h-6 sm:w-6" aria-hidden="true" />
+                <X className="h-4 w-4 stroke-[2.75] sm:h-6 sm:w-6" aria-hidden="true" />
               )}
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h2
-                  className={`font-display text-xl font-black uppercase leading-none tracking-tight sm:text-2xl ${
+                  className={`font-display text-lg font-black uppercase leading-none tracking-tight sm:text-2xl ${
                     isChampion
                       ? 'text-amber-300'
                       : isWin
@@ -146,7 +146,7 @@ export function TournamentOutcomeBracketModal({
                   </span>
                 )}
               </div>
-              <p className="mt-1 line-clamp-2 font-mono text-[11px] leading-snug text-slate-300 sm:text-xs">
+              <p className="mt-0.5 line-clamp-2 font-mono text-[10.5px] leading-snug text-slate-300 sm:mt-1 sm:text-xs">
                 {subtitle ||
                   (isChampion
                     ? `${myTeamName || homeTeam || 'YOUR TEAM'} won the Tournament!`
@@ -164,22 +164,22 @@ export function TournamentOutcomeBracketModal({
           </div>
 
           {hasScore && (
-            <div className="flex shrink-0 items-center justify-between gap-2.5 self-start rounded-xl border border-white/[0.10] bg-[#040914] px-3 py-1.5 font-mono text-xs font-extrabold sm:self-center sm:px-3.5 sm:py-2">
-              <span className="max-w-[140px] truncate uppercase text-slate-100 sm:max-w-[180px]">
+            <div className="flex shrink-0 items-center justify-between gap-2 self-start rounded-xl border border-white/[0.10] bg-[#040914] px-2.5 py-1 font-mono text-[11px] font-extrabold sm:self-center sm:gap-2.5 sm:px-3.5 sm:py-2 sm:text-xs">
+              <span className="max-w-[130px] truncate uppercase text-slate-100 sm:max-w-[180px]">
                 {homeTeam}
               </span>
-              <span className="rounded-md bg-white/[0.08] px-2 py-0.5 tabular-nums text-amber-300">
+              <span className="rounded-md bg-white/[0.08] px-1.5 py-0.5 tabular-nums text-amber-300 sm:px-2">
                 {scoreHome} – {scoreAway}
               </span>
-              <span className="max-w-[140px] truncate uppercase text-slate-100 sm:max-w-[180px]">
+              <span className="max-w-[130px] truncate uppercase text-slate-100 sm:max-w-[180px]">
                 {awayTeam}
               </span>
             </div>
           )}
         </div>
 
-        {/* MANAGEMENT-STYLE TOURNAMENT BRACKET (Full tree, safe top-to-bottom centering, SVG elbow connectors) */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#040914]/60 p-2.5 sm:p-4">
+        {/* MANAGEMENT-STYLE TOURNAMENT BRACKET (Auto-fits viewport, 2-finger pinch zoom, unclipped Placement Matches) */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#040914]/60 p-1.5 sm:p-3.5">
           <ManagementStyleBracket
             nodes={bracket}
             myTeamName={myTeamName}
@@ -188,15 +188,16 @@ export function TournamentOutcomeBracketModal({
             destTone={isWin ? 'emerald' : 'amber'}
             showPlacementSection={showPlacementSection}
             compact
+            autoFit
             initialZoom={hasConsolation ? 0.9 : 0.96}
             emptyMessage="Match Complete"
-            className="min-h-[240px] flex-1 sm:min-h-[340px]"
+            className="min-h-0 flex-1"
             layoutKey={`outcome-${outcome}-${bracket.length}-${highlightMatchId ?? ''}-${destMatchId ?? ''}`}
           />
         </div>
 
         {/* CLEAN SPLIT ACTION FOOTER (Left: Ranking & History / Spectate | Right: Primary CTA or Close/Leave) */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] bg-[#050a15] px-4 py-2.5 sm:px-6 sm:py-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] bg-[#050a15] px-3 py-2 sm:px-5 sm:py-3">
           <div className="flex flex-wrap items-center gap-2">
             {onViewRankingHistory && (
               <button

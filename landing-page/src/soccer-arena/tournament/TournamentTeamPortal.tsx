@@ -843,6 +843,7 @@ export function TournamentTeamPortal({
     controlMode: 'car',
   });
   const duelMatchRef = useRef<MatchState | null>(null);
+  const portalRootRef = useRef<HTMLDivElement>(null);
   const duelArenaWrapRef = useRef<HTMLDivElement>(null);
   const duelCanvasRef = useRef<HTMLDivElement>(null);
   const duelSceneRef = useRef<SoccerArenaSceneController | null>(null);
@@ -1561,8 +1562,10 @@ export function TournamentTeamPortal({
       ? tournamentState.roomCodesByMatchId[progress.currentMatch.id]
       : undefined;
 
-  // Hold subscribing/promoting the NEXT match room while the player is still viewing the previous match's
-  // end cinematic or YOU WIN / YOU LOSE outcome modal — they must click "Go to Next Room" first, then press READY!
+  // Hold subscribing to Management's NEXT match room while viewing the previous match's end cinematic or
+  // YOU WIN / YOU LOSE modal — player must tap "Go to Next Room" (on Phone OR PC) first, then press READY!
+  // When Management is offline (!mgmtLinked), keep Failover Host ready on the next room strictly in READY phase
+  // so tapping "Go to Next Room" on Phone connects immediately (and auto-advances PC into READY!).
   const awaitingNextRoomConfirm = Boolean(
     (pcOutcomeModal && (pcOutcomeModal.outcome === 'win' || pcOutcomeModal.hasMoreFights)) ||
       (broadcast.isEndActive &&
@@ -1576,7 +1579,127 @@ export function TournamentTeamPortal({
           (m) => m.id === prevMatchIdRef.current && m.status === 'FINISHED' && !m.isBye,
         )),
   );
-  const subscriptionRoomCode = awaitingNextRoomConfirm ? undefined : managementRoomCode;
+  const subscriptionRoomCode =
+    awaitingNextRoomConfirm && mgmtLinked ? undefined : managementRoomCode;
+
+  const enterNextRoomFromOutcome = useCallback(() => {
+    const modal = pcOutcomeModal;
+    if (!modal || (modal.outcome !== 'win' && !modal.hasMoreFights)) return;
+    unlockRobotAnnouncer();
+    announceNextBattle();
+    broadcastRef.current.resetSequence();
+    replayBufferRef.current.clear();
+    frozenHighlightRef.current = [];
+    replayRenderMatchRef.current = null;
+    lastIntroTriggerKeyRef.current = '';
+    introHoldControlsRef.current = false;
+    const destId = modal.destMatchId || progress?.currentMatch?.id;
+    const nextLabel = modal.nextRoomLabel || progress?.currentMatch?.label;
+    setPcOutcomeModal(null);
+    if (step === 'duel1v1') setDuelArenaOpen(true);
+    else if (step === 'screen') setTeamArenaOpen(true);
+    if (destId) {
+      prevMatchIdRef.current = destId;
+      const curSt = latestTournamentStateRef.current;
+      const existingCode = curSt.roomCodesByMatchId?.[destId];
+      if (!existingCode && !mgmtLinkedRef.current) {
+        const derived = deriveFailoverRoomCode(
+          destId,
+          curSt.activeSlotId || curSt.tournamentId || 'EIRA',
+        );
+        failoverForceAutoRef.current = true;
+        setTournamentState((prev) => ({
+          ...prev,
+          roomCodesByMatchId: {
+            ...(prev.roomCodesByMatchId ?? {}),
+            [destId]: derived,
+          },
+        }));
+      } else if (!mgmtLinkedRef.current) {
+        failoverForceAutoRef.current = true;
+        if (
+          !failoverActiveRef.current ||
+          (existingCode && failoverHostRef.current?.roomCode !== existingCode)
+        ) {
+          promoteFailoverNowRef.current?.();
+        }
+      }
+    }
+    if (nextLabel) {
+      setTransferBanner(`Entered ${nextLabel} — tap READY on your controller!`);
+    }
+  }, [pcOutcomeModal, progress?.currentMatch?.id, progress?.currentMatch?.label, step]);
+
+  // Phone-to-PC Instant Next-Room Sync (both Management-online AND Live-Host Failover, Soccer + Sumo):
+  // The moment the player taps "Go to Next Room & Ready Up" on their Phone controller and connects to destMatchId,
+  // automatically close YOU WIN / YOU LOSE on PC and enter destMatchId cleanly in READY phase (still waiting for READY!).
+  useEffect(() => {
+    if (!pcOutcomeModal || (pcOutcomeModal.outcome !== 'win' && !pcOutcomeModal.hasMoreFights)) {
+      return;
+    }
+    const destId = pcOutcomeModal.destMatchId || progress?.currentMatch?.id;
+    if (!destId) return;
+    const destMatch = formatBracket.find((m) => m.id === destId);
+    if (!destMatch || destMatch.status === 'FINISHED') return;
+
+    const cid = portalClientIdRef.current;
+    const cleanTeam = (progress?.myTeamName || activeTeamName).trim().toUpperCase();
+    const mySideInDest: 'home' | 'away' | null =
+      cid && destMatch.homeClientId === cid
+        ? 'home'
+        : cid && destMatch.awayClientId === cid
+          ? 'away'
+          : cleanTeam && destMatch.homeTeam.trim().toUpperCase() === cleanTeam
+            ? 'home'
+            : cleanTeam && destMatch.awayTeam.trim().toUpperCase() === cleanTeam
+              ? 'away'
+              : null;
+    if (!mySideInDest) return;
+
+    const myDestSlots: PlayerSlot[] =
+      destMatch.mode === '5v5-cpu'
+        ? mySideInDest === 'home'
+          ? ['p1', 'p2', 'p3', 'p4', 'p5']
+          : ['p6', 'p7', 'p8', 'p9', 'p10']
+        : destMatch.mode === '3v3-cpu'
+          ? mySideInDest === 'home'
+            ? ['p1', 'p2', 'p3']
+            : ['p4', 'p5', 'p6']
+          : destMatch.mode === '2v2-cpu'
+            ? mySideInDest === 'home'
+              ? ['p1', 'p2']
+              : ['p3', 'p4']
+            : mySideInDest === 'home'
+              ? ['p1']
+              : ['p2'];
+
+    const mgmtConn = tournamentState.connectedSlotsByMatchId?.[destId] ?? [];
+    const connectedOnMgmt = myDestSlots.some((s) => mgmtConn.includes(s));
+
+    const destCode = tournamentState.roomCodesByMatchId?.[destId];
+    const connectedOnFailover = Boolean(
+      failoverHosting &&
+        failoverHostStatus &&
+        destCode &&
+        failoverHostRef.current?.roomCode === destCode &&
+        myDestSlots.some((s) => Boolean(failoverHostStatus.connectedSlots[s])),
+    );
+
+    if (connectedOnMgmt || connectedOnFailover) {
+      enterNextRoomFromOutcome();
+    }
+  }, [
+    pcOutcomeModal,
+    progress?.currentMatch?.id,
+    progress?.myTeamName,
+    activeTeamName,
+    formatBracket,
+    tournamentState.connectedSlotsByMatchId,
+    tournamentState.roomCodesByMatchId,
+    failoverHosting,
+    failoverHostStatus,
+    enterNextRoomFromOutcome,
+  ]);
 
   const activeRoomCode = managementRoomCode || hostRef.current?.roomCode || '';
 
@@ -2944,6 +3067,14 @@ export function TournamentTeamPortal({
       }
       m.targetScore = resolvedTarget;
 
+      const snapWasActiveMatch = Boolean(
+        snap &&
+          (snap.scoreHome > 0 ||
+            snap.scoreAway > 0 ||
+            curMatch?.status === 'LIVE' ||
+            snap.phase === 'PAUSED'),
+      );
+
       if (isSumoPortal) {
         const sm = createInitialSumoMatch({
           playMode: homeIsCpu || awayIsCpu ? '1vcpu' : '1v1-local',
@@ -2954,7 +3085,7 @@ export function TournamentTeamPortal({
         sm.bots[1].name = teamNames.away;
         sm.bots[0].isCpu = homeIsCpu;
         sm.bots[1].isCpu = awayIsCpu;
-        if (snap) {
+        if (snap && snapWasActiveMatch) {
           sm.scoreP1 = snap.scoreHome;
           sm.scoreP2 = snap.scoreAway;
           sm.roundTimeLeft = snap.matchTimeRemaining || sm.roundTimeLeft;
@@ -3000,19 +3131,12 @@ export function TournamentTeamPortal({
             ? 'GAME_OVER'
             : sm.phase === 'COUNTDOWN'
               ? 'COUNTDOWN'
-              : sm.phase === 'READY'
+              : sm.phase === 'READY' || sm.phase === 'POSITIONING'
                 ? 'READY'
                 : 'PLAYING';
         for (const r of m.robots) r.hidden = false;
       } else {
         failoverSumoRef.current = null;
-        const snapWasActiveMatch = Boolean(
-          snap &&
-            (snap.scoreHome > 0 ||
-              snap.scoreAway > 0 ||
-              curMatch?.status === 'LIVE' ||
-              snap.phase === 'PAUSED'),
-        );
         if (snap) {
           mgmtInterpRef.current.applyToMatch(m, performance.now(), { hideMissingSlots: false });
           m.mode = snap.mode;
@@ -4833,7 +4957,9 @@ export function TournamentTeamPortal({
   };
 
   const handleToggleDuelFullscreen = () => {
-    const el = duelArenaWrapRef.current;
+    // Fullscreen the outer portalRootRef (containing BOTH the 3D arena AND all modals:
+    // YOU WIN / YOU LOSE, Open Bracket, Rankings & History, Settings, Spectate) so modals ALWAYS appear ON TOP of fullscreen!
+    const el = portalRootRef.current ?? duelArenaWrapRef.current;
     if (!el) return;
     if (document.fullscreenElement) {
       void document.exitFullscreen?.();
@@ -5696,13 +5822,15 @@ export function TournamentTeamPortal({
 
   return (
     <div
+      ref={portalRootRef}
       className={`flex flex-col bg-[#060d19] text-slate-100 ${
-        step === 'screen' || (step === 'duel1v1' && duelArenaOpen)
+        duelFullscreen || step === 'screen' || (step === 'duel1v1' && duelArenaOpen)
           ? 'h-[100dvh] overflow-hidden'
           : 'min-h-[100dvh]'
       }`}
     >
-      {/* Top Navigation Bar */}
+      {/* Top Navigation Bar (Hidden while fullscreen so the arena fills 100dvh while modals still render ON TOP!) */}
+      {!duelFullscreen && (
       <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/90 px-4 py-2">
         {(() => {
           const isOnActiveTeamScreen =
@@ -5846,6 +5974,7 @@ export function TournamentTeamPortal({
           </button>
         </div>
       </header>
+      )}
 
       {/* Disconnected by Management (Tournament Deleted / Canceled / Reset) Banner */}
       {kickedNotice && (
@@ -6949,6 +7078,18 @@ export function TournamentTeamPortal({
                 Settings
               </button>
 
+              {duelFullscreen && (
+                <button
+                  type="button"
+                  onClick={() => setBracketModalOpen(true)}
+                  title="Open Live Tournament Bracket & Rankings"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/12 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/22 hover:text-white"
+                >
+                  <Trophy className="h-3.5 w-3.5 text-amber-300" />
+                  Bracket
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={handleToggleDuelFullscreen}
@@ -7031,9 +7172,9 @@ export function TournamentTeamPortal({
                       const fallbackStakes = progress?.currentMatch
                         ? describeMatchStakes(progress.currentMatch, formatBracket)
                         : undefined;
-                      const mTitle = liveDuelHud.matchTitle || fallbackStakes?.title;
-                      const mStakes = liveDuelHud.matchStakes || fallbackStakes?.stakesLine;
-                      const mTone = liveDuelHud.matchTone || fallbackStakes?.tone || 'sky';
+                      const mTitle = fallbackStakes?.title || liveDuelHud.matchTitle;
+                      const mStakes = fallbackStakes?.stakesLine || liveDuelHud.matchStakes;
+                      const mTone = fallbackStakes?.tone || liveDuelHud.matchTone || 'sky';
                       if (!mTitle) return null;
                       return (
                         <div
@@ -7579,12 +7720,13 @@ export function TournamentTeamPortal({
               liveDuelHud.timeRemaining <= 10 ? (
               <FinalTenCountdown seconds={liveDuelHud.timeRemaining} />
             ) : !broadcast.isEndActive &&
+              !pcOutcomeModal &&
               (progress?.isChampion ||
                 (progress?.currentMatch?.status === 'FINISHED' &&
                   progress.currentMatch.winner === progress.mySide)) ? (
               <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-4">
                 {progress?.isChampion && <ChampionConfetti />}
-                <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border-2 border-emerald-400/80 bg-slate-900/95 px-8 py-7 text-center shadow-2xl shadow-emerald-500/20">
+                <div className="flex w-full max-w-md flex-col items-center gap-3 overflow-hidden rounded-2xl border border-white/[0.12] bg-[#070d19]/95 px-7 py-6 text-center shadow-2xl">
                   <Crown className="h-12 w-12 text-amber-400" />
                   <h2 className="font-display text-4xl font-extrabold tracking-tight text-emerald-300 sm:text-5xl">
                     {progress?.isChampion ? 'TOURNAMENT CHAMPION!' : 'YOU WIN!'}
@@ -7595,7 +7737,7 @@ export function TournamentTeamPortal({
                   </p>
                   {progress?.hasMoreFights ? (
                     <p className="font-mono text-xs text-emerald-200/90">
-                      Advancing to your next stage room automatically…
+                      Proceeding to your next stage room — ready up once inside!
                     </p>
                   ) : (
                     <div className="mt-1 flex w-full flex-wrap items-center justify-center gap-2">
@@ -7608,7 +7750,7 @@ export function TournamentTeamPortal({
                         className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-4 py-2.5 font-mono text-xs font-extrabold text-slate-950 hover:bg-amber-300"
                       >
                         <Trophy className="h-4 w-4" />
-                        Standings &amp; Bracket
+                        View Ranking &amp; History
                       </button>
                       <button
                         type="button"
@@ -7626,9 +7768,9 @@ export function TournamentTeamPortal({
                   )}
                 </div>
               </div>
-            ) : !broadcast.isEndActive && progress?.isEliminated ? (
+            ) : !broadcast.isEndActive && !pcOutcomeModal && progress?.isEliminated ? (
               <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-slate-950/80 p-4">
-                <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border-2 border-rose-500/80 bg-slate-900/95 px-8 py-7 text-center shadow-2xl shadow-rose-500/20">
+                <div className="flex w-full max-w-md flex-col items-center gap-3 overflow-hidden rounded-2xl border border-white/[0.12] bg-[#070d19]/95 px-7 py-6 text-center shadow-2xl">
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-rose-300">
                     Eliminated from Bracket
                   </span>
@@ -7640,16 +7782,19 @@ export function TournamentTeamPortal({
                     {progress.currentMatch?.scoreAway} {progress.currentMatch?.awayTeam}
                   </p>
                   <p className="font-mono text-xs text-slate-400">
-                    Watch the remaining tournament matches live or inspect the bracket.
+                    View your final ranking &amp; history, inspect the bracket, or watch live matches.
                   </p>
                   <div className="mt-1 flex w-full flex-col gap-2 sm:flex-row">
                     <button
                       type="button"
-                      onClick={openLiveMatchSpectator}
-                      className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2.5 font-mono text-xs font-extrabold text-slate-950 hover:bg-sky-400"
+                      onClick={() => {
+                        setBracketViewTab('leaderboard');
+                        setBracketModalOpen(true);
+                      }}
+                      className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-400/45 bg-amber-500/15 px-4 py-2.5 font-mono text-xs font-extrabold text-amber-200 hover:bg-amber-500/25 hover:text-white"
                     >
-                      <Eye className="h-4 w-4" />
-                      Spectate Live
+                      <History className="h-4 w-4" />
+                      View Ranking &amp; History
                     </button>
                     <button
                       type="button"
@@ -7663,18 +7808,28 @@ export function TournamentTeamPortal({
                       Open Bracket
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearPortalTeamSession();
-                      clearPortalNav();
-                      destroyHost();
-                      onBack();
-                    }}
-                    className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-4 py-2 font-mono text-xs font-bold text-slate-300 hover:bg-slate-800 hover:text-white"
-                  >
-                    Leave Tournament
-                  </button>
+                  <div className="flex w-full gap-2">
+                    <button
+                      type="button"
+                      onClick={openLiveMatchSpectator}
+                      className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 font-mono text-xs font-extrabold text-slate-950 hover:bg-sky-400"
+                    >
+                      <Eye className="h-4 w-4" />
+                      Spectate Live
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearPortalTeamSession();
+                        clearPortalNav();
+                        destroyHost();
+                        onBack();
+                      }}
+                      className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-4 py-2 font-mono text-xs font-bold text-slate-300 hover:bg-slate-800 hover:text-white"
+                    >
+                      Leave Tournament
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (progress?.waitingForOpponent ?? true) ? (
@@ -8659,11 +8814,17 @@ export function TournamentTeamPortal({
                 </div>
               </div>
 
-              {/* Category Filter Tabs (All / 1v1 / 2v2 / 3v3) */}
+              {/* Category Filter Tabs (Only shown if multiple formats exist in this bracket!) */}
               {effectiveTab !== 'history' &&
                 ((effectiveTab === 'bracket' && vis.showBracket) ||
-                  (effectiveTab === 'leaderboard' && vis.showLeaderboard)) && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                  (effectiveTab === 'leaderboard' && vis.showLeaderboard)) &&
+                (() => {
+                  const uniqueModes = new Set(tournamentState.bracket.map((m) => m.mode));
+                  const showCategoryBar = uniqueModes.size > 1;
+                  if (!showCategoryBar && !crownedChampion) return null;
+                  return (
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+                  {showCategoryBar ? (
                   <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950 p-0.5 font-mono text-[11px]">
                     {(
                       [
@@ -8689,6 +8850,9 @@ export function TournamentTeamPortal({
                       </button>
                     ))}
                   </div>
+                  ) : (
+                    <div />
+                  )}
                   {crownedChampion && (
                     <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-500/15 px-3 py-1 font-mono text-[11px] font-extrabold text-amber-300">
                       <Crown className="h-3.5 w-3.5" />
@@ -8696,10 +8860,11 @@ export function TournamentTeamPortal({
                     </span>
                   )}
                 </div>
-              )}
+                  );
+                })()}
 
               {/* Modal Body */}
-              <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pr-0.5">
                 {effectiveTab === 'bracket' && !vis.showBracket ? (
                   <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-rose-500/40 bg-slate-950/70 p-10 text-center font-mono text-xs text-slate-300">
                     <Lock className="h-6 w-6 text-rose-400" />
@@ -9025,13 +9190,14 @@ export function TournamentTeamPortal({
                     roomCode: tournamentState.roomCodesByMatchId?.[m.id] ?? null,
                   }));
                   return (
-                    <div className="flex flex-col gap-4">
+                    <div className="flex min-h-0 flex-1 flex-col gap-2.5">
                       <ManagementStyleBracket
                         nodes={bracketNodes}
                         myTeamName={activeTeamName || progress?.myTeamName}
                         highlightMatchId={progress?.currentMatch?.id}
-                        layoutKey={`portal-${bracketCategoryTab}`}
-                        className="h-[58vh] min-h-[320px]"
+                        layoutKey={`portal-${bracketCategoryTab}-${bracketNodes.length}`}
+                        autoFit
+                        className="min-h-0 flex-1"
                         getStatusBadge={(node) =>
                           progress?.currentMatch?.id === node.id && node.status !== 'FINISHED'
                             ? { label: 'YOUR ROOM', tone: 'orange' }
@@ -9064,52 +9230,19 @@ export function TournamentTeamPortal({
                         }}
                       />
 
-                      {/* Overall Tournament Leaderboard summary shown right below Bracket once a Champion is crowned */}
                       {crownedChampion && vis.showLeaderboard && leaderboardEntries.length > 0 && (
-                        <div className="rounded-2xl border border-amber-400/40 bg-slate-950/90 p-3.5">
-                          <div className="mb-2 flex items-center justify-between">
-                            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
-                              <Crown className="h-3.5 w-3.5" />
-                              Final Tournament Leaderboard
-                            </span>
-                            <span className="font-mono text-[10px] text-slate-400">
-                              Champion: {crownedChampion}
-                            </span>
-                          </div>
-                          <div className="overflow-x-auto">
-                            <table className="w-full text-left font-mono text-[11px]">
-                              <thead className="border-b border-slate-800 text-[9.5px] uppercase text-slate-400">
-                                <tr>
-                                  <th className="px-2 py-1.5">Rank</th>
-                                  <th className="px-2 py-1.5">Team</th>
-                                  <th className="px-2 py-1.5 text-center">W - L</th>
-                                  <th className="px-2 py-1.5 text-center">GF / GA</th>
-                                  <th className="px-2 py-1.5 text-right">Status</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-800/60">
-                                {leaderboardEntries.map((row) => (
-                                  <tr key={`champ-lb-${row.teamName}`}>
-                                    <td className="px-2 py-1.5 font-extrabold text-amber-300">
-                                      #{row.rank}
-                                    </td>
-                                    <td className="px-2 py-1.5 font-bold text-white">
-                                      {row.teamName}
-                                    </td>
-                                    <td className="px-2 py-1.5 text-center text-slate-200">
-                                      {row.wins} - {row.losses}
-                                    </td>
-                                    <td className="px-2 py-1.5 text-center text-slate-300">
-                                      {row.goalsFor} / {row.goalsAgainst}
-                                    </td>
-                                    <td className="px-2 py-1.5 text-right font-bold text-amber-300">
-                                      {row.status}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
+                        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-slate-950/90 px-3.5 py-2">
+                          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+                            <Crown className="h-3.5 w-3.5" />
+                            Champion: {crownedChampion}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setBracketViewTab('leaderboard')}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 px-2.5 py-1 font-mono text-[10.5px] font-extrabold text-amber-200 hover:bg-amber-500/25 hover:text-white"
+                          >
+                            View Full Rankings →
+                          </button>
                         </div>
                       )}
                     </div>
@@ -9255,53 +9388,7 @@ export function TournamentTeamPortal({
             destMatchId={pcOutcomeModal.destMatchId}
             onEnterNextRoom={
               pcOutcomeModal.outcome === 'win' || pcOutcomeModal.hasMoreFights
-                ? () => {
-                    unlockRobotAnnouncer();
-                    announceNextBattle();
-                    broadcastRef.current.resetSequence();
-                    replayBufferRef.current.clear();
-                    frozenHighlightRef.current = [];
-                    replayRenderMatchRef.current = null;
-                    lastIntroTriggerKeyRef.current = '';
-                    introHoldControlsRef.current = false;
-                    const destId = pcOutcomeModal.destMatchId || progress?.currentMatch?.id;
-                    const nextLabel = pcOutcomeModal.nextRoomLabel || progress?.currentMatch?.label;
-                    setPcOutcomeModal(null);
-                    if (step === 'duel1v1') setDuelArenaOpen(true);
-                    else if (step === 'screen') setTeamArenaOpen(true);
-                    if (destId) {
-                      prevMatchIdRef.current = destId;
-                      const curSt = latestTournamentStateRef.current;
-                      const existingCode = curSt.roomCodesByMatchId?.[destId];
-                      if (!existingCode && !mgmtLinkedRef.current) {
-                        const derived = deriveFailoverRoomCode(
-                          destId,
-                          curSt.activeSlotId || curSt.tournamentId || 'EIRA',
-                        );
-                        failoverForceAutoRef.current = true;
-                        setTournamentState((prev) => ({
-                          ...prev,
-                          roomCodesByMatchId: {
-                            ...(prev.roomCodesByMatchId ?? {}),
-                            [destId]: derived,
-                          },
-                        }));
-                      } else if (!mgmtLinkedRef.current) {
-                        failoverForceAutoRef.current = true;
-                        // If Failover Host is already live on this exact nextRoomCode, keep it untouched (ZERO disconnect!);
-                        // otherwise promote immediately now.
-                        if (
-                          !failoverActiveRef.current ||
-                          (existingCode && failoverHostRef.current?.roomCode !== existingCode)
-                        ) {
-                          promoteFailoverNowRef.current?.();
-                        }
-                      }
-                    }
-                    if (nextLabel) {
-                      setTransferBanner(`Entered ${nextLabel} — tap READY on your controller!`);
-                    }
-                  }
+                ? enterNextRoomFromOutcome
                 : undefined
             }
             onViewRankingHistory={() => {

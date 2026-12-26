@@ -505,6 +505,57 @@ const checks = [
       return null;
     },
   },
+  {
+    name: 'Fullscreen wraps all modals, Phone Go-to-Next-Room syncs PC & stays mounted, mobile bracket supports pinch-zoom+Fit without clipping, and E-Sumo matches Soccer 1:1',
+    run() {
+      const portal = read('src/soccer-arena/tournament/TournamentTeamPortal.tsx');
+      if (!portal.includes('const portalRootRef = useRef<HTMLDivElement>(null)') || !portal.includes('ref={portalRootRef}')) {
+        return 'TournamentTeamPortal.tsx must attach portalRootRef to the outer root wrapping arena + modals';
+      }
+      if (!portal.includes('portalRootRef.current ?? duelArenaWrapRef.current')) {
+        return 'TournamentTeamPortal.tsx handleToggleDuelFullscreen must fullscreen portalRootRef so modals appear on top of fullscreen';
+      }
+      if (!portal.includes('enterNextRoomFromOutcome') || !portal.includes('connectedSlotsByMatchId')) {
+        return 'TournamentTeamPortal.tsx must auto-enter next room on PC when player phone connects via connectedSlotsByMatchId / failoverHostStatus';
+      }
+      if (!portal.includes('if (snap && snapWasActiveMatch)')) {
+        return 'TournamentTeamPortal.tsx E-Sumo failover hydration must guard fresh rooms with snapWasActiveMatch';
+      }
+
+      const phone = read('src/soccer-arena/PhoneControllerPage.tsx');
+      if (!phone.includes("anyModalOpen ? 'touch-auto' : 'touch-none'")) {
+        return 'PhoneControllerPage.tsx must switch touch-none -> touch-auto when anyModalOpen so bracket scroll and pinch-zoom work on phones';
+      }
+      if (!phone.includes("connStateRef.current = 'connecting'") || !phone.includes('transferInFlightRef.current = true')) {
+        return 'PhoneControllerPage.tsx onEnterNextRoom must set connecting/reconnecting BEFORE clearing outcomeModal so controller never drops to Setup';
+      }
+
+      const bracket = read('src/soccer-arena/tournament/ManagementStyleBracket.tsx');
+      if (!bracket.includes('e.touches.length !== 2') || !bracket.includes('computeFitZoom') || !bracket.includes('Fit entire bracket to screen')) {
+        return 'ManagementStyleBracket.tsx must support 2-finger pinch-to-zoom and autoFit/Fit button';
+      }
+      if (bracket.includes('absolute bottom-2 right-2')) {
+        return 'ManagementStyleBracket.tsx zoom bar must be a dedicated non-overlapping shrink-0 footer strip (not floating over Placement Matches)';
+      }
+
+      const modal = read('src/soccer-arena/tournament/TournamentOutcomeBracketModal.tsx');
+      if (modal.includes('min-h-[240px]') || modal.includes('sm:min-h-[340px]')) {
+        return 'TournamentOutcomeBracketModal.tsx must use min-h-0 flex-1 (never hardcoded min-h that clips Placement Matches on landscape phones)';
+      }
+      if (!modal.includes('autoFit')) {
+        return 'TournamentOutcomeBracketModal.tsx must pass autoFit to ManagementStyleBracket';
+      }
+
+      const hub = read('src/soccer-arena/tournament/TournamentHubPage.tsx');
+      if (!hub.includes('connectedSlotsByMatchId') || !hub.includes('hasSumoHumanConnected')) {
+        return 'TournamentHubPage.tsx must broadcast connectedSlotsByMatchId and gate E-Sumo POSITIONING on hasSumoHumanConnected || allSumoCpu';
+      }
+      if (!hub.includes("resetSumoRound(loserDestRt.sumoMatch, 'READY')")) {
+        return 'TournamentHubPage.tsx handleMatchComplete must reset loserDestRt.sumoMatch to READY for E-Sumo placement parity';
+      }
+      return null;
+    },
+  },
 ];
 
 let failed = 0;

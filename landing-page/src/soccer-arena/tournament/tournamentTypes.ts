@@ -1332,6 +1332,8 @@ export interface SavedTournamentState {
   controlPolicy?: TournamentControlPolicy;
   /** Live Management WebRTC room codes keyed by BracketMatch.id so Team Screens auto-link to the exact room! */
   roomCodesByMatchId?: Record<string, string>;
+  /** Live human-connected controller slots keyed by BracketMatch.id so PC screens sync instantly when a phone enters the next room */
+  connectedSlotsByMatchId?: Record<string, string[]>;
   /** Live per-match room snapshots (scores, remaining clock, phase, prePausePhase) persisted on pause/unload so reload never resets matches */
   liveRoomSnapshotsByMatchId?: Record<
     string,

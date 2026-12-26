@@ -5902,6 +5902,7 @@ export function TournamentHubPage({
   const buildCurrentSavedState = useCallback(
     (opts?: { includeSyncedSlots?: boolean }): SavedTournamentState => {
       const roomCodesByMatchId: Record<string, string> = {};
+      const connectedSlotsByMatchId: Record<string, string[]> = {};
       const liveRoomSnapshotsByMatchId: NonNullable<
         SavedTournamentState['liveRoomSnapshotsByMatchId']
       > = {};
@@ -5918,6 +5919,14 @@ export function TournamentHubPage({
       for (const rt of roomsRef.current.values()) {
         if (rt.matchId && rt.host.roomCode) {
           roomCodesByMatchId[rt.matchId] = rt.host.roomCode;
+        }
+        if (rt.matchId) {
+          const humanConnSlots = activeSlotsForMode(rt.match.mode).filter(
+            (s) => Boolean(rt.status?.connectedSlots[s] || rt.relayedConnectedSlots[s]),
+          );
+          if (humanConnSlots.length > 0) {
+            connectedSlotsByMatchId[rt.matchId] = humanConnSlots;
+          }
         }
         if (rt.matchId) {
           if (rt.match.phase === 'GAME_OVER' || finishedMatchIds.has(rt.matchId)) {
@@ -5950,6 +5959,7 @@ export function TournamentHubPage({
         breakdownRequiredAttackers: breakdownRequiredAttackersRef.current,
         controlPolicy: controlPolicyRef.current,
         roomCodesByMatchId,
+        connectedSlotsByMatchId,
         liveRoomSnapshotsByMatchId,
         archivedTournaments: archivedTournamentsRef.current,
         visibility: visibilityRef.current,
@@ -8891,8 +8901,20 @@ export function TournamentHubPage({
         initialTeamNames: initTeams,
         initialMatchPhase: match.phase,
         onStatus: (status) => {
+          const prevHumanSig = activeSlotsForMode(rt.match.mode)
+            .filter((s) => Boolean(rt.status?.connectedSlots[s] || rt.relayedConnectedSlots[s]))
+            .join(',');
           rt.status = status;
           const eff = getEffectiveSlotFlags(rt);
+          const nextHumanSig = activeSlotsForMode(rt.match.mode)
+            .filter((s) => Boolean(status.connectedSlots[s] || rt.relayedConnectedSlots[s]))
+            .join(',');
+          if (nextHumanSig !== prevHumanSig && nextHumanSig.length > 0 && rt.match.phase === 'READY') {
+            const liveState = buildCurrentSavedState({ includeSyncedSlots: false });
+            lastSelfBroadcastAtRef.current = Date.now();
+            mgmtHubServerRef.current?.broadcastState(liveState);
+            saveAndBroadcastTournamentState(liveState, tournamentId);
+          }
           for (const s of ALL_SLOTS) {
             rt.remoteSlots[s].connected = eff.connectedSlots[s];
             if (!eff.connectedSlots[s]) {
@@ -9673,6 +9695,15 @@ export function TournamentHubPage({
           destRt.autoStartAt = null;
           destRt.match.phase = 'READY';
           destRt.lastLobbyPhase = 'READY';
+          if (destRt.sumoMatch) {
+            destRt.sumoMatch.scoreP1 = 0;
+            destRt.sumoMatch.scoreP2 = 0;
+            destRt.sumoMatch.roundNumber = 1;
+            destRt.sumoMatch.matchWinner = null;
+            resetSumoRound(destRt.sumoMatch, 'READY');
+            destRt.sumoMatch.p1Ready = Boolean(destRt.cpuFilledSlots.p1);
+            destRt.sumoMatch.p2Ready = Boolean(destRt.cpuFilledSlots.p2);
+          }
           for (const s of ALL_SLOTS) destRt.relayedReadySlots[s] = false;
           for (const r of destRt.match.robots) {
             r.isReady = Boolean(destRt.cpuFilledSlots[r.slot]);
@@ -9700,6 +9731,15 @@ export function TournamentHubPage({
           loserDestRt.autoStartAt = null;
           loserDestRt.match.phase = 'READY';
           loserDestRt.lastLobbyPhase = 'READY';
+          if (loserDestRt.sumoMatch) {
+            loserDestRt.sumoMatch.scoreP1 = 0;
+            loserDestRt.sumoMatch.scoreP2 = 0;
+            loserDestRt.sumoMatch.roundNumber = 1;
+            loserDestRt.sumoMatch.matchWinner = null;
+            resetSumoRound(loserDestRt.sumoMatch, 'READY');
+            loserDestRt.sumoMatch.p1Ready = Boolean(loserDestRt.cpuFilledSlots.p1);
+            loserDestRt.sumoMatch.p2Ready = Boolean(loserDestRt.cpuFilledSlots.p2);
+          }
           for (const s of ALL_SLOTS) loserDestRt.relayedReadySlots[s] = false;
           for (const r of loserDestRt.match.robots) {
             r.isReady = Boolean(loserDestRt.cpuFilledSlots[r.slot]);
@@ -10492,9 +10532,16 @@ export function TournamentHubPage({
           sm.bots[0].isCpu = p1IsCpu;
           sm.bots[1].isCpu = p2IsCpu;
 
-          // Sync Management Tournament Start / Room Start into Sumo POSITIONING (opponent side blind until both Ready -> Reveal -> 3-2-1!)
+          // Sync Management Tournament Start / Room Start into Sumo POSITIONING (opponent side blind until both Ready -> Reveal -> FIGHT!)
+          // For human rooms, NEVER enter POSITIONING before a human controller actually connects to this room (matches Soccer next-room READY gate!)
+          const hasSumoHumanConnected =
+            (!p1IsCpu && Boolean(rt.status?.connectedSlots.p1 || rt.relayedConnectedSlots.p1)) ||
+            (!p2IsCpu && Boolean(rt.status?.connectedSlots.p2 || rt.relayedConnectedSlots.p2));
+          const allSumoCpu = p1IsCpu && p2IsCpu;
           const tournamentLiveAndPaired =
-            tournamentStatusRef.current === 'STARTED' && !rt.waitingForOpponent;
+            tournamentStatusRef.current === 'STARTED' &&
+            !rt.waitingForOpponent &&
+            (allSumoCpu || hasSumoHumanConnected);
           if (
             (rt.match.phase === 'COUNTDOWN' ||
               rt.match.phase === 'PLAYING' ||
@@ -10582,6 +10629,7 @@ export function TournamentHubPage({
             }
 
             // Mirror live Sumo state into rt.match so Bracket, Leaderboard, Spectator & Snapshots work 1:1
+            // Keep rt.match.phase === 'READY' during POSITIONING before both robots ready up so rooms never show as PLAYING early
             rt.match.scoreHome = sm.scoreP1;
             rt.match.scoreAway = sm.scoreP2;
             rt.match.matchTimeRemaining = sm.roundTimeLeft;
@@ -10591,7 +10639,7 @@ export function TournamentHubPage({
                 ? 'GAME_OVER'
                 : sm.phase === 'COUNTDOWN' || sm.phase === 'REVEAL'
                   ? 'COUNTDOWN'
-                  : sm.phase === 'READY'
+                  : sm.phase === 'READY' || sm.phase === 'POSITIONING'
                     ? 'READY'
                     : 'PLAYING';
             if (rt.match.robots[0]) {
